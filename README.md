@@ -14,12 +14,13 @@ Personal Access Token scoped to this repository only (revocable; never commit it
 git clone https://<PAT>@github.com/jaysteelmind/mercury.git
 cd mercury
 
-# preview the install plan + dependency check (writes nothing)
-./dist/install.sh --dry-run   --source ./dist --workspace "$HOME/.mercury" --project "$HOME/.mercury"
-
-# install
-./dist/install.sh --install --confirm --source ./dist --workspace "$HOME/.mercury" --project "$HOME/.mercury"
+# one-step install
+./install.sh
 ```
+
+That's it. `./install.sh` is a thin wrapper around the bundled installer; a bare run does a real install to a
+user-owned prefix, with the workspace + project defaulting to `${MERCURY_HOME:-$HOME/.mercury}` (a clean,
+project-less Mercury). To preview first (writes nothing): `./install.sh --dry-run`.
 
 Ensure `~/.local/bin` is on your `PATH`, then:
 
@@ -32,17 +33,21 @@ mercury                               # first-run onboarding (register a project
 The install is versioned under `~/.local/share/mercury/versions/<version>` with a `current` symlink, so a
 new install never clobbers an old one.
 
+**Advanced.** Any arguments are forwarded verbatim to the underlying installer, e.g.
+`./install.sh --install --confirm --bin-dir /custom/bin` (see `./dist/install.sh --help` for all options).
+
 ## Update
 
 ```bash
 git fetch --tags
 git checkout <version-tag>
-./dist/install.sh --install --confirm --source ./dist --workspace "$HOME/.mercury" --project "$HOME/.mercury"
+./install.sh
 ```
 Updates install a new versioned tree and repoint `current`; your workspace state is preserved.
 
 ## What's here
 
+- `install.sh` — one-step convenience wrapper: `./install.sh` -> a real install of the bundled `dist/`.
 - `dist/` — the verified generic Mercury program tree (`bin/`, `install.sh`, `tests/`, `templates/`,
   `packaging/`). This is the entire installable payload.
 - `PROVENANCE.txt` — the source commit + content hash this release was built from (reproducible).
