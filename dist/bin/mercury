@@ -2,6 +2,9 @@
 # mercury - bootstrap the claude-code + codex collaboration in tmux.
 set -euo pipefail
 
+# Record the PATH we were invoked with, before we prepend our own dirs, so `mercury doctor` can honestly
+# report whether the mercury command is on the user's PATH. Idempotent: the outermost caller wins.
+export MERCURY_INBOUND_PATH="${MERCURY_INBOUND_PATH:-$PATH}"
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
 
 resolve_script_path() {

@@ -1,8 +1,8 @@
 protocol_version: 1
-version: v2026.7.3.1
-source_commit: baa80f19ca5bd07526160f24290adf0d922e09a5
-export_hash: f5b97cdb674ae4e3a21b82ce1891336d27e937265f3dc473ba6ac773c2749a45
-built_utc: 2026-07-04T03:56:16Z
+version: v2026.7.3.2
+source_commit: e9dde5d5690ff42a7f33a60d4a3758aee5d32158
+export_hash: 7d2dfdfec06354947e5b41ac197c59cc05540617214f960e15089ed6ba9f1792
+built_utc: 2026-07-04T05:06:44Z
 
 This release's dist/ tree is a deterministic, generic export of Mercury built from the source commit above.
 Reproduce: check out source_commit in a source clone, run `mercury package build`, and recompute the

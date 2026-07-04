@@ -2,6 +2,9 @@
 # mercury-doctor - read-only runtime health checks for Mercury live coordination.
 set -euo pipefail
 
+# Capture the inbound PATH before we prepend our own dirs (see check_command_on_path). Idempotent: if we
+# were launched via `mercury`, it already set this to the user's original PATH.
+export MERCURY_INBOUND_PATH="${MERCURY_INBOUND_PATH:-$PATH}"
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 
 resolve_script_path() {
@@ -594,6 +597,43 @@ check_static_boundary() {
   fi
 }
 
+check_launch_deps() {
+  # mercury launches its two agent panes inside a tmux session (bin/mercury hard-fails at launch without
+  # tmux). The generic/static health check does not itself need a live runtime, so this is a WARN — but it
+  # surfaces the missing dependency early instead of only at first `mercury` launch.
+  if command -v tmux >/dev/null 2>&1; then
+    emit PASS deps.tmux "found=$(command -v tmux)"
+  else
+    emit WARN deps.tmux "not found on PATH — 'mercury' cannot launch its agent panes without tmux; install it: 'brew install tmux' (macOS) or 'sudo apt install tmux' / 'sudo dnf install tmux' (Linux)"
+  fi
+}
+
+check_command_on_path() {
+  # Is the 'mercury' command reachable the way the user invokes it? Both this script and the launcher force
+  # ~/.local/bin onto PATH, so we inspect the INBOUND PATH captured before that munging (MERCURY_INBOUND_PATH)
+  # rather than the live $PATH — otherwise the check would always pass. Scanning for an executable 'mercury'
+  # (not a fixed dir) keeps it correct even when installed to a custom --bin-dir.
+  local path_in bin_dir comp found IFS
+  path_in="${MERCURY_INBOUND_PATH:-$PATH}"
+  bin_dir="${MERCURY_BIN_DIR:-$HOME/.local/bin}"
+  found=""
+  IFS=:
+  for comp in $path_in; do
+    [ -n "$comp" ] || continue
+    if [ -x "$comp/mercury" ]; then found="$comp"; break; fi
+  done
+  if [ -n "$found" ]; then
+    emit PASS env.mercury-on-path "reachable dir=$found"
+  else
+    emit WARN env.mercury-on-path "'mercury' is not on your PATH — add its bin dir (default $bin_dir) so you can run it from anywhere: append 'export PATH=\"$bin_dir:\$PATH\"' to ~/.zshrc (macOS) or ~/.profile (Linux)"
+  fi
+}
+
+check_environment() {
+  check_launch_deps
+  check_command_on_path
+}
+
 check_generic_profile() {
   local output status
   if [ ! -x "$VERIFY_BIN" ]; then
@@ -668,6 +708,7 @@ fi
 if [ "$DOCTOR_MODE" = "generic" ]; then
   check_static_boundary
   check_generic_profile
+  check_environment
   printf 'SUMMARY doctor pass=%s warn=%s fail=%s collab=%s live_dir=%s mode=%s source=%s raw=%s\n' "$passes" "$warnings" "$failures" "$COLLAB" "$LIVE_DIR" "$DOCTOR_MODE" "$PROFILE_SOURCE" "$PROFILE_RAW"
   if [ "$failures" -gt 0 ]; then
     exit 1
@@ -682,6 +723,7 @@ if [ "$DOCTOR_MODE" != "local" ]; then
 fi
 
 check_static_boundary
+check_environment
 check_coordinator
 check_panes_log
 check_queues
