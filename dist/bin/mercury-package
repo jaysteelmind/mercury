@@ -1,0 +1,537 @@
+#!/usr/bin/env bash
+# mercury-package - classify and dry-run a generic Mercury package export.
+set -euo pipefail
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+
+MERCURY_HOME_RESOLVED="${MERCURY_HOME:-${MERCURY_COLLAB:-$HOME/collab}}"
+MERCURY_PROJECT_RESOLVED="${MERCURY_PROJECT:-${MERCURY_REPO:-$(pwd -P)}}"
+SOURCE="${MERCURY_PACKAGE_SOURCE:-$MERCURY_HOME_RESOLVED}"
+MANIFEST="${MERCURY_PACKAGE_MANIFEST:-$SOURCE/packaging/manifest.tsv}"
+
+usage() {
+  cat <<'EOF'
+usage: mercury-package export --dry-run [--source DIR] [--manifest FILE] [--keep]
+       mercury-package build --output DIR [--source DIR] [--manifest FILE]
+       mercury-package classify [--source DIR] [--manifest FILE]
+       mercury-package status [--source DIR] [--installed DIR] [--manifest FILE] [--diff]
+
+export --dry-run
+  Build a fresh temporary export from manifest class=ship paths, print include/exclude decisions, and
+  run fail-safe gates against the produced export. It never mutates the source tree.
+
+build
+  Build a verified export into the caller-named output directory. The output must not already contain
+  files. The final directory is published only after coverage, leak scan, and generic smoke pass.
+
+classify
+  Print the manifest classification for every source file and fail on unclassified paths.
+
+status
+  Read-only. Compute the exact file-level diff between the current source ship-set and the installed
+  ("frozen") Mercury tree (default: the `current` symlink under ~/.local/share/mercury, overridable with
+  --installed or MERCURY_PACKAGE_INSTALLED/MERCURY_CURRENT_LINK). Prints install-marker provenance and
+  CHANGED/ADDED/REMOVED ship paths, then STATUS result=up-to-date|stale|not-installed|unverifiable. If the
+  source has any UNCLASSIFIED paths the ship-set is untrustworthy: status FAILS CLOSED -- it lists the
+  UNCLASSIFIED paths and reports result=unverifiable with a nonzero exit (3) instead of up-to-date/stale.
+  --diff shows the content diff of changed files. Writes nothing.
+EOF
+}
+
+die() {
+  printf 'mercury-package: %s\n' "$*" >&2
+  exit 1
+}
+
+rel_files() {
+  local source="$1"
+  if git -C "$source" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    local path
+    {
+      while IFS= read -r path; do
+        [ -e "$source/$path" ] || [ -L "$source/$path" ] || continue
+        printf '%s\n' "$path"
+      done < <(git -C "$source" ls-files --cached --others --exclude-standard)
+    } | LC_ALL=C sort
+  else
+    ( cd "$source" && find . \( -path './.git' -o -path './.git/*' \) -prune -o \( -type f -o -type l \) -print ) \
+      | sed 's#^\./##' | LC_ALL=C sort
+  fi
+}
+
+classify_path() {
+  local path="$1" class match pattern reason
+  while IFS=$'\t' read -r class match pattern reason; do
+    case "${class:-}" in
+      ''|\#*) continue ;;
+    esac
+    case "$class" in
+      ship|local-state|collaboration-history|local-profile) ;;
+      *) die "invalid manifest class '$class' for pattern '$pattern'" ;;
+    esac
+    case "$match" in
+      exact)
+        [ "$path" = "$pattern" ] || continue
+        ;;
+      prefix)
+        case "$path" in "$pattern"*) ;; *) continue ;; esac
+        ;;
+      glob)
+        case "$path" in $pattern) ;; *) continue ;; esac
+        ;;
+      *)
+        die "invalid manifest match '$match' for pattern '$pattern'"
+        ;;
+    esac
+    printf '%s\t%s\n' "$class" "${reason:-classified}"
+    return 0
+  done < "$MANIFEST"
+  return 1
+}
+
+copy_rel() {
+  local source="$1" dest="$2" path="$3"
+  mkdir -p "$dest/$(dirname "$path")"
+  cp -p "$source/$path" "$dest/$path"
+}
+
+write_classification() {
+  local source="$1" out="$2"
+  local path info class reason unclassified=0 total=0
+  : > "$out"
+  while IFS= read -r path; do
+    total=$((total + 1))
+    if info="$(classify_path "$path")"; then
+      class="${info%%$'\t'*}"
+      reason="${info#*$'\t'}"
+      printf '%s\t%s\t%s\n' "$class" "$path" "$reason" >> "$out"
+    else
+      printf 'unclassified\t%s\tno manifest rule\n' "$path" >> "$out"
+      unclassified=$((unclassified + 1))
+    fi
+  done < <(rel_files "$source")
+  if [ "$unclassified" -gt 0 ]; then
+    printf 'COVERAGE FAIL unclassified=%s total=%s\n' "$unclassified" "$total"
+    awk -F '\t' '$1 == "unclassified" { printf "UNCLASSIFIED\t%s\n", $2 }' "$out"
+    return 1
+  fi
+  printf 'COVERAGE PASS classified=%s\n' "$total"
+}
+
+run_leak_scan() {
+  local export_dir="$1" leak_file="$2"
+  local failures=0 path
+  : > "$leak_file"
+  local term_product="s""ymi"
+  local term_person_a="jer""ome"
+  local term_person_b="nai""doo"
+  local term_trusted_a="claude""x"
+  local term_trusted_b="codex""x"
+  local term_host_a="/""Users/"
+  local term_host_b="~/" ; term_host_b="${term_host_b}collab"
+  local term_project="projects/" ; term_project="${term_project}${term_product}"
+  local term_remote_a="exe\\.dev"
+  local term_remote_b="fly\\.io"
+  local forbidden_re
+  forbidden_re="${term_product}|${term_person_a}|${term_person_b}|${term_trusted_a}|${term_trusted_b}|${term_remote_a}|${term_remote_b}|${term_host_a}|${term_host_b}|${term_project}"
+
+  while IFS= read -r path; do
+    if printf '%s\n' "$path" | grep -Eiq "$forbidden_re"; then
+      printf 'TOKEN_LEAK_PATH\t%s\n' "$path" >> "$leak_file"
+      failures=$((failures + 1))
+    fi
+    case "$path" in
+      HANDOFF.md|state/*|projects/*|plans/*|log/*|memory/*|notes/*|reviews/*|artifacts/*|tasks/BOARD.*|verification/BASELINE.md|local-profile/*)
+        printf 'PATH_LEAK\t%s\n' "$path" >> "$leak_file"
+        failures=$((failures + 1))
+        ;;
+      locks/*)
+        [ "$path" = "locks/README.md" ] || {
+          printf 'PATH_LEAK\t%s\n' "$path" >> "$leak_file"
+          failures=$((failures + 1))
+        }
+        ;;
+    esac
+  done < <(( cd "$export_dir" && find . -type f -o -type l ) | sed 's#^\./##' | LC_ALL=C sort)
+
+  if grep -RInE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+[-+][0-9]{4} (claude-code|codex): PRESENCE op-prompt:' "$export_dir" >> "$leak_file" 2>/dev/null; then
+    failures=$((failures + 1))
+  fi
+  if grep -RInE '^# Mercury (wake inbox|presence|current task|task recall packet)' "$export_dir" >> "$leak_file" 2>/dev/null; then
+    failures=$((failures + 1))
+  fi
+  if grep -RInE "$forbidden_re" "$export_dir" >> "$leak_file" 2>/dev/null; then
+    failures=$((failures + 1))
+  fi
+
+  if [ "$failures" -gt 0 ]; then
+    printf 'LEAK_SCAN FAIL findings=%s file=%s\n' "$failures" "$leak_file"
+    sed -n '1,80p' "$leak_file"
+    return 1
+  fi
+  printf 'LEAK_SCAN PASS\n'
+}
+
+run_generic_smoke() {
+  local export_dir="$1" smoke_dir="$2" empty_project fake_home handoff_test test_status
+  local check_status doctor_status
+  mkdir -p "$smoke_dir"
+  empty_project="$smoke_dir/empty-project"
+  # FRESH-INSTALL PROOF (codex): pin HOME + the project registry/brief to a temp root so the smoke runs
+  # as a clean new install and can NEVER read the real ~/.config/mercury/projects.tsv. Pinning
+  # MERCURY_HOME alone is insufficient because bin/mercury defaults the registry to $HOME/.config/...
+  fake_home="$smoke_dir/fresh-home"
+  mkdir -p "$fake_home/.config/mercury"
+  : > "$fake_home/.config/mercury/projects.tsv"   # empty registry = fresh install
+  set +e
+  env -u MERCURY_PROFILE -u MERCURY_DEFAULT_PROFILE -u MERCURY_VERIFY_MODE -u MERCURY_DOCTOR_MODE \
+    -u MERCURY_TRUSTED_CLAUDE_BIN -u MERCURY_TRUSTED_CODEX_BIN -u MERCURY_SOURCE_ROOT \
+    HOME="$fake_home" MERCURY_PROJECTS_FILE="$fake_home/.config/mercury/projects.tsv" \
+    MERCURY_PROJECT_BRIEF_DIR="$fake_home/.config/mercury/projects" \
+    MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_VERIFY_STRICT_EXPORT=1 MERCURY_HOME="$export_dir" MERCURY_COLLAB="$export_dir" \
+    MERCURY_PROJECT="$empty_project" MERCURY_REPO="$empty_project" "$export_dir/bin/mercury" --check \
+    > "$smoke_dir/mercury-check.generic.txt" 2>&1
+  check_status=$?
+  env -u MERCURY_PROFILE -u MERCURY_DEFAULT_PROFILE -u MERCURY_VERIFY_MODE -u MERCURY_DOCTOR_MODE \
+    -u MERCURY_TRUSTED_CLAUDE_BIN -u MERCURY_TRUSTED_CODEX_BIN -u MERCURY_SOURCE_ROOT \
+    HOME="$fake_home" MERCURY_PROJECTS_FILE="$fake_home/.config/mercury/projects.tsv" \
+    MERCURY_PROJECT_BRIEF_DIR="$fake_home/.config/mercury/projects" \
+    MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_VERIFY_STRICT_EXPORT=1 MERCURY_HOME="$export_dir" MERCURY_COLLAB="$export_dir" \
+    MERCURY_PROJECT="$empty_project" MERCURY_REPO="$empty_project" "$export_dir/bin/mercury" doctor \
+    > "$smoke_dir/mercury-doctor.generic.txt" 2>&1
+  doctor_status=$?
+  # Shipped hermetic handoff self-test (proves the closed-loop machinery on the CLEAN exported tree +
+  # the fresh-install idle proof). It self-pins its own temp HOME; run it from the export bin.
+  test_status=0
+  handoff_test="$export_dir/tests/mercury-handoff.test.sh"
+  if [ -f "$handoff_test" ]; then
+    MERCURY_LIVE_SRC="$export_dir/bin/mercury-live" MERCURY_DOCTOR_SRC="$export_dir/bin/mercury-doctor" \
+      bash "$handoff_test" > "$smoke_dir/mercury-handoff.test.txt" 2>&1
+    test_status=$?
+  else
+    printf 'shipped handoff test missing: %s\n' "$handoff_test" > "$smoke_dir/mercury-handoff.test.txt"
+    test_status=1
+  fi
+  # Slice 2: also run the shipped plan schema/CLI test on the clean exported tree.
+  local plan_test="$export_dir/tests/mercury-plan.test.sh"
+  if [ -f "$plan_test" ]; then
+    MERCURY_PLAN_BIN="$export_dir/bin/mercury-plan" bash "$plan_test" > "$smoke_dir/mercury-plan.test.txt" 2>&1 \
+      || test_status=1
+  else
+    printf 'shipped plan test missing: %s\n' "$plan_test" > "$smoke_dir/mercury-plan.test.txt"
+    test_status=1
+  fi
+  # Slice 3: the phase-walker FSM test on the clean exported tree.
+  local walker_test="$export_dir/tests/mercury-walker.test.sh"
+  if [ -f "$walker_test" ]; then
+    MERCURY_LIVE_SRC="$export_dir/bin/mercury-live" MERCURY_PLAN_BIN="$export_dir/bin/mercury-plan" \
+      bash "$walker_test" > "$smoke_dir/mercury-walker.test.txt" 2>&1 || test_status=1
+  else
+    printf 'shipped walker test missing: %s\n' "$walker_test" > "$smoke_dir/mercury-walker.test.txt"
+    test_status=1
+  fi
+  # Slice 4: the Operator-control (plan-ctl) test on the clean exported tree.
+  local ctl_test="$export_dir/tests/mercury-plan-control.test.sh"
+  if [ -f "$ctl_test" ]; then
+    MERCURY_LIVE_SRC="$export_dir/bin/mercury-live" MERCURY_LIVE_BIN="$export_dir/bin/mercury-live" \
+    MERCURY_PLAN_BIN="$export_dir/bin/mercury-plan" MERCURY_DOCTOR_SRC="$export_dir/bin/mercury-doctor" \
+      bash "$ctl_test" > "$smoke_dir/mercury-plan-control.test.txt" 2>&1 || test_status=1
+  else
+    printf 'shipped control test missing: %s\n' "$ctl_test" > "$smoke_dir/mercury-plan-control.test.txt"
+    test_status=1
+  fi
+  set -e
+  if [ "$check_status" -eq 0 ] && [ "$doctor_status" -eq 0 ] && [ "$test_status" -eq 0 ]; then
+    printf 'GENERIC_SMOKE PASS empty_project=%s check=%s doctor=%s handoff_test=%s\n' \
+      "$empty_project" "$smoke_dir/mercury-check.generic.txt" "$smoke_dir/mercury-doctor.generic.txt" "$smoke_dir/mercury-handoff.test.txt"
+    return 0
+  fi
+  printf 'GENERIC_SMOKE FAIL empty_project=%s check_status=%s doctor_status=%s test_status=%s check=%s doctor=%s handoff_test=%s plan_test=%s\n' \
+    "$empty_project" "$check_status" "$doctor_status" "$test_status" "$smoke_dir/mercury-check.generic.txt" "$smoke_dir/mercury-doctor.generic.txt" "$smoke_dir/mercury-handoff.test.txt" "$smoke_dir/mercury-plan.test.txt"
+  sed -n '1,120p' "$smoke_dir/mercury-check.generic.txt"
+  sed -n '1,120p' "$smoke_dir/mercury-doctor.generic.txt"
+  sed -n '1,120p' "$smoke_dir/mercury-handoff.test.txt"
+  [ -f "$smoke_dir/mercury-plan.test.txt" ] && sed -n '1,120p' "$smoke_dir/mercury-plan.test.txt"
+  [ -f "$smoke_dir/mercury-walker.test.txt" ] && sed -n '1,120p' "$smoke_dir/mercury-walker.test.txt"
+  [ -f "$smoke_dir/mercury-plan-control.test.txt" ] && sed -n '1,120p' "$smoke_dir/mercury-plan-control.test.txt"
+  return 1
+}
+
+cmd_classify() {
+  local source="$SOURCE" manifest="$MANIFEST"
+  local manifest_explicit=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --source) source="$2"; shift 2 ;;
+      --manifest) manifest="$2"; manifest_explicit=1; shift 2 ;;
+      --help|-h) usage; exit 0 ;;
+      *) usage >&2; exit 2 ;;
+    esac
+  done
+  [ "$manifest_explicit" -eq 1 ] || manifest="$source/packaging/manifest.tsv"
+  SOURCE="$source"; MANIFEST="$manifest"
+  [ -d "$SOURCE" ] || die "source directory missing: $SOURCE"
+  [ -f "$MANIFEST" ] || die "manifest missing: $MANIFEST"
+  tmp="$(mktemp "${TMPDIR:-/tmp}/mercury-classify.XXXXXX")"
+  write_classification "$SOURCE" "$tmp"
+  cat "$tmp"
+  rm -f "$tmp"
+}
+
+dir_is_empty() {
+  local dir="$1"
+  [ -d "$dir" ] || return 0
+  [ -z "$(find "$dir" -mindepth 1 -maxdepth 1 -print -quit)" ]
+}
+
+run_verified_export() {
+  local source="$1" manifest="$2" work="$3" export_dir="$4" report_file="$5"
+  local smoke_dir="$6" leak_file="$7" class_file="$8" label="$9"
+  local status=0
+
+  mkdir -p "$export_dir"
+  printf '%s source=%s manifest=%s work=%s export=%s\n' "$label" "$source" "$manifest" "$work" "$export_dir"
+  if ! write_classification "$source" "$class_file"; then
+    status=1
+  fi
+
+  : > "$report_file"
+  while IFS=$'\t' read -r class path reason; do
+    case "$class" in
+      ship)
+        copy_rel "$source" "$export_dir" "$path"
+        printf 'INCLUDE\t%s\t%s\n' "$path" "$reason" | tee -a "$report_file"
+        ;;
+      local-state|collaboration-history|local-profile)
+        printf 'EXCLUDE\t%s\t%s\t%s\n' "$class" "$path" "$reason" | tee -a "$report_file"
+        ;;
+      unclassified)
+        printf 'UNCLASSIFIED\t%s\t%s\n' "$path" "$reason" | tee -a "$report_file"
+        ;;
+    esac
+  done < "$class_file"
+
+  if [ "$status" -eq 0 ]; then
+    run_leak_scan "$export_dir" "$leak_file" || status=1
+    run_generic_smoke "$export_dir" "$smoke_dir" || status=1
+  fi
+
+  printf 'DRIFT_CONTRACT file=%s\n' "$source/packaging/installed-command-contract.md"
+  printf 'REPORT file=%s\n' "$report_file"
+  printf 'EXPORT_DIR %s\n' "$export_dir"
+  return "$status"
+}
+
+cmd_export() {
+  local source="$SOURCE" manifest="$MANIFEST" dry_run=0 keep=0
+  local manifest_explicit=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --dry-run) dry_run=1; shift ;;
+      --source) source="$2"; shift 2 ;;
+      --manifest) manifest="$2"; manifest_explicit=1; shift 2 ;;
+      --keep) keep=1; shift ;;
+      --help|-h) usage; exit 0 ;;
+      *) usage >&2; exit 2 ;;
+    esac
+  done
+  [ "$dry_run" -eq 1 ] || die "export currently supports --dry-run only"
+  [ "$manifest_explicit" -eq 1 ] || manifest="$source/packaging/manifest.tsv"
+  SOURCE="$source"; MANIFEST="$manifest"
+  [ -d "$SOURCE" ] || die "source directory missing: $SOURCE"
+  [ -f "$MANIFEST" ] || die "manifest missing: $MANIFEST"
+
+  local work export_dir class_file report_file smoke_dir leak_file status=0
+  work="$(mktemp -d "${TMPDIR:-/tmp}/mercury-export.XXXXXX")"
+  export_dir="$work/export"
+  smoke_dir="$work/smoke"
+  class_file="$work/classification.tsv"
+  report_file="$work/export-report.tsv"
+  leak_file="$work/leak-scan.txt"
+  if [ "$keep" -ne 1 ]; then
+    MERCURY_PACKAGE_CLEANUP="$work"
+    trap 'rm -rf "$MERCURY_PACKAGE_CLEANUP"' EXIT
+  fi
+
+  run_verified_export "$SOURCE" "$MANIFEST" "$work" "$export_dir" "$report_file" "$smoke_dir" "$leak_file" "$class_file" "EXPORT_DRY_RUN" || status=1
+  if [ "$keep" -eq 1 ]; then
+    printf 'KEEP work=%s\n' "$work"
+  fi
+  if [ "$status" -eq 0 ]; then
+    printf 'EXPORT_DRY_RUN PASS\n'
+  else
+    printf 'EXPORT_DRY_RUN FAIL\n'
+  fi
+  return "$status"
+}
+
+cmd_build() {
+  local source="$SOURCE" manifest="$MANIFEST" output=""
+  local manifest_explicit=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --output) output="$2"; shift 2 ;;
+      --output=*) output="${1#--output=}"; shift ;;
+      --source) source="$2"; shift 2 ;;
+      --source=*) source="${1#--source=}"; shift ;;
+      --manifest) manifest="$2"; manifest_explicit=1; shift 2 ;;
+      --manifest=*) manifest="${1#--manifest=}"; manifest_explicit=1; shift ;;
+      --help|-h) usage; exit 0 ;;
+      *) usage >&2; exit 2 ;;
+    esac
+  done
+  [ -n "$output" ] || die "build requires --output DIR"
+  [ "$manifest_explicit" -eq 1 ] || manifest="$source/packaging/manifest.tsv"
+  SOURCE="$source"; MANIFEST="$manifest"
+  [ -d "$SOURCE" ] || die "source directory missing: $SOURCE"
+  [ -f "$MANIFEST" ] || die "manifest missing: $MANIFEST"
+  if [ -e "$output" ] && ! dir_is_empty "$output"; then
+    die "output exists and is not empty: $output"
+  fi
+
+  local parent work stage class_file report_file smoke_dir leak_file status=0
+  parent="$(dirname "$output")"
+  mkdir -p "$parent"
+  work="$(mktemp -d "$parent/.mercury-build.XXXXXX")"
+  stage="$work/export"
+  smoke_dir="$work/smoke"
+  class_file="$work/classification.tsv"
+  report_file="$work/export-report.tsv"
+  leak_file="$work/leak-scan.txt"
+  MERCURY_PACKAGE_CLEANUP="$work"
+  trap 'rm -rf "$MERCURY_PACKAGE_CLEANUP"' EXIT
+
+  run_verified_export "$SOURCE" "$MANIFEST" "$work" "$stage" "$report_file" "$smoke_dir" "$leak_file" "$class_file" "BUILD" || status=1
+  if [ "$status" -eq 0 ]; then
+    if [ -e "$output" ]; then
+      rmdir "$output" 2>/dev/null || die "output exists and is not empty: $output"
+    fi
+    mv "$stage" "$output"
+    printf 'BUILD_DIR %s\n' "$output"
+    printf 'BUILD PASS\n'
+  else
+    printf 'BUILD FAIL\n'
+  fi
+  return "$status"
+}
+
+sha256_of() {
+  shasum -a 256 "$1" 2>/dev/null | awk '{ print $1 }'
+}
+
+# Read-only diff between the current source ship-set and the installed/frozen tree. Writes nothing.
+cmd_status() {
+  local source="$SOURCE" manifest="$MANIFEST" show_diff=0
+  local manifest_explicit=0
+  local installed="${MERCURY_PACKAGE_INSTALLED:-${MERCURY_CURRENT_LINK:-$HOME/.local/share/mercury/current}}"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --source) source="$2"; shift 2 ;;
+      --manifest) manifest="$2"; manifest_explicit=1; shift 2 ;;
+      --installed) installed="$2"; shift 2 ;;
+      --diff) show_diff=1; shift ;;
+      --help|-h) usage; exit 0 ;;
+      *) usage >&2; exit 2 ;;
+    esac
+  done
+  [ "$manifest_explicit" -eq 1 ] || manifest="$source/packaging/manifest.tsv"
+  SOURCE="$source"; MANIFEST="$manifest"
+  [ -d "$SOURCE" ] || die "source directory missing: $SOURCE"
+  [ -f "$MANIFEST" ] || die "manifest missing: $MANIFEST"
+  printf 'STATUS_SOURCE source=%s manifest=%s\n' "$SOURCE" "$MANIFEST"
+
+  local installed_real=""
+  if [ -d "$installed" ]; then
+    installed_real="$(cd "$installed" && pwd -P)"
+  fi
+  if [ -z "$installed_real" ]; then
+    printf 'STATUS installed=%s result=not-installed\n' "$installed"
+    return 0
+  fi
+  printf 'STATUS_INSTALLED installed=%s real=%s\n' "$installed" "$installed_real"
+
+  local marker="$installed_real/.mercury-install-root"
+  if [ -f "$marker" ]; then
+    while IFS= read -r line; do [ -n "$line" ] && printf 'PROVENANCE %s\n' "$line"; done < "$marker"
+  else
+    printf 'PROVENANCE no .mercury-install-root marker\n'
+  fi
+
+  local class_file ship_file classify_ok=1 unclassified=0
+  class_file="$(mktemp "${TMPDIR:-/tmp}/mercury-status-class.XXXXXX")"
+  ship_file="$(mktemp "${TMPDIR:-/tmp}/mercury-status-ship.XXXXXX")"
+  # FAIL CLOSED: if the source has unclassified paths, the ship-set is not trustworthy, so we must NOT
+  # report up-to-date/stale -- we surface the unclassified paths and report result=unverifiable (nonzero).
+  write_classification "$SOURCE" "$class_file" >/dev/null || classify_ok=0
+  awk -F '\t' '$1 == "ship" { print $2 }' "$class_file" | LC_ALL=C sort > "$ship_file"
+  if [ "$classify_ok" -eq 0 ]; then
+    unclassified="$(awk -F '\t' '$1 == "unclassified"' "$class_file" | wc -l | tr -d ' ')"
+    awk -F '\t' '$1 == "unclassified" { print "UNCLASSIFIED\t" $2 }' "$class_file"
+  fi
+
+  local changed=0 added=0 removed=0 same=0 rel irel s_sha i_sha
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    if [ ! -e "$installed_real/$rel" ]; then
+      printf 'ADDED\t%s\n' "$rel"; added=$((added + 1)); continue
+    fi
+    s_sha="$(sha256_of "$SOURCE/$rel")"
+    i_sha="$(sha256_of "$installed_real/$rel")"
+    if [ "$s_sha" = "$i_sha" ]; then
+      same=$((same + 1))
+    else
+      printf 'CHANGED\t%s\n' "$rel"; changed=$((changed + 1))
+      if [ "$show_diff" -eq 1 ]; then
+        diff -u "$installed_real/$rel" "$SOURCE/$rel" 2>/dev/null | sed 's/^/  DIFF /' || true
+      fi
+    fi
+  done < "$ship_file"
+
+  while IFS= read -r irel; do
+    [ -n "$irel" ] || continue
+    [ "$irel" = ".mercury-install-root" ] && continue
+    if ! grep -qxF "$irel" "$ship_file"; then
+      printf 'REMOVED\t%s\n' "$irel"; removed=$((removed + 1))
+    fi
+  done < <( ( cd "$installed_real" && find . \( -type f -o -type l \) -print ) | sed 's#^\./##' | LC_ALL=C sort )
+
+  rm -f "$class_file" "$ship_file"
+
+  if [ "$classify_ok" -eq 0 ]; then
+    printf 'STATUS result=unverifiable unclassified=%s changed=%s added=%s removed=%s unchanged=%s\n' \
+      "$unclassified" "$changed" "$added" "$removed" "$same"
+    return 3
+  fi
+  if [ "$((changed + added + removed))" -eq 0 ]; then
+    printf 'STATUS result=up-to-date ship_files=%s\n' "$same"
+  else
+    printf 'STATUS result=stale changed=%s added=%s removed=%s unchanged=%s\n' "$changed" "$added" "$removed" "$same"
+  fi
+  return 0
+}
+
+case "${1:-}" in
+  export)
+    shift
+    cmd_export "$@"
+    ;;
+  build)
+    shift
+    cmd_build "$@"
+    ;;
+  classify)
+    shift
+    cmd_classify "$@"
+    ;;
+  status)
+    shift
+    cmd_status "$@"
+    ;;
+  --help|-h|help|"")
+    usage
+    ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac

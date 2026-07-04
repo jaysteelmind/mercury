@@ -1,0 +1,220 @@
+#!/usr/bin/env bash
+# Verify Mercury collaboration assets without launching interactive agents.
+set -euo pipefail
+
+resolve_script_path() {
+  local source="$1" dir target
+  while [ -L "$source" ]; do
+    dir="$(cd "$(dirname "$source")" && pwd -P)"
+    target="$(readlink "$source")"
+    case "$target" in
+      /*) source="$target" ;;
+      *) source="$dir/$target" ;;
+    esac
+  done
+  dir="$(cd "$(dirname "$source")" && pwd -P)"
+  printf '%s/%s\n' "$dir" "$(basename "$source")"
+}
+
+SCRIPT_PATH="$(resolve_script_path "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd -P)"
+SOURCE_ROOT="${MERCURY_SOURCE_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+LOCAL_PROFILE_ENV="$SOURCE_ROOT/local-profile/env"
+if [ "${MERCURY_DISABLE_LOCAL_PROFILE:-0}" != "1" ] && [ -f "$LOCAL_PROFILE_ENV" ]; then
+  # Source only from the resolved install/source root; never from cwd.
+  # shellcheck source=/dev/null
+  . "$LOCAL_PROFILE_ENV"
+fi
+
+MERCURY_HOME_RESOLVED="${MERCURY_HOME:-${MERCURY_COLLAB:-$HOME/collab}}"
+MERCURY_PROJECT_RESOLVED="${MERCURY_PROJECT:-${MERCURY_REPO:-$(pwd -P)}}"
+COLLAB="$MERCURY_HOME_RESOLVED"
+PROFILE="${MERCURY_PROFILE:-generic}"
+VERIFY_MODE="${MERCURY_VERIFY_MODE:-generic}"
+STRICT_EXPORT="${MERCURY_VERIFY_STRICT_EXPORT:-0}"
+failures=0
+
+usage() {
+  cat <<'EOF'
+usage: mercury-verify [--profile generic] [--help]
+
+Profiles:
+  generic  Verify generic Mercury workspace/tooling.
+
+Set MERCURY_VERIFY_STRICT_EXPORT=1 to also require absence of live/project state. Package export
+smoke tests use this strict mode; upgraded user workspaces may legitimately preserve state.
+
+Local source check extensions are loaded only from the resolved install/source root when present.
+EOF
+}
+
+ok() { printf 'ok: %s\n' "$1"; }
+fail() { printf 'FAIL: %s\n' "$1" >&2; failures=$((failures + 1)); }
+
+die_usage() {
+  printf 'mercury-verify: %s\n' "$*" >&2
+  usage >&2
+  exit 2
+}
+
+normalize_profile() {
+  case "$1" in
+    generic) printf 'generic\n' ;;
+    "") printf 'generic\n' ;;
+    *) return 1 ;;
+  esac
+}
+
+finish() {
+  local label="$1"
+  if [ "$failures" -eq 0 ]; then
+    printf 'Mercury %s verification passed (profile=%s).\n' "$label" "$PROFILE"
+  else
+    printf 'Mercury %s verification failed: %d issue(s) (profile=%s).\n' "$label" "$failures" "$PROFILE" >&2
+  fi
+  exit "$failures"
+}
+
+require_file() {
+  [ -f "$1" ] && ok "file exists: $1" || fail "missing file: $1"
+}
+
+require_dir() {
+  [ -d "$1" ] && ok "dir exists: $1" || fail "missing dir: $1"
+}
+
+contains() {
+  local file="$1" pattern="$2" label="$3"
+  if grep -Fq "$pattern" "$file"; then
+    ok "$label"
+  else
+    fail "$label"
+  fi
+}
+
+field_value() {
+  local file="$1" key="$2"
+  awk -v key="$key" '
+    $0 ~ ("^" key ":[[:space:]]*") {
+      sub("^[^:]*:[[:space:]]*", "")
+      print
+      exit
+    }
+  ' "$file"
+}
+
+validate_handoff_status() {
+  local status
+  status="$(field_value "$COLLAB/HANDOFF.md" "status")"
+  case "$status" in
+    ready|in-progress|needs-validation|needs-revision|blocked|done)
+      ok "HANDOFF status is valid ($status)"
+      ;;
+    "")
+      fail "HANDOFF status is missing"
+      ;;
+    *)
+      fail "HANDOFF status is invalid ($status)"
+      ;;
+  esac
+}
+
+verify_generic_tooling_group() {
+  require_file "$COLLAB/.gitignore"
+  require_file "$COLLAB/PROTOCOL_VERSION"
+  require_file "$COLLAB/packaging/manifest.tsv"
+  require_file "$COLLAB/packaging/installed-command-contract.md"
+
+  for script in "$COLLAB/bin/mercury" "$COLLAB/bin/mercury-init" "$COLLAB/bin/mercury-live" "$COLLAB/bin/mercury-memory" "$COLLAB/bin/mercury-doctor" "$COLLAB/bin/mercury-verify" "$COLLAB/bin/mercury-session" "$COLLAB/bin/mercurynew" "$COLLAB/bin/mercury-package" "$COLLAB/bin/mercury-update"; do
+    if [ -x "$script" ]; then
+      bash -n "$script" && ok "generic script syntax ok: $script" || fail "generic script syntax bad: $script"
+    else
+      fail "generic script missing or not executable: $script"
+    fi
+  done
+}
+
+verify_generic_absence_group() {
+  for path in "$COLLAB/HANDOFF.md" "$COLLAB/log" "$COLLAB/memory" "$COLLAB/notes" "$COLLAB/reviews" "$COLLAB/artifacts" "$COLLAB/state" "$COLLAB/projects" "$COLLAB/verification/BASELINE.md" "$COLLAB/tasks/BOARD.claude-code.md" "$COLLAB/tasks/BOARD.codex.md" "$COLLAB/local-profile"; do
+    if [ -e "$path" ]; then
+      fail "generic export contains live/profile path: $path"
+    else
+      ok "generic export excludes live/profile path: $path"
+    fi
+  done
+}
+
+verify_generic_profile() {
+  verify_generic_tooling_group
+  if [ "$STRICT_EXPORT" = "1" ]; then
+    verify_generic_absence_group
+  else
+    ok "generic workspace state allowed (strict export absence disabled)"
+  fi
+  finish "generic"
+}
+
+run_local_verify_extension() {
+  local verify_hook="$SOURCE_ROOT/local-profile/verify"
+  if [ "${MERCURY_DISABLE_LOCAL_PROFILE:-0}" = "1" ]; then
+    fail "local verify mode requested but local profile is disabled"
+    finish "local"
+  fi
+  if [ ! -f "$verify_hook" ]; then
+    fail "local verify hook missing: $verify_hook"
+    finish "local"
+  fi
+  # shellcheck source=/dev/null
+  . "$verify_hook"
+  finish "local"
+}
+
+PROFILE_SOURCE=default
+if [ "${MERCURY_PROFILE+x}" = "x" ]; then
+  PROFILE_SOURCE=env
+fi
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --profile)
+      [ $# -ge 2 ] || die_usage "--profile requires generic"
+      PROFILE="$2"
+      VERIFY_MODE=generic
+      PROFILE_SOURCE=flag
+      shift 2
+      ;;
+    --profile=*)
+      PROFILE="${1#--profile=}"
+      VERIFY_MODE=generic
+      PROFILE_SOURCE=flag
+      shift
+      ;;
+    --help|-h|help)
+      usage
+      exit 0
+      ;;
+    *)
+      die_usage "unknown argument: $1"
+      ;;
+  esac
+done
+
+PROFILE_RAW="$PROFILE"
+if ! PROFILE="$(normalize_profile "$PROFILE_RAW")"; then
+  fail "unknown verification profile: $PROFILE_RAW (source=$PROFILE_SOURCE; expected generic)"
+  finish "profile"
+fi
+ok "verification profile selected: $PROFILE (source=$PROFILE_SOURCE raw=$PROFILE_RAW)"
+
+case "$VERIFY_MODE" in
+  generic|"")
+    verify_generic_profile
+    ;;
+  local)
+    verify_generic_tooling_group
+    run_local_verify_extension
+    ;;
+  *)
+    fail "unknown verify mode: $VERIFY_MODE"
+    finish "profile"
+    ;;
+esac

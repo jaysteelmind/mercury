@@ -1,0 +1,325 @@
+#!/usr/bin/env bash
+# mercury-plan — read-only plan schema + inspection CLI (20260703 slice 2).
+#
+# A PLAN is a durable multi-phase spec the coordinator can later walk autonomously (phase 1 -> complete
+# -> validate -> revise -> next). This slice is READ-ONLY apart from `init` (an Operator-initiated
+# scaffold): create/list/show/validate. NO auto-advance and NO coordinator state writes here — the phase
+# walker (a later slice) owns advancement and `state/plans/<id>.state.tsv`.
+#
+# Two-tree safety: plan INSTANCES live in `plans/<id>.md` (local-state, never shipped); coordinator state
+# in `state/plans/` (local-state); only `templates/plans/` ships. Generic-by-construction: no project
+# strings, no host paths. A fresh install has no plans and every read command degrades cleanly.
+set -euo pipefail
+
+SELF="$(cd "$(dirname "$0")" && pwd)"
+SOURCE_ROOT="${MERCURY_SOURCE_ROOT:-$(cd "$SELF/.." && pwd)}"
+# F2: install-root-aware default (parity with bin/mercury) — a dual-workspace installed machine resolves
+# COLLAB to $HOME/.mercury, not $HOME/collab. This whole pre-`case` region is assignment/def-ONLY (the
+# plan_phases drift guard sources it): NO `die`/`exit`/side-effecting guard here. The LIVE_BIN existence
+# check lives inside delegate_live (a verb-run path), so sourcing this region can never die (F1).
+DEFAULT_MERCURY_HOME="$HOME/collab"
+[ -f "$SOURCE_ROOT/.mercury-install-root" ] && DEFAULT_MERCURY_HOME="$HOME/.mercury"
+MERCURY_HOME_RESOLVED="${MERCURY_HOME:-${MERCURY_COLLAB:-$DEFAULT_MERCURY_HOME}}"
+COLLAB="$MERCURY_HOME_RESOLVED"
+PLANS_DIR="$COLLAB/plans"
+STATE_DIR="$COLLAB/state/plans"
+ACTIVE_PLAN_FILE="$COLLAB/state/active-plan"
+TEMPLATE="${MERCURY_PLAN_TEMPLATE:-$SOURCE_ROOT/templates/plans/plan.template.md}"
+# The coordinator engine that owns plan-state writes; control verbs delegate to it (pure expansion here).
+LIVE_BIN="${MERCURY_LIVE_BIN:-$SELF/mercury-live}"
+
+AGENTS_RE='^(claude-code|codex)$'
+
+die() { printf 'mercury-plan: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+  cat <<'USAGE'
+usage: mercury plan <command>
+
+  init <plan-id> [--title <title>]   scaffold plans/<plan-id>.md from the shipped template
+  list                                list plan instances (id, title, phases, autonomy)
+  show <plan-id>                      print a plan's phases and (if present) their coordinator state
+  validate <plan-id>                  check a plan spec is well-formed; exit nonzero on any error
+  status                              show the active plan's live phase/state/round (read-only)
+
+  start <plan-id>                     arm autonomous walking of a validated, autonomy-on plan
+  pause                               halt the coordinator on the active plan (reversible)
+  resume                              un-halt a paused plan, or retry an operator-review phase
+  advance [<plan-id>]                 manually force the current phase done and hand to the next
+  abort [<plan-id>]                   terminally stop the active plan and quiet the transport
+
+Read-only apart from `init` + `status`. The mutating verbs (start/pause/resume/advance/abort) delegate to
+the coordinator engine, which is the sole writer of plan state. Plan instances live in plans/ (never
+shipped); a fresh install has none and every command degrades cleanly.
+USAGE
+}
+
+# Mutating verbs delegate to the coordinator engine (mercury-live plan-ctl <verb>), which runs the walker's
+# OWN lock + state primitives IN-PLACE -> single-writer + same durable lock BY CONSTRUCTION. The [ -x ]
+# guard lives here (a verb-run path), never at top level, so the drift guard's `source` of this file's
+# pre-`case` region can never die (F1). MERCURY_HOME is passed explicitly so the engine resolves the SAME
+# workspace even on a direct (dispatcher-bypassing) invocation (F2); MERCURY_LIVE_DIR is propagated when set
+# so the engine's dispatch.log mirror lands with the daemon's (C4).
+delegate_live() {
+  [ -x "$LIVE_BIN" ] || die "coordinator engine not found or not executable: $LIVE_BIN"
+  # Literal assignment prefixes (an expansion-derived VAR=val is treated as a command, not an assignment).
+  if [ -n "${MERCURY_LIVE_DIR:-}" ]; then
+    MERCURY_HOME="$COLLAB" MERCURY_COLLAB="$COLLAB" MERCURY_LIVE_DIR="$MERCURY_LIVE_DIR" "$LIVE_BIN" plan-ctl "$@"
+  else
+    MERCURY_HOME="$COLLAB" MERCURY_COLLAB="$COLLAB" "$LIVE_BIN" plan-ctl "$@"
+  fi
+}
+
+# Safe plan-id: an opaque slug, so it can never traverse paths or collide with control chars.
+assert_plan_id() {
+  case "$1" in
+    *[!A-Za-z0-9._-]*|''|.|..) die "invalid plan id: $(printf '%q' "$1") (allowed: A-Za-z0-9._-)" ;;
+  esac
+}
+
+plan_file() { printf '%s/%s.md\n' "$PLANS_DIR" "$1"; }
+state_file() { printf '%s/%s.state.tsv\n' "$STATE_DIR" "$1"; }
+
+# Top-level `key: value` from the plan preamble (before the first `## Phase`). First match wins.
+plan_meta() {
+  local file="$1" key="$2"
+  awk -v key="$key" '
+    /^##[[:space:]]+[Pp]hase/ { exit }
+    {
+      line = $0
+      sub(/^[[:space:]]+/, "", line)
+      if (index(line, key ":") == 1) {
+        val = substr(line, length(key) + 2)
+        sub(/^[[:space:]]+/, "", val); sub(/[[:space:]]+$/, "", val)
+        print val; exit
+      }
+    }
+  ' "$file"
+}
+
+# Emit one record per phase, fields separated by US (\037, a non-whitespace unit separator) so EMPTY
+# fields are preserved on read (B2: a tab in IFS collapses empty fields and shifts every later field).
+# Field order: phase_id US title US implementer US validator US acceptance US max_rounds US
+# validation_artifact (optional; empty when the phase declares no required review/artifact). This output
+# is byte-identical to bin/mercury-live's plan_phases — the shipped walker test drift-guards them.
+plan_phases() {
+  local file="$1"
+  awk '
+    function flush() {
+      if (have) {
+        printf "%s\037%s\037%s\037%s\037%s\037%s\037%s\n", pid, title, impl, valr, accept, rounds, artifact
+      }
+      have=0; pid=""; title=""; impl=""; valr=""; accept=""; rounds=""; artifact=""
+    }
+    /^##[[:space:]]+[Pp]hase/ { flush(); have=1; next }
+    have {
+      line = $0
+      sub(/^[[:space:]]+/, "", line)
+      split(line, kv, ":")
+      key = kv[1]
+      val = substr(line, length(key) + 2)
+      sub(/^[[:space:]]+/, "", val); sub(/[[:space:]]+$/, "", val)
+      if (key == "phase_id") pid = val
+      else if (key == "title") title = val
+      else if (key == "implementer") impl = val
+      else if (key == "validator") valr = val
+      else if (key == "acceptance") accept = val
+      else if (key == "max_revision_rounds") rounds = val
+      else if (key == "validation_artifact") artifact = val
+    }
+    END { flush() }
+  ' "$file"
+}
+
+cmd_init() {
+  local plan_id="" title=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --title) [ $# -ge 2 ] || die "--title requires a value"; title="$2"; shift 2 ;;
+      --title=*) title="${1#--title=}"; shift ;;
+      -*) die "unknown option: $1" ;;
+      *) [ -z "$plan_id" ] || die "unexpected argument: $1"; plan_id="$1"; shift ;;
+    esac
+  done
+  [ -n "$plan_id" ] || die "init requires a plan id"
+  assert_plan_id "$plan_id"
+  [ -f "$TEMPLATE" ] || die "plan template missing: $TEMPLATE"
+  mkdir -p "$PLANS_DIR"
+  local dest; dest="$(plan_file "$plan_id")"
+  [ -e "$dest" ] && die "plan already exists: $dest"
+  [ -n "$title" ] || title="$plan_id"
+  local created; created="$(date '+%Y-%m-%dT%H:%M:%S%z')"
+  # LITERAL, ATOMIC substitution (B1, codex): read the template, replace the @@...@@ tokens with bash
+  # parameter expansion (literal — no regex/sed metachar hazard), write through a temp file, then mv into
+  # place ONLY on success so a failed scaffold never leaves a durable/empty plan instance. plan_id is a
+  # safe slug and created has no '@@', so replacing them BEFORE the title makes the title's own content
+  # un-reprocessable (no placeholder collision, e.g. a plan id literally "TITLE").
+  local body tmp
+  body="$(cat "$TEMPLATE")"
+  body="${body//@@PLAN_ID@@/$plan_id}"
+  body="${body//@@CREATED@@/$created}"
+  body="${body//@@TITLE@@/$title}"
+  tmp="$(mktemp "$PLANS_DIR/.${plan_id}.XXXXXX")" || die "cannot create temp file in $PLANS_DIR"
+  printf '%s\n' "$body" > "$tmp" || { rm -f "$tmp"; die "failed to write plan body"; }
+  mv "$tmp" "$dest" || { rm -f "$tmp"; die "failed to place plan file"; }
+  printf 'PLAN_INIT plan_id=%s file=%s\n' "$plan_id" "$dest"
+}
+
+cmd_list() {
+  if [ ! -d "$PLANS_DIR" ]; then
+    printf 'PLANS none dir=%s\n' "$PLANS_DIR"
+    return 0
+  fi
+  local any=0 file id title autonomy phases
+  for file in "$PLANS_DIR"/*.md; do
+    [ -e "$file" ] || continue
+    any=1
+    id="$(basename "$file" .md)"
+    title="$(plan_meta "$file" title)"
+    autonomy="$(plan_meta "$file" autonomy)"
+    phases="$(plan_phases "$file" | awk 'END { print NR + 0 }')"
+    printf 'PLAN\tid=%s\ttitle=%s\tphases=%s\tautonomy=%s\n' "$id" "${title:-?}" "$phases" "${autonomy:-off}"
+  done
+  [ "$any" -eq 1 ] || printf 'PLANS none dir=%s\n' "$PLANS_DIR"
+}
+
+cmd_show() {
+  local plan_id="${1:-}"
+  [ -n "$plan_id" ] || die "show requires a plan id"
+  assert_plan_id "$plan_id"
+  local file; file="$(plan_file "$plan_id")"
+  [ -f "$file" ] || die "no such plan: $file"
+  printf 'PLAN id=%s title=%s autonomy=%s created=%s\n' \
+    "$plan_id" "$(plan_meta "$file" title)" "$(plan_meta "$file" autonomy)" "$(plan_meta "$file" created)"
+  local sf; sf="$(state_file "$plan_id")"
+  local pid title impl valr accept rounds artifact st
+  while IFS=$'\037' read -r pid title impl valr accept rounds artifact; do
+    st="(no state)"
+    if [ -f "$sf" ]; then
+      st="$(awk -F'\t' -v p="$pid" '$1 == p { print $2; exit }' "$sf")"
+      [ -n "$st" ] || st="pending"
+    fi
+    printf '  PHASE %s state=%s impl=%s validator=%s rounds_max=%s artifact=%s title=%s\n' \
+      "$pid" "$st" "$impl" "$valr" "$rounds" "${artifact:-none}" "$title"
+  done < <(plan_phases "$file")
+}
+
+cmd_validate() {
+  local plan_id="${1:-}"
+  [ -n "$plan_id" ] || die "validate requires a plan id"
+  assert_plan_id "$plan_id"
+  local file; file="$(plan_file "$plan_id")"
+  [ -f "$file" ] || die "no such plan: $file"
+  local errors=0
+  err() { printf 'PLAN_INVALID plan_id=%s %s\n' "$plan_id" "$*"; errors=$((errors + 1)); }
+
+  local declared; declared="$(plan_meta "$file" plan_id)"
+  [ "$declared" = "$plan_id" ] || err "plan_id field '$declared' != filename '$plan_id'"
+  local autonomy; autonomy="$(plan_meta "$file" autonomy)"
+  case "$autonomy" in on|off) ;; *) err "autonomy must be on|off (got '$autonomy')" ;; esac
+
+  local n=0 expect=1 pid title impl valr accept rounds artifact
+  while IFS=$'\037' read -r pid title impl valr accept rounds artifact; do
+    n=$((n + 1))
+    [ "$pid" = "$expect" ] || err "phase #$n has phase_id '$pid', expected sequential '$expect'"
+    expect=$((expect + 1))
+    [ -n "${title//[[:space:]]/}" ] || err "phase $pid has empty title"
+    case "$impl" in claude-code|codex) ;; *) err "phase $pid implementer '$impl' not claude-code|codex" ;; esac
+    case "$valr" in claude-code|codex) ;; *) err "phase $pid validator '$valr' not claude-code|codex" ;; esac
+    [ "$impl" != "$valr" ] || err "phase $pid implementer and validator are the same agent ('$impl')"
+    [ -n "${accept//[[:space:]]/}" ] || err "phase $pid has empty acceptance criteria"
+    case "$rounds" in ''|*[!0-9]*) err "phase $pid max_revision_rounds '$rounds' not a non-negative integer" ;; esac
+    # validation_artifact is OPTIONAL, but when declared it must be a SAFE relative path — the walker gates
+    # `done` on this file existing under the workspace, so a leading '/' or a '..' component (which could
+    # point outside $COLLAB) is a malformed plan the walker would silently drop the gate for.
+    case "$artifact" in
+      '') ;;
+      /*) err "phase $pid validation_artifact '$artifact' must be a relative path (no leading /)" ;;
+      *..*) err "phase $pid validation_artifact '$artifact' must not contain '..'" ;;
+    esac
+  done < <(plan_phases "$file")
+  [ "$n" -ge 1 ] || err "plan has no phases"
+
+  if [ "$errors" -eq 0 ]; then
+    printf 'PLAN_VALID plan_id=%s phases=%s autonomy=%s\n' "$plan_id" "$n" "$autonomy"
+    return 0
+  fi
+  printf 'PLAN_VALIDATE_FAIL plan_id=%s errors=%s\n' "$plan_id" "$errors"
+  return 1
+}
+
+# Read a `key: value` field from a HANDOFF-style file (first match; mirrors mercury-live's field_value).
+hf_field() {
+  awk -v k="$2" 'index($0, k ":")==1 { v=substr($0, length(k)+2); sub(/^[[:space:]]+/,"",v); sub(/[[:space:]]+$/,"",v); print v; exit }' "$1" 2>/dev/null
+}
+
+# READ-ONLY live dashboard for the active plan (no lock, no delegation; degrades cleanly on a fresh install).
+cmd_status() {
+  if [ ! -f "$ACTIVE_PLAN_FILE" ]; then
+    local n=0
+    [ -d "$PLANS_DIR" ] && n="$(find "$PLANS_DIR" -maxdepth 1 -name '*.md' 2>/dev/null | wc -l | tr -d ' ')"
+    printf 'PLAN_STATUS none (no active plan; %s defined; run: mercury plan start <id>)\n' "$n"
+    return 0
+  fi
+  local id; IFS= read -r id < "$ACTIVE_PLAN_FILE" 2>/dev/null || true
+  id="${id%$'\r'}"; id="${id#"${id%%[![:space:]]*}"}"; id="${id%"${id##*[![:space:]]}"}"
+  case "$id" in ''|*[!A-Za-z0-9._-]*|.|..) printf 'PLAN_STATUS WARN active-plan pointer is empty or unsafe\n'; return 0 ;; esac
+  local spec; spec="$(plan_file "$id")"
+  [ -f "$spec" ] || { printf 'PLAN_STATUS WARN active plan %s has no spec (%s)\n' "$id" "$spec"; return 0; }
+  local title autonomy total
+  title="$(plan_meta "$spec" title)"; autonomy="$(plan_meta "$spec" autonomy)"
+  total="$(plan_phases "$spec" | awk 'END{print NR+0}')"
+  local sf; sf="$(state_file "$id")"
+  if [ ! -f "$sf" ]; then
+    printf 'PLAN_STATUS id=%s status=(not yet walked) autonomy=%s phases=%s title=%s\n' "$id" "${autonomy:-off}" "$total" "${title:-?}"
+    return 0
+  fi
+  local pstatus pactive
+  pstatus="$(awk -F'\t' '$1=="_plan"{print $2;exit}' "$sf")"
+  pactive="$(awk -F'\t' '$1=="_plan"{print $3;exit}' "$sf")"
+  local row; row="$(awk -F'\t' -v p="$pactive" '$1==p{print;exit}' "$sf")"
+  local phstate phgen phrole phrounds phactor
+  phstate="$(printf '%s' "$row" | cut -f2)"; phgen="$(printf '%s' "$row" | cut -f3)"
+  phrole="$(printf '%s' "$row" | cut -f4)"; phrounds="$(printf '%s' "$row" | cut -f5)"; phactor="$(printf '%s' "$row" | cut -f6)"
+  local rec ptitle pmax
+  rec="$(plan_phases "$spec" | awk -F'\037' -v p="$pactive" '$1==p{print;exit}')"
+  ptitle="$(printf '%s' "$rec" | cut -d$'\037' -f2)"; pmax="$(printf '%s' "$rec" | cut -d$'\037' -f6)"
+  # Guard the events.log read: awk on a missing file exits 2, which set -e would propagate (a plan can have
+  # state but no events.log — e.g. seeded state, or a pruned log).
+  local lastev="" ef="$STATE_DIR/$id.events.log"; [ -f "$ef" ] && lastev="$(awk -F'\t' 'END{print $3}' "$ef")"
+  # in-flight baton iff HANDOFF is a ready baton addressed to this phase's expected actor at this generation.
+  local baton=none hf="$COLLAB/HANDOFF.md"
+  if [ -f "$hf" ] && [ "$(hf_field "$hf" plan_id)" = "$id" ] && [ "$(hf_field "$hf" phase_id)" = "$pactive" ] \
+     && [ "$(hf_field "$hf" phase_generation)" = "$phgen" ] && [ "$(hf_field "$hf" status)" = "ready" ] \
+     && [ "$(hf_field "$hf" to)" = "$phactor" ]; then
+    baton=in-flight
+  fi
+  printf 'PLAN_STATUS id=%s status=%s autonomy=%s phase=%s/%s title=%s state=%s role=%s gen=%s round=%s/%s actor=%s last=[%s] baton=%s\n' \
+    "$id" "$pstatus" "${autonomy:-off}" "$pactive" "$total" "${ptitle:-?}" "$phstate" "$phrole" "$phgen" "$phrounds" "${pmax:-?}" "$phactor" "${lastev:-none}" "$baton"
+  # controls hint keyed on status
+  case "$pstatus" in
+    started)         printf '  controls: pause | advance | abort\n' ;;
+    paused)          printf '  controls: resume | advance | abort\n' ;;
+    operator-review) printf '  controls: resume (retry, fresh budget) | advance (accept & continue) | abort\n' ;;
+    complete|aborted) printf '  controls: terminal (mercury plan start %s to re-run)\n' "$id" ;;
+  esac
+}
+
+case "${1:-}" in
+  init)     shift; cmd_init "$@" ;;
+  list)     shift; cmd_list "$@" ;;
+  show)     shift; cmd_show "$@" ;;
+  validate) shift; cmd_validate "$@" ;;
+  status)   shift; cmd_status "$@" ;;
+  start)    shift; [ -n "${1:-}" ] || die "start requires a plan id"; assert_plan_id "$1"
+            [ -f "$(plan_file "$1")" ] || die "no such plan: $(plan_file "$1")"
+            # defense-in-depth: validate before arming; on failure re-run to stderr for the operator.
+            cmd_validate "$1" >/dev/null 2>&1 || { cmd_validate "$1" >&2 || true; die "plan $1 is not valid; fix it before start"; }
+            delegate_live start "$1" ;;
+  pause)    shift; delegate_live pause ;;
+  resume)   shift; delegate_live resume ;;
+  advance)  shift; delegate_live advance "$@" ;;
+  abort)    shift; delegate_live abort "$@" ;;
+  ''|help|--help|-h) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

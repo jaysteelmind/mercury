@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# mercurynew - start a FRESH Mercury project: archive the in-flight session, reset active state,
+# then launch the collaboration with a new-project prompt. `mercury` (no args) CONTINUES instead.
+#
+# Durable memory (Tier B) and tooling/contract (Tier C) persist; only Tier-A in-flight work is
+# archived + reset. The archive is restorable via `mercury resume <id>`.
+set -euo pipefail
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+
+resolve_script_path() {
+  local source="$1" dir target
+  while [ -L "$source" ]; do
+    dir="$(cd "$(dirname "$source")" && pwd -P)"
+    target="$(readlink "$source")"
+    case "$target" in
+      /*) source="$target" ;;
+      *) source="$dir/$target" ;;
+    esac
+  done
+  dir="$(cd "$(dirname "$source")" && pwd -P)"
+  printf '%s/%s\n' "$dir" "$(basename "$source")"
+}
+
+SCRIPT_PATH="$(resolve_script_path "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd -P)"
+SOURCE_ROOT="${MERCURY_SOURCE_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+DEFAULT_MERCURY_HOME="$HOME/collab"
+[ -f "$SOURCE_ROOT/.mercury-install-root" ] && DEFAULT_MERCURY_HOME="$HOME/.mercury"
+MERCURY_HOME_RESOLVED="${MERCURY_HOME:-${MERCURY_COLLAB:-$DEFAULT_MERCURY_HOME}}"
+COLLAB="$MERCURY_HOME_RESOLVED"
+LIVE_DIR="${MERCURY_LIVE_DIR:-${TMPDIR:-/tmp}/mercury-live-${USER:-user}}"
+SESSION_BIN="${MERCURY_SESSION_BIN:-$COLLAB/bin/mercury-session}"
+MERCURY_BIN="${MERCURY_BIN:-$COLLAB/bin/mercury}"
+
+DRY_RUN=0
+LABEL=""
+NO_LAUNCH="${MERCURY_NEW_NO_LAUNCH:-0}"
+
+usage() {
+  cat <<'EOF'
+usage: mercurynew [--dry-run] [--no-launch] [label]
+
+Archives the current in-flight Mercury session (Tier A), resets active + runtime state to a clean
+non-actionable baseline, then launches Mercury primed for a NEW project. Durable memory persists.
+
+  label         optional one-line description of the new project (seeds the agents' opening prompt)
+  --dry-run     show what would be archived/reset and exit (mutates nothing, does not launch)
+  --no-launch   archive + reset only; do not start tmux (useful for scripting/tests)
+
+Resume a parked session later with:  mercury resume <id>   (see: mercury sessions)
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run|-n) DRY_RUN=1; shift ;;
+    --no-launch) NO_LAUNCH=1; shift ;;
+    --help|-h) usage; exit 0 ;;
+    -*) usage >&2; exit 2 ;;
+    *) LABEL="$1"; shift ;;
+  esac
+done
+
+[ -x "$SESSION_BIN" ] || { echo "mercurynew: missing $SESSION_BIN" >&2; exit 1; }
+
+if [ "$DRY_RUN" -eq 1 ]; then
+  echo "== mercurynew --dry-run (no changes) =="
+  MERCURY_HOME="$COLLAB" MERCURY_COLLAB="$COLLAB" MERCURY_LIVE_DIR="$LIVE_DIR" "$SESSION_BIN" --dry-run archive ${LABEL:+--name "$LABEL"}
+  MERCURY_HOME="$COLLAB" MERCURY_COLLAB="$COLLAB" MERCURY_LIVE_DIR="$LIVE_DIR" "$SESSION_BIN" --dry-run reset
+  echo "== would then launch Mercury (new-project prompt). label=${LABEL:-<none>} =="
+  exit 0
+fi
+
+# 1) archive in-flight Tier-A state (restorable)
+id="$(MERCURY_HOME="$COLLAB" MERCURY_COLLAB="$COLLAB" MERCURY_LIVE_DIR="$LIVE_DIR" "$SESSION_BIN" archive ${LABEL:+--name "$LABEL"} ${LABEL:+--summary "$LABEL"} | tail -n1)"
+echo "mercurynew: archived prior session as: $id  (resume with: mercury resume $id)"
+
+# 2) reset Tier-A active + runtime state to a clean baseline
+MERCURY_HOME="$COLLAB" MERCURY_COLLAB="$COLLAB" MERCURY_LIVE_DIR="$LIVE_DIR" "$SESSION_BIN" reset
+
+# 3) launch (unless suppressed). A still-running old coordinator would orphan the old session;
+#    warn rather than kill panes mid-work.
+if [ "$NO_LAUNCH" -eq 1 ]; then
+  echo "mercurynew: archive + reset complete (--no-launch). Start the session with: mercury"
+  exit 0
+fi
+
+if [ -f "$LIVE_DIR/mercury-live.pid" ] && kill -0 "$(cat "$LIVE_DIR/mercury-live.pid" 2>/dev/null)" 2>/dev/null; then
+  echo "mercurynew: NOTE a Mercury coordinator is still running from a prior session." >&2
+  echo "  Exit that tmux session first, then run 'mercury' to start the fresh project cleanly." >&2
+  exit 0
+fi
+
+[ -x "$MERCURY_BIN" ] || { echo "mercurynew: missing $MERCURY_BIN; archive+reset done. Run mercury manually." >&2; exit 1; }
+exec env MERCURY_HOME="$COLLAB" MERCURY_COLLAB="$COLLAB" MERCURY_NEW_PROJECT=1 MERCURY_PROJECT_LABEL="$LABEL" "$MERCURY_BIN"

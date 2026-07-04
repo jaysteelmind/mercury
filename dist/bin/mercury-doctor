@@ -1,0 +1,698 @@
+#!/usr/bin/env bash
+# mercury-doctor - read-only runtime health checks for Mercury live coordination.
+set -euo pipefail
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+
+resolve_script_path() {
+  local source="$1" dir target
+  while [ -L "$source" ]; do
+    dir="$(cd "$(dirname "$source")" && pwd -P)"
+    target="$(readlink "$source")"
+    case "$target" in
+      /*) source="$target" ;;
+      *) source="$dir/$target" ;;
+    esac
+  done
+  dir="$(cd "$(dirname "$source")" && pwd -P)"
+  printf '%s/%s\n' "$dir" "$(basename "$source")"
+}
+
+SCRIPT_PATH="$(resolve_script_path "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd -P)"
+SOURCE_ROOT="${MERCURY_SOURCE_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+LOCAL_PROFILE_ENV="$SOURCE_ROOT/local-profile/env"
+if [ "${MERCURY_DISABLE_LOCAL_PROFILE:-0}" != "1" ] && [ -f "$LOCAL_PROFILE_ENV" ]; then
+  # Source only from the resolved install/source root; never from cwd.
+  # shellcheck source=/dev/null
+  . "$LOCAL_PROFILE_ENV"
+fi
+
+MERCURY_HOME_RESOLVED="${MERCURY_HOME:-${MERCURY_COLLAB:-$HOME/collab}}"
+COLLAB="$MERCURY_HOME_RESOLVED"
+PROFILE="${MERCURY_PROFILE:-generic}"
+DOCTOR_MODE="${MERCURY_DOCTOR_MODE:-generic}"
+LIVE_DIR="${MERCURY_LIVE_DIR:-${TMPDIR:-/tmp}/mercury-live-${USER:-user}}"
+MEMORY_BIN="${MERCURY_MEMORY_BIN:-$COLLAB/bin/mercury-memory}"
+VERIFY_BIN="${MERCURY_VERIFY_BIN:-$COLLAB/bin/mercury-verify}"
+CURRENT_TASK_FILE="${MERCURY_CURRENT_TASK_FILE:-$COLLAB/state/current-task.md}"
+
+PANE_LOG_WARN_BYTES="${MERCURY_DOCTOR_PANE_LOG_WARN_BYTES:-33554432}"
+PANE_LOG_FAIL_BYTES="${MERCURY_DOCTOR_PANE_LOG_FAIL_BYTES:-536870912}"
+QUEUE_WARN_SECONDS="${MERCURY_DOCTOR_QUEUE_WARN_SECONDS:-300}"
+QUEUE_FAIL_SECONDS="${MERCURY_DOCTOR_QUEUE_FAIL_SECONDS:-86400}"
+LOCK_WARN_SECONDS="${MERCURY_DOCTOR_LOCK_WARN_SECONDS:-300}"
+TASK_WARN_SECONDS="${MERCURY_DOCTOR_TASK_WARN_SECONDS:-300}"
+TEMP_WARN_SECONDS="${MERCURY_DOCTOR_TEMP_WARN_SECONDS:-3600}"
+
+passes=0
+warnings=0
+failures=0
+
+usage() {
+  cat <<'EOF'
+usage: mercury-doctor [--profile generic] [--help]
+
+Read-only runtime health checks for the local Mercury collaboration state.
+Emits PASS|WARN|FAIL <domain.check> lines and exits non-zero only on FAIL.
+
+The generic profile runs package-export static smoke only; no live runtime is required. A local profile
+inside the resolved install/source root may opt into runtime checks for this machine.
+EOF
+}
+
+die_usage() {
+  printf 'mercury-doctor: %s\n' "$*" >&2
+  usage >&2
+  exit 2
+}
+
+normalize_profile() {
+  case "$1" in
+    generic) printf 'generic\n' ;;
+    "") printf 'generic\n' ;;
+    *) return 1 ;;
+  esac
+}
+
+emit() {
+  local level="$1" check="$2" message="$3"
+  printf '%s %s %s\n' "$level" "$check" "$message"
+  case "$level" in
+    PASS) passes=$((passes + 1)) ;;
+    WARN) warnings=$((warnings + 1)) ;;
+    FAIL) failures=$((failures + 1)) ;;
+  esac
+}
+
+field_value() {
+  local file="$1" key="$2"
+  [ -f "$file" ] || return 0
+  awk -v key="$key" '
+    $0 ~ ("^" key ":[[:space:]]*") {
+      sub("^[^:]*:[[:space:]]*", "")
+      print
+      exit
+    }
+  ' "$file"
+}
+
+file_hash() {
+  cksum "$1" | awk '{ print $1 ":" $2 }'
+}
+
+current_fingerprint() {
+  local handoff="$COLLAB/HANDOFF.md" plan_id base
+  [ -f "$handoff" ] || return 1
+  base="$(printf '%s|%s|%s|%s|%s|%s' \
+    "$(field_value "$handoff" task_id)" "$(field_value "$handoff" from)" "$(field_value "$handoff" to)" \
+    "$(field_value "$handoff" status)" "$(field_value "$handoff" updated)" "$(file_hash "$handoff")")"
+  plan_id="$(field_value "$handoff" plan_id)"
+  if [ -z "$plan_id" ]; then printf '%s\n' "$base"; return; fi
+  # Plan baton: append machine identity strictly after the hash (mirrors bin/mercury-live).
+  printf '%s|%s|%s|%s|%s|%s|%s\n' "$base" "$plan_id" "$(field_value "$handoff" phase_id)" \
+    "$(field_value "$handoff" phase_generation)" "$(field_value "$handoff" phase_round)" \
+    "$(field_value "$handoff" phase_role)" "$(field_value "$handoff" expected_actor)"
+}
+
+file_size() {
+  local file="$1"
+  stat -f %z "$file" 2>/dev/null || stat -c %s "$file" 2>/dev/null || printf '0\n'
+}
+
+file_mtime() {
+  local file="$1"
+  stat -f %m "$file" 2>/dev/null || stat -c %Y "$file" 2>/dev/null || printf '0\n'
+}
+
+human_bytes() {
+  awk -v bytes="$1" 'BEGIN {
+    split("B KiB MiB GiB", units, " ")
+    value = bytes + 0
+    unit = 1
+    while (value >= 1024 && unit < 4) {
+      value = value / 1024
+      unit++
+    }
+    if (unit == 1) {
+      printf "%d %s", value, units[unit]
+    } else {
+      printf "%.1f %s", value, units[unit]
+    }
+  }'
+}
+
+epoch_from_iso() {
+  perl -MTime::Piece -e '
+    my $value = shift // "";
+    eval {
+      my $t = Time::Piece->strptime($value, "%Y-%m-%dT%H:%M:%S%z");
+      print $t->epoch;
+    };
+  ' "$1" 2>/dev/null || true
+}
+
+age_seconds_for_file() {
+  local file="$1" now mtime age
+  now="$(date +%s)"
+  mtime="$(file_mtime "$file")"
+  case "$mtime" in
+    ''|*[!0-9]*) printf '0\n'; return ;;
+  esac
+  age=$((now - mtime))
+  [ "$age" -lt 0 ] && age=0
+  printf '%s\n' "$age"
+}
+
+age_seconds_for_timestamp() {
+  local stamp="$1" fallback_file="${2:-}" now epoch age
+  now="$(date +%s)"
+  epoch="$(epoch_from_iso "$stamp")"
+  case "$epoch" in
+    ''|*[!0-9]*)
+      if [ -n "$fallback_file" ] && [ -e "$fallback_file" ]; then
+        age_seconds_for_file "$fallback_file"
+      else
+        printf '0\n'
+      fi
+      return
+      ;;
+  esac
+  age=$((now - epoch))
+  [ "$age" -lt 0 ] && age=0
+  printf '%s\n' "$age"
+}
+
+process_table() {
+  if [ -n "${MERCURY_DOCTOR_PS_FILE:-}" ]; then
+    cat "$MERCURY_DOCTOR_PS_FILE"
+  else
+    ps -axo pid=,ppid=,command=
+  fi
+}
+
+process_seen_in_table() {
+  local pid="$1"
+  process_table | awk -v pid="$pid" '$1 == pid { found=1 } END { exit(found ? 0 : 1) }'
+}
+
+process_alive() {
+  local pid="$1"
+  case "$pid" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  if [ -n "${MERCURY_DOCTOR_PS_FILE:-}" ]; then
+    process_seen_in_table "$pid"
+  else
+    kill -0 "$pid" 2>/dev/null
+  fi
+}
+
+process_command() {
+  local pid="$1"
+  if [ -n "${MERCURY_DOCTOR_PS_FILE:-}" ]; then
+    process_table | awk -v pid="$pid" '
+      $1 == pid {
+        sub(/^[[:space:]]*[0-9]+[[:space:]]+[0-9]+[[:space:]]*/, "")
+        print
+        exit
+      }
+    '
+  else
+    ps -p "$pid" -o command= 2>/dev/null || true
+  fi
+}
+
+top_level_mercury_live_count() {
+  process_table | awk '
+    {
+      pid = $1
+      ppid = $2
+      cmd = $0
+      sub(/^[[:space:]]*[0-9]+[[:space:]]+[0-9]+[[:space:]]*/, "", cmd)
+      commands[pid] = cmd
+      parents[pid] = ppid
+    }
+    END {
+      for (pid in commands) {
+        if (commands[pid] ~ /mercury-live[[:space:]]+run/ || commands[pid] ~ /mercury-live.*[[:space:]]run/) {
+          live[pid] = 1
+        }
+      }
+      for (pid in live) {
+        if (!(parents[pid] in live)) {
+          count++
+        }
+      }
+      print count + 0
+    }
+  '
+}
+
+check_coordinator() {
+  local pid_file="$LIVE_DIR/mercury-live.pid" pid command count
+  if [ ! -f "$pid_file" ]; then
+    emit FAIL runtime.coordinator "missing pid_file=$pid_file"
+    return
+  fi
+  IFS= read -r pid < "$pid_file" || pid=""
+  case "$pid" in
+    ''|*[!0-9]*)
+      emit FAIL runtime.coordinator "invalid pid_file=$pid_file pid=${pid:-empty}"
+      return
+      ;;
+  esac
+  if ! process_alive "$pid"; then
+    emit FAIL runtime.coordinator "pid_file=$pid_file pid=$pid is not alive"
+  else
+    command="$(process_command "$pid")"
+    case "$command" in
+      *mercury-live*"run"*)
+        emit PASS runtime.coordinator "pid=$pid live_dir=$LIVE_DIR"
+        ;;
+      *)
+        emit FAIL runtime.coordinator "pid=$pid command is not mercury-live run: ${command:-unknown}"
+        ;;
+    esac
+  fi
+  count="$(top_level_mercury_live_count)"
+  case "$count" in
+    ''|*[!0-9]*) count=0 ;;
+  esac
+  if [ "$count" -gt 1 ]; then
+    emit FAIL runtime.duplicate-coordinator "top_level_mercury_live_run=$count live_dir=$LIVE_DIR"
+  elif [ "$count" -eq 1 ]; then
+    emit PASS runtime.duplicate-coordinator "top_level_mercury_live_run=1"
+  else
+    emit WARN runtime.duplicate-coordinator "no top-level mercury-live run process found in process table"
+  fi
+}
+
+check_panes_log() {
+  local file="$LIVE_DIR/panes.log" size readable
+  if [ ! -e "$file" ]; then
+    emit WARN live.panes-log "missing file=$file"
+    return
+  fi
+  size="$(file_size "$file")"
+  # watch_presence_triggers currently calls wc -l every poll and sed -n per new line
+  # against panes.log, so byte-size is a proxy for hot-loop cost. Do not count lines here.
+  readable="$(human_bytes "$size")"
+  if [ "$size" -ge "$PANE_LOG_FAIL_BYTES" ]; then
+    emit FAIL live.panes-log "size_bytes=$size size=\"$readable\" threshold=fail file=$file"
+  elif [ "$size" -ge "$PANE_LOG_WARN_BYTES" ]; then
+    emit WARN live.panes-log "size_bytes=$size size=\"$readable\" threshold=warn file=$file"
+  else
+    emit PASS live.panes-log "size_bytes=$size size=\"$readable\" file=$file"
+  fi
+}
+
+check_queue_file() {
+  local agent="$1" file="$2" age entries current_fp sep line expected_fp rest cap_key transport prompt level check
+  if [ ! -s "$file" ]; then
+    emit PASS queue."$agent" "empty file=$file"
+    return
+  fi
+  age="$(age_seconds_for_file "$file")"
+  entries="$(awk 'END { print NR + 0 }' "$file")"
+  current_fp="$(current_fingerprint 2>/dev/null || printf '')"
+  sep="$(printf '\t')"
+  level=PASS
+  check="queue.$agent"
+  while IFS= read -r line || [ -n "$line" ]; do
+    expected_fp="-"
+    cap_key=""
+    transport="default"
+    prompt="$line"
+    if [[ "$line" == *"$sep"* ]]; then
+      expected_fp="${line%%$sep*}"
+      rest="${line#*$sep}"
+      if [[ "$rest" == *"$sep"* ]]; then
+        cap_key="${rest%%$sep*}"
+        rest="${rest#*$sep}"
+        if [[ "$rest" == *"$sep"* ]]; then
+          transport="${rest%%$sep*}"
+          prompt="${rest#*$sep}"
+        else
+          prompt="$rest"
+        fi
+      else
+        prompt="$rest"
+      fi
+    fi
+    if [ "$expected_fp" != "-" ] && [ -n "$current_fp" ] && [ "$expected_fp" != "$current_fp" ]; then
+      if [ "$age" -ge "$QUEUE_FAIL_SECONDS" ]; then
+        emit FAIL queue.stale-fingerprint "agent=$agent file=$file age_seconds=$age expected_fp=$expected_fp current_fp=$current_fp"
+      else
+        emit WARN queue.stale-fingerprint "agent=$agent file=$file age_seconds=$age expected_fp=$expected_fp current_fp=$current_fp"
+      fi
+      return
+    fi
+    if [[ "$cap_key" == presence:* ]] && [ "$transport" = "presence-trigger" ] && [[ "$prompt" == *"summary pending"* ]] && [ "$age" -ge "$QUEUE_WARN_SECONDS" ]; then
+      emit WARN queue.presence-trigger-stale "agent=$agent file=$file entries=$entries age_seconds=$age cap_key=$cap_key"
+      return
+    fi
+  done < "$file"
+  if [ "$age" -ge "$QUEUE_FAIL_SECONDS" ]; then
+    emit FAIL "$check" "entries=$entries age_seconds=$age file=$file"
+  elif [ "$age" -ge "$QUEUE_WARN_SECONDS" ]; then
+    emit WARN "$check" "entries=$entries age_seconds=$age file=$file"
+  else
+    emit PASS "$check" "entries=$entries age_seconds=$age file=$file"
+  fi
+}
+
+check_queues() {
+  local agent file lock age
+  for agent in claude-code codex; do
+    file="$LIVE_DIR/queued-$agent.prompts"
+    if [ -e "$file" ]; then
+      check_queue_file "$agent" "$file"
+    else
+      emit PASS queue."$agent" "missing queue file treated as empty file=$file"
+    fi
+    lock="$LIVE_DIR/queued-$agent.lock"
+    if [ -d "$lock" ]; then
+      age="$(age_seconds_for_file "$lock")"
+      if [ "$age" -ge "$LOCK_WARN_SECONDS" ]; then
+        emit WARN queue.stale-lock "agent=$agent age_seconds=$age path=$lock"
+      else
+        emit PASS queue.lock "agent=$agent age_seconds=$age path=$lock"
+      fi
+    fi
+  done
+}
+
+# Closed-loop baton delivery (20260703-mercury-handoff-review): the coordinator keeps a delivery ledger
+# (fp/target/attempts/baseline/state) and marks `pickup` when the target's log shard proves it. A LOST
+# BATON — actionable HANDOFF, no verified pickup, aging — was previously invisible to everyone.
+check_baton_delivery() {
+  local warn fail fp task_id from to status updated _hash age ledger line
+  local l_fp l_target l_attempts l_last l_baseline l_state
+  warn="${MERCURY_DOCTOR_BATON_WARN_SECONDS:-180}"
+  fail="${MERCURY_DOCTOR_BATON_FAIL_SECONDS:-900}"
+  fp="$(current_fingerprint 2>/dev/null || true)"
+  if [ -z "$fp" ]; then
+    emit WARN baton.delivery "no HANDOFF fingerprint readable"
+    return
+  fi
+  IFS='|' read -r task_id from to status updated _hash <<BATON_EOF
+$fp
+BATON_EOF
+  case "$status" in
+    ready|needs-validation|needs-revision) ;;
+    *)
+      emit PASS baton.delivery "no agent-actionable baton (status=$status)"
+      return
+      ;;
+  esac
+  case "$to" in
+    claude-code|codex) ;;
+    *)
+      emit PASS baton.delivery "baton addressed to=$to (not an agent)"
+      return
+      ;;
+  esac
+  # S1: a still-`ready` plan baton is PARKED, not lost, when its plan is paused/operator-review/aborted/
+  # complete. `mercury plan pause` deliberately leaves the ready baton in HANDOFF (the daemon's D4 predicate
+  # stops re-dispatching it), so doctor must not FAIL baton.lost. Read-only, mirrors check_plans' state reads.
+  local pid aid ps
+  pid="$(field_value "$COLLAB/HANDOFF.md" plan_id)"
+  if [ -n "$pid" ] && [ -f "$COLLAB/state/active-plan" ]; then
+    aid="$(head -n1 "$COLLAB/state/active-plan" | tr -d '[:space:]')"
+    if [ "$pid" = "$aid" ]; then
+      ps="$(awk -F'\t' '$1=="_plan"{print $2;exit}' "$COLLAB/state/plans/$aid.state.tsv" 2>/dev/null)"
+      case "$ps" in
+        paused|operator-review|aborted|complete) emit PASS baton.delivery "baton parked by plan status=$ps (plan=$aid)"; return ;;
+      esac
+    fi
+  fi
+  age="$(age_seconds_for_timestamp "$updated" "$COLLAB/HANDOFF.md")"
+  ledger="$LIVE_DIR/baton-ledger"
+  if [ ! -f "$ledger" ]; then
+    if [ "$age" -ge "$fail" ]; then
+      emit FAIL baton.lost "actionable baton task=$task_id to=$to age=${age}s has NO delivery ledger (closed-loop coordinator not running?)"
+    elif [ "$age" -ge "$warn" ]; then
+      emit WARN baton.delivery "actionable baton age=${age}s and no delivery ledger yet"
+    else
+      emit PASS baton.delivery "actionable baton age=${age}s (ledger pending)"
+    fi
+    return
+  fi
+  IFS= read -r line < "$ledger" || true
+  IFS="$(printf '\t')" read -r l_fp l_target l_attempts l_last l_baseline l_state <<BATON_EOF
+$line
+BATON_EOF
+  if [ "$l_fp" != "$fp" ]; then
+    if [ "$age" -ge "$warn" ]; then
+      emit WARN baton.delivery "ledger tracks a different fingerprint (baton age=${age}s); reconciler should re-arm"
+    else
+      emit PASS baton.delivery "ledger rotating to new baton (age=${age}s)"
+    fi
+    return
+  fi
+  if [ "$l_state" = "pickup" ]; then
+    emit PASS baton.delivery "pickup verified target=$l_target attempts=$l_attempts"
+    return
+  fi
+  if [ "$age" -ge "$fail" ]; then
+    emit FAIL baton.lost "NO PICKUP after ${age}s: task=$task_id target=$l_target attempts=$l_attempts state=$l_state"
+  elif [ "$age" -ge "$warn" ]; then
+    emit WARN baton.delivery "no pickup yet after ${age}s (target=$l_target attempts=$l_attempts state=$l_state)"
+  else
+    emit PASS baton.delivery "delivery in flight (target=$l_target attempts=$l_attempts state=$l_state)"
+  fi
+}
+
+# Slice 2 (read-only): surface plan state. On a fresh install (no plans, no active plan) this is a clean
+# PASS — a plan-less Mercury must stay green. A malformed active-plan pointer or a missing spec is a WARN,
+# never a hard fail, because the plan surface is advisory until the phase walker lands.
+check_plans() {
+  local active_file="$COLLAB/state/active-plan" plans_dir="$COLLAB/plans" active spec
+  local count=0 f
+  if [ -d "$plans_dir" ]; then
+    for f in "$plans_dir"/*.md; do [ -e "$f" ] && count=$((count + 1)); done
+  fi
+  if [ ! -f "$active_file" ]; then
+    emit PASS plans.active "no active plan (plans=$count dir=$plans_dir)"
+    return
+  fi
+  # Read the first line, trim only trailing newline/whitespace (do NOT normalize INTERNAL whitespace
+  # into a valid-looking id — B3), then require the SAME safe plan-id slug mercury-plan enforces, so a
+  # traversing/malformed/whitespace pointer WARNs instead of being normalized into a false PASS.
+  active="$(head -n1 "$active_file" 2>/dev/null)"
+  active="${active%%$'\r'}"; active="${active#"${active%%[![:space:]]*}"}"; active="${active%"${active##*[![:space:]]}"}"
+  if [ -z "$active" ]; then
+    emit WARN plans.active "active-plan pointer is empty file=$active_file"
+    return
+  fi
+  case "$active" in
+    *[!A-Za-z0-9._-]*|.|..)
+      emit WARN plans.active "active-plan id is malformed/unsafe: $(printf '%q' "$active") file=$active_file"
+      return
+      ;;
+  esac
+  spec="$plans_dir/$active.md"
+  if [ ! -f "$spec" ]; then
+    emit WARN plans.active "active-plan '$active' has no spec file=$spec"
+    return
+  fi
+  # Slice 3: surface the coordinator FSM for the active plan (read-only; idle-clean when no state yet).
+  local statef="$plans_dir/../state/plans/$active.state.tsv" pstatus pactive prow phstate phgen phrole phrounds phactor lastev
+  if [ -f "$statef" ]; then
+    pstatus="$(awk -F'\t' '$1=="_plan"{print $2;exit}' "$statef")"
+    pactive="$(awk -F'\t' '$1=="_plan"{print $3;exit}' "$statef")"
+    prow="$(awk -F'\t' -v p="$pactive" '$1==p{print;exit}' "$statef")"
+    phstate="$(printf '%s' "$prow" | cut -f2)"; phgen="$(printf '%s' "$prow" | cut -f3)"
+    phrole="$(printf '%s' "$prow" | cut -f4)"; phrounds="$(printf '%s' "$prow" | cut -f5)"
+    phactor="$(printf '%s' "$prow" | cut -f6)"
+    lastev="$(awk -F'\t' 'END{print $3}' "$plans_dir/../state/plans/$active.events.log" 2>/dev/null)"
+    if [ "$pstatus" = "operator-review" ]; then
+      emit WARN plans.phase "plan=$active OPERATOR-REVIEW phase=$pactive rounds=$phrounds last=[$lastev]"
+    else
+      emit PASS plans.phase "plan=$active status=$pstatus phase=$pactive state=$phstate gen=$phgen role=$phrole rounds=$phrounds actor=$phactor last=[$lastev]"
+    fi
+  fi
+  emit PASS plans.active "active=$active spec=$spec plans=$count"
+}
+
+check_current_task() {
+  local file="$CURRENT_TASK_FILE" origin summary recall_packet updated age
+  if [ ! -f "$file" ]; then
+    emit WARN current-task.exists "missing file=$file"
+    return
+  fi
+  origin="$(field_value "$file" origin)"
+  summary="$(field_value "$file" summary)"
+  recall_packet="$(field_value "$file" recall_packet)"
+  updated="$(field_value "$file" updated)"
+  age="$(age_seconds_for_timestamp "$updated" "$file")"
+  if [ "$origin" = "marker" ] && [ -n "$summary" ] && [ "$summary" != "summary pending" ] && [ -z "$recall_packet" ]; then
+    emit FAIL current-task.recall "origin=marker summary_present=1 missing recall_packet file=$file"
+    return
+  fi
+  if [ -n "$recall_packet" ] && [ ! -f "$recall_packet" ]; then
+    emit FAIL current-task.recall "recall_packet missing path=$recall_packet file=$file"
+    return
+  fi
+  if [ "$origin" = "trigger" ] && [ "$summary" = "summary pending" ] && [ "$age" -ge "$TASK_WARN_SECONDS" ]; then
+    emit WARN current-task.pending-trigger "age_seconds=$age origin=trigger summary=\"summary pending\" file=$file"
+    return
+  fi
+  emit PASS current-task.recall "origin=${origin:-unknown} age_seconds=$age recall_packet=${recall_packet:-none}"
+}
+
+first_status_line() {
+  awk '
+    /^ok:/ || /^FAIL:/ {
+      print
+      found = 1
+      exit
+    }
+    NF && first == "" {
+      first = $0
+    }
+    END {
+      if (!found && first != "") {
+        print first
+      }
+    }
+  '
+}
+
+check_memory() {
+  local output status strict_output strict_status
+  if [ ! -x "$MEMORY_BIN" ]; then
+    emit FAIL memory.verify "missing executable=$MEMORY_BIN"
+    return
+  fi
+  set +e
+  output="$(MERCURY_HOME="$COLLAB" MERCURY_COLLAB="$COLLAB" "$MEMORY_BIN" verify 2>&1)"
+  status=$?
+  set -e
+  if [ "$status" -eq 0 ]; then
+    emit PASS memory.verify "$(printf '%s\n' "$output" | first_status_line)"
+  else
+    emit FAIL memory.verify "$(printf '%s\n' "$output" | first_status_line)"
+  fi
+  set +e
+  strict_output="$(MERCURY_HOME="$COLLAB" MERCURY_COLLAB="$COLLAB" "$MEMORY_BIN" verify --strict-index 2>&1)"
+  strict_status=$?
+  set -e
+  if [ "$strict_status" -eq 0 ]; then
+    emit PASS memory.strict-index "legacy INDEX shards match active facts"
+  else
+    emit WARN memory.strict-index "$(printf '%s\n' "$strict_output" | first_status_line)"
+  fi
+}
+
+check_static_boundary() {
+  if [ -x "$VERIFY_BIN" ]; then
+    emit PASS static.verify-boundary "static checks remain at mercury --check path=$VERIFY_BIN"
+  else
+    emit WARN static.verify-boundary "static verifier missing path=$VERIFY_BIN"
+  fi
+}
+
+check_generic_profile() {
+  local output status
+  if [ ! -x "$VERIFY_BIN" ]; then
+    emit FAIL generic.verify "missing verifier=$VERIFY_BIN"
+    return
+  fi
+  set +e
+  output="$(MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_HOME="$COLLAB" MERCURY_COLLAB="$COLLAB" "$VERIFY_BIN" --profile generic 2>&1)"
+  status=$?
+  set -e
+  if [ "$status" -eq 0 ]; then
+    emit PASS generic.verify "$(printf '%s\n' "$output" | first_status_line)"
+  else
+    emit FAIL generic.verify "$(printf '%s\n' "$output" | first_status_line)"
+  fi
+  emit PASS generic.runtime "live coordinator checks skipped for generic package export"
+}
+
+check_generated_state() {
+  local count old_count
+  if [ ! -d "$LIVE_DIR" ]; then
+    emit FAIL live-dir.exists "missing live_dir=$LIVE_DIR"
+    return
+  fi
+  count="$(find "$LIVE_DIR" -maxdepth 1 -type f \( -name 'handoff-*' -o -name 'queue-drop.*' \) 2>/dev/null | awk 'END { print NR + 0 }')"
+  old_count="$(find "$LIVE_DIR" -maxdepth 1 -type f \( -name 'handoff-*' -o -name 'queue-drop.*' \) -mtime +0 2>/dev/null | awk 'END { print NR + 0 }')"
+  if [ "$old_count" -gt 0 ]; then
+    emit WARN generated.temp-files "old_count=$old_count total=$count live_dir=$LIVE_DIR"
+  elif [ "$count" -gt 0 ]; then
+    emit WARN generated.temp-files "count=$count live_dir=$LIVE_DIR"
+  else
+    emit PASS generated.temp-files "none live_dir=$LIVE_DIR"
+  fi
+}
+
+PROFILE_SOURCE=default
+if [ "${MERCURY_PROFILE+x}" = "x" ]; then
+  PROFILE_SOURCE=env
+fi
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --profile)
+      [ $# -ge 2 ] || die_usage "--profile requires generic"
+      PROFILE="$2"
+      DOCTOR_MODE=generic
+      PROFILE_SOURCE=flag
+      shift 2
+      ;;
+    --profile=*)
+      PROFILE="${1#--profile=}"
+      DOCTOR_MODE=generic
+      PROFILE_SOURCE=flag
+      shift
+      ;;
+    --help|-h|help)
+      usage
+      exit 0
+      ;;
+    *)
+      die_usage "unknown argument: $1"
+      ;;
+  esac
+done
+
+PROFILE_RAW="$PROFILE"
+if ! PROFILE="$(normalize_profile "$PROFILE_RAW")"; then
+  emit FAIL profile.selected "unknown profile=$PROFILE_RAW source=$PROFILE_SOURCE expected=generic"
+  printf 'SUMMARY doctor pass=%s warn=%s fail=%s collab=%s live_dir=%s profile=%s\n' "$passes" "$warnings" "$failures" "$COLLAB" "$LIVE_DIR" "$PROFILE_RAW"
+  exit 1
+fi
+
+if [ "$DOCTOR_MODE" = "generic" ]; then
+  check_static_boundary
+  check_generic_profile
+  printf 'SUMMARY doctor pass=%s warn=%s fail=%s collab=%s live_dir=%s mode=%s source=%s raw=%s\n' "$passes" "$warnings" "$failures" "$COLLAB" "$LIVE_DIR" "$DOCTOR_MODE" "$PROFILE_SOURCE" "$PROFILE_RAW"
+  if [ "$failures" -gt 0 ]; then
+    exit 1
+  fi
+  exit 0
+fi
+
+if [ "$DOCTOR_MODE" != "local" ]; then
+  emit FAIL profile.selected "unknown doctor mode=$DOCTOR_MODE"
+  printf 'SUMMARY doctor pass=%s warn=%s fail=%s collab=%s live_dir=%s mode=%s source=%s raw=%s\n' "$passes" "$warnings" "$failures" "$COLLAB" "$LIVE_DIR" "$DOCTOR_MODE" "$PROFILE_SOURCE" "$PROFILE_RAW"
+  exit 1
+fi
+
+check_static_boundary
+check_coordinator
+check_panes_log
+check_queues
+check_baton_delivery
+check_plans
+check_current_task
+check_memory
+check_generated_state
+
+printf 'SUMMARY doctor pass=%s warn=%s fail=%s collab=%s live_dir=%s mode=%s source=%s raw=%s\n' "$passes" "$warnings" "$failures" "$COLLAB" "$LIVE_DIR" "$DOCTOR_MODE" "$PROFILE_SOURCE" "$PROFILE_RAW"
+
+if [ "$failures" -gt 0 ]; then
+  exit 1
+fi

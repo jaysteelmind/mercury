@@ -1,0 +1,37 @@
+# protocol_version: 1
+# Mercury package export manifest.
+# Columns: class<TAB>match<TAB>pattern<TAB>reason
+# Classes are intentionally narrow:
+# - ship: copied into the generic export.
+# - local-state: live mutable workspace state, never exported.
+# - collaboration-history: durable dogfood history/memory/reviews, never exported by default.
+# - local-profile: trusted local profile material, excluded from the generic export.
+ship	exact	.gitignore	generic local/generated-state ignore defaults
+ship	exact	install.sh	generic installer with dry-run and explicit confirmed real install
+ship	exact	PROTOCOL_VERSION	protocol version marker
+local-profile	exact	PROTOCOL.md	live collaboration contract; generic public contract ships from templates
+local-profile	exact	STARTUP.md	live startup brief; generic startup template ships from templates
+local-profile	exact	README.md	live dogfood README; public README ships from templates
+local-profile	exact	RATIONALE.md	references local design-of-record path
+local-state	exact	HANDOFF.md	active baton for the live collaboration instance
+local-profile	exact	verification/BASELINE.md	local repository baseline, not generic Mercury
+local-profile	exact	MERCURY-SYSTEM.md	local Mercury two-tree/install system notes (machine-specific paths)
+local-state	exact	SESSION-HANDOFF.md	live session cold-resume brief
+local-profile	prefix	local-profile/	trusted local profile overlay
+local-profile	prefix	packaging/frozen-repo/	SOURCE-ONLY frozen-repo publish tooling + operator policy + furniture; MUST NOT ship (rule precedes the broad packaging/ ship prefix; still classified so COVERAGE stays fail-closed)
+ship	prefix	bin/	generic Mercury executable tooling
+ship	prefix	packaging/	package manifest and export tooling
+ship	prefix	templates/	generic workspace templates
+ship	prefix	tests/	generic Mercury tooling tests
+ship	exact	tasks/README.md	generic task-board ownership note
+collaboration-history	prefix	tasks/	live per-agent task boards
+ship	exact	locks/README.md	generic lock protocol note
+local-state	prefix	locks/	active edit locks
+local-state	prefix	state/	generated live coordinator state
+local-state	prefix	plans/	live plan instances (coordinator/Operator; never shipped)
+local-state	prefix	projects/	archived local sessions
+collaboration-history	prefix	log/	live agent handoff logs
+collaboration-history	prefix	memory/	local durable collaboration memory
+collaboration-history	prefix	notes/	private/proposal notes
+collaboration-history	prefix	reviews/	design and validation history
+collaboration-history	prefix	artifacts/	task artifacts and validation captures

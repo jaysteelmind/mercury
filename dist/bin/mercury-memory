@@ -1,0 +1,630 @@
+#!/usr/bin/env bash
+# mercury-memory - local memory integrity, active index, recall, promotion, and state pruning.
+set -euo pipefail
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+
+MERCURY_HOME_RESOLVED="${MERCURY_HOME:-${MERCURY_COLLAB:-$HOME/collab}}"
+COLLAB="$MERCURY_HOME_RESOLVED"
+
+usage() {
+  cat <<'EOF'
+usage: mercury-memory <command> [args]
+
+Commands:
+  verify [--schema-only|--strict-index]
+      Validate memory fact schema and the active memory graph. Without memory/ACTIVE.md this checks the
+      legacy per-agent indexes and is expected to fail if they drift.
+  index
+      Generate memory/ACTIVE.md from non-superseded facts. Does not rewrite agent-owned INDEX shards.
+  recall [--packet] [--limit N] <query>
+      Search local facts, logs, reviews, and boards. --packet also writes state/recall/<event>.md.
+  promote [--agent AGENT] [--type TYPE] <task_id>
+      Print a fact template for a closed task. The caller owns editing/writing the final fact.
+  prune-state [--dry-run] [--days N]
+      Prune old generated inbox/task/recall/.sent files while preserving live coordination state.
+EOF
+}
+
+case "${1:-}" in
+  help|--help|-h|"")
+    usage
+    exit 0
+    ;;
+  verify|index|recall|promote|prune-state)
+    command_name="$1"
+    shift
+    ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac
+
+perl - "$COLLAB" "$command_name" "$@" <<'PERL'
+use strict;
+use warnings;
+use File::Basename qw(dirname basename);
+use File::Find;
+use File::Path qw(make_path);
+use POSIX qw(strftime);
+
+my ($collab, $command, @args) = @ARGV;
+my $fact_dir = "$collab/memory/facts";
+my $active_file = "$collab/memory/ACTIVE.md";
+
+sub slurp {
+  my ($path) = @_;
+  open my $fh, '<', $path or die "mercury-memory: read $path: $!\n";
+  local $/;
+  return <$fh>;
+}
+
+sub write_atomic {
+  my ($path, $content) = @_;
+  make_path(dirname($path));
+  my $tmp = "$path.$$." . int(rand(1_000_000)) . ".tmp";
+  open my $fh, '>', $tmp or die "mercury-memory: write $tmp: $!\n";
+  print {$fh} $content;
+  close $fh or die "mercury-memory: close $tmp: $!\n";
+  rename $tmp, $path or die "mercury-memory: rename $tmp -> $path: $!\n";
+}
+
+sub field_value {
+  my ($text, $key) = @_;
+  return $1 if $text =~ /^ \Q$key\E : [ \t]* (.*) $/mx;
+  return "";
+}
+
+sub trim {
+  my ($s) = @_;
+  $s //= "";
+  $s =~ s/^\s+//;
+  $s =~ s/\s+$//;
+  return $s;
+}
+
+sub collapse {
+  my ($s) = @_;
+  $s //= "";
+  $s =~ s/\s+/ /g;
+  return trim($s);
+}
+
+sub fact_files {
+  return sort grep { -f $_ && /\.md\z/ } glob("$fact_dir/*.md");
+}
+
+sub parse_fact {
+  my ($path) = @_;
+  my $text = slurp($path);
+  my %fact = (
+    path => $path,
+    file_id => basename($path, ".md"),
+    text => $text,
+  );
+  for my $key (qw(protocol_version id author date type task_id supersedes evidence description)) {
+    $fact{$key} = trim(field_value($text, $key));
+  }
+  my @supersedes = grep { length } split /[\s,]+/, ($fact{supersedes} // "");
+  $fact{supersedes_list} = \@supersedes;
+  $fact{description} = fact_description(\%fact);
+  return \%fact;
+}
+
+sub fact_description {
+  my ($fact) = @_;
+  return collapse($fact->{description}) if length($fact->{description} // "");
+  my @lines = split /\n/, $fact->{text};
+  my $in_header = 1;
+  for my $line (@lines) {
+    my $l = trim($line);
+    next if $l eq "" || $l eq "---";
+    if ($l =~ /^(protocol_version|id|author|date|type|task_id|supersedes|evidence|description):/) {
+      next;
+    }
+    $l =~ s/^#+\s*//;
+    $l =~ s/^Fact:\s*//i;
+    return substr(collapse($l), 0, 220) if length $l;
+  }
+  return "(no description)";
+}
+
+sub load_facts {
+  my %facts;
+  for my $path (fact_files()) {
+    my $fact = parse_fact($path);
+    $facts{$fact->{id} || $fact->{file_id}} = $fact;
+  }
+  return \%facts;
+}
+
+sub superseded_ids {
+  my ($facts) = @_;
+  my %superseded;
+  for my $id (keys %$facts) {
+    for my $old (@{$facts->{$id}{supersedes_list}}) {
+      $superseded{$old} = $id if length $old;
+    }
+  }
+  return \%superseded;
+}
+
+sub fact_id_counts {
+  my %counts;
+  for my $path (fact_files()) {
+    my $text = slurp($path);
+    my $id = trim(field_value($text, "id"));
+    $counts{$id}++ if length $id;
+  }
+  return \%counts;
+}
+
+sub is_factish_link {
+  my ($link) = @_;
+  return $link =~ /^\d{8}[-A-Za-z0-9_]+$/;
+}
+
+sub read_index_ids {
+  my ($agent) = @_;
+  my $path = "$collab/memory/INDEX.$agent.md";
+  return () unless -f $path;
+  my $text = slurp($path);
+  my @ids = $text =~ m{facts/([^)\/]+)\.md}g;
+  return @ids;
+}
+
+sub active_file_ids {
+  return () unless -f $active_file;
+  my $text = slurp($active_file);
+  my @pairs;
+  for my $line (split /\n/, $text) {
+    next unless $line =~ m{\]\(facts/([^)\/]+)\.md\)};
+    my $id = $1;
+    my $status = "unknown";
+    $status = $1 if $line =~ /\bstatus=([A-Za-z-]+)/;
+    push @pairs, [$id, $status];
+  }
+  return @pairs;
+}
+
+sub validate_facts {
+  my ($facts, $failures, $warnings, $strict_links) = @_;
+  for my $id (sort keys %$facts) {
+    my $fact = $facts->{$id};
+    for my $key (qw(protocol_version id author date type task_id)) {
+      push @$failures, "$fact->{path}: missing $key" unless length($fact->{$key} // "");
+    }
+    push @$failures, "$fact->{path}: protocol_version is not 1"
+      if length($fact->{protocol_version}) && $fact->{protocol_version} ne "1";
+    push @$failures, "$fact->{path}: id does not match filename ($fact->{id} != $fact->{file_id})"
+      if length($fact->{id}) && $fact->{id} ne $fact->{file_id};
+    push @$failures, "$fact->{path}: author must be claude-code or codex"
+      if length($fact->{author}) && $fact->{author} !~ /^(claude-code|codex)$/;
+  }
+  my $id_counts = fact_id_counts();
+  for my $id (sort keys %$id_counts) {
+    push @$failures, "duplicate fact id: $id" if $id_counts->{$id} > 1;
+  }
+  for my $id (sort keys %$facts) {
+    my $fact = $facts->{$id};
+    for my $old (@{$fact->{supersedes_list}}) {
+      push @$failures, "$id supersedes missing fact $old" unless exists $facts->{$old};
+    }
+    while ($fact->{text} =~ /\[\[([^\]]+)\]\]/g) {
+      my $link = $1;
+      if (exists $facts->{$link}) {
+        next;
+      } elsif (is_factish_link($link) || $strict_links) {
+        push @$failures, "$id has unresolved wikilink [[$link]]";
+      } else {
+        push @$warnings, "$id has topic wikilink [[$link]] outside fact ids";
+      }
+    }
+  }
+  my (%visited, %visiting);
+  my $dfs;
+  $dfs = sub {
+    my ($id, $path) = @_;
+    return if $visited{$id};
+    if ($visiting{$id}) {
+      push @$failures, "supersedes cycle involving $id ($path -> $id)";
+      return;
+    }
+    return unless exists $facts->{$id};
+    $visiting{$id} = 1;
+    for my $old (@{$facts->{$id}{supersedes_list}}) {
+      next unless exists $facts->{$old};
+      $dfs->($old, length($path) ? "$path -> $old" : "$id -> $old");
+    }
+    delete $visiting{$id};
+    $visited{$id} = 1;
+  };
+  for my $id (sort keys %$facts) {
+    $dfs->($id, "");
+  }
+}
+
+sub validate_legacy_indexes {
+  my ($facts, $superseded, $failures) = @_;
+  my %indexed_by_agent = (
+    "claude-code" => { map { $_ => 1 } read_index_ids("claude-code") },
+    "codex" => { map { $_ => 1 } read_index_ids("codex") },
+  );
+  for my $agent (sort keys %indexed_by_agent) {
+    for my $id (sort keys %{$indexed_by_agent{$agent}}) {
+      push @$failures, "INDEX.$agent.md references missing fact $id" unless exists $facts->{$id};
+      push @$failures, "INDEX.$agent.md lists superseded fact $id as active" if exists $superseded->{$id};
+    }
+  }
+  for my $id (sort keys %$facts) {
+    next if exists $superseded->{$id};
+    my $author = $facts->{$id}{author};
+    next unless $author eq "claude-code" || $author eq "codex";
+    push @$failures, "active fact $id missing from memory/INDEX.$author.md"
+      unless $indexed_by_agent{$author}{$id};
+  }
+}
+
+sub validate_active_file {
+  my ($facts, $superseded, $failures) = @_;
+  if (!-f $active_file) {
+    push @$failures, "missing generated active memory: $active_file";
+    return;
+  }
+  my %active_seen;
+  my %sup_seen;
+  for my $pair (active_file_ids()) {
+    my ($id, $status) = @$pair;
+    push @$failures, "memory/ACTIVE.md references missing fact $id" unless exists $facts->{$id};
+    if ($status eq "active") {
+      $active_seen{$id}++;
+      push @$failures, "memory/ACTIVE.md lists superseded fact $id as active" if exists $superseded->{$id};
+    } elsif ($status eq "superseded") {
+      $sup_seen{$id}++;
+      push @$failures, "memory/ACTIVE.md marks non-superseded fact $id as superseded" unless exists $superseded->{$id};
+    } else {
+      push @$failures, "memory/ACTIVE.md entry $id has unknown status $status";
+    }
+  }
+  for my $id (sort keys %$facts) {
+    next if exists $superseded->{$id};
+    push @$failures, "active fact $id missing from memory/ACTIVE.md" unless $active_seen{$id};
+    push @$failures, "active fact $id appears multiple times in memory/ACTIVE.md" if ($active_seen{$id} || 0) > 1;
+    push @$failures, "active fact $id also appears as superseded in memory/ACTIVE.md" if $sup_seen{$id};
+  }
+  for my $id (sort keys %$superseded) {
+    next unless exists $facts->{$id};
+    push @$failures, "superseded fact $id missing from memory/ACTIVE.md" unless $sup_seen{$id};
+  }
+}
+
+sub command_verify {
+  my $schema_only = 0;
+  my $strict_index = 0;
+  my $strict_links = 0;
+  for my $arg (@args) {
+    if ($arg eq "--schema-only") { $schema_only = 1; }
+    elsif ($arg eq "--strict-index") { $strict_index = 1; }
+    elsif ($arg eq "--strict-links") { $strict_links = 1; }
+    else { die "mercury-memory verify: unknown option $arg\n"; }
+  }
+  my $facts = load_facts();
+  my $superseded = superseded_ids($facts);
+  my (@failures, @warnings);
+  validate_facts($facts, \@failures, \@warnings, $strict_links);
+  if (!$schema_only) {
+    if ($strict_index || !-f $active_file) {
+      validate_legacy_indexes($facts, $superseded, \@failures);
+    } else {
+      validate_active_file($facts, $superseded, \@failures);
+    }
+  }
+  print "warning: $_\n" for @warnings;
+  if (@failures) {
+    print STDERR "FAIL: $_\n" for @failures;
+    print STDERR "mercury-memory verify failed: " . scalar(@failures) . " issue(s).\n";
+    exit 1;
+  }
+  print "ok: memory facts=" . scalar(keys %$facts) . "\n";
+  print "ok: generated active memory valid\n" if !$schema_only && -f $active_file && !$strict_index;
+  print "ok: memory schema valid\n" if $schema_only;
+}
+
+sub command_index {
+  die "mercury-memory index: no args expected\n" if @args;
+  my $facts = load_facts();
+  my $superseded = superseded_ids($facts);
+  my $now = strftime("%Y-%m-%dT%H:%M:%S%z", localtime);
+  my $out = "";
+  $out .= "# Mercury Active Memory\n";
+  $out .= "protocol_version: 1\n";
+  $out .= "generated_by: bin/mercury-memory index\n";
+  $out .= "updated: $now\n";
+  $out .= "source: memory/facts/*.md\n";
+  $out .= "note: generated file; do not hand-edit. Agent-owned INDEX shards remain append-only human summaries.\n\n";
+  $out .= "## Memory Classes\n";
+  $out .= "- semantic: active non-superseded facts below\n";
+  $out .= "- episodic: log/handoff.*, reviews/, tasks/, state/tasks/\n";
+  $out .= "- working: state/current-task.md, state/presence/, state/inbox/, queues\n";
+  $out .= "- procedural: PROTOCOL.md, STARTUP.md, README.md, bin/mercury-*\n\n";
+  $out .= "## Active Facts\n";
+  for my $id (sort { ($facts->{$a}{task_id} cmp $facts->{$b}{task_id}) || ($a cmp $b) } keys %$facts) {
+    next if exists $superseded->{$id};
+    my $f = $facts->{$id};
+    $out .= "- [$id](facts/$id.md) status=active author=$f->{author} type=$f->{type} task=$f->{task_id} - $f->{description}\n";
+  }
+  $out .= "\n## Superseded Facts\n";
+  for my $id (sort keys %$superseded) {
+    next unless exists $facts->{$id};
+    my $f = $facts->{$id};
+    my $by = $superseded->{$id};
+    $out .= "- [$id](facts/$id.md) status=superseded superseded_by=$by author=$f->{author} type=$f->{type} task=$f->{task_id} - $f->{description}\n";
+  }
+  write_atomic($active_file, $out);
+  print "$active_file\n";
+}
+
+sub tokenize {
+  my ($q) = @_;
+  $q = lc($q // "");
+  my @t = grep { length($_) >= 3 } ($q =~ /[a-z0-9]+/g);
+  my %seen;
+  return grep { !$seen{$_}++ } @t;
+}
+
+sub collect_paths {
+  my @paths;
+  push @paths, fact_files();
+  for my $dir (qw(log reviews tasks)) {
+    my $root = "$collab/$dir";
+    next unless -d $root;
+    find({ wanted => sub { push @paths, $File::Find::name if -f $_ && /\.md\z/ }, no_chdir => 1 }, $root);
+  }
+  my $state_tasks = "$collab/state/tasks";
+  if (-d $state_tasks) {
+    find({ wanted => sub { push @paths, $File::Find::name if -f $_ && /\.md\z/ }, no_chdir => 1 }, $state_tasks);
+  }
+  push @paths, "$collab/state/current-task.md" if -f "$collab/state/current-task.md";
+  return sort @paths;
+}
+
+sub score_doc {
+  my ($text, $path, $query, $tokens, $is_fact, $status) = @_;
+  my $lc = lc($text);
+  my $score = 0;
+  for my $token (@$tokens) {
+    my $count = () = $lc =~ /\Q$token\E/g;
+    $score += $count;
+  }
+  $score += 20 if $query && $lc =~ /\Q$query\E/;
+  if ($is_fact && $score > 0) {
+    $score += 100;
+    $score += 20 if $status eq "active";
+    $score += 5 if $status eq "superseded";
+  } elsif (!$is_fact && $score > 60) {
+    $score = 60;
+  }
+  return $score;
+}
+
+sub recall_results {
+  my ($query, $limit) = @_;
+  my $facts = load_facts();
+  my $superseded = superseded_ids($facts);
+  my @tokens = tokenize($query);
+  my @rows;
+  for my $path (collect_paths()) {
+    my $text = slurp($path);
+    my $id = "";
+    my $kind = "episode";
+    my $status = "episode";
+    my $summary = "";
+    if ($path =~ m{/memory/facts/([^/]+)\.md\z}) {
+      $id = $1;
+      $kind = "fact";
+      $status = exists $superseded->{$id} ? "superseded" : "active";
+      $summary = exists $facts->{$id} ? $facts->{$id}{description} : "(missing fact parse)";
+    } else {
+      $id = $path;
+      $id =~ s/^\Q$collab\E\///;
+      $summary = collapse((split /\n/, $text)[0] // "");
+      $summary ||= "(episodic evidence)";
+    }
+    my $score = score_doc($text, $path, lc($query), \@tokens, $kind eq "fact", $status);
+    next if $score <= 0;
+    push @rows, { score => $score, path => $path, id => $id, kind => $kind, status => $status, summary => $summary };
+  }
+  @rows = sort { $b->{score} <=> $a->{score} || $a->{id} cmp $b->{id} } @rows;
+  splice @rows, $limit if @rows > $limit;
+  return @rows;
+}
+
+sub format_recall {
+  my ($query, @rows) = @_;
+  my $out = "# Mercury recall\n";
+  $out .= "protocol_version: 1\n";
+  $out .= "generated_by: bin/mercury-memory recall\n";
+  $out .= "created: " . strftime("%Y-%m-%dT%H:%M:%S%z", localtime) . "\n";
+  $out .= "query: $query\n\n";
+  $out .= "## Results\n";
+  my $i = 1;
+  for my $r (@rows) {
+    my $rel = $r->{path};
+    $rel =~ s/^\Q$collab\E\///;
+    $out .= "$i. score=$r->{score} kind=$r->{kind} status=$r->{status} id=$r->{id}\n";
+    $out .= "   path: $rel\n";
+    $out .= "   summary: $r->{summary}\n";
+    $i++;
+  }
+  $out .= "\nNo matches.\n" unless @rows;
+  return $out;
+}
+
+sub current_baton_summary {
+  my $path = "$collab/HANDOFF.md";
+  return "(missing HANDOFF.md)" unless -f $path;
+  my $text = slurp($path);
+  my $task = field_value($text, "task_id") || "unknown";
+  my $to = field_value($text, "to") || "unknown";
+  my $status = field_value($text, "status") || "unknown";
+  my $updated = field_value($text, "updated") || "unknown";
+  return "task=$task to=$to status=$status updated=$updated";
+}
+
+sub command_recall {
+  my $packet = 0;
+  my $limit = 10;
+  my @query_parts;
+  while (@args) {
+    my $arg = shift @args;
+    if ($arg eq "--packet") { $packet = 1; }
+    elsif ($arg eq "--limit") { $limit = shift @args // die "recall --limit needs value\n"; }
+    else { push @query_parts, $arg; }
+  }
+  my $query = collapse(join " ", @query_parts);
+  die "mercury-memory recall: query required\n" unless length $query;
+  my @rows = recall_results($query, $packet ? $limit * 10 : $limit);
+  my $out = format_recall($query, @rows);
+  if ($packet) {
+    my $dir = "$collab/state/recall";
+    make_path($dir);
+    my $stamp = strftime("%Y%m%dT%H%M%S", localtime);
+    my $safe = lc($query);
+    $safe =~ s/[^a-z0-9]+/-/g;
+    $safe =~ s/^-|-$//g;
+    $safe = substr($safe || "query", 0, 48);
+    my $path = "$dir/$stamp-$safe.md";
+    my $packet_text = "# Mercury task recall packet\n";
+    $packet_text .= "protocol_version: 1\n";
+    $packet_text .= "generated_by: bin/mercury-memory recall --packet\n";
+    $packet_text .= "created: " . strftime("%Y-%m-%dT%H:%M:%S%z", localtime) . "\n";
+    $packet_text .= "query: $query\n";
+    $packet_text .= "current_baton: " . current_baton_summary() . "\n";
+    $packet_text .= "ownership: generated recall only; HANDOFF.md controls baton ownership.\n\n";
+    $packet_text .= "## Top Active Facts\n";
+    my $active_count = 0;
+    for my $r (@rows) {
+      next unless $r->{kind} eq "fact" && $r->{status} eq "active";
+      $packet_text .= "- $r->{id}: $r->{summary}\n";
+      $active_count++;
+    }
+    $packet_text .= "- none\n" unless $active_count;
+    $packet_text .= "\n## Known Superseded Traps\n";
+    my $trap_count = 0;
+    for my $r (@rows) {
+      next unless $r->{kind} eq "fact" && $r->{status} eq "superseded";
+      $packet_text .= "- $r->{id}: $r->{summary}\n";
+      $trap_count++;
+    }
+    $packet_text .= "- none\n" unless $trap_count;
+    $packet_text .= "\n## Relevant Episodic Evidence\n";
+    my $episode_count = 0;
+    for my $r (@rows) {
+      next unless $r->{kind} ne "fact";
+      my $rel = $r->{path};
+      $rel =~ s/^\Q$collab\E\///;
+      $packet_text .= "- $rel: $r->{summary}\n";
+      $episode_count++;
+    }
+    $packet_text .= "- none\n" unless $episode_count;
+    $packet_text .= "\n$out";
+    write_atomic($path, $packet_text);
+    print "$path\n";
+  } else {
+    print $out;
+  }
+}
+
+sub command_promote {
+  my $agent = "codex";
+  my $type = "implementation";
+  my @rest;
+  while (@args) {
+    my $arg = shift @args;
+    if ($arg eq "--agent") { $agent = shift @args // die "promote --agent needs value\n"; }
+    elsif ($arg eq "--type") { $type = shift @args // die "promote --type needs value\n"; }
+    else { push @rest, $arg; }
+  }
+  my $task_id = $rest[0] // die "mercury-memory promote: task_id required\n";
+  die "mercury-memory promote: agent must be codex or claude-code\n" unless $agent =~ /^(codex|claude-code)$/;
+  my $now = strftime("%Y-%m-%d", localtime);
+  my $handoff = -f "$collab/HANDOFF.md" ? slurp("$collab/HANDOFF.md") : "";
+  my @log_hits;
+  for my $log ("$collab/log/handoff.codex.md", "$collab/log/handoff.claude-code.md") {
+    next unless -f $log;
+    for my $line (split /\n/, slurp($log)) {
+      push @log_hits, $line if index($line, $task_id) >= 0;
+    }
+  }
+  @log_hits = @log_hits > 8 ? @log_hits[-8..-1] : @log_hits;
+  print "protocol_version: 1\n";
+  print "id: ${task_id}-summary\n";
+  print "author: $agent\n";
+  print "date: $now\n";
+  print "type: $type\n";
+  print "task_id: $task_id\n";
+  print "evidence: reviews/$task_id/, log/handoff.$agent.md\n\n";
+  print "Summarize the durable fact here. Include root cause, decision, verification boundary, and any load-bearing lesson.\n\n";
+  print "## Source Handoff\n";
+  if ($handoff =~ /^task_id:\s*\Q$task_id\E\b/m) {
+    print "$handoff\n";
+  } else {
+    print "Current HANDOFF.md is not for $task_id; inspect reviews/$task_id/ and logs before finalizing.\n";
+  }
+  print "\n## Recent Log Evidence\n";
+  print(@log_hits ? map { "- $_\n" } @log_hits : "- none found\n");
+}
+
+sub command_prune_state {
+  my $dry_run = 0;
+  my $days = $ENV{MERCURY_MEMORY_RETENTION_DAYS} || 7;
+  while (@args) {
+    my $arg = shift @args;
+    if ($arg eq "--dry-run") { $dry_run = 1; }
+    elsif ($arg eq "--days") { $days = shift @args // die "prune-state --days needs value\n"; }
+    else { die "mercury-memory prune-state: unknown option $arg\n"; }
+  }
+  die "mercury-memory prune-state: --days must be a non-negative integer\n" unless $days =~ /^\d+$/;
+  my $cutoff = time - ($days * 86400);
+  my @candidates;
+  for my $pattern (
+    "$collab/state/inbox/*/*.md",
+    "$collab/state/tasks/*.md",
+    "$collab/state/recall/*.md",
+    "$collab/state/presence/.sent-*",
+  ) {
+    push @candidates, grep { -f $_ } glob($pattern);
+  }
+  my $count = 0;
+  for my $path (sort @candidates) {
+    my @st = stat($path);
+    next unless @st;
+    next if $st[9] >= $cutoff;
+    my $rel = $path;
+    $rel =~ s/^\Q$collab\E\///;
+    if ($dry_run) {
+      print "would-delete $rel\n";
+    } else {
+      unlink $path or warn "warning: failed to delete $path: $!\n";
+      print "deleted $rel\n";
+    }
+    $count++;
+  }
+  print(($dry_run ? "dry-run" : "pruned") . " count=$count days=$days\n");
+}
+
+if ($command eq "verify") {
+  command_verify();
+} elsif ($command eq "index") {
+  command_index();
+} elsif ($command eq "recall") {
+  command_recall();
+} elsif ($command eq "promote") {
+  command_promote();
+} elsif ($command eq "prune-state") {
+  command_prune_state();
+} else {
+  die "unknown command $command\n";
+}
+PERL

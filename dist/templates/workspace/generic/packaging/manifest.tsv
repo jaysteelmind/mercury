@@ -1,0 +1,26 @@
+# protocol_version: 1
+# Mercury package export manifest.
+# Columns: class<TAB>match<TAB>pattern<TAB>reason
+ship	exact	.gitignore	generic local/generated-state ignore defaults
+ship	exact	install.sh	generic installer with dry-run and explicit confirmed real install
+ship	exact	PROTOCOL_VERSION	protocol version marker
+ship	exact	PROTOCOL.md	generic collaboration contract
+ship	exact	STARTUP.md	generic startup brief
+ship	exact	README.md	generic workspace README
+ship	prefix	bin/	generic Mercury executable tooling
+ship	prefix	packaging/	package manifest and export tooling
+ship	prefix	templates/	generic workspace templates
+ship	prefix	tests/	generic shipped self-tests (handoff machinery smoke)
+ship	exact	tasks/README.md	generic task-board ownership note
+collaboration-history	prefix	tasks/	live per-agent task boards
+ship	exact	locks/README.md	generic lock protocol note
+local-state	prefix	locks/	active edit locks
+local-state	prefix	state/	generated live coordinator state
+local-state	prefix	plans/	live plan instances (coordinator/Operator; never shipped)
+local-state	prefix	projects/	archived local sessions
+collaboration-history	prefix	log/	live agent handoff logs
+collaboration-history	prefix	memory/	local durable collaboration memory
+collaboration-history	prefix	notes/	private/proposal notes
+collaboration-history	prefix	reviews/	design and validation history
+collaboration-history	prefix	artifacts/	task artifacts and validation captures
+local-state	exact	HANDOFF.md	active baton for a live collaboration instance

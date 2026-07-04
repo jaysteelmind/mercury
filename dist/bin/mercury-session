@@ -1,0 +1,381 @@
+#!/usr/bin/env bash
+# mercury-session - session lifecycle for the Mercury collaboration.
+#   archive  : snapshot in-flight (Tier A) session state into projects/<id>/ (restorable)
+#   reset    : reset Tier A active + runtime state to a clean non-actionable baseline
+#   list     : list archived sessions
+#   restore  : archive current Tier A, then restore a parked session over CURRENT memory
+#
+# Tiers (see reviews/20260614-mercury-new-session/consensus.md):
+#   A active work/session state  -> archive + reset
+#   B durable memory             -> PERSIST (snapshot copied for provenance only; never wiped)
+#   C protocol/tooling           -> untouched
+#
+# Local-only. No network, no push, no worktree ops. Read-only against Tier B/C.
+set -euo pipefail
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+
+MERCURY_HOME_RESOLVED="${MERCURY_HOME:-${MERCURY_COLLAB:-$HOME/collab}}"
+MERCURY_PROJECT_RESOLVED="${MERCURY_PROJECT:-${MERCURY_REPO:-$(pwd -P)}}"
+COLLAB="$MERCURY_HOME_RESOLVED"
+LIVE_DIR="${MERCURY_LIVE_DIR:-${TMPDIR:-/tmp}/mercury-live-${USER:-user}}"
+REPO="$MERCURY_PROJECT_RESOLVED"
+PROJECTS_DIR="$COLLAB/projects"
+DOCTOR_BIN="${MERCURY_DOCTOR_BIN:-$COLLAB/bin/mercury-doctor}"
+MEMORY_BIN="${MERCURY_MEMORY_BIN:-$COLLAB/bin/mercury-memory}"
+PANES_TAIL_LINES="${MERCURY_SESSION_PANES_TAIL_LINES:-2000}"
+
+DRY_RUN=0
+
+log()  { printf '%s\n' "$*"; }
+act()  { # describe + (unless dry-run) run
+  local desc="$1"; shift
+  if [ "$DRY_RUN" -eq 1 ]; then
+    printf 'DRY would: %s\n' "$desc"
+  else
+    "$@"
+  fi
+}
+
+now_iso() { date +%Y-%m-%dT%H:%M:%S%z; }
+now_stamp() { date +%Y%m%d-%H%M%S; }
+
+field_value() {
+  local file="$1" key="$2"
+  [ -f "$file" ] || return 0
+  awk -v key="$key" '
+    $0 ~ ("^" key ":[[:space:]]*") { sub("^[^:]*:[[:space:]]*", ""); print; exit }
+  ' "$file"
+}
+
+slugify() {
+  printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//' | cut -c1-40
+}
+
+current_branch() { git -C "$COLLAB" rev-parse --abbrev-ref HEAD 2>/dev/null || printf 'unknown'; }
+collab_commit()  { git -C "$COLLAB" rev-parse --short HEAD 2>/dev/null || printf 'none'; }
+repo_commit()    { git -C "$REPO" rev-parse --short HEAD 2>/dev/null || printf 'none'; }
+
+# ---------- clean (non-actionable, verifier-compatible) HANDOFF ----------
+write_clean_handoff() {
+  local dest="$1" branch ts
+  branch="$(current_branch)"; ts="$(now_iso)"
+  cat > "$dest" <<EOF
+## Current baton
+protocol_version: 1
+task_id: none
+from: mercurynew
+to: none
+repo: $REPO
+working_tree: $COLLAB
+branch: $branch
+task: NO ACTIVE BATON. Fresh project session started via mercurynew. Prior session was archived
+  (see projects/). If no baton is assigned to you, follow STARTUP "If no baton is assigned" and
+  propose the next high-value improvement or await Operator direction.
+status: done
+claimed_files:
+acceptance_criteria:
+artifacts:
+verification:
+baseline: Mercury workspace local-only; never-push in force. Fresh session; prior Tier-A work archived, durable
+  memory persists.
+blocked_reason:
+next: Await new project direction from the Operator.
+updated: $ts
+updated_by: mercurynew
+EOF
+}
+
+# ---------- ARCHIVE (Tier A snapshot) ----------
+cmd_archive() {
+  local name="" summary="" full=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --name) name="$2"; shift 2 ;;
+      --summary) summary="$2"; shift 2 ;;
+      --full) full=1; shift ;;
+      *) shift ;;
+    esac
+  done
+
+  local handoff="$COLLAB/HANDOFF.md"
+  local task_id slug id dest
+  task_id="$(field_value "$handoff" task_id 2>/dev/null || true)"
+  [ -n "$name" ] && slug="$(slugify "$name")" || slug="$(slugify "${task_id:-session}")"
+  [ -n "$slug" ] || slug="session"
+  id="$(now_stamp)-$slug"
+  dest="$PROJECTS_DIR/$id"
+
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "DRY archive id=$id dest=$dest"
+    log "DRY would copy: HANDOFF.md, state/ (current-task,presence,inbox,tasks,recall),"
+    log "DRY would copy: LIVE_DIR queues/*.state/last-*/handoff-stable + panes.log tail(${PANES_TAIL_LINES})+size"
+    log "DRY would copy: memory snapshot (ACTIVE.md + fact index), current task review dir"
+    log "DRY would write: $dest/manifest.md ; full=$full"
+    printf '%s\n' "$id"
+    return 0
+  fi
+
+  mkdir -p "$dest/state" "$dest/live/queues" "$dest/memory-snapshot" "$dest/reviews"
+
+  # HANDOFF (the parked baton)
+  [ -f "$handoff" ] && cp "$handoff" "$dest/HANDOFF.md"
+
+  # state/ (gitignored runtime briefs) - copy what exists
+  [ -f "$COLLAB/state/current-task.md" ] && cp "$COLLAB/state/current-task.md" "$dest/state/current-task.md"
+  local d
+  for d in presence inbox tasks recall; do
+    [ -d "$COLLAB/state/$d" ] && cp -R "$COLLAB/state/$d" "$dest/state/$d"
+  done
+
+  # LIVE_DIR runtime snapshot (bounded; never copy the full panes.log)
+  if [ -d "$LIVE_DIR" ]; then
+    local f
+    for f in "$LIVE_DIR"/queued-*.prompts; do [ -e "$f" ] && cp "$f" "$dest/live/queues/"; done
+    for f in "$LIVE_DIR"/*.state "$LIVE_DIR"/last-* "$LIVE_DIR"/handoff-stable "$LIVE_DIR"/mercury-live.pid; do
+      [ -e "$f" ] && cp "$f" "$dest/live/" 2>/dev/null || true
+    done
+    if [ -f "$LIVE_DIR/panes.log" ]; then
+      tail -n "$PANES_TAIL_LINES" "$LIVE_DIR/panes.log" > "$dest/live/panes-log.tail.txt" 2>/dev/null || true
+      wc -c < "$LIVE_DIR/panes.log" | tr -d '[:space:]' > "$dest/live/panes-log.size.bytes" 2>/dev/null || true
+    fi
+  fi
+
+  # memory snapshot: a COMPLETE copy (facts + ACTIVE + INDEX) so opt-in `resume --full` can do a
+  # consistent byte-exact restore. This is a COPY for provenance/restore; live memory (Tier B) is
+  # NOT touched and persists across `mercurynew` per Operator D1.
+  if [ -d "$COLLAB/memory" ]; then
+    [ -f "$COLLAB/memory/ACTIVE.md" ] && cp "$COLLAB/memory/ACTIVE.md" "$dest/memory-snapshot/ACTIVE.md"
+    [ -d "$COLLAB/memory/facts" ] && cp -R "$COLLAB/memory/facts" "$dest/memory-snapshot/facts"
+    local idx
+    for idx in "$COLLAB"/memory/INDEX.*.md; do [ -e "$idx" ] && cp "$idx" "$dest/memory-snapshot/"; done
+    ls -1 "$COLLAB/memory/facts" 2>/dev/null > "$dest/memory-snapshot/fact-index.txt" || true
+  fi
+
+  # in-flight task artifacts: COPY (never move - cross-agent ownership/immutable record)
+  if [ -n "$task_id" ] && [ -d "$COLLAB/reviews/$task_id" ]; then
+    cp -R "$COLLAB/reviews/$task_id" "$dest/reviews/$task_id"
+  fi
+
+  # doctor runtime health snapshot (read-only)
+  if [ -x "$DOCTOR_BIN" ]; then
+    MERCURY_HOME="$COLLAB" MERCURY_COLLAB="$COLLAB" MERCURY_LIVE_DIR="$LIVE_DIR" "$DOCTOR_BIN" > "$dest/live/doctor.txt" 2>&1 || true
+  fi
+
+  # checksums of the archived ACTIVE files (for AC2 integrity proof)
+  ( cd "$dest" && find HANDOFF.md state -type f 2>/dev/null -exec cksum {} \; | sort > "$dest/checksums.txt" ) || true
+
+  # manifest
+  local kind="partial"; [ "$full" -eq 1 ] && kind="full"
+  cat > "$dest/manifest.md" <<EOF
+# Mercury session archive
+protocol_version: 1
+session_id: $id
+created: $(now_iso)
+kind: $kind
+label: ${name:-}
+summary: ${summary:-}
+parked_task_id: ${task_id:-none}
+parked_handoff_from: $(field_value "$handoff" from)
+parked_handoff_to: $(field_value "$handoff" to)
+parked_handoff_status: $(field_value "$handoff" status)
+parked_handoff_updated: $(field_value "$handoff" updated)
+collab_commit: $(collab_commit)
+collab_branch: $(current_branch)
+repo_commit: $(repo_commit)
+live_dir: $LIVE_DIR
+panes_log_bytes: $(cat "$dest/live/panes-log.size.bytes" 2>/dev/null || printf '0')
+restore_default: mercury resume $id
+restore_full: mercury resume $id --full
+notes: Tier-A snapshot. Durable memory (Tier B) and tooling/contract (Tier C) were NOT archived away;
+  memory-snapshot/ is provenance only. reviews/ are copies of immutable records; originals stay in git.
+EOF
+
+  log "archived session: $id"
+  log "  dir: $dest"
+  printf '%s\n' "$id"
+}
+
+# ---------- RESET (Tier A -> clean baseline) ----------
+cmd_reset() {
+  # 1) HANDOFF -> clean non-actionable baton
+  act "reset HANDOFF.md -> NO ACTIVE BATON (task_id:none,to:none,status:done)" \
+    write_clean_handoff "$COLLAB/HANDOFF.md"
+
+  # 2) LIVE_DIR runtime: rotate panes.log, drain queues, reap stale locks/temps/state
+  if [ -d "$LIVE_DIR" ]; then
+    if [ -f "$LIVE_DIR/panes.log" ]; then
+      act "truncate panes.log (rotate hot-loop log)" truncate_file "$LIVE_DIR/panes.log"
+    fi
+    local f
+    for f in "$LIVE_DIR"/queued-*.prompts; do
+      [ -e "$f" ] && act "drain queue $f" rm -f "$f"
+    done
+    for f in "$LIVE_DIR"/queued-*.lock; do
+      [ -d "$f" ] && act "remove stale queue lock $f" rm -rf "$f"
+    done
+    for f in "$LIVE_DIR"/handoff-* "$LIVE_DIR"/queue-drop.* "$LIVE_DIR"/*.state "$LIVE_DIR"/last-*; do
+      [ -e "$f" ] && act "reap generated temp $f" rm -f "$f"
+    done
+  fi
+
+  # 3) transient state/ briefs (regenerated by mercury-live)
+  act "clear state/current-task.md" rm -f "$COLLAB/state/current-task.md"
+  local d
+  for d in presence inbox tasks recall; do
+    [ -d "$COLLAB/state/$d" ] && act "clear state/$d/*" clear_dir "$COLLAB/state/$d"
+  done
+
+  # 4) release ALL active locks (dir locks `*.lock` AND protocol file locks `*.lock.md`, etc.),
+  #    preserving only locks/README.md.
+  if [ -d "$COLLAB/locks" ]; then
+    local lk base
+    for lk in "$COLLAB/locks"/*; do
+      [ -e "$lk" ] || continue
+      base="$(basename "$lk")"
+      [ "$base" = "README.md" ] && continue
+      act "release lock $lk" rm -rf "$lk"
+    done
+  fi
+
+  [ "$DRY_RUN" -eq 1 ] || log "reset complete: Tier A active + runtime state cleared; durable memory + tooling untouched."
+}
+
+truncate_file() { : > "$1"; }
+clear_dir() { find "$1" -mindepth 1 -delete 2>/dev/null || true; }
+
+# ---------- LIST ----------
+cmd_list() {
+  if [ ! -d "$PROJECTS_DIR" ]; then log "no archived sessions (no $PROJECTS_DIR)"; return 0; fi
+  local m id
+  local found=0
+  for m in "$PROJECTS_DIR"/*/manifest.md; do
+    [ -e "$m" ] || continue
+    found=1
+    id="$(field_value "$m" session_id)"
+    printf '%-30s  task=%-28s status=%-16s created=%s\n' \
+      "$id" \
+      "$(field_value "$m" parked_task_id)" \
+      "$(field_value "$m" parked_handoff_status)" \
+      "$(field_value "$m" created)"
+  done
+  [ "$found" -eq 1 ] || log "no archived sessions in $PROJECTS_DIR"
+}
+
+# ---------- RESTORE ----------
+cmd_restore() {
+  local id="" full=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --full) full=1; shift ;;
+      *) [ -z "$id" ] && id="$1"; shift ;;
+    esac
+  done
+  [ -n "$id" ] || { log "restore: missing <session-id>"; return 2; }
+  local src="$PROJECTS_DIR/$id"
+  [ -d "$src" ] || { log "restore: unknown session id: $id ($src not found)"; return 2; }
+
+  # --full prerequisite, checked BEFORE any side effect: a byte-exact memory restore needs a complete
+  # snapshot (facts present). Refuse safely (nonzero) rather than half-restoring an inconsistent graph.
+  if [ "$full" -eq 1 ] && [ ! -d "$src/memory-snapshot/facts" ]; then
+    log "restore --full: archive $id has no complete memory snapshot (memory-snapshot/facts missing);"
+    log "  refusing byte-exact memory restore to avoid an inconsistent graph. Re-run WITHOUT --full for"
+    log "  the default overlay (parked baton + state over current memory)."
+    return 1
+  fi
+
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "DRY restore id=$id full=$full"
+    log "DRY would first archive CURRENT active state (no silent loss),"
+    log "DRY would then restore HANDOFF.md + state/ from $src over CURRENT memory"
+    [ "$full" -eq 1 ] && log "DRY --full would also restore memory-snapshot over live memory (byte-exact old world)"
+    return 0
+  fi
+
+  # D2: archive whatever is active NOW before overwriting it
+  log "restore: archiving current active state first (no silent loss)..."
+  cmd_archive --name "pre-resume-$id" >/dev/null
+
+  # restore parked HANDOFF + state (default overlay; memory stays current)
+  [ -f "$src/HANDOFF.md" ] && cp "$src/HANDOFF.md" "$COLLAB/HANDOFF.md"
+  if [ -d "$src/state" ]; then
+    [ -f "$src/state/current-task.md" ] && cp "$src/state/current-task.md" "$COLLAB/state/current-task.md"
+    local d
+    for d in presence inbox tasks recall; do
+      if [ -d "$src/state/$d" ]; then
+        mkdir -p "$COLLAB/state/$d"; cp -R "$src/state/$d/." "$COLLAB/state/$d/" 2>/dev/null || true
+      fi
+    done
+  fi
+
+  if [ "$full" -eq 1 ]; then
+    # opt-in byte-exact old-world memory. Requires a COMPLETE snapshot (facts present) so the restore
+    # is internally consistent (ACTIVE must match facts, or mercury-memory verify breaks). Restore the
+    # whole set atomically; if the snapshot is incomplete, REFUSE with a nonzero error rather than
+    # leaving a half-restored, inconsistent memory.
+    # (prerequisite already checked side-effect-free at the top of cmd_restore)
+    # BYTE-EXACT restore: back up current memory, copy the snapshot verbatim (NO reindex - reindexing
+    # would rewrite ACTIVE.md's `updated:` line and break byte-exactness), then verify. If verify fails
+    # (e.g. the snapshot was internally inconsistent), ROLL BACK to the pre-full memory and refuse
+    # nonzero rather than leaving a broken or silently-reindexed graph.
+    local mem_backup idx
+    mem_backup="$(mktemp -d "${TMPDIR:-/tmp}/mercury-mem-backup.XXXXXX")"
+    cp -R "$COLLAB/memory" "$mem_backup/memory"
+
+    rm -rf "$COLLAB/memory/facts"
+    cp -R "$src/memory-snapshot/facts" "$COLLAB/memory/facts"
+    [ -f "$src/memory-snapshot/ACTIVE.md" ] && cp "$src/memory-snapshot/ACTIVE.md" "$COLLAB/memory/ACTIVE.md"
+    for idx in "$src"/memory-snapshot/INDEX.*.md; do [ -e "$idx" ] && cp "$idx" "$COLLAB/memory/"; done
+
+    if [ -x "$MEMORY_BIN" ] && ! MERCURY_HOME="$COLLAB" MERCURY_COLLAB="$COLLAB" "$MEMORY_BIN" verify >/dev/null 2>&1; then
+      log "restore --full: archived memory snapshot fails verification; rolling back to pre-restore"
+      log "  memory and refusing (nonzero). The archive's memory snapshot is not internally consistent."
+      rm -rf "$COLLAB/memory"
+      cp -R "$mem_backup/memory" "$COLLAB/memory"
+      rm -rf "$mem_backup"
+      return 1
+    fi
+    rm -rf "$mem_backup"
+    log "restore --full: byte-exact old-world memory restored + verified (newer facts reverted; no reindex)."
+  else
+    log "restore: parked baton + state restored over CURRENT durable memory (newer facts preserved)."
+  fi
+  log "restored session: $id"
+}
+
+usage() {
+  cat <<'EOF'
+usage: mercury-session [--dry-run] <command> [args]
+
+commands:
+  archive [--name NAME] [--summary TEXT] [--full]   snapshot Tier-A state -> projects/<id>/ (prints id)
+  reset                                             reset Tier-A active+runtime state to clean baseline
+  list                                              list archived sessions
+  restore <id> [--full]                             archive current, then restore parked session
+
+Tier A (archive+reset): HANDOFF.md, state/, LIVE_DIR runtime, active locks, in-flight task artifacts.
+Tier B durable memory and Tier C contract/tooling PERSIST. Local-only; no network/push/worktree ops.
+EOF
+}
+
+main() {
+  local args=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --dry-run|-n) DRY_RUN=1; shift ;;
+      --help|-h|help) usage; exit 0 ;;
+      *) args+=("$1"); shift ;;
+    esac
+  done
+  [ "${#args[@]}" -ge 1 ] || { usage >&2; exit 2; }
+  local cmd="${args[0]}"; set -- "${args[@]:1}"
+  case "$cmd" in
+    archive) cmd_archive "$@" ;;
+    reset)   cmd_reset "$@" ;;
+    list|sessions) cmd_list "$@" ;;
+    restore|resume) cmd_restore "$@" ;;
+    *) usage >&2; exit 2 ;;
+  esac
+}
+
+main "$@"

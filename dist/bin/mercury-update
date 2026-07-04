@@ -1,0 +1,418 @@
+#!/usr/bin/env bash
+# mercury-update - manually update an installed Mercury snapshot through verified export/install.
+set -euo pipefail
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+
+resolve_script_path() {
+  local source="$1" dir target
+  while [ -L "$source" ]; do
+    dir="$(cd "$(dirname "$source")" && pwd -P)"
+    target="$(readlink "$source")"
+    case "$target" in
+      /*) source="$target" ;;
+      *) source="$dir/$target" ;;
+    esac
+  done
+  dir="$(cd "$(dirname "$source")" && pwd -P)"
+  printf '%s/%s\n' "$dir" "$(basename "$source")"
+}
+
+SCRIPT_PATH="$(resolve_script_path "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd -P)"
+DEFAULT_SOURCE="$(cd "$SCRIPT_DIR/.." && pwd -P)"
+SOURCE="${MERCURY_UPDATE_SOURCE:-${MERCURY_SOURCE_ROOT:-$DEFAULT_SOURCE}}"
+CURRENT_LINK="${MERCURY_UPDATE_INSTALLED:-${MERCURY_CURRENT_LINK:-$HOME/.local/share/mercury/current}}"
+BIN_DIR="${MERCURY_UPDATE_BIN_DIR:-${MERCURY_BIN_DIR:-$HOME/.local/bin}}"
+WORKSPACE_DIR="${MERCURY_UPDATE_WORKSPACE:-${MERCURY_INSTALL_WORKSPACE:-${MERCURY_HOME:-$HOME/.mercury}}}"
+PROJECT_DIR="${MERCURY_PROJECT:-${MERCURY_REPO:-$(pwd -P)}}"
+PROFILE="${MERCURY_UPDATE_PROFILE:-${MERCURY_INSTALL_PROFILE:-generic}}"
+VERSION="${MERCURY_UPDATE_VERSION:-}"
+DRY_RUN=0
+CONFIRM=0
+LOCK_HELD=0
+LOCK_DIR=""
+UPDATE_LOG=""
+INSTALL_DIR=""
+BUILD_WORK=""
+EXPORT_DIR=""
+WORKSPACE_BACKUP=""
+OLD_TARGET=""
+SOURCE_COMMIT=""
+EXPORT_HASH=""
+
+usage() {
+  cat <<'EOF'
+usage: mercury update --dry-run [options]
+       mercury update --confirm [options]
+
+Manual, Operator-approved update of an installed Mercury snapshot.
+
+Options:
+  --source DIR       source Mercury tree to export (default: current resolved source root)
+  --installed PATH   current symlink for the installed app (default: ~/.local/share/mercury/current)
+  --bin-dir DIR      user bin directory for command symlinks (default: ~/.local/bin)
+  --workspace DIR    Mercury workspace to initialize/refresh (default: ~/.mercury)
+  --project DIR      project directory passed to installed checks (default: cwd)
+  --profile NAME     install/check profile (default: generic)
+  --version NAME     version directory name (default: update timestamp + source commit)
+EOF
+}
+
+die() {
+  printf 'mercury-update: %s\n' "$*" >&2
+  exit 1
+}
+
+canonical_dir() {
+  local path="$1"
+  if [ -d "$path" ]; then
+    ( cd "$path" && pwd -P )
+  else
+    return 1
+  fi
+}
+
+print_command() {
+  local arg
+  printf 'COMMAND'
+  for arg in "$@"; do
+    printf ' %q' "$arg"
+  done
+  printf '\n'
+}
+
+run_mercury_env() {
+  local home="$1" project="$2" profile="$3"
+  shift 3
+  env -u MERCURY_DEFAULT_PROFILE -u MERCURY_VERIFY_MODE -u MERCURY_DOCTOR_MODE \
+    -u MERCURY_TRUSTED_CLAUDE_BIN -u MERCURY_TRUSTED_CODEX_BIN -u MERCURY_SOURCE_ROOT \
+    MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_HOME="$home" MERCURY_COLLAB="$home" \
+    MERCURY_PROJECT="$project" MERCURY_REPO="$project" MERCURY_PROFILE="$profile" "$@"
+}
+
+tree_hash() {
+  local dir="$1"
+  (
+    cd "$dir"
+    while IFS= read -r rel; do
+      if [ -L "$rel" ]; then
+        printf 'L\t%s\t%s\n' "$rel" "$(readlink "$rel")"
+      else
+        shasum -a 256 "$rel" | awk -v rel="$rel" '{ printf "F\t%s\t%s\n", rel, $1 }'
+      fi
+    done < <(find . \( -type f -o -type l \) -print | sed 's#^\./##' | LC_ALL=C sort)
+  ) | shasum -a 256 | awk '{ print $1 }'
+}
+
+workspace_managed_paths() {
+  cat <<'EOF'
+bin
+packaging
+templates
+.gitignore
+PROTOCOL.md
+PROTOCOL_VERSION
+README.md
+STARTUP.md
+locks/README.md
+tasks/README.md
+EOF
+}
+
+copy_path() {
+  local source="$1" dest="$2"
+  mkdir -p "$(dirname "$dest")"
+  cp -pR "$source" "$dest"
+}
+
+backup_workspace() {
+  local backup="$1" rel status=0
+  mkdir -p "$backup"
+  while IFS= read -r rel; do
+    [ -e "$WORKSPACE_DIR/$rel" ] || [ -L "$WORKSPACE_DIR/$rel" ] || continue
+    copy_path "$WORKSPACE_DIR/$rel" "$backup/$rel" || status=1
+  done < <(workspace_managed_paths)
+  return "$status"
+}
+
+restore_workspace_backup() {
+  local rel status=0
+  [ -n "${WORKSPACE_BACKUP:-}" ] && [ -d "$WORKSPACE_BACKUP" ] || return 0
+  while IFS= read -r rel; do
+    rm -rf "$WORKSPACE_DIR/$rel" || {
+      status=1
+      continue
+    }
+    if [ -e "$WORKSPACE_BACKUP/$rel" ] || [ -L "$WORKSPACE_BACKUP/$rel" ]; then
+      copy_path "$WORKSPACE_BACKUP/$rel" "$WORKSPACE_DIR/$rel" || status=1
+    fi
+  done < <(workspace_managed_paths)
+  return "$status"
+}
+
+source_commit() {
+  if git -C "$SOURCE" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    git -C "$SOURCE" rev-parse --short HEAD 2>/dev/null || printf unknown
+  else
+    printf none
+  fi
+}
+
+source_is_dirty() {
+  git -C "$SOURCE" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 1
+  [ -n "$(git -C "$SOURCE" status --porcelain --untracked-files=normal)" ]
+}
+
+acquire_lock() {
+  if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    die "update lock is held: $LOCK_DIR"
+  fi
+  LOCK_HELD=1
+  printf 'pid=%s\nstarted=%s\n' "$$" "$(date +%Y-%m-%dT%H:%M:%S%z)" > "$LOCK_DIR/owner"
+}
+
+release_lock() {
+  if [ "$LOCK_HELD" -eq 1 ]; then
+    rm -rf "$LOCK_DIR"
+    LOCK_HELD=0
+  fi
+}
+
+append_update_log() {
+  local result="$1" error="$2"
+  mkdir -p "$(dirname "$UPDATE_LOG")"
+  {
+    printf 'protocol_version=1'
+    printf '\tts=%s' "$(date +%Y-%m-%dT%H:%M:%S%z)"
+    printf '\tresult=%s' "$result"
+    printf '\tsource=%s' "$SOURCE"
+    printf '\tsource_commit=%s' "$SOURCE_COMMIT"
+    printf '\texport_hash=%s' "${EXPORT_HASH:-unknown}"
+    printf '\tcurrent_link=%s' "$CURRENT_LINK"
+    printf '\told_target=%s' "${OLD_TARGET:-unknown}"
+    printf '\tnew_install_dir=%s' "${INSTALL_DIR:-unknown}"
+    printf '\tbin_dir=%s' "$BIN_DIR"
+    printf '\tworkspace=%s' "$WORKSPACE_DIR"
+    printf '\tprofile=%s' "$PROFILE"
+    printf '\terror=%s' "${error:-none}"
+    printf '\n'
+  } >> "$UPDATE_LOG"
+}
+
+fail_update() {
+  local message="$1" final_message
+  if [ -n "${OLD_TARGET:-}" ] && [ -L "$CURRENT_LINK" ] && [ "$(readlink "$CURRENT_LINK")" = "$INSTALL_DIR" ]; then
+    ln -sfn "$OLD_TARGET" "$CURRENT_LINK" || true
+  fi
+  if [ -n "${INSTALL_DIR:-}" ] && [ -f "$INSTALL_DIR/.mercury-install-root" ]; then
+    rm -rf "$INSTALL_DIR"
+  fi
+  final_message="$message"
+  if ! restore_workspace_backup; then
+    final_message="$message; workspace restore failed"
+  fi
+  [ -n "${BUILD_WORK:-}" ] && rm -rf "$BUILD_WORK"
+  append_update_log "failed" "$final_message"
+  release_lock
+  die "$final_message"
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    --confirm)
+      CONFIRM=1
+      shift
+      ;;
+    --source)
+      [ $# -ge 2 ] || die "--source requires DIR"
+      SOURCE="$2"
+      shift 2
+      ;;
+    --source=*)
+      SOURCE="${1#--source=}"
+      shift
+      ;;
+    --installed)
+      [ $# -ge 2 ] || die "--installed requires PATH"
+      CURRENT_LINK="$2"
+      shift 2
+      ;;
+    --installed=*)
+      CURRENT_LINK="${1#--installed=}"
+      shift
+      ;;
+    --bin-dir)
+      [ $# -ge 2 ] || die "--bin-dir requires DIR"
+      BIN_DIR="$2"
+      shift 2
+      ;;
+    --bin-dir=*)
+      BIN_DIR="${1#--bin-dir=}"
+      shift
+      ;;
+    --workspace)
+      [ $# -ge 2 ] || die "--workspace requires DIR"
+      WORKSPACE_DIR="$2"
+      shift 2
+      ;;
+    --workspace=*)
+      WORKSPACE_DIR="${1#--workspace=}"
+      shift
+      ;;
+    --project)
+      [ $# -ge 2 ] || die "--project requires DIR"
+      PROJECT_DIR="$2"
+      shift 2
+      ;;
+    --project=*)
+      PROJECT_DIR="${1#--project=}"
+      shift
+      ;;
+    --profile)
+      [ $# -ge 2 ] || die "--profile requires NAME"
+      PROFILE="$2"
+      shift 2
+      ;;
+    --profile=*)
+      PROFILE="${1#--profile=}"
+      shift
+      ;;
+    --version)
+      [ $# -ge 2 ] || die "--version requires NAME"
+      VERSION="$2"
+      shift 2
+      ;;
+    --version=*)
+      VERSION="${1#--version=}"
+      shift
+      ;;
+    --help|-h|help)
+      usage
+      exit 0
+      ;;
+    *)
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+[ "$DRY_RUN" -eq 0 ] || [ "$CONFIRM" -eq 0 ] || die "--dry-run and --confirm are mutually exclusive"
+if [ "$DRY_RUN" -eq 0 ] && [ "$CONFIRM" -eq 0 ]; then
+  usage >&2
+  die "real update requires --confirm; rerun with --dry-run to preview"
+fi
+
+[ -d "$SOURCE" ] || die "source directory missing: $SOURCE"
+[ -x "$SOURCE/bin/mercury" ] || die "source mercury missing or not executable: $SOURCE/bin/mercury"
+[ -f "$SOURCE/packaging/manifest.tsv" ] || die "source manifest missing: $SOURCE/packaging/manifest.tsv"
+case "$BIN_DIR" in
+  /usr/local/bin|/usr/local/bin/*)
+    die "refusing to mutate /usr/local/bin without separate Operator approval"
+    ;;
+esac
+
+SOURCE="$(canonical_dir "$SOURCE")"
+SOURCE_COMMIT="$(source_commit)"
+if source_is_dirty; then
+  die "refusing dirty source tree: $SOURCE"
+fi
+
+INSTALL_ROOT="$(dirname "$CURRENT_LINK")"
+VERSIONS_DIR="$INSTALL_ROOT/versions"
+LOCK_DIR="$INSTALL_ROOT/.update.lock"
+UPDATE_LOG="$INSTALL_ROOT/update.log"
+if [ -z "$VERSION" ]; then
+  VERSION="update-$(date +%Y%m%d%H%M%S)-${SOURCE_COMMIT}"
+fi
+INSTALL_DIR="$VERSIONS_DIR/$VERSION"
+
+printf 'UPDATE source=%s source_commit=%s current_link=%s bin_dir=%s workspace=%s project=%s profile=%s version=%s\n' \
+  "$SOURCE" "$SOURCE_COMMIT" "$CURRENT_LINK" "$BIN_DIR" "$WORKSPACE_DIR" "$PROJECT_DIR" "$PROFILE" "$VERSION"
+printf 'UPDATE_LOCK path=%s\n' "$LOCK_DIR"
+printf 'UPDATE_LOG path=%s\n' "$UPDATE_LOG"
+
+if [ "$CONFIRM" -eq 1 ]; then
+  [ -L "$CURRENT_LINK" ] || die "current link is missing or not a symlink: $CURRENT_LINK"
+  OLD_TARGET="$(readlink "$CURRENT_LINK")"
+  OLD_REAL="$(canonical_dir "$CURRENT_LINK")" || die "current link target missing: $CURRENT_LINK"
+  [ "$OLD_REAL" != "$SOURCE" ] || die "refusing installed-to-live source symlink: $CURRENT_LINK -> $SOURCE"
+fi
+
+set +e
+STATUS_OUTPUT="$(run_mercury_env "$SOURCE" "$PROJECT_DIR" "$PROFILE" "$SOURCE/bin/mercury" package status --source "$SOURCE" --installed "$CURRENT_LINK" 2>&1)"
+STATUS_CODE=$?
+set -e
+printf '%s\n' "$STATUS_OUTPUT"
+if [ "$STATUS_CODE" -ne 0 ]; then
+  die "package status refused update (exit $STATUS_CODE)"
+fi
+case "$STATUS_OUTPUT" in
+  *"STATUS result=up-to-date"*)
+    printf 'UPDATE result=up-to-date action=no-op\n'
+    exit 0
+    ;;
+  *"STATUS result=not-installed"*)
+    die "installed Mercury not found; use install.sh --install --confirm for the first install"
+    ;;
+  *"STATUS result=stale"*) ;;
+  *)
+    die "package status did not produce a usable stale/up-to-date result"
+    ;;
+esac
+
+if [ "$DRY_RUN" -eq 1 ]; then
+  printf 'UPDATE_DRY_RUN planned_export=%s\n' "$INSTALL_ROOT/.update-build-$VERSION/export"
+  printf 'UPDATE_DRY_RUN planned_install_dir=%s\n' "$INSTALL_DIR"
+  print_command "$SOURCE/bin/mercury" package build --source "$SOURCE" --output "$INSTALL_ROOT/.update-build-$VERSION/export"
+  print_command "$INSTALL_ROOT/.update-build-$VERSION/export/install.sh" --install --confirm --source "$INSTALL_ROOT/.update-build-$VERSION/export" --install-dir "$INSTALL_DIR" --current-link "$CURRENT_LINK" --bin-dir "$BIN_DIR" --workspace "$WORKSPACE_DIR" --project "$PROJECT_DIR" --version "$VERSION"
+  printf 'UPDATE_DRY_RUN PASS writes=0\n'
+  exit 0
+fi
+
+[ ! -e "$INSTALL_DIR" ] || die "fresh install dir already exists: $INSTALL_DIR"
+
+mkdir -p "$INSTALL_ROOT" "$VERSIONS_DIR"
+acquire_lock
+trap 'release_lock' EXIT INT TERM
+
+BUILD_WORK="$(mktemp -d "$INSTALL_ROOT/.update-build.XXXXXX")"
+EXPORT_DIR="$BUILD_WORK/export"
+if ! run_mercury_env "$SOURCE" "$PROJECT_DIR" "$PROFILE" "$SOURCE/bin/mercury" package build --source "$SOURCE" --output "$EXPORT_DIR"; then
+  fail_update "package build failed"
+fi
+EXPORT_HASH="$(tree_hash "$EXPORT_DIR")"
+WORKSPACE_BACKUP="$BUILD_WORK/workspace-backup"
+if ! backup_workspace "$WORKSPACE_BACKUP"; then
+  fail_update "workspace backup failed"
+fi
+
+if ! MERCURY_INSTALL_PROFILE="$PROFILE" "$EXPORT_DIR/install.sh" --install --confirm --source "$EXPORT_DIR" \
+  --install-dir "$INSTALL_DIR" --current-link "$CURRENT_LINK" --bin-dir "$BIN_DIR" \
+  --workspace "$WORKSPACE_DIR" --project "$PROJECT_DIR" --version "$VERSION"; then
+  fail_update "install failed; current remained at $OLD_TARGET"
+fi
+
+if [ "$(readlink "$CURRENT_LINK")" != "$INSTALL_DIR" ]; then
+  fail_update "current link did not point at new install after install"
+fi
+if ! run_mercury_env "$WORKSPACE_DIR" "$PROJECT_DIR" "$PROFILE" "$CURRENT_LINK/bin/mercury" package status --source "$SOURCE" --installed "$CURRENT_LINK"; then
+  fail_update "post-update package status failed"
+fi
+if ! run_mercury_env "$WORKSPACE_DIR" "$PROJECT_DIR" "$PROFILE" "$CURRENT_LINK/bin/mercury" --check --profile "$PROFILE"; then
+  fail_update "post-update check failed"
+fi
+if ! run_mercury_env "$WORKSPACE_DIR" "$PROJECT_DIR" "$PROFILE" "$CURRENT_LINK/bin/mercury" doctor --profile "$PROFILE"; then
+  fail_update "post-update doctor failed"
+fi
+
+append_update_log "success" ""
+rm -rf "$BUILD_WORK"
+release_lock
+trap - EXIT INT TERM
+printf 'UPDATE PASS old_target=%s new_target=%s export_hash=%s log=%s\n' "$OLD_TARGET" "$INSTALL_DIR" "$EXPORT_HASH" "$UPDATE_LOG"

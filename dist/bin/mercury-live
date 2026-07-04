@@ -1,0 +1,2919 @@
+#!/usr/bin/env bash
+# mercury-live - visible Mercury pane feed + automated baton dispatcher.
+set -euo pipefail
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+
+MERCURY_HOME_RESOLVED="${MERCURY_HOME:-${MERCURY_COLLAB:-$HOME/collab}}"
+COLLAB="$MERCURY_HOME_RESOLVED"
+SESSION="${MERCURY_SESSION:-mercury}"
+WINDOW="${MERCURY_WINDOW:-agents}"
+LIVE_DIR="${MERCURY_LIVE_DIR:-${TMPDIR:-/tmp}/mercury-live-${USER:-user}}"
+POLL_SECONDS="${MERCURY_LIVE_POLL_SECONDS:-2}"
+AUTO_HANDOFF="${MERCURY_AUTO_HANDOFF:-${MERCURY_AUTO_NUDGE:-1}}"
+PEER_LISTENER="${MERCURY_PEER_LISTENER:-1}"
+PRESENCE_LISTENER="${MERCURY_PRESENCE_LISTENER:-1}"
+PRESENCE_TRIGGER="${MERCURY_PRESENCE_TRIGGER:-1}"
+PRESENCE_DIR="${MERCURY_PRESENCE_DIR:-$COLLAB/state/presence}"
+INBOX_DIR="${MERCURY_INBOX_DIR:-$COLLAB/state/inbox}"
+TASK_DIR="${MERCURY_TASK_DIR:-$COLLAB/state/tasks}"
+CURRENT_TASK_FILE="${MERCURY_CURRENT_TASK_FILE:-$COLLAB/state/current-task.md}"
+MEMORY_BIN="${MERCURY_MEMORY_BIN:-$COLLAB/bin/mercury-memory}"
+MEMORY_RECALL_ON_TASK="${MERCURY_MEMORY_RECALL_ON_TASK:-1}"
+COMPACT_PROMPTS="${MERCURY_COMPACT_PROMPTS:-1}"
+AUTO_INPUT="${MERCURY_AUTO_INPUT:-0}"
+DISPLAY_PANES="${MERCURY_DISPLAY_PANES:-0}"
+PRESENCE_AUTO_INPUT="${MERCURY_PRESENCE_AUTO_INPUT:-1}"
+HANDOFF_AUTO_INPUT="${MERCURY_HANDOFF_AUTO_INPUT:-1}"
+PEER_AUTO_INPUT="${MERCURY_PEER_AUTO_INPUT:-0}"
+PRESENCE_TRIGGER_AUTO_INPUT="${MERCURY_PRESENCE_TRIGGER_AUTO_INPUT:-1}"
+PRESENCE_MARKER_WAIT_SECONDS="${MERCURY_PRESENCE_MARKER_WAIT_SECONDS:-0}"
+PRESENCE_DISPATCH_CAP="${MERCURY_PRESENCE_DISPATCH_CAP:-6}"
+CODEX_SUBMIT_VERIFY_SECONDS="${MERCURY_CODEX_SUBMIT_VERIFY_SECONDS:-0.6}"
+CODEX_SUBMIT_SETTLE_SECONDS="${MERCURY_CODEX_SUBMIT_SETTLE_SECONDS:-0.35}"
+CODEX_SUBMIT_RETRY_SECONDS="${MERCURY_CODEX_SUBMIT_RETRY_SECONDS:-0.25}"
+CODEX_SUBMIT_RETRY_COUNT="${MERCURY_CODEX_SUBMIT_RETRY_COUNT:-2}"
+CODEX_RESUME_BLOCKED_GOAL="${MERCURY_CODEX_RESUME_BLOCKED_GOAL:-1}"
+CODEX_RESUME_COOLDOWN_SECONDS="${MERCURY_CODEX_RESUME_COOLDOWN_SECONDS:-30}"
+HANDOFF_STABLE_SECONDS="${MERCURY_HANDOFF_STABLE_SECONDS:-1}"
+HANDOFF_STABLE_TRIES="${MERCURY_HANDOFF_STABLE_TRIES:-5}"
+AUTO_DISPATCH_CAP="${MERCURY_AUTO_DISPATCH_CAP:-3}"
+# Closed-loop baton delivery (20260703-mercury-handoff-review): the edge dispatch is fire-and-forget with
+# silent loss paths (cap drops, gate misjudgments, unresolved panes), so a LEVEL-TRIGGERED reconciler
+# re-dispatches an actionable baton with exponential backoff until the target agent's log shard proves
+# PICKUP (a line mentioning the task id after dispatch time). Losses become delays, never silence.
+BATON_RECONCILE_SECONDS="${MERCURY_BATON_RECONCILE_SECONDS:-15}"
+BATON_BACKOFF_BASE_SECONDS="${MERCURY_BATON_BACKOFF_BASE_SECONDS:-45}"
+BATON_BACKOFF_MAX_SECONDS="${MERCURY_BATON_BACKOFF_MAX_SECONDS:-600}"
+GATE_BLOCK_WARN_SECONDS="${MERCURY_GATE_BLOCK_WARN_SECONDS:-120}"
+QUEUE_LOCK_WAIT_SECONDS="${MERCURY_QUEUE_LOCK_WAIT_SECONDS:-5}"
+QUEUE_LOCK_STALE_SECONDS="${MERCURY_QUEUE_LOCK_STALE_SECONDS:-60}"
+PHASE_WALKER_SECONDS="${MERCURY_PHASE_WALKER_SECONDS:-15}"
+PLAN_LOCK_WAIT_SECONDS="${MERCURY_PLAN_LOCK_WAIT_SECONDS:-5}"
+PLAN_LOCK_STALE_SECONDS="${MERCURY_PLAN_LOCK_STALE_SECONDS:-120}"
+PHASE_STALL_SECONDS="${MERCURY_PHASE_STALL_SECONDS:-1800}"
+
+usage() {
+  cat <<'EOF'
+usage: mercury-live [run|setup|status|help]
+
+run     Set up pane capture, print a live feed, dispatch actionable HANDOFF changes, forward peer log updates, and send presence observer updates.
+setup   Set up pane capture only.
+status  Print resolved pane targets and current HANDOFF summary.
+EOF
+}
+
+quote() {
+  printf "%q" "$1"
+}
+
+field_value() {
+  local file="$1" key="$2"
+  awk -v key="$key" '
+    $0 ~ ("^" key ":[[:space:]]*") {
+      sub("^[^:]*:[[:space:]]*", "")
+      print
+      exit
+    }
+  ' "$file"
+}
+
+handoff_file() {
+  printf '%s/HANDOFF.md\n' "$COLLAB"
+}
+
+log_shard() {
+  local agent="$1"
+  printf '%s/log/handoff.%s.md\n' "$COLLAB" "$agent"
+}
+
+presence_file() {
+  local agent="$1"
+  printf '%s/%s.md\n' "$PRESENCE_DIR" "$agent"
+}
+
+presence_sent_file() {
+  local source="$1" target="$2" fingerprint="$3"
+  printf '%s/.sent-%s-%s-%s\n' "$PRESENCE_DIR" "$source" "$target" "$fingerprint"
+}
+
+presence_window_file() {
+  local agent="$1"
+  printf '%s/presence-window-%s.state\n' "$LIVE_DIR" "$agent"
+}
+
+presence_pending_marker_file() {
+  local source="$1"
+  printf '%s/presence-pending-%s.state\n' "$LIVE_DIR" "$source"
+}
+
+inbox_agent_dir() {
+  local agent="$1"
+  printf '%s/%s\n' "$INBOX_DIR" "$agent"
+}
+
+current_task_file() {
+  printf '%s\n' "$CURRENT_TASK_FILE"
+}
+
+inbox_count() {
+  local agent="$1" dir
+  dir="$(inbox_agent_dir "$agent")"
+  if [ -d "$dir" ]; then
+    find "$dir" -type f -name '*.md' 2>/dev/null | wc -l | tr -d '[:space:]'
+  else
+    printf '0\n'
+  fi
+}
+
+task_archive_count() {
+  if [ -d "$TASK_DIR" ]; then
+    find "$TASK_DIR" -type f -name '*.md' 2>/dev/null | wc -l | tr -d '[:space:]'
+  else
+    printf '0\n'
+  fi
+}
+
+recall_packet_count() {
+  if [ -d "$COLLAB/state/recall" ]; then
+    find "$COLLAB/state/recall" -type f -name '*.md' 2>/dev/null | wc -l | tr -d '[:space:]'
+  else
+    printf '0\n'
+  fi
+}
+
+memory_recall_on_task_enabled() {
+  case "$MEMORY_RECALL_ON_TASK" in
+    1|true|TRUE|yes|YES|on|ON) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+write_task_recall_packet() {
+  local summary="$1"
+  if ! memory_recall_on_task_enabled; then
+    return 0
+  fi
+  if [ "$summary" = "summary pending" ] || [ ! -x "$MEMORY_BIN" ]; then
+    return 0
+  fi
+  MERCURY_HOME="$COLLAB" MERCURY_COLLAB="$COLLAB" "$MEMORY_BIN" recall --packet --limit 8 "$summary" 2>/dev/null | tail -n 1 || true
+}
+
+file_hash() {
+  cksum "$1" | awk '{ print $1 ":" $2 }'
+}
+
+line_count() {
+  wc -l < "$1" | tr -d '[:space:]'
+}
+
+live_temp_file() {
+  local prefix="$1"
+  mkdir -p "$LIVE_DIR"
+  mktemp "$LIVE_DIR/${prefix}.XXXXXX"
+}
+
+other_agent() {
+  case "$1" in
+    claude-code) printf 'codex\n' ;;
+    codex) printf 'claude-code\n' ;;
+    *) return 1 ;;
+  esac
+}
+
+queue_file() {
+  local agent="$1"
+  printf '%s/queued-%s.prompts\n' "$LIVE_DIR" "$agent"
+}
+
+queue_lock_dir() {
+  local agent="$1"
+  printf '%s/queued-%s.lock\n' "$LIVE_DIR" "$agent"
+}
+
+auto_state_file() {
+  local agent="$1"
+  printf '%s/auto-send-%s.state\n' "$LIVE_DIR" "$agent"
+}
+
+codex_goal_resume_state_file() {
+  printf '%s/codex-goal-resume.state\n' "$LIVE_DIR"
+}
+
+instance_pid_file() {
+  printf '%s/mercury-live.pid\n' "$LIVE_DIR"
+}
+
+instance_lock_dir() {
+  printf '%s/mercury-live.instance.lock\n' "$LIVE_DIR"
+}
+
+hash_text() {
+  cksum | awk '{ print $1 ":" $2 }'
+}
+
+# --- closed-loop baton delivery: durable decision log + ledger + pickup proof ---------------------
+# Every dispatch decision lands durably here (the display pane scrollback is not evidence).
+dispatch_log() {
+  mkdir -p "$LIVE_DIR"
+  printf '%s\t%s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$*" >> "$LIVE_DIR/dispatch.log" 2>/dev/null || true
+}
+
+baton_ledger_file() {
+  printf '%s/baton-ledger\n' "$LIVE_DIR"
+}
+
+# Ledger line: fp <TAB> target <TAB> attempts <TAB> last_attempt_epoch <TAB> shard_baseline <TAB> state
+# state: armed (watched, not yet re-dispatched) | sent (dispatch attempted) | pickup (verified in shard).
+write_baton_ledger() {
+  mkdir -p "$LIVE_DIR"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" "$6" > "$(baton_ledger_file)" 2>/dev/null || true
+}
+
+clear_baton_ledger() {
+  rm -f "$(baton_ledger_file)"
+}
+
+read_baton_ledger() {
+  L_FP=""; L_TARGET=""; L_ATTEMPTS=0; L_LAST=0; L_BASELINE=0; L_STATE=""
+  local f line
+  f="$(baton_ledger_file)"
+  [ -f "$f" ] || return 1
+  IFS= read -r line < "$f" || true
+  [ -n "$line" ] || return 1
+  IFS=$'\t' read -r L_FP L_TARGET L_ATTEMPTS L_LAST L_BASELINE L_STATE <<LEDGER_EOF
+$line
+LEDGER_EOF
+  case "$L_ATTEMPTS" in ''|*[!0-9]*) L_ATTEMPTS=0 ;; esac
+  case "$L_LAST" in ''|*[!0-9]*) L_LAST=0 ;; esac
+  case "$L_BASELINE" in ''|*[!0-9]*) L_BASELINE=0 ;; esac
+}
+
+# PICKUP PROOF: the protocol requires agents to log every pickup/progress with the task id, so a shard
+# line mentioning the task id APPENDED AFTER the dispatch baseline is the delivery acknowledgment.
+baton_picked_up() {
+  local fp="$1" target="$2" baseline="$3" task_id file total
+  task_id="${fp%%|*}"
+  [ -n "$task_id" ] || return 1
+  file="$(log_shard "$target")"
+  [ -f "$file" ] || return 1
+  total="$(line_count "$file")"
+  [ "$total" -gt "$baseline" ] || return 1
+  tail -n +"$((baseline + 1))" "$file" 2>/dev/null | grep -F -q -- "$task_id"
+}
+
+# ADVISORY diagnostic only (never gates delivery): why does the readiness gate consider a pane busy?
+# Surfaced when a non-empty queue is blocked for a long time, so silent chrome-drift breakage in
+# pane_ready_for_auto_input becomes a one-line log read instead of an invisible wedge.
+pane_busy_reason() {
+  local pane="$1" agent="${2:-}" glyph recent prompt_line rest
+  case "$agent" in
+    claude-code) glyph="\u276f" ;;
+    codex) glyph="\u203a" ;;
+    *) printf 'unknown-agent\n'; return ;;
+  esac
+  glyph="$(printf '%b' "$glyph")"
+  recent="$(tmux capture-pane -p -t "$pane" -S -40 2>/dev/null | strip_ansi | tail -n 30 || true)"
+  if [ -z "${recent//[[:space:]]/}" ]; then
+    printf 'empty-capture\n'
+    return
+  fi
+  prompt_line="$(printf '%s\n' "$recent" | awk -v g="$glyph" 'index($0, g) { last = $0 } END { print last }')"
+  if [ -z "$prompt_line" ]; then
+    printf 'no-prompt-glyph\n'
+    return
+  fi
+  rest="$(printf '%s' "${prompt_line#*"$glyph"}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | cut -c 1-40)"
+  if [ -n "$rest" ]; then
+    printf 'prompt-remainder:%s\n' "$rest"
+    return
+  fi
+  printf 'trailing:%s\n' "$(printf '%s\n' "$recent" | awk 'NF' | tail -n 1 | cut -c 1-60)"
+}
+
+compact_prompts_enabled() {
+  case "$COMPACT_PROMPTS" in
+    1|true|TRUE|yes|YES|on|ON) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+auto_input_enabled() {
+  case "$AUTO_INPUT" in
+    1|true|TRUE|yes|YES|on|ON) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+presence_auto_input_enabled() {
+  case "$PRESENCE_AUTO_INPUT" in
+    1|true|TRUE|yes|YES|on|ON) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+handoff_auto_input_enabled() {
+  case "$HANDOFF_AUTO_INPUT" in
+    1|true|TRUE|yes|YES|on|ON) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+peer_auto_input_enabled() {
+  case "$PEER_AUTO_INPUT" in
+    1|true|TRUE|yes|YES|on|ON) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+presence_trigger_auto_input_enabled() {
+  case "$PRESENCE_TRIGGER_AUTO_INPUT" in
+    1|true|TRUE|yes|YES|on|ON) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+codex_resume_blocked_goal_enabled() {
+  case "$CODEX_RESUME_BLOCKED_GOAL" in
+    1|true|TRUE|yes|YES|on|ON) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+display_panes_enabled() {
+  case "$DISPLAY_PANES" in
+    1|true|TRUE|yes|YES|on|ON) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+write_inbox_prompt_file() {
+  local agent="$1" label="$2" prompt="$3" cap_key="$4" expected_fp="$5"
+  local dir prompt_hash id file tmp
+  dir="$(inbox_agent_dir "$agent")"
+  mkdir -p "$dir"
+  prompt_hash="$(printf '%s|%s|%s|%s\n%s\n' "$agent" "$label" "$cap_key" "$expected_fp" "$prompt" | hash_text | tr ':' '-')"
+  id="$(date '+%Y%m%dT%H%M%S')-$prompt_hash"
+  file="$dir/$id.md"
+  tmp="$(mktemp "$dir/.${id}.XXXXXX")"
+  {
+    printf '# Mercury wake inbox\n'
+    printf 'protocol_version: 1\n'
+    printf 'generated_by: mercury-live\n'
+    printf 'created: %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')"
+    printf 'target_agent: %s\n' "$agent"
+    printf 'label: %s\n' "$label"
+    printf 'expected_handoff_fingerprint: %s\n' "${expected_fp:--}"
+    printf 'cap_key: %s\n' "${cap_key:-handoff}"
+    printf 'operator_action_required: no\n'
+    printf '\n'
+    printf '## Instruction\n'
+    printf '%s\n' "$prompt"
+  } > "$tmp"
+  mv "$tmp" "$file"
+  printf '%s\n' "$file"
+}
+
+wake_prompt_for_inbox_file() {
+  local file="$1"
+  printf 'Mercury wake: read %s and follow it only if still applicable. This was auto-submitted by mercury-live; Operator should not forward or resend it.' "$file"
+}
+
+write_inbox_prompt() {
+  local agent="$1" label="$2" prompt="$3" cap_key="$4" expected_fp="$5"
+  local file
+  file="$(write_inbox_prompt_file "$agent" "$label" "$prompt" "$cap_key" "$expected_fp")"
+  wake_prompt_for_inbox_file "$file"
+}
+
+queue_count() {
+  local file="$1"
+  if [ -f "$file" ]; then
+    line_count "$file"
+  else
+    printf '0\n'
+  fi
+}
+
+presence_queue_count() {
+  local file="$1"
+  if [ -f "$file" ]; then
+    grep -c $'\tpresence:' "$file" 2>/dev/null || true
+  else
+    printf '0\n'
+  fi
+}
+
+pending_presence_trigger() {
+  local agent="$1" file entry sep offset
+  file="$(presence_pending_marker_file "$agent")"
+  if [ ! -f "$file" ]; then
+    printf '\n'
+    return
+  fi
+  IFS= read -r entry < "$file" || true
+  sep=$'\t'
+  if [[ "${entry:-}" == *"$sep"* ]]; then
+    entry="${entry#*$sep}"
+    offset="${entry%%$sep*}"
+    printf 'line-%s\n' "$offset"
+  else
+    printf 'unknown\n'
+  fi
+}
+
+# Portable mtime (macOS/Linux) for stale-lock detection.
+lock_mtime() {
+  stat -f %m "$1" 2>/dev/null || stat -c %Y "$1" 2>/dev/null || printf '0\n'
+}
+
+# BOUNDED lock acquisition with stale recovery (B1, codex 20260703): the old unbounded spin could hang
+# the edge dispatch AND the reconciler forever on a stale queued-*.lock (a crashed holder never releases
+# a bare mkdir dir). Retry up to QUEUE_LOCK_WAIT_SECONDS; if a lock older than QUEUE_LOCK_STALE_SECONDS
+# blocks us, reclaim it ONCE (durably logged) and retry; if still blocked, RETURN NONZERO so the caller
+# records a dispatch.log failure and moves on instead of hanging. A hung delivery loop was the exact
+# failure class this whole task set out to remove.
+acquire_queue_lock() {
+  local agent="$1" lock waited reclaimed now age
+  lock="$(queue_lock_dir "$agent")"
+  waited=0
+  reclaimed=0
+  while ! mkdir "$lock" 2>/dev/null; do
+    now="$(date +%s)"
+    age=$(( now - $(lock_mtime "$lock") ))
+    if [ "$age" -ge "$QUEUE_LOCK_STALE_SECONDS" ] && [ "$reclaimed" -eq 0 ]; then
+      rmdir "$lock" 2>/dev/null || rm -rf "$lock" 2>/dev/null || true
+      reclaimed=1
+      dispatch_log "queue-lock-reclaim agent=$agent stale_age=${age}s"
+      continue
+    fi
+    if awk "BEGIN{exit !($waited >= $QUEUE_LOCK_WAIT_SECONDS)}"; then
+      dispatch_log "queue-lock-timeout agent=$agent waited=${waited}s (delivery deferred; reconciler retries)"
+      return 1
+    fi
+    sleep 0.1
+    waited="$(awk "BEGIN{printf \"%.1f\", $waited + 0.1}")"
+  done
+  return 0
+}
+
+release_queue_lock() {
+  local agent="$1"
+  rmdir "$(queue_lock_dir "$agent")" 2>/dev/null || true
+}
+
+acquire_instance_lock() {
+  local lock
+  lock="$(instance_lock_dir)"
+  mkdir -p "$LIVE_DIR"
+  while ! mkdir "$lock" 2>/dev/null; do
+    sleep 0.1
+  done
+}
+
+release_instance_lock() {
+  rmdir "$(instance_lock_dir)" 2>/dev/null || true
+}
+
+process_is_alive() {
+  local pid="$1"
+  case "$pid" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  kill -0 "$pid" 2>/dev/null
+}
+
+process_looks_like_mercury_live() {
+  local pid="$1" command
+  command="$(ps -p "$pid" -o command= 2>/dev/null || true)"
+  case "$command" in
+    *"mercury-live"*"run"*|*"mercury-live"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+stop_previous_instance() {
+  local old_pid="$1"
+  [ "$old_pid" != "$$" ] || return 0
+  process_is_alive "$old_pid" || return 0
+  if ! process_looks_like_mercury_live "$old_pid"; then
+    printf '%s [mercury-live] pidfile points to pid=%s, but command is not mercury-live; not touching it\n' \
+      "$(date '+%H:%M:%S')" "$old_pid"
+    return 0
+  fi
+  printf '%s [mercury-live] stopping previous coordinator pid=%s for live_dir=%s\n' \
+    "$(date '+%H:%M:%S')" "$old_pid" "$LIVE_DIR"
+  kill "$old_pid" 2>/dev/null || true
+  local attempt
+  for attempt in $(seq 1 30); do
+    process_is_alive "$old_pid" || return 0
+    sleep 0.1
+  done
+  printf '%s [mercury-live] previous coordinator pid=%s did not exit after TERM\n' \
+    "$(date '+%H:%M:%S')" "$old_pid"
+}
+
+claim_single_instance() {
+  local pid_file old_pid
+  mkdir -p "$LIVE_DIR"
+  pid_file="$(instance_pid_file)"
+  acquire_instance_lock
+  if [ -f "$pid_file" ]; then
+    IFS= read -r old_pid < "$pid_file" || old_pid=""
+    stop_previous_instance "$old_pid"
+  fi
+  printf '%s\n' "$$" > "$pid_file"
+  release_instance_lock
+}
+
+release_single_instance() {
+  local pid_file current_pid
+  pid_file="$(instance_pid_file)"
+  if [ -f "$pid_file" ]; then
+    IFS= read -r current_pid < "$pid_file" || current_pid=""
+    if [ "$current_pid" = "$$" ]; then
+      rm -f "$pid_file"
+    fi
+  fi
+  release_instance_lock
+}
+
+drop_first_queue_entry() {
+  local file="$1" tmp
+  tmp="$(live_temp_file queue-drop)"
+  tail -n +2 "$file" > "$tmp" || true
+  mv "$tmp" "$file"
+}
+
+pane_looks_busy() {
+  local pane="$1" agent="${2:-}"
+  ! pane_ready_for_auto_input "$pane" "$agent"
+}
+
+prompt_remainder_is_dim_placeholder() {
+  local raw_line="$1" glyph="$2" visible_rest="${3:-}"
+  [ -n "${visible_rest//[[:space:]]/}" ] || return 1
+  perl -CS -Mutf8 -e '
+    my ($glyph, $line) = @ARGV;
+    my $idx = index($line, $glyph);
+    exit 1 if $idx < 0;
+    my $rest = substr($line, $idx + length($glyph));
+
+    my $dim = 0;
+    my $seen_dim_text = 0;
+    while (length $rest) {
+      if ($rest =~ /^(\e\[([0-9;?]*)[ -\/]*m)/) {
+        my ($seq, $params) = ($1, $2);
+        my @params = split /;/, ($params eq "" ? "0" : $params);
+        for my $param (@params) {
+          $dim = 0 if $param eq "0" || $param eq "22";
+          $dim = 1 if $param eq "2";
+        }
+        substr($rest, 0, length($seq), "");
+        next;
+      }
+      if ($rest =~ s/^\e\[[0-9;?]*[ -\/]*[@-~]//) { next; }
+      if ($rest =~ s/^\e\][^\a]*(\a|\e\\)//) { next; }
+      my $ch = substr($rest, 0, 1, "");
+      next if $ch =~ /\s/;
+      exit 1 unless $dim;
+      $seen_dim_text = 1;
+    }
+
+    exit($seen_dim_text ? 0 : 1);
+  ' "$glyph" "$raw_line"
+}
+
+pane_ready_for_auto_input() {
+  local pane="$1" agent="${2:-}" glyph raw_recent recent prompt_record prompt_no prompt_line raw_prompt_line rest active_before_prompt goal_blocked trailing
+  case "$agent" in
+    claude-code) glyph="❯" ;;
+    codex) glyph="›" ;;
+    *) glyph="" ;;
+  esac
+  [ -n "$glyph" ] || return 1
+  raw_recent="$(tmux capture-pane -p -e -t "$pane" -S -60 2>/dev/null \
+    | tail -n 40 \
+    | perl -CS -pe 's/\x{00a0}/ /g; s/[\x00-\x08\x0B\x0C\x0E-\x1A\x1C-\x1F\x7F]//g' || true)"
+  recent="$(printf '%s\n' "$raw_recent" \
+    | strip_ansi \
+    | perl -CS -pe 's/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]//g' || true)"
+  [ -n "${recent//[[:space:]]/}" ] || return 1
+  prompt_record="$(printf '%s\n' "$recent" | awk -v glyph="$glyph" '
+    {
+      line = $0
+      sub(/^[[:space:]]*/, "", line)
+      if (index(line, glyph) == 1) {
+        line_no = NR
+        last = line
+      }
+    }
+    END {
+      if (line_no != "") {
+        printf "%s\t%s\n", line_no, last
+      }
+    }
+  ')"
+  [ -n "$prompt_record" ] || return 1
+  prompt_no="${prompt_record%%$'\t'*}"
+  prompt_line="${prompt_record#*$'\t'}"
+  [ -n "$prompt_line" ] || return 1
+  raw_prompt_line="$(printf '%s\n' "$raw_recent" | sed -n "${prompt_no}p")"
+  rest="${prompt_line#"$glyph"}"
+  rest="$(printf '%s' "$rest" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+  if [ -n "$rest" ] && ! prompt_remainder_is_dim_placeholder "$raw_prompt_line" "$glyph" "$rest"; then
+    return 1
+  fi
+  if [ "$agent" = "codex" ]; then
+    active_before_prompt="$(printf '%s\n' "$recent" | awk -v start="$prompt_no" '
+      NR >= start { exit }
+      NR < start - 8 { next }
+      {
+        line = $0
+        sub(/^[[:space:]]*/, "", line)
+        sub(/[[:space:]]*$/, "", line)
+      }
+      line ~ /^[^[:alnum:]]*(Working|Thinking|Whisking|Tinkering|Transfiguring|Ruminating|Manifesting|Enchanting|Osmosing|Crunching|Wandering)[[:space:]]*\([^)]*[0-9][^)]*esc to interrupt[^)]*\)/ {
+        print
+        exit
+      }
+      line ~ /^[^[:alnum:]]*still thinking[[:space:]]*\([^)]*[0-9][^)]*\)/ {
+        print
+        exit
+      }
+    ')"
+    if [ -n "$active_before_prompt" ]; then
+      return 1
+    fi
+    goal_blocked="$(printf '%s\n' "$recent" | awk -v start="$prompt_no" '
+      NR <= start { next }
+      {
+        line = $0
+        sub(/^[[:space:]]*/, "", line)
+        sub(/[[:space:]]*$/, "", line)
+        if (line ~ /^gpt-[^[:space:]]+[[:space:]]/ && line ~ /Goal blocked[[:space:]]*\(\/goal resume\)/) {
+          print line
+          exit
+        }
+      }
+    ')"
+    if [ -n "$goal_blocked" ]; then
+      return 1
+    fi
+  fi
+  trailing="$(printf '%s\n' "$recent" | awk -v start="$prompt_no" '
+    NR <= start { next }
+    {
+      line = $0
+      sub(/^[[:space:]]*/, "", line)
+      sub(/[[:space:]]*$/, "", line)
+      if (line == "") { next }
+      if (line ~ /^gpt-[^[:space:]]+[[:space:]]/) { next }
+	      if (line ~ /esc to interrupt|still thinking|tab to queue message|queue message|Working|Thinking|Whisking|Tinkering|Transfiguring|Ruminating|Manifesting|Enchanting|Osmosing|Crunching|Wandering/) {
+	        print line
+	        next
+	      }
+	      if (line ~ /^[─━═-]+$/) { next }
+	      if (line ~ /^⏵/) { next }
+	      if (line ~ /bypass permissions/) { next }
+	      print line
+	    }
+	  ')"
+	  [ -z "$trailing" ]
+}
+
+pane_has_generated_prompt_draft() {
+  local pane="$1" agent="${2:-}" glyph recent prompt_record prompt_line rest
+  case "$agent" in
+    claude-code) glyph="❯" ;;
+    codex) glyph="›" ;;
+    *) glyph="" ;;
+  esac
+  [ -n "$glyph" ] || return 1
+  recent="$(tmux capture-pane -p -e -t "$pane" -S -60 2>/dev/null \
+    | tail -n 40 \
+    | strip_ansi \
+    | perl -CS -pe 's/\x{00a0}/ /g; s/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]//g' || true)"
+  prompt_record="$(printf '%s\n' "$recent" | awk -v glyph="$glyph" '
+    {
+      line = $0
+      sub(/^[[:space:]]*/, "", line)
+      if (index(line, glyph) == 1) {
+        line_no = NR
+        last = line
+      }
+    }
+    END {
+      if (line_no != "") {
+        printf "%s\t%s\n", line_no, last
+      }
+    }
+	  ')"
+	  [ -n "$prompt_record" ] || return 1
+	  prompt_line="${prompt_record#*$'\t'}"
+	  rest="${prompt_line#"$glyph"}"
+	  rest="$(printf '%s' "$rest" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+	  [ -n "$rest" ] || return 1
+	  is_mercury_generated_input "$rest"
+}
+
+pane_has_codex_goal_resume_draft() {
+  local pane="$1" glyph recent prompt_line rest
+  glyph="›"
+  recent="$(tmux capture-pane -p -e -t "$pane" -S -20 2>/dev/null \
+    | tail -n 12 \
+    | strip_ansi \
+    | perl -CS -pe 's/\x{00a0}/ /g; s/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]//g' || true)"
+  prompt_line="$(printf '%s\n' "$recent" | awk -v glyph="$glyph" '
+    {
+      line = $0
+      sub(/^[[:space:]]*/, "", line)
+      if (index(line, glyph) == 1) {
+        last = line
+      }
+    }
+    END { print last }
+  ')"
+  [ -n "$prompt_line" ] || return 1
+  rest="${prompt_line#"$glyph"}"
+  rest="$(printf '%s' "$rest" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+  [ "$rest" = "/goal resume" ]
+}
+
+pane_codex_goal_blocked_resume_ready() {
+  local pane="$1" glyph raw_recent recent prompt_record prompt_no prompt_line raw_prompt_line rest active_before_prompt goal_blocked trailing
+  glyph="›"
+  raw_recent="$(tmux capture-pane -p -e -t "$pane" -S -60 2>/dev/null \
+    | tail -n 40 \
+    | perl -CS -pe 's/\x{00a0}/ /g; s/[\x00-\x08\x0B\x0C\x0E-\x1A\x1C-\x1F\x7F]//g' || true)"
+  recent="$(printf '%s\n' "$raw_recent" \
+    | strip_ansi \
+    | perl -CS -pe 's/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]//g' || true)"
+  [ -n "${recent//[[:space:]]/}" ] || return 1
+  prompt_record="$(printf '%s\n' "$recent" | awk -v glyph="$glyph" '
+    {
+      line = $0
+      sub(/^[[:space:]]*/, "", line)
+      if (index(line, glyph) == 1) {
+        line_no = NR
+        last = line
+      }
+    }
+    END {
+      if (line_no != "") {
+        printf "%s\t%s\n", line_no, last
+      }
+    }
+  ')"
+  [ -n "$prompt_record" ] || return 1
+  prompt_no="${prompt_record%%$'\t'*}"
+  prompt_line="${prompt_record#*$'\t'}"
+  raw_prompt_line="$(printf '%s\n' "$raw_recent" | sed -n "${prompt_no}p")"
+  rest="${prompt_line#"$glyph"}"
+  rest="$(printf '%s' "$rest" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+  if [ -n "$rest" ] && ! prompt_remainder_is_dim_placeholder "$raw_prompt_line" "$glyph" "$rest"; then
+    return 1
+  fi
+  active_before_prompt="$(printf '%s\n' "$recent" | awk -v start="$prompt_no" '
+    NR >= start { exit }
+    NR < start - 8 { next }
+    {
+      line = $0
+      sub(/^[[:space:]]*/, "", line)
+      sub(/[[:space:]]*$/, "", line)
+    }
+    line ~ /^[^[:alnum:]]*(Working|Thinking|Whisking|Tinkering|Transfiguring|Ruminating|Manifesting|Enchanting|Osmosing|Crunching|Wandering)[[:space:]]*\([^)]*[0-9][^)]*esc to interrupt[^)]*\)/ {
+      print
+      exit
+    }
+    line ~ /^[^[:alnum:]]*still thinking[[:space:]]*\([^)]*[0-9][^)]*\)/ {
+      print
+      exit
+    }
+  ')"
+  [ -z "$active_before_prompt" ] || return 1
+  goal_blocked="$(printf '%s\n' "$recent" | awk -v start="$prompt_no" '
+    NR <= start { next }
+    {
+      line = $0
+      sub(/^[[:space:]]*/, "", line)
+      sub(/[[:space:]]*$/, "", line)
+      if (line ~ /^gpt-[^[:space:]]+[[:space:]]/ && line ~ /Goal blocked[[:space:]]*\(\/goal resume\)/) {
+        print line
+        exit
+      }
+    }
+  ')"
+  [ -n "$goal_blocked" ] || return 1
+  trailing="$(printf '%s\n' "$recent" | awk -v start="$prompt_no" '
+    NR <= start { next }
+    {
+      line = $0
+      sub(/^[[:space:]]*/, "", line)
+      sub(/[[:space:]]*$/, "", line)
+      if (line == "") { next }
+      if (line ~ /^gpt-[^[:space:]]+[[:space:]]/) { next }
+      if (line ~ /esc to interrupt|still thinking|tab to queue message|queue message|Working|Thinking|Whisking|Tinkering|Transfiguring|Ruminating|Manifesting|Enchanting|Osmosing|Crunching|Wandering/) {
+        print line
+        next
+      }
+      if (line ~ /^[─━═-]+$/) { next }
+      if (line ~ /^⏵/) { next }
+      if (line ~ /bypass permissions/) { next }
+      print line
+    }
+  ')"
+  [ -z "$trailing" ]
+}
+
+reserve_codex_goal_resume() {
+  local state_file now last cooldown
+  mkdir -p "$LIVE_DIR"
+  state_file="$(codex_goal_resume_state_file)"
+  now="$(date +%s)"
+  last=0
+  if [ -f "$state_file" ]; then
+    IFS= read -r last < "$state_file" || last=0
+  fi
+  case "$last" in
+    ''|*[!0-9]*) last=0 ;;
+  esac
+  cooldown="$(codex_resume_cooldown_seconds)"
+  if [ $((now - last)) -lt "$cooldown" ]; then
+    return 1
+  fi
+  printf '%s\n' "$now" > "$state_file"
+}
+
+maybe_resume_codex_goal() {
+  local pane="$1"
+  codex_resume_blocked_goal_enabled || return 1
+  pane_codex_goal_blocked_resume_ready "$pane" || return 1
+  reserve_codex_goal_resume || return 1
+  submit_text_to_agent codex "$pane" '/goal resume'
+  if ! ensure_codex_goal_resume_submitted "$pane"; then
+    return 1
+  fi
+  printf '%s [mercury-live] requested codex goal resume; queued prompt will retry after readiness gate\n' \
+    "$(date '+%H:%M:%S')"
+}
+
+auto_dispatch_cap() {
+  case "$AUTO_DISPATCH_CAP" in
+    ''|*[!0-9]*) printf '0\n' ;;
+    *) printf '%s\n' "$AUTO_DISPATCH_CAP" ;;
+  esac
+}
+
+presence_dispatch_cap() {
+  case "$PRESENCE_DISPATCH_CAP" in
+    ''|*[!0-9]*) printf '0\n' ;;
+    *) printf '%s\n' "$PRESENCE_DISPATCH_CAP" ;;
+  esac
+}
+
+presence_marker_wait_seconds() {
+  case "$PRESENCE_MARKER_WAIT_SECONDS" in
+    ''|*[!0-9]*) printf '8\n' ;;
+    *) printf '%s\n' "$PRESENCE_MARKER_WAIT_SECONDS" ;;
+  esac
+}
+
+codex_resume_cooldown_seconds() {
+  case "$CODEX_RESUME_COOLDOWN_SECONDS" in
+    ''|*[!0-9]*) printf '30\n' ;;
+    *) printf '%s\n' "$CODEX_RESUME_COOLDOWN_SECONDS" ;;
+  esac
+}
+
+decimal_setting() {
+  local value="$1" fallback="$2"
+  awk -v value="$value" -v fallback="$fallback" 'BEGIN {
+    if (value ~ /^[0-9]+([.][0-9]+)?$/) {
+      print value
+    } else {
+      print fallback
+    }
+  }'
+}
+
+integer_setting() {
+  local value="$1" fallback="$2"
+  case "$value" in
+    ''|*[!0-9]*) printf '%s\n' "$fallback" ;;
+    *) printf '%s\n' "$value" ;;
+  esac
+}
+
+codex_submit_settle_seconds() {
+  decimal_setting "$CODEX_SUBMIT_SETTLE_SECONDS" "0.35"
+}
+
+codex_submit_retry_seconds() {
+  decimal_setting "$CODEX_SUBMIT_RETRY_SECONDS" "0.25"
+}
+
+codex_submit_retry_count() {
+  integer_setting "$CODEX_SUBMIT_RETRY_COUNT" "2"
+}
+
+submit_text_to_agent() {
+  local agent="$1" pane="$2" text="$3"
+  tmux send-keys -t "$pane" -l "$text"
+  if [ "$agent" = "codex" ]; then
+    sleep "$(codex_submit_settle_seconds)"
+  fi
+  tmux send-keys -t "$pane" C-m
+}
+
+ensure_codex_generated_prompt_submitted() {
+  local pane="$1" tries max
+  max="$(codex_submit_retry_count)"
+  tries=0
+  while pane_has_generated_prompt_draft "$pane" codex; do
+    if [ "$tries" -ge "$max" ]; then
+      tmux send-keys -t "$pane" C-u
+      return 1
+    fi
+    sleep "$(codex_submit_retry_seconds)"
+    tmux send-keys -t "$pane" C-m
+    sleep "$CODEX_SUBMIT_VERIFY_SECONDS"
+    tries=$((tries + 1))
+  done
+}
+
+ensure_codex_goal_resume_submitted() {
+  local pane="$1" tries max
+  max="$(codex_submit_retry_count)"
+  sleep "$CODEX_SUBMIT_VERIFY_SECONDS"
+  tries=0
+  while pane_has_codex_goal_resume_draft "$pane"; do
+    if [ "$tries" -ge "$max" ]; then
+      tmux send-keys -t "$pane" C-u
+      return 1
+    fi
+    sleep "$(codex_submit_retry_seconds)"
+    tmux send-keys -t "$pane" C-m
+    sleep "$CODEX_SUBMIT_VERIFY_SECONDS"
+    tries=$((tries + 1))
+  done
+}
+
+clean_presence_summary() {
+  local raw="$1"
+  printf '%s' "$raw" \
+    | LC_ALL=C tr '\t\r\n' '   ' \
+    | sed 's/[[:space:]][[:space:]]*/ /g; s/^ //; s/ $//' \
+    | cut -c 1-160
+}
+
+presence_fingerprint() {
+  local source="$1" target="$2" summary="$3" origin="$4" offset="$5"
+  printf '%s|%s|%s|%s|%s\n' "$target" "$source" "$origin" "$offset" "$summary" | hash_text
+}
+
+reserve_auto_send() {
+  local agent="$1" label="$2" cap_key="${3:-}"
+  local cap
+  cap="$(auto_dispatch_cap)"
+  [ "$cap" -gt 0 ] || return 0
+  mkdir -p "$LIVE_DIR"
+  local state_file state_line sep last_fp last_count remainder fp count
+  state_file="$(auto_state_file "$agent")"
+  sep=$'\t'
+  last_fp=""
+  last_count=0
+  if [ -f "$state_file" ]; then
+    IFS= read -r state_line < "$state_file" || true
+    if [[ "${state_line:-}" == *"$sep"* ]]; then
+      last_fp="${state_line%%$sep*}"
+      remainder="${state_line#*$sep}"
+      if [[ "$remainder" == *"$sep"* ]]; then
+        last_count="${remainder##*$sep}"
+      else
+        last_count="$remainder"
+      fi
+    fi
+  fi
+  case "$last_count" in
+    ''|*[!0-9]*) last_count=0 ;;
+  esac
+  if [ -n "$cap_key" ]; then
+    fp="$cap_key"
+  elif ! fp="$(current_fingerprint 2>/dev/null)"; then
+    fp="unknown"
+  fi
+  if [ "$last_fp" != "$fp" ]; then
+    count=0
+  else
+    count="$last_count"
+  fi
+  if [ "$count" -ge "$cap" ]; then
+    printf '%s [mercury-live] suppressed %s to %s: auto-dispatch cap=%s reached for unchanged handoff/pane\n' \
+      "$(date '+%H:%M:%S')" "$label" "$agent" "$cap"
+    return 1
+  fi
+  count=$((count + 1))
+  printf '%s\t%s\n' "$fp" "$count" > "$state_file"
+}
+
+send_prompt_to_agent() {
+  local agent="$1" prompt="$2" label="${3:-auto prompt}" cap_key="${4:-}" expected_fp="${5:--}" transport="${6:-default}"
+  local target delivery_prompt inbox_file active_input
+  LAST_DELIVERY_KIND=""
+  LAST_INBOX_FILE=""
+  active_input=0
+  if [ "$transport" = "presence" ] && presence_auto_input_enabled; then
+    active_input=1
+  elif [ "$transport" = "presence-trigger" ] && presence_trigger_auto_input_enabled; then
+    active_input=1
+  elif [ "$transport" = "handoff" ] && handoff_auto_input_enabled; then
+    active_input=1
+  elif [ "$transport" = "peer" ] && peer_auto_input_enabled; then
+    active_input=1
+  elif [ "$transport" != "presence-trigger" ] && auto_input_enabled; then
+    active_input=1
+  fi
+	  if [ "$active_input" -eq 1 ]; then
+	    target="$(resolve_agent_pane "$agent")"
+	    [ -n "$target" ] || return 1
+	    if pane_looks_busy "$target" "$agent"; then
+	      if [ "$agent" = "codex" ]; then
+	        maybe_resume_codex_goal "$target" || true
+	      fi
+	      return 2
+	    fi
+	  fi
+  if ! reserve_auto_send "$agent" "$label" "$cap_key"; then
+    return 3
+  fi
+  if [ "$active_input" -ne 1 ]; then
+    inbox_file="$(write_inbox_prompt_file "$agent" "$label" "$prompt" "$cap_key" "$expected_fp")"
+    LAST_DELIVERY_KIND="inbox"
+    LAST_INBOX_FILE="$inbox_file"
+    return 4
+  fi
+  delivery_prompt="$prompt"
+  if compact_prompts_enabled || [ "$transport" != "default" ]; then
+    inbox_file="$(write_inbox_prompt_file "$agent" "$label" "$prompt" "$cap_key" "$expected_fp")"
+    LAST_INBOX_FILE="$inbox_file"
+    delivery_prompt="$(wake_prompt_for_inbox_file "$inbox_file")"
+  fi
+  tmux send-keys -t "$target" C-u
+  submit_text_to_agent "$agent" "$target" "$delivery_prompt"
+  if [ "$agent" = "codex" ]; then
+    sleep "$CODEX_SUBMIT_VERIFY_SECONDS"
+    if ! ensure_codex_generated_prompt_submitted "$target"; then
+      return 2
+    fi
+  fi
+  LAST_DELIVERY_KIND="pane"
+}
+
+queue_prompt() {
+  local agent="$1" prompt="$2" expected_fp="${3:--}" cap_key="${4:-}" transport="${5:-default}"
+  mkdir -p "$LIVE_DIR"
+  if ! acquire_queue_lock "$agent"; then
+    # Could not lock the queue (stale/contended). Do NOT hang and do NOT append unlocked. The reconciler
+    # re-drives an actionable baton regardless; a lost non-handoff wake is acceptable vs a hung loop.
+    dispatch_log "queue-append-skipped agent=$agent transport=$transport (lock unavailable)"
+    return 1
+  fi
+  printf '%s\t%s\t%s\t%s\n' "$expected_fp" "$cap_key" "$transport" "$prompt" >> "$(queue_file "$agent")"
+  release_queue_lock "$agent"
+}
+
+deliver_or_queue_prompt() {
+  local agent="$1" label="$2" prompt="$3"
+  local expected_fp="${4:--}"
+  local cap_key="${5:-}"
+  local transport="${6:-default}"
+  local send_status
+  if send_prompt_to_agent "$agent" "$prompt" "$label" "$cap_key" "$expected_fp" "$transport"; then
+    if [ -n "$LAST_INBOX_FILE" ]; then
+      printf '%s [mercury-live] delivered %s to %s via pane wake %s\n' \
+        "$(date '+%H:%M:%S')" "$label" "$agent" "$LAST_INBOX_FILE"
+    else
+      printf '%s [mercury-live] delivered %s to %s\n' "$(date '+%H:%M:%S')" "$label" "$agent"
+    fi
+    return 0
+  else
+    send_status=$?
+  fi
+  if [ "$send_status" -eq 4 ]; then
+    printf '%s [mercury-live] recorded %s for %s in %s (auto input disabled)\n' \
+      "$(date '+%H:%M:%S')" "$label" "$agent" "$LAST_INBOX_FILE"
+    return 0
+  fi
+  if [ "$send_status" -eq 3 ]; then
+    # Cap suppression previously vanished without ANY durable trace. For handoff transport the
+    # reconciler re-dispatches later with a fresh per-attempt cap key, so this is a delay, not a loss.
+    dispatch_log "cap-suppressed agent=$agent label=$label transport=$transport"
+    return 0
+  fi
+  queue_prompt "$agent" "$prompt" "$expected_fp" "$cap_key" "$transport"
+  printf '%s [mercury-live] queued %s for %s (pane busy/unavailable)\n' \
+    "$(date '+%H:%M:%S')" "$label" "$agent"
+  dispatch_log "queued agent=$agent label=$label transport=$transport"
+}
+
+queued_handoff_changed() {
+  local expected_fp="$1"
+  [ "$expected_fp" != "-" ] || return 1
+  local check_snapshot check_fp
+  check_snapshot="$(live_temp_file handoff-queue-check)"
+  if ! read_stable_handoff_snapshot "$check_snapshot"; then
+    rm -f "$check_snapshot"
+    return 2
+  fi
+  check_fp="$(current_fingerprint "$check_snapshot")"
+  rm -f "$check_snapshot"
+  [ "$check_fp" != "$expected_fp" ]
+}
+
+flush_agent_queue() {
+  local agent="$1" file entry expected_fp cap_key transport prompt sep remainder handoff_status send_status
+  file="$(queue_file "$agent")"
+  [ -s "$file" ] || return 0
+  if ! acquire_queue_lock "$agent"; then
+    dispatch_log "queue-flush-skipped agent=$agent (lock unavailable this tick)"
+    return 0
+  fi
+  if [ ! -s "$file" ]; then
+    release_queue_lock "$agent"
+    return 0
+  fi
+  IFS= read -r entry < "$file" || true
+  if [ -z "${entry:-}" ]; then
+    drop_first_queue_entry "$file"
+    release_queue_lock "$agent"
+    return 0
+  fi
+  sep=$'\t'
+  if [[ "$entry" == *"$sep"* ]]; then
+    expected_fp="${entry%%$sep*}"
+    remainder="${entry#*$sep}"
+    if [[ "$remainder" == *"$sep"* ]]; then
+      cap_key="${remainder%%$sep*}"
+      remainder="${remainder#*$sep}"
+      if [[ "$remainder" == *"$sep"* ]]; then
+        transport="${remainder%%$sep*}"
+        prompt="${remainder#*$sep}"
+      else
+        transport="default"
+        prompt="$remainder"
+      fi
+    else
+      cap_key=""
+      transport="default"
+      prompt="$remainder"
+    fi
+  else
+    expected_fp="-"
+    cap_key=""
+    transport="default"
+    prompt="$entry"
+  fi
+  if [[ "$cap_key" == presence:* ]] && current_actionable_handoff_targets "$agent"; then
+    drop_first_queue_entry "$file"
+    release_queue_lock "$agent"
+    printf '%s [mercury-live] suppressed queued presence update for %s: actionable handoff will dispatch\n' \
+      "$(date '+%H:%M:%S')" "$agent"
+    return 0
+  fi
+  if queued_handoff_changed "$expected_fp"; then
+    handoff_status=0
+  else
+    handoff_status=$?
+  fi
+  case "$handoff_status" in
+    0)
+      drop_first_queue_entry "$file"
+      release_queue_lock "$agent"
+      printf '%s [mercury-live] suppressed stale queued handoff for %s\n' "$(date '+%H:%M:%S')" "$agent"
+      return 0
+      ;;
+    2)
+      release_queue_lock "$agent"
+      return 0
+      ;;
+  esac
+  if send_prompt_to_agent "$agent" "$prompt" "queued prompt" "$cap_key" "$expected_fp" "$transport"; then
+    drop_first_queue_entry "$file"
+    release_queue_lock "$agent"
+    if [ -n "$LAST_INBOX_FILE" ]; then
+      printf '%s [mercury-live] delivered queued prompt to %s via pane wake %s\n' \
+        "$(date '+%H:%M:%S')" "$agent" "$LAST_INBOX_FILE"
+    else
+      printf '%s [mercury-live] delivered queued prompt to %s\n' "$(date '+%H:%M:%S')" "$agent"
+    fi
+    return 0
+  else
+    send_status=$?
+  fi
+  if [ "$send_status" -eq 4 ]; then
+    drop_first_queue_entry "$file"
+    release_queue_lock "$agent"
+    printf '%s [mercury-live] recorded queued prompt for %s in %s (auto input disabled)\n' \
+      "$(date '+%H:%M:%S')" "$agent" "$LAST_INBOX_FILE"
+    return 0
+  fi
+  if [ "$send_status" -eq 3 ]; then
+    drop_first_queue_entry "$file"
+    release_queue_lock "$agent"
+    printf '%s [mercury-live] dropped queued prompt for %s after auto-dispatch cap\n' "$(date '+%H:%M:%S')" "$agent"
+    if [ "$transport" = "handoff" ]; then
+      dispatch_log "queue-drop agent=$agent transport=handoff at-cap (reconciler owns re-dispatch with backoff)"
+    else
+      dispatch_log "queue-drop agent=$agent transport=$transport at-cap"
+    fi
+    return 0
+  fi
+  release_queue_lock "$agent"
+}
+
+watch_agent_queue() {
+  local agent="$1" blocked_since=0 now target reason
+  while true; do
+    sleep "$POLL_SECONDS"
+    flush_agent_queue "$agent"
+    # Gate-block telemetry: a NON-EMPTY queue whose target pane reads busy for a long stretch is either a
+    # genuinely long turn or (the historic failure mode) readiness-gate chrome drift reading an IDLE pane
+    # as busy forever. Surface WHY, durably, once per window — silent wedges become a one-line log read.
+    if [ -s "$(queue_file "$agent")" ]; then
+      target="$(resolve_agent_pane "$agent")"
+      if [ -n "$target" ] && pane_looks_busy "$target" "$agent"; then
+        now="$(date +%s)"
+        if [ "$blocked_since" -eq 0 ]; then blocked_since="$now"; fi
+        if [ $((now - blocked_since)) -ge "$GATE_BLOCK_WARN_SECONDS" ]; then
+          reason="$(pane_busy_reason "$target" "$agent" 2>/dev/null || printf 'diagnostic-failed')"
+          dispatch_log "gate-blocked agent=$agent queued=$(queue_count "$agent") for=$((now - blocked_since))s reason=$reason"
+          blocked_since="$now"
+        fi
+      else
+        blocked_since=0
+      fi
+    else
+      blocked_since=0
+    fi
+  done
+}
+
+pane_by_title() {
+  local title="$1"
+  tmux list-panes -t "$SESSION:$WINDOW" -F '#{pane_id}	#{pane_title}' 2>/dev/null \
+    | awk -F '\t' -v title="$title" '$2 == title { print $1; exit }'
+}
+
+pane_by_position() {
+  local requested_index="$1"
+  tmux list-panes -t "$SESSION:$WINDOW" -F '#{pane_id}	#{pane_left}	#{pane_top}	#{pane_title}' 2>/dev/null \
+    | sort -t $'\t' -k3,3n -k2,2n \
+    | awk -F '\t' -v requested_index="$requested_index" '$4 != "mercury-live" { seen += 1; if (seen == requested_index) { print $1; exit } }'
+}
+
+resolve_agent_pane() {
+  local agent="$1"
+  local from_env=""
+  case "$agent" in
+    claude-code) from_env="${MERCURY_CLAUDE_PANE:-}" ;;
+    codex) from_env="${MERCURY_CODEX_PANE:-}" ;;
+  esac
+  if [ -n "$from_env" ]; then
+    printf '%s\n' "$from_env"
+    return
+  fi
+  local by_title
+  by_title="$(pane_by_title "$agent")"
+  if [ -n "$by_title" ]; then
+    printf '%s\n' "$by_title"
+    return
+  fi
+  case "$agent" in
+    claude-code) pane_by_position 1 ;;
+    codex) pane_by_position 2 ;;
+  esac
+}
+
+current_fingerprint() {
+  local handoff="${1:-$(handoff_file)}"
+  local task_id from to status updated plan_id base
+  task_id="$(field_value "$handoff" task_id)"
+  from="$(field_value "$handoff" from)"
+  to="$(field_value "$handoff" to)"
+  status="$(field_value "$handoff" status)"
+  updated="$(field_value "$handoff" updated)"
+  base="$(printf '%s|%s|%s|%s|%s|%s' "$task_id" "$from" "$to" "$status" "$updated" "$(file_hash "$handoff")")"
+  plan_id="$(field_value "$handoff" plan_id)"
+  # Plain baton (no plan_id): byte-identical to before (positions 1-5 + hash never move; back-compat).
+  if [ -z "$plan_id" ]; then printf '%s\n' "$base"; return; fi
+  # Plan baton: append machine identity strictly AFTER the hash (absorbed by the reconciler _hash
+  # catch-all; makes phase identity parseable for doctor/status without moving positions 1-5).
+  printf '%s|%s|%s|%s|%s|%s|%s\n' "$base" "$plan_id" "$(field_value "$handoff" phase_id)" \
+    "$(field_value "$handoff" phase_generation)" "$(field_value "$handoff" phase_round)" \
+    "$(field_value "$handoff" phase_role)" "$(field_value "$handoff" expected_actor)"
+}
+
+print_handoff_summary() {
+  local handoff="${1:-$(handoff_file)}"
+  printf '%s [handoff] task=%s from=%s to=%s status=%s updated=%s\n' \
+    "$(date '+%H:%M:%S')" \
+    "$(field_value "$handoff" task_id)" \
+    "$(field_value "$handoff" from)" \
+    "$(field_value "$handoff" to)" \
+    "$(field_value "$handoff" status)" \
+    "$(field_value "$handoff" updated)"
+}
+
+is_actionable_status() {
+  case "$1" in
+    ready|needs-validation|needs-revision) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+current_actionable_handoff_targets() {
+  local agent="$1"
+  local snapshot to status
+  snapshot="$(live_temp_file handoff-peer-check)"
+  if ! read_stable_handoff_snapshot "$snapshot"; then
+    rm -f "$snapshot"
+    return 1
+  fi
+  to="$(field_value "$snapshot" to)"
+  status="$(field_value "$snapshot" status)"
+  rm -f "$snapshot"
+  [ "$to" = "$agent" ] && is_actionable_status "$status"
+}
+
+reserve_presence_window() {
+  local agent="$1" label="$2"
+  local cap
+  cap="$(presence_dispatch_cap)"
+  [ "$cap" -gt 0 ] || return 0
+  mkdir -p "$LIVE_DIR"
+  local state_file state_line sep last_fp last_count fp count remainder
+  state_file="$(presence_window_file "$agent")"
+  sep=$'\t'
+  last_fp=""
+  last_count=0
+  if [ -f "$state_file" ]; then
+    IFS= read -r state_line < "$state_file" || true
+    if [[ "${state_line:-}" == *"$sep"* ]]; then
+      last_fp="${state_line%%$sep*}"
+      remainder="${state_line#*$sep}"
+      if [[ "$remainder" == *"$sep"* ]]; then
+        last_count="${remainder##*$sep}"
+      else
+        last_count="$remainder"
+      fi
+    fi
+  fi
+  case "$last_count" in
+    ''|*[!0-9]*) last_count=0 ;;
+  esac
+  if ! fp="$(current_fingerprint 2>/dev/null)"; then
+    fp="unknown"
+  fi
+  if [ "$last_fp" != "$fp" ]; then
+    count=0
+  else
+    count="$last_count"
+  fi
+  if [ "$count" -ge "$cap" ]; then
+    printf '%s [mercury-live] suppressed %s: presence-dispatch cap=%s reached for unchanged handoff\n' \
+      "$(date '+%H:%M:%S')" "$label" "$cap"
+    return 1
+  fi
+  count=$((count + 1))
+  printf '%s\t%s\n' "$fp" "$count" > "$state_file"
+}
+
+reserve_presence_fingerprint() {
+  local source="$1" target="$2" fingerprint="$3"
+  mkdir -p "$PRESENCE_DIR"
+  local sent
+  sent="$(presence_sent_file "$source" "$target" "$fingerprint")"
+  if [ -e "$sent" ]; then
+    printf '%s [mercury-live] suppressed duplicate presence update from %s to %s fingerprint=%s\n' \
+      "$(date '+%H:%M:%S')" "$source" "$target" "$fingerprint"
+    return 1
+  fi
+  printf 'protocol_version: 1\nagent: mercury-live\nsource: %s\ntarget: %s\nfingerprint: %s\ncreated: %s\n' \
+    "$source" "$target" "$fingerprint" "$(date '+%Y-%m-%dT%H:%M:%S%z')" > "$sent"
+}
+
+presence_fingerprint_seen() {
+  local source="$1" target="$2" fingerprint="$3"
+  [ -e "$(presence_sent_file "$source" "$target" "$fingerprint")" ]
+}
+
+write_presence_brief() {
+  local source="$1" target="$2" summary="$3" origin="$4" offset="$5" fingerprint="$6" notification="$7"
+  mkdir -p "$PRESENCE_DIR"
+  local handoff_fp tmp
+  if ! handoff_fp="$(current_fingerprint 2>/dev/null)"; then
+    handoff_fp="unknown"
+  fi
+  tmp="$(mktemp "$PRESENCE_DIR/.${source}.XXXXXX")"
+  {
+    printf '# Mercury presence - %s\n' "$source"
+    printf 'protocol_version: 1\n'
+    printf 'generated_by: mercury-live\n'
+    printf 'updated: %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')"
+    printf 'source_agent: %s\n' "$source"
+    printf 'observer_agent: %s\n' "$target"
+    printf 'origin: %s\n' "$origin"
+    printf 'source_offset: %s\n' "$offset"
+    printf 'presence_fingerprint: %s\n' "$fingerprint"
+    printf 'handoff_fingerprint: %s\n' "$handoff_fp"
+    printf 'notification: %s\n' "$notification"
+    printf 'summary: %s\n' "$summary"
+    printf 'ownership: context only; HANDOFF.md controls baton ownership and file claims.\n'
+  } > "$tmp"
+  mv "$tmp" "$(presence_file "$source")"
+}
+
+write_task_brief() {
+  local source="$1" target="$2" summary="$3" origin="$4" offset="$5" fingerprint="$6"
+  local state_dir current archive id tmp task_id status to updated handoff_fp recall_packet
+  state_dir="$(dirname "$(current_task_file)")"
+  mkdir -p "$state_dir" "$TASK_DIR"
+  id="$(date '+%Y%m%dT%H%M%S')-$(printf '%s' "$fingerprint" | tr ':' '-')"
+  current="$(current_task_file)"
+  archive="$TASK_DIR/$id.md"
+  recall_packet="$(write_task_recall_packet "$summary")"
+  task_id="$(field_value "$(handoff_file)" task_id 2>/dev/null || true)"
+  status="$(field_value "$(handoff_file)" status 2>/dev/null || true)"
+  to="$(field_value "$(handoff_file)" to 2>/dev/null || true)"
+  updated="$(field_value "$(handoff_file)" updated 2>/dev/null || true)"
+  if ! handoff_fp="$(current_fingerprint 2>/dev/null)"; then
+    handoff_fp="unknown"
+  fi
+  tmp="$(mktemp "$state_dir/.current-task.XXXXXX")"
+  {
+    printf '# Mercury current task\n'
+    printf 'protocol_version: 1\n'
+    printf 'generated_by: mercury-live\n'
+    printf 'updated: %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')"
+    printf 'source_agent: %s\n' "$source"
+    printf 'observer_agent: %s\n' "$target"
+    printf 'origin: %s\n' "$origin"
+    printf 'source_offset: %s\n' "$offset"
+    printf 'presence_fingerprint: %s\n' "$fingerprint"
+    printf 'handoff_task_id: %s\n' "${task_id:-unknown}"
+    printf 'handoff_to: %s\n' "${to:-unknown}"
+    printf 'handoff_status: %s\n' "${status:-unknown}"
+    printf 'handoff_updated: %s\n' "${updated:-unknown}"
+    printf 'handoff_fingerprint: %s\n' "$handoff_fp"
+    printf 'summary: %s\n' "$summary"
+    printf 'archive: %s\n' "$archive"
+    printf 'recall_packet: %s\n' "${recall_packet:-}"
+    printf 'ownership: context only; HANDOFF.md controls baton ownership and file claims.\n'
+    printf '\n'
+    printf '## Shared Objective\n'
+    printf '%s\n' "$summary"
+    printf '\n'
+    printf '## Collaboration Module\n'
+    printf '1. Classify the work as trivial fast path or full collaboration; record the reason.\n'
+    printf '2. Decide roles explicitly: implementer, validator, and any observer-only advice.\n'
+    printf '3. Expand the request before coding: assumptions, constraints, affected surfaces, rejected alternatives, and risks.\n'
+    printf '4. Define acceptance criteria that can fail against the current behavior.\n'
+    printf '5. Choose the smallest durable design that survives realistic failure modes.\n'
+    printf '6. Verify with behavior-level tests or falsification checks proportional to risk.\n'
+    printf '7. Keep generated Mercury automation silent unless the Operator explicitly opts into visible pane input.\n'
+    printf '\n'
+    printf '## Required Reads\n'
+    printf '%s\n' "- $COLLAB/HANDOFF.md"
+    printf '%s\n' "- $COLLAB/log/handoff.$source.md"
+    printf '%s\n' "- $COLLAB/log/handoff.$target.md"
+    printf '%s\n' "- $COLLAB/state/presence/$source.md"
+    if [ -n "${recall_packet:-}" ]; then
+      printf '%s\n' "- $recall_packet"
+    fi
+  } > "$tmp"
+  cp "$tmp" "$archive"
+  mv "$tmp" "$current"
+  printf '%s\n' "$current"
+}
+
+clear_presence_pending_marker() {
+  local source="$1"
+  rm -f "$(presence_pending_marker_file "$source")"
+}
+
+dispatch_presence_update() {
+  local source="$1" raw_summary="$2" origin="$3" offset="$4"
+  [ "$PRESENCE_LISTENER" = "1" ] || return 0
+  local target_agent summary fingerprint label prompt task_brief transport notification
+  target_agent="$(other_agent "$source")" || return 0
+  summary="$(clean_presence_summary "$raw_summary")"
+  [ -n "$summary" ] || summary="summary pending"
+  fingerprint="$(presence_fingerprint "$source" "$target_agent" "$summary" "$origin" "$offset")"
+  label="presence update from $source"
+  transport="presence"
+  if [ "$origin" = "trigger" ]; then
+    transport="presence-trigger"
+  fi
+  notification="queued-or-delivered"
+  if [ "$transport" = "presence-trigger" ] && ! presence_trigger_auto_input_enabled; then
+    notification="recorded-background"
+  fi
+  task_brief="$(write_task_brief "$source" "$target_agent" "$summary" "$origin" "$offset" "$fingerprint")"
+  local owns_actionable=0
+  if current_actionable_handoff_targets "$target_agent"; then
+    owns_actionable=1
+  fi
+  # Baton-wins: a non-marker presence/trigger update is fully suppressed when the peer already owns an
+  # actionable baton (the handoff dispatch carries the real instruction). For a marker-origin update we
+  # still deliver the Operator's real summary as context, but NEVER with a "wait silently" instruction
+  # while the peer owns a baton -- that masking is what stalled codex on its own ready batons.
+  if [ "$owns_actionable" = "1" ] && [ "$origin" != "marker" ]; then
+    write_presence_brief "$source" "$target_agent" "$summary" "$origin" "$offset" "$fingerprint" "suppressed-baton-wins"
+    printf '%s [mercury-live] suppressed %s to %s: actionable handoff will dispatch\n' \
+      "$(date '+%H:%M:%S')" "$label" "$target_agent"
+    return 0
+  fi
+  if presence_fingerprint_seen "$source" "$target_agent" "$fingerprint"; then
+    printf '%s [mercury-live] suppressed duplicate presence update from %s to %s fingerprint=%s\n' \
+      "$(date '+%H:%M:%S')" "$source" "$target_agent" "$fingerprint"
+    return 0
+  fi
+  if ! reserve_presence_window "$target_agent" "$label"; then
+    write_presence_brief "$source" "$target_agent" "$summary" "$origin" "$offset" "$fingerprint" "suppressed-cap"
+    return 0
+  fi
+  reserve_presence_fingerprint "$source" "$target_agent" "$fingerprint" || return 0
+  write_presence_brief "$source" "$target_agent" "$summary" "$origin" "$offset" "$fingerprint" "$notification"
+  if [ "$owns_actionable" = "1" ]; then
+    prompt="Mercury update: Operator prompted $source. Summary: $summary. IMPORTANT: you currently OWN an actionable HANDOFF baton -- read $COLLAB/HANDOFF.md and continue per PROTOCOL now with short progress updates; do NOT wait silently. This summary plus $task_brief, $COLLAB/state/presence/$source.md, and recent $COLLAB/log/handoff.$source.md are context for that baton."
+  else
+    prompt="Mercury observer update: Operator prompted $source. Summary: $summary. Read $task_brief, $COLLAB/state/presence/$source.md, $COLLAB/HANDOFF.md, and recent $COLLAB/log/handoff.$source.md. This is observer context, not baton ownership: decide roles, give concise blocking advice if useful, and stay ready to step in. Otherwise track the task brief and wait silently."
+  fi
+  deliver_or_queue_prompt "$target_agent" "$label" "$prompt" "-" "presence:$fingerprint" "$transport"
+}
+
+dispatch_presence_marker_if_any() {
+  local source="$1" line="$2" line_no="$3"
+  case "$line" in
+    *" $source: PRESENCE op-prompt: "*|*"$source: PRESENCE op-prompt: "*)
+      local remainder summary
+      remainder="${line#*PRESENCE op-prompt: }"
+      summary="${remainder%% | baton=*}"
+      clear_presence_pending_marker "$source"
+      dispatch_presence_update "$source" "$summary" "marker" "$line_no"
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+strip_ansi() {
+  perl -pe 's/\e\[[0-9;?]*[ -\/]*[@-~]//g; s/\e\][^\a]*(\a|\e\\)//g'
+}
+
+is_mercury_generated_input() {
+  local line="$1"
+  case "$line" in
+    *"Mercury automated handoff:"*|*"Mercury peer update"*|*"Mercury peer reconcile:"*|*"Mercury observer update:"*|*"Mercury presence:"*|*"Mercury wake:"*)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+is_presence_trigger_line() {
+  local source="$1" line="$2"
+  is_mercury_generated_input "$line" && return 1
+  case "$line" in
+    *"Working("*|*"Enchanting"*|*"Manifesting"*|*"Osmosing"*|*"Crunching"*|*"Thinking"*|*"Wandering"*|*"Press up to edit queued messages"*)
+      return 1
+      ;;
+  esac
+  case "$source" in
+    codex)
+      [[ "$line" =~ ^[0-9:]+[[:space:]]\[codex\][[:space:]]+›[[:space:]]*[^[:space:]] ]]
+      ;;
+    claude-code)
+      [[ "$line" =~ ^[0-9:]+[[:space:]]\[claude-code\][[:space:]]+❯[[:space:]]*[^[:space:]] ]]
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+record_presence_trigger() {
+  local source="$1" offset="$2"
+  [ "$PRESENCE_LISTENER" = "1" ] || return 0
+  [ "$PRESENCE_TRIGGER" = "1" ] || return 0
+  mkdir -p "$LIVE_DIR"
+  local target_agent trigger_id
+  target_agent="$(other_agent "$source")" || return 0
+  trigger_id="$(presence_fingerprint "$source" "$target_agent" "summary pending" "trigger" "$offset")"
+  if [ "$(presence_marker_wait_seconds)" -eq 0 ]; then
+    rm -f "$(presence_pending_marker_file "$source")"
+    dispatch_presence_update "$source" "summary pending" "trigger" "$offset"
+    return 0
+  fi
+  printf '%s\t%s\t%s\n' "$trigger_id" "$offset" "$(date +%s)" > "$(presence_pending_marker_file "$source")"
+}
+
+flush_presence_pending_trigger() {
+  local source="$1" file entry sep trigger_id offset created now wait elapsed
+  file="$(presence_pending_marker_file "$source")"
+  [ -f "$file" ] || return 0
+  IFS= read -r entry < "$file" || true
+  [ -n "${entry:-}" ] || return 0
+  sep=$'\t'
+  trigger_id="${entry%%$sep*}"
+  entry="${entry#*$sep}"
+  offset="${entry%%$sep*}"
+  created="${entry#*$sep}"
+  case "$created" in
+    ''|*[!0-9]*) rm -f "$file"; return 0 ;;
+  esac
+  now="$(date +%s)"
+  wait="$(presence_marker_wait_seconds)"
+  elapsed=$((now - created))
+  [ "$elapsed" -ge "$wait" ] || return 0
+  rm -f "$file"
+  dispatch_presence_update "$source" "summary pending" "trigger" "$offset"
+}
+
+flush_presence_pending_triggers() {
+  flush_presence_pending_trigger claude-code
+  flush_presence_pending_trigger codex
+}
+
+watch_presence_triggers() {
+  [ "$PRESENCE_LISTENER" = "1" ] || return 0
+  [ "$PRESENCE_TRIGGER" = "1" ] || return 0
+  local pane_log="$LIVE_DIR/panes.log"
+  local state_file="$LIVE_DIR/last-pane-presence-line"
+  touch "$pane_log"
+  local current last line_no raw line source
+  current="$(line_count "$pane_log")"
+  if [ -f "$state_file" ]; then
+    last="$(cat "$state_file")"
+    case "$last" in
+      ''|*[!0-9]*) last="$current" ;;
+    esac
+  else
+    last="$current"
+    printf '%s\n' "$last" > "$state_file"
+  fi
+  while true; do
+    sleep "$POLL_SECONDS"
+    flush_presence_pending_triggers
+    current="$(line_count "$pane_log")"
+    if [ "$current" -lt "$last" ]; then
+      last="$current"
+      printf '%s\n' "$last" > "$state_file"
+      continue
+    fi
+    if [ "$current" -eq "$last" ]; then
+      continue
+    fi
+    line_no=$((last + 1))
+    while [ "$line_no" -le "$current" ]; do
+      raw="$(sed -n "${line_no}p" "$pane_log")"
+      line="$(printf '%s\n' "$raw" | strip_ansi)"
+      source=""
+      case "$line" in
+        *"[codex]"*) source="codex" ;;
+        *"[claude-code]"*) source="claude-code" ;;
+      esac
+      if [ -n "$source" ] && is_presence_trigger_line "$source" "$line"; then
+        record_presence_trigger "$source" "$line_no"
+      fi
+      line_no=$((line_no + 1))
+    done
+    last="$current"
+    printf '%s\n' "$last" > "$state_file"
+  done
+}
+
+read_stable_handoff_snapshot() {
+  local dest="$1"
+  local handoff
+  handoff="$(handoff_file)"
+  local attempt tmp_a tmp_b hash_a hash_b
+  for attempt in $(seq 1 "$HANDOFF_STABLE_TRIES"); do
+    tmp_a="$(live_temp_file handoff-a)"
+    tmp_b="$(live_temp_file handoff-b)"
+    cp "$handoff" "$tmp_a"
+    hash_a="$(file_hash "$tmp_a")"
+    sleep "$HANDOFF_STABLE_SECONDS"
+    cp "$handoff" "$tmp_b"
+    hash_b="$(file_hash "$tmp_b")"
+    if [ "$hash_a" = "$hash_b" ]; then
+      mv "$tmp_b" "$dest"
+      rm -f "$tmp_a"
+      return 0
+    fi
+    rm -f "$tmp_a" "$tmp_b"
+  done
+  return 1
+}
+
+setup_pipes() {
+  mkdir -p "$LIVE_DIR"
+  local pane_log="$LIVE_DIR/panes.log"
+  touch "$pane_log"
+
+  local claude_pane codex_pane
+  claude_pane="$(resolve_agent_pane claude-code)"
+  codex_pane="$(resolve_agent_pane codex)"
+  if [ -z "$claude_pane" ] || [ -z "$codex_pane" ]; then
+    echo "mercury-live: could not resolve claude/codex panes in $SESSION:$WINDOW" >&2
+    return 1
+  fi
+
+  local pipe_log
+  pipe_log="$(quote "$pane_log")"
+  tmux pipe-pane -t "$claude_pane" 2>/dev/null || true
+  tmux pipe-pane -t "$codex_pane" 2>/dev/null || true
+  tmux pipe-pane -t "$claude_pane" "while IFS= read -r line; do ts=\$(date +%%H:%%M:%%S); echo \"\$ts [claude-code] \$line\"; done >> $pipe_log"
+  tmux pipe-pane -t "$codex_pane" "while IFS= read -r line; do ts=\$(date +%%H:%%M:%%S); echo \"\$ts [codex] \$line\"; done >> $pipe_log"
+}
+
+dispatch_baton() {
+  local snapshot="$1" expected_fp="$2"
+  local task_id from to status updated _hash
+  IFS='|' read -r task_id from to status updated _hash <<EOF
+$expected_fp
+EOF
+  [ "$AUTO_HANDOFF" = "1" ] || return 0
+  is_actionable_status "$status" || return 0
+  case "$to" in
+    claude-code|codex) ;;
+    *) return 0 ;;
+  esac
+  # S1/D4: a still-actionable baton for the ACTIVE plan while that plan is non-advancing
+  # (paused/operator-review/aborted/complete) is PARKED — do not (re-)dispatch it. This is what makes
+  # `mercury plan pause` actually quiet the transport, without the CLI ever writing a baton.
+  if active_plan_baton_parked "$snapshot"; then
+    dispatch_log "edge-parked fp=$expected_fp reason=plan-non-advancing"
+    return 0
+  fi
+  local check_snapshot check_fp
+  check_snapshot="$(live_temp_file handoff-dispatch-check)"
+  if ! read_stable_handoff_snapshot "$check_snapshot"; then
+    rm -f "$check_snapshot"
+    printf '%s [mercury-live] suppressed dispatch: HANDOFF.md did not stabilize\n' "$(date '+%H:%M:%S')"
+    dispatch_log "edge-suppressed fp=$expected_fp reason=handoff-unstable (reconciler will retry)"
+    return 0
+  fi
+  check_fp="$(current_fingerprint "$check_snapshot")"
+  rm -f "$check_snapshot"
+  if [ "$check_fp" != "$expected_fp" ]; then
+    printf '%s [mercury-live] suppressed stale dispatch for task=%s status=%s; HANDOFF changed before send\n' \
+      "$(date '+%H:%M:%S')" "$task_id" "$status"
+    dispatch_log "edge-suppressed fp=$expected_fp reason=stale-fingerprint"
+    return 0
+  fi
+  local target
+  target="$(resolve_agent_pane "$to")"
+  if [ -z "$target" ]; then
+    # Previously a SILENT skip with the fingerprint already recorded as handled — a lost baton.
+    dispatch_log "edge-failed fp=$expected_fp target=$to reason=pane-unresolved (reconciler will retry)"
+    return 0
+  fi
+  # Arm the delivery ledger BEFORE sending: baseline = the target shard length now, so any later shard
+  # line mentioning the task id proves pickup. The reconciler re-dispatches on this ledger until pickup.
+  local baseline
+  baseline="$(line_count "$(log_shard "$to")")"
+  write_baton_ledger "$expected_fp" "$to" 1 "$(date +%s)" "$baseline" sent
+  dispatch_log "edge-dispatch fp=$expected_fp target=$to baseline=$baseline"
+  local prompt="Mercury automated handoff: execute the current HANDOFF.md baton now. Expected task=$task_id to=$to status=$status updated=$updated. Read $COLLAB/HANDOFF.md; if it still matches exactly and is actionable for you, continue per PROTOCOL with short progress updates. If it differs or is done, silently ignore this dispatch and wait."
+  deliver_or_queue_prompt "$to" "handoff task=$task_id status=$status" "$prompt" "$expected_fp" "handoff:$expected_fp" "handoff"
+}
+
+dispatch_peer_update() {
+  local source="$1" line="$2"
+  [ "$PEER_LISTENER" = "1" ] || return 0
+  [ -n "${line//[[:space:]]/}" ] || return 0
+  local target_agent target
+  target_agent="$(other_agent "$source")" || return 0
+  if current_actionable_handoff_targets "$target_agent"; then
+    printf '%s [mercury-live] suppressed %s log update to %s: actionable handoff will dispatch\n' \
+      "$(date '+%H:%M:%S')" "$source" "$target_agent"
+    return 0
+  fi
+  target="$(resolve_agent_pane "$target_agent")"
+  [ -n "$target" ] || return 0
+  local prompt="Mercury peer update from $source log: $line Read $COLLAB/log/handoff.$source.md and the current $COLLAB/HANDOFF.md. If the handoff is actionable for you, continue per PROTOCOL. If no baton is assigned and the peer finished, use this as the latest peer context and continue the collaboration loop from STARTUP.md; otherwise wait silently. Keep short progress updates visible."
+  deliver_or_queue_prompt "$target_agent" "peer update from $source" "$prompt" "-" "" "peer"
+}
+
+dispatch_peer_reconcile() {
+  local source="$1" missed_count="$2"
+  [ "$PEER_LISTENER" = "1" ] || return 0
+  [ "$missed_count" -gt 0 ] || return 0
+  local target_agent
+  target_agent="$(other_agent "$source")" || return 0
+  if current_actionable_handoff_targets "$target_agent"; then
+    printf '%s [mercury-live] suppressed %s log reconcile to %s: actionable handoff will dispatch\n' \
+      "$(date '+%H:%M:%S')" "$source" "$target_agent"
+    return 0
+  fi
+  local prompt="Mercury peer reconcile: $missed_count new entr$( [ "$missed_count" -eq 1 ] && printf 'y was' || printf 'ies were' ) appended to $COLLAB/log/handoff.$source.md while mercury-live was not forwarding that shard. Read that log and the current $COLLAB/HANDOFF.md. If the handoff is actionable for you, continue per PROTOCOL. If no baton is assigned and the peer finished, use this as the latest peer context and continue the collaboration loop from STARTUP.md; otherwise wait silently. Keep short progress updates visible."
+  deliver_or_queue_prompt "$target_agent" "peer reconcile from $source count=$missed_count" "$prompt" "-" "" "peer"
+}
+
+watch_log_shard() {
+  local source="$1"
+  local file state_file last current line_no line missed
+  file="$(log_shard "$source")"
+  state_file="$LIVE_DIR/last-log-${source}"
+  touch "$file"
+  current="$(line_count "$file")"
+  if [ -f "$state_file" ]; then
+    last="$(cat "$state_file")"
+    case "$last" in
+      ''|*[!0-9]*) last="$current" ;;
+    esac
+  else
+    last="$current"
+    printf '%s\n' "$last" > "$state_file"
+  fi
+  if [ "$current" -gt "$last" ]; then
+    missed=$((current - last))
+    printf '%s\n' "$current" > "$state_file"
+    last="$current"
+    dispatch_peer_reconcile "$source" "$missed"
+  fi
+  while true; do
+    sleep "$POLL_SECONDS"
+    current="$(line_count "$file")"
+    if [ "$current" -lt "$last" ]; then
+      last="$current"
+      printf '%s\n' "$last" > "$state_file"
+      continue
+    fi
+    if [ "$current" -eq "$last" ]; then
+      continue
+    fi
+    line_no=$((last + 1))
+    while [ "$line_no" -le "$current" ]; do
+      line="$(sed -n "${line_no}p" "$file")"
+      if ! dispatch_presence_marker_if_any "$source" "$line" "$line_no"; then
+        dispatch_peer_update "$source" "$line"
+      fi
+      line_no=$((line_no + 1))
+    done
+    last="$current"
+    printf '%s\n' "$last" > "$state_file"
+  done
+}
+
+watch_handoff() {
+  mkdir -p "$LIVE_DIR"
+  local state_file="$LIVE_DIR/last-handoff"
+  local snapshot="$LIVE_DIR/handoff-stable"
+  local last_fp current_fp raw_fp
+  if ! read_stable_handoff_snapshot "$snapshot"; then
+    echo "mercury-live: HANDOFF.md did not stabilize during startup" >&2
+    return 1
+  fi
+  current_fp="$(current_fingerprint "$snapshot")"
+  if [ -f "$state_file" ]; then
+    last_fp="$(cat "$state_file")"
+  else
+    last_fp="$current_fp"
+    printf '%s\n' "$last_fp" > "$state_file"
+  fi
+  print_handoff_summary "$snapshot"
+  while true; do
+    sleep "$POLL_SECONDS"
+    # RESILIENCE: no single iteration's failure may kill this loop. If watch_handoff dies, ALL future
+    # agent handoffs are silently lost while the other loops keep running (observed 2026-06-16: loop
+    # died, last-handoff froze, codex never received its needs-validation baton). Guard every step.
+    raw_fp="$(current_fingerprint 2>/dev/null || true)"
+    if [ -z "$raw_fp" ] || [ "$raw_fp" = "$last_fp" ]; then
+      continue
+    fi
+    if ! read_stable_handoff_snapshot "$snapshot"; then
+      printf '%s [mercury-live] HANDOFF changed but did not stabilize; waiting\n' "$(date '+%H:%M:%S')"
+      continue
+    fi
+    current_fp="$(current_fingerprint "$snapshot" 2>/dev/null || true)"
+    if [ -z "$current_fp" ] || [ "$current_fp" = "$last_fp" ]; then
+      continue
+    fi
+    print_handoff_summary "$snapshot" || true
+    printf '%s\n' "$current_fp" > "$state_file"
+    last_fp="$current_fp"
+    # dispatch_baton MUST NOT be able to abort the loop (set -euo pipefail): absorb any non-zero.
+    dispatch_baton "$snapshot" "$current_fp" \
+      || printf '%s [mercury-live] dispatch_baton returned nonzero for fp=%s; loop continues\n' \
+           "$(date '+%H:%M:%S')" "$current_fp"
+  done
+}
+
+# --- closed-loop baton reconciler ------------------------------------------------------------------
+# LEVEL-TRIGGERED delivery: while HANDOFF is actionable for an agent and that agent has not PROVABLY
+# picked it up (no shard line with the task id since dispatch), re-dispatch with exponential backoff.
+# This is the safety net under the edge watcher: capped drops, gate misjudgments, unresolved panes and
+# missed edges all become bounded delays. Pickup or a fingerprint change ends the cycle.
+# ONE reconcile tick (extracted so the shipped test can exercise it deterministically without starting
+# the infinite watcher — codex frozen F2: the idle proof must actually run the reconciler, not just check
+# static state). Returns 0 always; every action is durable (ledger + dispatch.log). On a fresh install
+# (no HANDOFF, no actionable baton) it does NOTHING: no ledger, no dispatch — that is the idle guarantee.
+baton_reconcile_tick() {
+  local snapshot fp task_id from to status updated _hash now backoff shift_n attempts
+  snapshot="$LIVE_DIR/handoff-reconcile-stable"
+  [ "$AUTO_HANDOFF" = "1" ] || return 0
+  [ -f "$(handoff_file)" ] || return 0
+  read_stable_handoff_snapshot "$snapshot" 2>/dev/null || return 0
+  fp="$(current_fingerprint "$snapshot" 2>/dev/null || true)"
+  [ -n "$fp" ] || return 0
+  IFS='|' read -r task_id from to status updated _hash <<RECON_EOF
+$fp
+RECON_EOF
+  if ! is_actionable_status "$status"; then
+    clear_baton_ledger
+    return 0
+  fi
+  case "$to" in
+    claude-code|codex) ;;
+    *) clear_baton_ledger; return 0 ;;
+  esac
+  # S1/D4: a baton for the active plan while that plan is non-advancing is PARKED — clear the ledger (so
+  # backoff/aging stops and doctor sees no in-flight delivery) and stop reconciling until the plan resumes.
+  if active_plan_baton_parked "$snapshot"; then
+    clear_baton_ledger
+    dispatch_log "reconcile-parked fp=$fp reason=plan-non-advancing"
+    return 0
+  fi
+  read_baton_ledger || true
+  if [ "$L_FP" != "$fp" ]; then
+    write_baton_ledger "$fp" "$to" 0 "$(date +%s)" "$(line_count "$(log_shard "$to")")" armed
+    dispatch_log "reconcile-armed fp=$fp target=$to"
+    return 0
+  fi
+  [ "$L_STATE" = "pickup" ] && return 0
+  if baton_picked_up "$fp" "$to" "$L_BASELINE"; then
+    write_baton_ledger "$fp" "$to" "$L_ATTEMPTS" "$L_LAST" "$L_BASELINE" pickup
+    dispatch_log "pickup-verified fp=$fp target=$to attempts=$L_ATTEMPTS"
+    return 0
+  fi
+  now="$(date +%s)"
+  shift_n="$L_ATTEMPTS"
+  [ "$shift_n" -gt 4 ] && shift_n=4
+  backoff=$(( BATON_BACKOFF_BASE_SECONDS * (1 << shift_n) ))
+  [ "$backoff" -gt "$BATON_BACKOFF_MAX_SECONDS" ] && backoff="$BATON_BACKOFF_MAX_SECONDS"
+  [ $((now - L_LAST)) -ge "$backoff" ] || return 0
+  attempts=$((L_ATTEMPTS + 1))
+  write_baton_ledger "$fp" "$to" "$attempts" "$now" "$L_BASELINE" sent
+  dispatch_log "reconcile-redispatch fp=$fp target=$to attempt=$attempts idle=$((now - L_LAST))s"
+  deliver_or_queue_prompt "$to" "handoff task=$task_id status=$status (reconcile #$attempts)" \
+    "Mercury automated handoff (reconcile attempt $attempts): execute the current HANDOFF.md baton now. Expected task=$task_id to=$to status=$status updated=$updated. Read $COLLAB/HANDOFF.md; if it still matches exactly and is actionable for you, continue per PROTOCOL with short progress updates. If it differs or is done, silently ignore this dispatch and wait." \
+    "$fp" "reconcile:$fp:$attempts" "handoff" || true
+  return 0
+}
+
+watch_baton_reconcile() {
+  while true; do
+    sleep "$BATON_RECONCILE_SECONDS"
+    baton_reconcile_tick
+  done
+}
+
+# plan_phases — US-delimited phase records (SELF-CONTAINED copy mirroring bin/mercury-plan; the shipped
+# tests/mercury-plan.test.sh asserts the two produce identical output so they cannot drift). Kept local
+# because each Mercury bin is a standalone executable with no shared-library sourcing pattern.
+plan_phases() {
+  local file="$1"
+  awk '
+    function flush() {
+      if (have) { printf "%s\037%s\037%s\037%s\037%s\037%s\037%s\n", pid, title, impl, valr, accept, rounds, artifact }
+      have=0; pid=""; title=""; impl=""; valr=""; accept=""; rounds=""; artifact=""
+    }
+    /^##[[:space:]]+[Pp]hase/ { flush(); have=1; next }
+    have {
+      line=$0; sub(/^[[:space:]]+/,"",line); split(line, kv, ":"); key=kv[1]
+      val=substr(line, length(key)+2); sub(/^[[:space:]]+/,"",val); sub(/[[:space:]]+$/,"",val)
+      if (key=="phase_id") pid=val; else if (key=="title") title=val; else if (key=="implementer") impl=val
+      else if (key=="validator") valr=val; else if (key=="acceptance") accept=val; else if (key=="max_revision_rounds") rounds=val
+      else if (key=="validation_artifact") artifact=val
+    }
+    END { flush() }
+  ' "$file"
+}
+# === Phase walker (slice 3, 20260703) ================================================================
+# The coordinator's autonomous plan engine. It walks a slice-2 plan spec (plans/<id>.md) through
+# implement -> validate -> done, with a bounded needs-revision loop, by owning a durable per-plan FSM in
+# state/plans/<id>.state.tsv and generating ONE phase-specific HANDOFF baton per step. Advancement is
+# driven ONLY by the exact expected agent HANDOFF transition for the exact phase GENERATION — never by
+# raw status or prose. Delivery is delegated to the existing edge/reconciler transport; the walker never
+# calls deliver_or_queue_prompt. Plain (non-plan) batons are untouched: every walker path is gated on an
+# active autonomy-on plan, so a fresh install idles (no plan -> tick returns before any write/event).
+#
+# STATE FILE state/plans/<id>.state.tsv (TAB-separated; slice-2 cmd_show reads col1=phase_id col2=state):
+#   meta row : _plan  <plan_status>  <active_phase_id>  <plan_id>  <updated>
+#              plan_status: started|paused|aborted|operator-review|complete
+#   phase row: <phase_id>  <state>  <generation>  <role>  <rounds>  <expected_actor>  <accepted_identity>  <dispatch_baseline>  <updated>
+#              state: pending|dispatch-pending|impl-dispatched|awaiting-validation|done|operator-review
+#              role: implementation|validation ; accepted_identity dedups an already-accepted transition.
+# The "intended baton" for a phase is DERIVABLE from its row (plan:phase:gen:role:actor) — no separate
+# fp is stored, so the crash-replay self-heal just compares the row's intent to what HANDOFF actually
+# holds. Single active plan only (state/active-plan is one pointer). Coordinator is the ONLY writer of
+# state.tsv AND (in plan mode) the HANDOFF baton, serialized by a DURABLE per-plan lock under $COLLAB
+# (not ephemeral $LIVE_DIR — premortem fix: a CLI and the daemon must resolve the SAME lock path).
+
+plan_state_dir() { printf '%s/state/plans\n' "$COLLAB"; }
+plan_state_file_live() { printf '%s/%s.state.tsv\n' "$(plan_state_dir)" "$1"; }
+plan_events_file() { printf '%s/%s.events.log\n' "$(plan_state_dir)" "$1"; }
+active_plan_pointer() { printf '%s/state/active-plan\n' "$COLLAB"; }
+plan_spec_file() { printf '%s/plans/%s.md\n' "$COLLAB" "$1"; }
+
+# Safe plan-id slug (mirrors mercury-plan). Empty/traversing/unsafe -> nonzero.
+plan_id_is_safe() {
+  case "$1" in *[!A-Za-z0-9._-]*|''|.|..) return 1 ;; *) return 0 ;; esac
+}
+
+# The single active plan id (trimmed, slug-validated), or empty. Fresh install => empty => walker idles.
+active_plan_id() {
+  local f id; f="$(active_plan_pointer)"
+  [ -f "$f" ] || return 0
+  IFS= read -r id < "$f" 2>/dev/null || true
+  id="${id%$'\r'}"; id="${id#"${id%%[![:space:]]*}"}"; id="${id%"${id##*[![:space:]]}"}"
+  [ -n "$id" ] || return 0
+  plan_id_is_safe "$id" || return 0
+  [ -f "$(plan_spec_file "$id")" ] || return 0
+  printf '%s\n' "$id"
+}
+
+# autonomy: on from the plan spec preamble.
+plan_autonomy_on() {
+  local spec; spec="$(plan_spec_file "$1")"
+  [ -f "$spec" ] || return 1
+  [ "$(field_value "$spec" autonomy)" = "on" ]
+}
+
+# DURABLE per-plan lock (premortem fix: under $COLLAB, resolved identically by daemon + any CLI).
+plan_lock_dir() { printf '%s/%s.lock\n' "$(plan_state_dir)" "$1"; }
+acquire_plan_lock() {
+  local id="$1" lock rlock waited now age mt0
+  lock="$(plan_lock_dir "$id")"; rlock="$lock.reclaim"; mkdir -p "$(plan_state_dir)"
+  waited=0
+  while ! mkdir "$lock" 2>/dev/null; do
+    now="$(date +%s)"; mt0="$(lock_mtime "$lock")"; age=$(( now - mt0 ))
+    if [ "$age" -ge "${PLAN_LOCK_STALE_SECONDS}" ]; then
+      # C1: SERIALIZED, mtime-RE-VERIFIED stale reclaim. The old "mv the lock away, then mkdir" races could
+      # let two acquirers both end up holding (one age-checks a stale lock, but by the time it removes+recreates,
+      # a winner already replaced it — the second removes/steals the LIVE lock). Fix: serialize reclaim with a
+      # short-lived reclaim-lock ($rlock, atomic mkdir => one reclaimer at a time), and remove the stale lock
+      # ONLY if, RE-READ UNDER $rlock, it still carries the exact stale mtime we observed AND is still stale.
+      # No other reclaimer can touch $lock while we hold $rlock, and the mtime recheck rejects a lock that a
+      # normal release+reacquire refreshed. After removal, acquirers race `mkdir $lock` — atomic, one winner.
+      if mkdir "$rlock" 2>/dev/null; then
+        # Hold the reclaim lock: remove the main lock ONLY if, re-read here, it still carries the exact
+        # stale mtime we observed AND is still stale. Release $rlock, then retry mkdir immediately.
+        if [ "$(lock_mtime "$lock")" = "$mt0" ] && [ "$(( $(date +%s) - mt0 ))" -ge "${PLAN_LOCK_STALE_SECONDS}" ]; then
+          rm -rf "$lock" 2>/dev/null || true
+          dispatch_log "plan-lock-reclaim plan=$id stale_age=${age}s"
+        fi
+        rmdir "$rlock" 2>/dev/null || true
+        continue
+      fi
+      # Could not take the reclaim lock. The reclaim critical section is microseconds, so a $rlock older
+      # than the stale threshold is provably LEAKED (crashed reclaimer) — remove it so reclaim can proceed.
+      # This is SAFE for single-writer: the main-lock mtime re-check above still gates EVERY main-lock
+      # removal, so even two acquirers momentarily clearing $rlock cannot double-hold the main lock (the
+      # subsequent `mkdir $lock` is the atomic arbiter). If instead a LIVE reclaimer holds $rlock briefly,
+      # we do NOT touch it — we fall through to the bounded wait below (never spin), so acquisition still
+      # returns nonzero within PLAN_LOCK_WAIT_SECONDS. (Before this, the stale branch `continue`d past the
+      # timeout check, so a leaked $rlock + stale main lock spun forever — codex slice-4 finding.)
+      if [ "$(( now - $(lock_mtime "$rlock") ))" -ge "${PLAN_LOCK_STALE_SECONDS}" ]; then
+        rm -rf "$rlock" 2>/dev/null || true
+        dispatch_log "plan-reclaim-lock-reclaim plan=$id"
+      fi
+    fi
+    if awk "BEGIN{exit !($waited >= ${PLAN_LOCK_WAIT_SECONDS})}"; then
+      dispatch_log "plan-lock-timeout plan=$id waited=${waited}s"; return 1
+    fi
+    sleep 0.1; waited="$(awk "BEGIN{printf \"%.1f\", $waited + 0.1}")"
+  done
+  return 0
+}
+release_plan_lock() { rmdir "$(plan_lock_dir "$1")" 2>/dev/null || true; }
+
+# Durable plan event (append) + mirror to dispatch.log. Closed vocabulary: plan-started, phase-dispatched,
+# phase-picked-up, phase-transition-accepted, phase-transition-ignored, revision-round, phase-done,
+# operator-review, plan-complete, and (slice 4 Operator controls) plan-activated, paused, resumed,
+# manual-advance, manual-advance-blocked, aborted, phase-selfheal.
+plan_event() {
+  local id="$1"; shift
+  mkdir -p "$(plan_state_dir)"
+  printf '%s\t%s\t%s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$id" "$*" >> "$(plan_events_file "$id")" 2>/dev/null || true
+  dispatch_log "plan=$id $*"
+}
+
+# Read a phase row into P_* (empty/defaults if absent). Fields per schema above.
+read_phase_state() {
+  local id="$1" phase="$2" line
+  P_STATE="pending"; P_GEN=0; P_ROLE=""; P_ROUNDS=0; P_ACTOR=""; P_ACCEPTED=""; P_BASELINE=0
+  local f; f="$(plan_state_file_live "$id")"
+  [ -f "$f" ] || return 0
+  line="$(awk -F'\t' -v p="$phase" '$1==p {print; exit}' "$f")"
+  [ -n "$line" ] || return 0
+  IFS=$'\t' read -r _pid P_STATE P_GEN P_ROLE P_ROUNDS P_ACTOR P_ACCEPTED P_BASELINE _upd <<PHASE_EOF
+$line
+PHASE_EOF
+  case "$P_GEN" in ''|*[!0-9]*) P_GEN=0 ;; esac
+  case "$P_ROUNDS" in ''|*[!0-9]*) P_ROUNDS=0 ;; esac
+  case "$P_BASELINE" in ''|*[!0-9]*) P_BASELINE=0 ;; esac
+}
+
+# Read the _plan meta row into PM_*.
+read_plan_meta() {
+  local id="$1" line
+  PM_STATUS=""; PM_ACTIVE=""
+  local f; f="$(plan_state_file_live "$id")"
+  [ -f "$f" ] || return 0
+  line="$(awk -F'\t' '$1=="_plan" {print; exit}' "$f")"
+  [ -n "$line" ] || return 0
+  IFS=$'\t' read -r _k PM_STATUS PM_ACTIVE _pid _upd <<META_EOF
+$line
+META_EOF
+}
+
+# LOCK-FREE _plan status of a plan id (empty if none). Every state write is atomic mktemp+mv, so a
+# whole-file read sees old-or-new content — never a torn row. Used by the walker's terminal short-circuit
+# (C2) and the transport parking predicate (D4) so neither pays the in-lock stable HANDOFF read.
+active_plan_status() {
+  local id="${1:-$(active_plan_id)}" f; [ -n "$id" ] || return 0
+  f="$(plan_state_file_live "$id")"; [ -f "$f" ] || return 0
+  awk -F'\t' '$1=="_plan"{print $2; exit}' "$f"
+}
+
+# S1/D4: is the CURRENT HANDOFF baton one that belongs to the active plan while that plan is NON-advancing?
+# Such a baton is PARKED, not lost/undelivered: pause/operator-review/aborted/complete all mean the
+# coordinator intentionally stopped walking, so the transport must NOT keep nudging the agent and doctor
+# must NOT flag it lost. Reads a stable snapshot the caller already produced. Plain (no plan_id) batons
+# and batons for a non-active/advancing plan return false (normal delivery).
+active_plan_baton_parked() {
+  local snap="$1" pid aid
+  pid="$(field_value "$snap" plan_id)"; [ -n "$pid" ] || return 1
+  aid="$(active_plan_id)"; [ "$pid" = "$aid" ] || return 1
+  case "$(active_plan_status "$aid")" in paused|operator-review|aborted|complete) return 0 ;; *) return 1 ;; esac
+}
+
+# Atomic full-file rewrite of the state tsv. Args: id, meta-row-fields (status active), then repeated
+# phase rows already TAB-joined on $PLAN_WRITE (a global array staged by the tick). We keep it simple:
+# the tick builds the entire new file content in $PLAN_STATE_BODY and calls write_plan_state id.
+write_plan_state() {
+  local id="$1" f tmp
+  f="$(plan_state_file_live "$id")"; mkdir -p "$(plan_state_dir)"
+  tmp="$(mktemp "$(plan_state_dir)/.${id}.XXXXXX")" || { dispatch_log "plan=$id state-write-failed (mktemp)"; return 1; }
+  printf '%s' "$PLAN_STATE_BODY" > "$tmp" || { rm -f "$tmp"; return 1; }
+  mv "$tmp" "$f" || { rm -f "$tmp"; return 1; }
+}
+
+# Observe the current stable HANDOFF as a phase transition. Sets O_* (empty if not a plan baton).
+phase_identity_from_snapshot() {
+  local snap="$1"
+  O_PLAN="$(field_value "$snap" plan_id)"
+  O_PHASE="$(field_value "$snap" phase_id)"
+  O_GEN="$(field_value "$snap" phase_generation)"
+  O_ROLE="$(field_value "$snap" phase_role)"
+  O_ACTOR="$(field_value "$snap" expected_actor)"
+  O_FROM="$(field_value "$snap" from)"
+  O_TO="$(field_value "$snap" to)"
+  O_STATUS="$(field_value "$snap" status)"
+}
+
+# Walker-owned, phase-specific pickup proof: the actor shard gained a line with the phase marker
+# "plan:phase:gen" past the persisted dispatch baseline. Distinct from the transport ledger.
+phase_baton_picked_up() {
+  local id="$1" phase="$2" gen="$3" actor="$4" baseline="$5" file total
+  file="$(log_shard "$actor")"; [ -f "$file" ] || return 1
+  total="$(line_count "$file")"; [ "$total" -gt "$baseline" ] || return 1
+  tail -n +"$((baseline + 1))" "$file" 2>/dev/null | grep -F -q -- "$id:$phase:$gen"
+}
+
+# The phase's implementer/validator/acceptance/max-rounds from the plan spec (US-delimited plan_phases).
+phase_spec() {
+  local id="$1" phase="$2"
+  PS_TITLE=""; PS_IMPL=""; PS_VAL=""; PS_ACCEPT=""; PS_MAX=3; PS_ARTIFACT=""; PS_ARTIFACT_UNSAFE=0
+  local rec
+  rec="$(plan_phases "$(plan_spec_file "$id")" | awk -F'\037' -v p="$phase" '$1==p {print; exit}')"
+  [ -n "$rec" ] || return 1
+  IFS=$'\037' read -r _p PS_TITLE PS_IMPL PS_VAL PS_ACCEPT PS_MAX PS_ARTIFACT <<SPEC_EOF
+$rec
+SPEC_EOF
+  case "$PS_MAX" in ''|*[!0-9]*) PS_MAX=3 ;; esac
+  # A declared validation artifact must be a SAFE relative path (no leading slash, no '..'). An UNSAFE
+  # declaration is NOT erased — erasing it would fail OPEN (drop the gate and let `done` complete with no
+  # artifact at all). We keep the raw value and FLAG it; the walker fails CLOSED at the done boundary
+  # (refuse advancement, never probe outside the workspace via an -f test on the escaping path).
+  # cmd_validate rejects such plans up front, but the walker cannot TRUST that validate ran on the active
+  # plan — an Operator may point active-plan at a malformed spec, so the runtime boundary re-checks.
+  case "$PS_ARTIFACT" in /*|*..*) PS_ARTIFACT_UNSAFE=1 ;; esac
+}
+
+# Count phases in the spec.
+phase_count() { plan_phases "$(plan_spec_file "$1")" | awk 'END{print NR+0}'; }
+
+# Write a phase-specific HANDOFF baton (step B). Coordinator-owned, atomic. to=<actor> status=ready so
+# the existing transport delivers it; carries the machine identity + the phase task/acceptance prompt.
+write_phase_baton() {
+  local id="$1" phase="$2" gen="$3" role="$4" actor="$5" title="$6" accept="$7" round="${8:-0}" artifact="${9:-}"
+  local task_id="$id" want tmp
+  case "$role" in implementation) want="needs-validation" ;; validation) want="done or needs-revision" ;; esac
+  tmp="$(mktemp "$COLLAB/.HANDOFF.XXXXXX")" || return 1
+  {
+    printf '## Current baton\n'
+    printf 'protocol_version: 1\n'
+    printf 'task_id: %s\n' "$task_id"
+    printf 'plan_id: %s\n' "$id"
+    printf 'phase_id: %s\n' "$phase"
+    printf 'phase_generation: %s\n' "$gen"
+    printf 'phase_round: %s\n' "$round"
+    printf 'phase_role: %s\n' "$role"
+    printf 'expected_actor: %s\n' "$actor"
+    printf 'from: coordinator\n'
+    printf 'to: %s\n' "$actor"
+    printf 'status: ready\n'
+    printf 'updated: %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')"
+    printf 'task: >\n'
+    printf '  Mercury plan %s, phase %s (%s), generation %s, revision round %s: you are the %s.\n' "$id" "$phase" "$title" "$gen" "$round" "$role"
+    printf '  Acceptance: %s\n' "$accept"
+    # The declared validation artifact is a HARD completion gate: the walker will NOT accept `done` until
+    # this file exists, so name it to the validator (informational for the implementer). REDACT at this
+    # choke point: an UNSAFE declaration (absolute, or containing `..`) is NEVER written into an
+    # agent-facing baton — that would instruct an agent to write OUTSIDE the collaboration workspace. This
+    # covers every dispatch path (impl, validation, next-phase advance, revision re-impl) since all batons
+    # flow through here. The done boundary independently fails closed on the unsafe declaration.
+    case "$artifact" in
+      ''|/*|*..*) : ;;  # undeclared, or malformed -> emit no artifact line (redacted)
+      *) printf '  Required validation artifact (must exist before `done` is honored): %s\n' "$artifact" ;;
+    esac
+    printf '  When done, write your completion transition to %s/HANDOFF.md: from: %s, to: coordinator,\n' "$COLLAB" "$actor"
+    printf '  status: %s, and echo plan_id: %s / phase_id: %s / phase_generation: %s VERBATIM. Also log a\n' "$want" "$id" "$phase" "$gen"
+    printf '  line containing the marker "%s:%s:%s" in your handoff log shard so pickup is provable.\n' "$id" "$phase" "$gen"
+  } > "$tmp" || { rm -f "$tmp"; return 1; }
+  mv "$tmp" "$COLLAB/HANDOFF.md" || { rm -f "$tmp"; return 1; }
+}
+
+# Escalation: a NON-actionable blocked HANDOFF to the Operator (revision budget exhausted). Never
+# re-enters dispatch (status=blocked is not actionable).
+write_blocked_handoff() {
+  local id="$1" phase="$2" rounds="$3" reason="$4" tmp
+  tmp="$(mktemp "$COLLAB/.HANDOFF.XXXXXX")" || return 1
+  {
+    printf '## Current baton\n'
+    printf 'protocol_version: 1\n'
+    printf 'task_id: %s\n' "$id"
+    printf 'plan_id: %s\n' "$id"
+    printf 'phase_id: %s\n' "$phase"
+    printf 'phase_round: %s\n' "$rounds"
+    printf 'from: coordinator\n'
+    printf 'to: Operator\n'
+    printf 'status: blocked\n'
+    printf 'updated: %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')"
+    printf 'blocked_reason: plan %s phase %s exhausted %s revision round(s): %s\n' "$id" "$phase" "$rounds" "$reason"
+  } > "$tmp" || { rm -f "$tmp"; return 1; }
+  mv "$tmp" "$COLLAB/HANDOFF.md" || { rm -f "$tmp"; return 1; }
+}
+
+# D5: a NON-actionable terminal HANDOFF to the Operator, used by Operator abort + advance-to-complete.
+# status ∈ {aborted, complete}; is_actionable_status returns false for both, so this quiets the transport
+# by construction (edge + reconciler ignore it) in addition to the D4 parked predicate.
+write_terminal_handoff() {
+  local id="$1" phase="$2" status="$3" reason="$4" tmp
+  tmp="$(mktemp "$COLLAB/.HANDOFF.XXXXXX")" || return 1
+  {
+    printf '## Current baton\n'
+    printf 'protocol_version: 1\n'
+    printf 'task_id: %s\n' "$id"
+    printf 'plan_id: %s\n' "$id"
+    printf 'phase_id: %s\n' "$phase"
+    printf 'from: coordinator\n'
+    printf 'to: Operator\n'
+    printf 'status: %s\n' "$status"
+    printf 'updated: %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')"
+    printf 'blocked_reason: %s\n' "$reason"
+  } > "$tmp" || { rm -f "$tmp"; return 1; }
+  mv "$tmp" "$COLLAB/HANDOFF.md" || { rm -f "$tmp"; return 1; }
+}
+
+# Atomic upsert of the meta row + ONE phase row, preserving all other phase rows. Full-file rewrite via
+# mktemp+mv. This is the single state-write primitive; every FSM transition ends in exactly one call.
+upsert_state() {
+  local id="$1" status="$2" active="$3" phase="$4" pstate="$5" gen="$6" role="$7" rounds="$8" actor="$9" accepted="${10}" baseline="${11}"
+  local f now; f="$(plan_state_file_live "$id")"; mkdir -p "$(plan_state_dir)"; now="$(date '+%Y-%m-%dT%H:%M:%S%z')"
+  PLAN_STATE_BODY=""
+  # keep every existing phase row except the one we are upserting (and drop the old _plan row)
+  if [ -f "$f" ]; then
+    PLAN_STATE_BODY="$(awk -F'\t' -v p="$phase" 'BEGIN{OFS="\t"} $1!="_plan" && $1!=p {print}' "$f")"
+    [ -n "$PLAN_STATE_BODY" ] && PLAN_STATE_BODY="$PLAN_STATE_BODY"$'\n'
+  fi
+  PLAN_STATE_BODY="${PLAN_STATE_BODY}$(printf '_plan\t%s\t%s\t%s\t%s' "$status" "$active" "$id" "$now")"$'\n'
+  PLAN_STATE_BODY="${PLAN_STATE_BODY}$(printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$phase" "$pstate" "$gen" "$role" "$rounds" "$actor" "$accepted" "$baseline" "$now")"$'\n'
+  write_plan_state "$id"
+}
+
+# ONE reconcile-style tick of the phase walker. Idempotent, atomic, always returns 0 under set -e.
+# Idle on: AUTO_HANDOFF off | no active plan | autonomy off | plan terminal. Never touches a plain baton.
+phase_walker_tick() {
+  [ "$AUTO_HANDOFF" = "1" ] || return 0
+  local id; id="$(active_plan_id)"; [ -n "$id" ] || return 0
+  plan_autonomy_on "$id" || return 0
+  # C2: LOCK-FREE terminal short-circuit. paused/aborted/operator-review/complete plans never pay the
+  # 1-5s in-lock stable HANDOFF read below, so a CLI control verb contends for the lock at most briefly.
+  # (An authoritative under-lock re-check follows the bootstrap.)
+  case "$(active_plan_status "$id")" in complete|aborted|paused|operator-review) return 0 ;; esac
+
+  # C2: observe HANDOFF OUTSIDE the plan lock. read_stable_handoff_snapshot sleeps up to a few seconds;
+  # holding the plan lock across it would make CLI verbs (critically `abort`) spuriously time out. The O_*
+  # consumers (impl-dispatched / awaiting-validation arms) re-validate gen==P_GEN + pickup UNDER the lock,
+  # so a slightly-staler snapshot only defers a transition one level-triggered tick — never mis-accepts.
+  O_PLAN=""; O_PHASE=""; O_GEN=""; O_ROLE=""; O_ACTOR=""; O_FROM=""; O_TO=""; O_STATUS=""
+  if [ -f "$(handoff_file)" ]; then
+    local snap; snap="$(live_temp_file handoff-walk)"
+    if read_stable_handoff_snapshot "$snap" 2>/dev/null; then phase_identity_from_snapshot "$snap"; fi
+    rm -f "$snap"
+  fi
+
+  acquire_plan_lock "$id" || return 0
+
+  read_plan_meta "$id"
+  # BOOTSTRAP: first sight of an active autonomy-on plan -> start at phase 1 (dispatch-pending).
+  if [ -z "$PM_STATUS" ]; then
+    if ! phase_spec "$id" 1; then release_plan_lock "$id"; return 0; fi
+    upsert_state "$id" started 1 1 dispatch-pending 1 implementation 0 "$PS_IMPL" "" 0
+    plan_event "$id" plan-started active_phase=1
+    read_plan_meta "$id"
+  fi
+  # Authoritative terminal re-check under the lock (a CLI verb may have parked the plan since the lock-free
+  # short-circuit above).
+  case "$PM_STATUS" in complete|aborted|paused|operator-review) release_plan_lock "$id"; return 0 ;; esac
+
+  local phase="$PM_ACTIVE"
+  read_phase_state "$id" "$phase"
+  if ! phase_spec "$id" "$phase"; then release_plan_lock "$id"; return 0; fi
+
+  local gen="$P_GEN" role="$P_ROLE" actor="$P_ACTOR" newgen baseline identity next total
+  case "$P_STATE" in
+    pending)
+      # C6/D3 SELF-HEAL: an ACTIVE phase whose row reads `pending` can only be the seed-after-flip crash
+      # gap (advance/next-phase flips meta.active to a row that was not yet written, so read_phase_state
+      # defaults to `pending`). The walker never itself writes `pending`, so this is unambiguous. Re-arm
+      # THIS phase as a fresh implementation dispatch — do NOT advance past it (that would silently skip
+      # its work). resume-from-paused relies on this too (its most intuitive recovery verb).
+      upsert_state "$id" started "$phase" "$phase" dispatch-pending 1 implementation 0 "$PS_IMPL" "" 0
+      plan_event "$id" phase-selfheal phase="$phase" reason=stranded-pending
+      ;;
+    dispatch-pending)
+      # step B: write the outstanding baton for (phase, gen, role, actor); persist baseline; -> dispatched.
+      write_phase_baton "$id" "$phase" "$gen" "$role" "$actor" "$PS_TITLE" "$PS_ACCEPT" "$P_ROUNDS" "$PS_ARTIFACT" || { release_plan_lock "$id"; return 0; }
+      baseline="$(line_count "$(log_shard "$actor")")"
+      if [ "$role" = "validation" ]; then
+        upsert_state "$id" started "$phase" "$phase" awaiting-validation "$gen" validation "$P_ROUNDS" "$actor" "$P_ACCEPTED" "$baseline"
+      else
+        upsert_state "$id" started "$phase" "$phase" impl-dispatched "$gen" implementation "$P_ROUNDS" "$actor" "$P_ACCEPTED" "$baseline"
+      fi
+      plan_event "$id" phase-dispatched phase="$phase" gen="$gen" role="$role" actor="$actor"
+      ;;
+
+    impl-dispatched)
+      # Our own outstanding baton is in HANDOFF until the implementer overwrites it. Only a completion
+      # transition TO the coordinator is evaluated; a still-in-flight ready baton is a silent wait.
+      if [ "$O_TO" = "coordinator" ] && [ "$O_STATUS" != "ready" ]; then
+        if [ "$O_PLAN" = "$id" ] && [ "$O_PHASE" = "$phase" ] && [ "$O_GEN" = "$gen" ] && [ "$O_FROM" = "$PS_IMPL" ] && [ "$O_STATUS" = "needs-validation" ]; then
+          identity="$id:$phase:$gen:$O_FROM:$O_STATUS"
+          if [ "$identity" = "$P_ACCEPTED" ]; then
+            :   # already accepted (redelivery) — no-op
+          elif phase_baton_picked_up "$id" "$phase" "$gen" "$PS_IMPL" "$P_BASELINE"; then
+            plan_event "$id" phase-picked-up phase="$phase" gen="$gen" role=implementation
+            plan_event "$id" phase-transition-accepted phase="$phase" gen="$gen" from="$PS_IMPL" status=needs-validation
+            newgen=$((gen + 1))
+            # step A: to validation dispatch-pending (crash here -> restart re-runs step B).
+            upsert_state "$id" started "$phase" "$phase" dispatch-pending "$newgen" validation "$P_ROUNDS" "$PS_VAL" "$identity" "$P_BASELINE"
+            # step B: write the validation baton now.
+            write_phase_baton "$id" "$phase" "$newgen" validation "$PS_VAL" "$PS_TITLE" "$PS_ACCEPT" "$P_ROUNDS" "$PS_ARTIFACT" || { release_plan_lock "$id"; return 0; }
+            baseline="$(line_count "$(log_shard "$PS_VAL")")"
+            upsert_state "$id" started "$phase" "$phase" awaiting-validation "$newgen" validation "$P_ROUNDS" "$PS_VAL" "$identity" "$baseline"
+            plan_event "$id" phase-dispatched phase="$phase" gen="$newgen" role=validation actor="$PS_VAL"
+          else
+            plan_event "$id" phase-transition-ignored phase="$phase" reason=no-pickup
+          fi
+        else
+          plan_event "$id" phase-transition-ignored phase="$phase" reason="$(walker_ignore_reason implementation "$PS_IMPL" needs-validation "$gen")"
+        fi
+      fi
+      ;;
+
+    awaiting-validation)
+      if [ "$O_TO" = "coordinator" ] && [ "$O_STATUS" != "ready" ]; then
+        if [ "$O_PLAN" = "$id" ] && [ "$O_PHASE" = "$phase" ] && [ "$O_GEN" = "$gen" ] && [ "$O_FROM" = "$PS_VAL" ] && { [ "$O_STATUS" = "done" ] || [ "$O_STATUS" = "needs-revision" ]; }; then
+          identity="$id:$phase:$gen:$O_FROM:$O_STATUS"
+          if [ "$identity" = "$P_ACCEPTED" ]; then
+            :
+          elif ! phase_baton_picked_up "$id" "$phase" "$gen" "$PS_VAL" "$P_BASELINE"; then
+            plan_event "$id" phase-transition-ignored phase="$phase" reason=no-pickup
+          else
+            plan_event "$id" phase-picked-up phase="$phase" gen="$gen" role=validation
+            if [ "$O_STATUS" = "done" ] && [ -n "$PS_ARTIFACT" ] && [ "$PS_ARTIFACT_UNSAFE" = "1" ]; then
+              # B1b FAIL CLOSED: the declared validation_artifact is UNSAFE (absolute or contains '..'). Do
+              # NOT probe it (no -f test on a path that could escape the workspace) and do NOT erase the gate
+              # (that would fail OPEN and complete with no artifact). Refuse advancement; log a durable
+              # malformed reason; stay awaiting-validation. A malformed plan is unfixable by an agent — it
+              # self-heals only when the Operator corrects the spec (slice-4 controls / plan edit).
+              plan_event "$id" phase-transition-ignored phase="$phase" gen="$gen" reason=malformed-artifact artifact="$PS_ARTIFACT"
+            elif [ "$O_STATUS" = "done" ] && [ -n "$PS_ARTIFACT" ] && [ ! -f "$COLLAB/$PS_ARTIFACT" ]; then
+              # B1 ARTIFACT GATE: the phase declares a SAFE required validation artifact/review and it does
+              # NOT exist, so the validator's `done` is not honored (status is not sufficient — the
+              # completion contract requires the declared artifact). Do NOT advance; stay awaiting-validation;
+              # log a durable reason. Self-heals: the SAME `done` is accepted the moment the file appears. We
+              # do not fabricate a needs-revision the validator never gave, and rounds are untouched.
+              plan_event "$id" phase-transition-ignored phase="$phase" gen="$gen" reason=missing-artifact artifact="$PS_ARTIFACT"
+            elif [ "$O_STATUS" = "done" ]; then
+              plan_event "$id" phase-transition-accepted phase="$phase" gen="$gen" from="$PS_VAL" status=done
+              plan_event "$id" phase-done phase="$phase"
+              next=$((phase + 1)); total="$(phase_count "$id")"
+              if [ "$next" -le "$total" ] && phase_spec "$id" "$next"; then
+                # mark this phase done, seed next phase dispatch-pending, then step B for next impl baton.
+                upsert_state "$id" started "$next" "$phase" done "$gen" validation "$P_ROUNDS" "$PS_VAL" "$identity" "$P_BASELINE"
+                upsert_state "$id" started "$next" "$next" dispatch-pending 1 implementation 0 "$PS_IMPL" "" 0
+                write_phase_baton "$id" "$next" 1 implementation "$PS_IMPL" "$PS_TITLE" "$PS_ACCEPT" 0 "$PS_ARTIFACT" || { release_plan_lock "$id"; return 0; }
+                baseline="$(line_count "$(log_shard "$PS_IMPL")")"
+                upsert_state "$id" started "$next" "$next" impl-dispatched 1 implementation 0 "$PS_IMPL" "" "$baseline"
+                plan_event "$id" phase-dispatched phase="$next" gen=1 role=implementation actor="$PS_IMPL"
+              else
+                upsert_state "$id" complete "$phase" "$phase" done "$gen" validation "$P_ROUNDS" "$PS_VAL" "$identity" "$P_BASELINE"
+                plan_event "$id" plan-complete phases="$total"
+              fi
+            else
+              # needs-revision: bounded round loop.
+              local newrounds=$((P_ROUNDS + 1))
+              plan_event "$id" revision-round phase="$phase" round="$newrounds"
+              if [ "$newrounds" -gt "$PS_MAX" ]; then
+                upsert_state "$id" operator-review "$phase" "$phase" operator-review "$gen" validation "$newrounds" "$PS_VAL" "$identity" "$P_BASELINE"
+                write_blocked_handoff "$id" "$phase" "$newrounds" "validator returned needs-revision at generation $gen" || true
+                plan_event "$id" operator-review phase="$phase" rounds="$newrounds"
+              else
+                newgen=$((gen + 1))
+                upsert_state "$id" started "$phase" "$phase" dispatch-pending "$newgen" implementation "$newrounds" "$PS_IMPL" "$identity" "$P_BASELINE"
+                write_phase_baton "$id" "$phase" "$newgen" implementation "$PS_IMPL" "$PS_TITLE" "$PS_ACCEPT" "$newrounds" "$PS_ARTIFACT" || { release_plan_lock "$id"; return 0; }
+                baseline="$(line_count "$(log_shard "$PS_IMPL")")"
+                upsert_state "$id" started "$phase" "$phase" impl-dispatched "$newgen" implementation "$newrounds" "$PS_IMPL" "$identity" "$baseline"
+                plan_event "$id" phase-dispatched phase="$phase" gen="$newgen" role=implementation actor="$PS_IMPL"
+              fi
+            fi
+          fi
+        else
+          plan_event "$id" phase-transition-ignored phase="$phase" reason="$(walker_ignore_reason validation "$PS_VAL" "done|needs-revision" "$gen")"
+        fi
+      fi
+      ;;
+  esac
+  release_plan_lock "$id"
+  return 0
+}
+
+# Classify an ignored transition for the durable log (best-effort; O_* already read).
+walker_ignore_reason() {
+  local want_role="$1" want_actor="$2" want_status="$3" want_gen="$4"
+  if [ "$O_PLAN" != "$(active_plan_id)" ]; then printf 'wrong-plan\n'; return; fi
+  if [ -n "$O_GEN" ] && [ "$O_GEN" != "$want_gen" ]; then printf 'stale-generation\n'; return; fi
+  if [ -n "$O_FROM" ] && [ "$O_FROM" != "$want_actor" ]; then printf 'wrong-actor\n'; return; fi
+  case "$want_status" in *"$O_STATUS"*) : ;; *) printf 'wrong-status\n'; return ;; esac
+  printf 'mismatch\n'
+}
+
+# === Slice 4: Operator controls (plan-ctl) ===========================================================
+# The daemon is the SOLE writer of plan state. `mercury plan {start,pause,resume,abort,advance}` delegates
+# here (`mercury-live plan-ctl <verb>`), so every control mutation runs the daemon's OWN acquire_plan_lock
+# + upsert_state + plan_event IN-PLACE -> lock path + read-modify-write identity with the walker BY
+# CONSTRUCTION (no duplicated lock, no drift guard needed for the safety-critical core). Each mutating verb
+# does a pure-read front-check (active_plan_id) BEFORE acquire_plan_lock, so a fresh install writes nothing.
+# `status` is read-only and lives in mercury-plan (no lock, no delegation).
+plan_control_cmd() {
+  local verb="${1:-}"; shift 2>/dev/null || true
+  # C3: floor STALE well above the (now sub-second, per D2) walker hold so a low operator-shell threshold
+  # can never reclaim the daemon's LIVE lock. C2: floor WAIT comfortably past that hold so a control verb
+  # (critically `abort`) does not spuriously time out contending with a tick.
+  local floor="${MERCURY_PLAN_CTL_STALE_FLOOR:-30}" wmin="${MERCURY_PLAN_CTL_WAIT_MIN:-10}"
+  case "${PLAN_LOCK_STALE_SECONDS:-}" in ''|*[!0-9]*) PLAN_LOCK_STALE_SECONDS="$floor" ;; esac
+  if [ "$PLAN_LOCK_STALE_SECONDS" -lt "$floor" ]; then PLAN_LOCK_STALE_SECONDS="$floor"; fi
+  case "${PLAN_LOCK_WAIT_SECONDS:-}" in ''|*[!0-9.]*) PLAN_LOCK_WAIT_SECONDS="$wmin" ;; esac
+  if awk "BEGIN{exit !($PLAN_LOCK_WAIT_SECONDS < $wmin)}"; then PLAN_LOCK_WAIT_SECONDS="$wmin"; fi
+  case "$verb" in
+    start)   plan_ctl_start   "${1:-}" ;;
+    pause)   plan_ctl_pause ;;
+    resume)  plan_ctl_resume ;;
+    abort)   plan_ctl_abort   "${1:-}" ;;
+    advance) plan_ctl_advance "${1:-}" ;;
+    *) printf 'plan-ctl: unknown verb %s\n' "$verb" >&2; return 2 ;;
+  esac
+}
+
+# start <id>: ACTIVATION only. Points state/active-plan at a valid autonomy-on plan; the WALKER remains the
+# sole author of the first phase/meta rows (its bootstrap emits plan-started). Refuses a second active plan.
+plan_ctl_start() {
+  local id="$1" cur
+  [ -n "$id" ] || { printf 'plan-ctl: start requires a plan id\n' >&2; return 1; }
+  plan_id_is_safe "$id" || { printf 'plan-ctl: invalid plan id: %s\n' "$id" >&2; return 1; }
+  [ -f "$(plan_spec_file "$id")" ] || { printf 'plan-ctl: no such plan: %s\n' "$(plan_spec_file "$id")" >&2; return 1; }
+  plan_autonomy_on "$id" || { printf 'plan-ctl: autonomy is off for plan %s (set "autonomy: on" in its spec to arm it)\n' "$id" >&2; return 1; }
+  cur="$(active_plan_id)"
+  if [ -n "$cur" ] && [ "$cur" != "$id" ]; then
+    case "$(active_plan_status "$cur")" in
+      started|paused|operator-review) printf 'plan-ctl: plan %s is active (status=%s); abort it first\n' "$cur" "$(active_plan_status "$cur")" >&2; return 1 ;;
+    esac
+  fi
+  acquire_plan_lock "$id" || { printf 'plan-ctl: could not acquire plan lock for %s\n' "$id" >&2; return 1; }
+  read_plan_meta "$id"   # re-verify under lock (TOCTOU): a non-terminal state for THIS id => already running
+  case "$PM_STATUS" in
+    started|paused|operator-review) release_plan_lock "$id"; printf 'plan-ctl: plan %s already running (status=%s)\n' "$id" "$PM_STATUS" >&2; return 1 ;;
+  esac
+  if ! phase_spec "$id" 1; then release_plan_lock "$id"; printf 'plan-ctl: plan %s has no readable phase 1\n' "$id" >&2; return 1; fi
+  # FRESH SLATE + SEED: drop any leftover terminal state.tsv (a prior complete/aborted meta would make the
+  # walker's `[ -z "$PM_STATUS" ]` bootstrap idle forever), keeping events.log for audit; then SEED the
+  # phase-1 dispatch-pending row so the plan is controllable IMMEDIATELY — no activated-but-unwalked window
+  # in which pause/abort would silently no-op. The walker still authors the actual baton dispatch (its
+  # dispatch-pending arm writes step B), so it remains the single dispatch author.
+  rm -f "$(plan_state_file_live "$id")"
+  upsert_state "$id" started 1 1 dispatch-pending 1 implementation 0 "$PS_IMPL" "" 0
+  local ptr tmp; ptr="$(active_plan_pointer)"; mkdir -p "$(dirname "$ptr")"
+  tmp="$(mktemp "$(dirname "$ptr")/.active.XXXXXX")" || { release_plan_lock "$id"; return 1; }
+  printf '%s\n' "$id" > "$tmp" && mv "$tmp" "$ptr" || { rm -f "$tmp"; release_plan_lock "$id"; printf 'plan-ctl: could not set active plan\n' >&2; return 1; }
+  plan_event "$id" plan-activated phase=1
+  release_plan_lock "$id"
+  printf 'PLAN_STARTED plan=%s (phase 1 dispatches within one walker interval)\n' "$id"
+}
+
+# pause: coordinator halt, reversible, position preserved (flips only _plan status; active phase row cols
+# 2-8 identical). The D4 parked predicate is what actually quiets the transport (HANDOFF/ledger untouched).
+plan_ctl_pause() {
+  local id; id="$(active_plan_id)"; [ -n "$id" ] || { printf 'plan-ctl: no active plan\n' >&2; return 1; }
+  acquire_plan_lock "$id" || { printf 'plan-ctl: could not acquire plan lock\n' >&2; return 1; }
+  read_plan_meta "$id"; read_phase_state "$id" "$PM_ACTIVE"
+  case "$PM_STATUS" in
+    started)
+      upsert_state "$id" paused "$PM_ACTIVE" "$PM_ACTIVE" "$P_STATE" "$P_GEN" "$P_ROLE" "$P_ROUNDS" "$P_ACTOR" "$P_ACCEPTED" "$P_BASELINE"
+      plan_event "$id" paused phase="$PM_ACTIVE"
+      release_plan_lock "$id"; printf 'PLAN_PAUSED plan=%s phase=%s\n' "$id" "$PM_ACTIVE" ;;
+    paused) release_plan_lock "$id"; printf 'PLAN_PAUSED plan=%s (already paused)\n' "$id" ;;
+    operator-review) release_plan_lock "$id"; printf 'plan-ctl: plan %s is in operator-review; use resume/advance/abort\n' "$id" >&2; return 1 ;;
+    *) release_plan_lock "$id"; printf 'plan-ctl: plan %s is %s; cannot pause\n' "$id" "$PM_STATUS" >&2; return 1 ;;
+  esac
+}
+
+# resume: two behaviors read under the lock. From paused -> pure un-halt (row untouched). From
+# operator-review -> MUST move the phase row OUT of operator-review (the tick case has no operator-review
+# arm; a meta-only flip would leave the walker matching no case) -> fresh implementation dispatch, gen+1,
+# reset revision budget.
+plan_ctl_resume() {
+  local id; id="$(active_plan_id)"; [ -n "$id" ] || { printf 'plan-ctl: no active plan\n' >&2; return 1; }
+  acquire_plan_lock "$id" || { printf 'plan-ctl: could not acquire plan lock\n' >&2; return 1; }
+  read_plan_meta "$id"; read_phase_state "$id" "$PM_ACTIVE"
+  case "$PM_STATUS" in
+    paused)
+      upsert_state "$id" started "$PM_ACTIVE" "$PM_ACTIVE" "$P_STATE" "$P_GEN" "$P_ROLE" "$P_ROUNDS" "$P_ACTOR" "$P_ACCEPTED" "$P_BASELINE"
+      plan_event "$id" resumed from=paused phase="$PM_ACTIVE"
+      release_plan_lock "$id"; printf 'PLAN_RESUMED plan=%s phase=%s\n' "$id" "$PM_ACTIVE" ;;
+    operator-review)
+      if ! phase_spec "$id" "$PM_ACTIVE"; then release_plan_lock "$id"; printf 'plan-ctl: cannot read phase spec for %s\n' "$id" >&2; return 1; fi
+      upsert_state "$id" started "$PM_ACTIVE" "$PM_ACTIVE" dispatch-pending "$((P_GEN + 1))" implementation 0 "$PS_IMPL" "" 0
+      plan_event "$id" resumed from=operator-review phase="$PM_ACTIVE" gen="$((P_GEN + 1))" rounds-reset=1
+      release_plan_lock "$id"; printf 'PLAN_RESUMED plan=%s phase=%s (fresh revision budget)\n' "$id" "$PM_ACTIVE" ;;
+    started) release_plan_lock "$id"; printf 'PLAN_RESUMED plan=%s (already running)\n' "$id" ;;
+    *) release_plan_lock "$id"; printf 'plan-ctl: plan %s is %s; cannot resume\n' "$id" "$PM_STATUS" >&2; return 1 ;;
+  esac
+}
+
+# abort [<id>]: terminal + quiet the transport (terminal non-actionable HANDOFF + clear the ledger; D4
+# covers the upsert->HANDOFF crash gap). Keep the pointer so status/doctor still surface `aborted`.
+plan_ctl_abort() {
+  local argid="$1" id; id="$(active_plan_id)"; [ -n "$id" ] || { printf 'plan-ctl: no active plan\n' >&2; return 1; }
+  [ -z "$argid" ] || [ "$argid" = "$id" ] || { printf 'plan-ctl: %s is not the active plan (%s)\n' "$argid" "$id" >&2; return 1; }
+  acquire_plan_lock "$id" || { printf 'plan-ctl: could not acquire plan lock\n' >&2; return 1; }
+  read_plan_meta "$id"; read_phase_state "$id" "$PM_ACTIVE"
+  case "$PM_STATUS" in
+    started|paused|operator-review)
+      upsert_state "$id" aborted "$PM_ACTIVE" "$PM_ACTIVE" "$P_STATE" "$P_GEN" "$P_ROLE" "$P_ROUNDS" "$P_ACTOR" "$P_ACCEPTED" "$P_BASELINE"
+      write_terminal_handoff "$id" "$PM_ACTIVE" aborted "operator abort of plan $id at phase $PM_ACTIVE" || true
+      clear_baton_ledger
+      plan_event "$id" aborted phase="$PM_ACTIVE"
+      release_plan_lock "$id"; printf 'PLAN_ABORTED plan=%s phase=%s\n' "$id" "$PM_ACTIVE" ;;
+    aborted) release_plan_lock "$id"; printf 'PLAN_ABORTED plan=%s (already aborted)\n' "$id" ;;
+    *) release_plan_lock "$id"; printf 'plan-ctl: plan %s is %s; cannot abort (use start to re-run)\n' "$id" "$PM_STATUS" >&2; return 1 ;;
+  esac
+}
+
+# advance [<id>]: force-complete the current phase and hand to the next (crash-safe: seed next BEFORE
+# flipping active). Steps exactly one phase; always ends `started` (non-last) or `complete` (last), so it
+# also escapes paused/operator-review. S3: refuse (do NOT fail-open to complete) on a malformed next phase.
+plan_ctl_advance() {
+  local argid="$1" id; id="$(active_plan_id)"; [ -n "$id" ] || { printf 'plan-ctl: no active plan\n' >&2; return 1; }
+  [ -z "$argid" ] || [ "$argid" = "$id" ] || { printf 'plan-ctl: %s is not the active plan (%s)\n' "$argid" "$id" >&2; return 1; }
+  acquire_plan_lock "$id" || { printf 'plan-ctl: could not acquire plan lock\n' >&2; return 1; }
+  read_plan_meta "$id"
+  case "$PM_STATUS" in
+    complete) release_plan_lock "$id"; printf 'PLAN_COMPLETE plan=%s (already complete)\n' "$id"; return 0 ;;
+    aborted) release_plan_lock "$id"; printf 'plan-ctl: plan %s is aborted; use start to re-run\n' "$id" >&2; return 1 ;;
+  esac
+  local phase="$PM_ACTIVE" next total
+  read_phase_state "$id" "$phase"
+  next=$((phase + 1)); total="$(phase_count "$id")"
+  if [ "$next" -le "$total" ]; then
+    if ! phase_spec "$id" "$next"; then
+      plan_event "$id" manual-advance-blocked phase="$phase" next="$next" reason=malformed-spec
+      release_plan_lock "$id"; printf 'plan-ctl: next phase %s of plan %s is malformed; fix the spec and retry\n' "$next" "$id" >&2; return 1
+    fi
+    # SEED next (meta.active STILL = current) then flip active -> next in a second atomic upsert. A crash
+    # between leaves a clean current phase + a dormant next dispatch-pending row (never a skipped phase).
+    upsert_state "$id" started "$phase" "$next" dispatch-pending 1 implementation 0 "$PS_IMPL" "" 0
+    upsert_state "$id" started "$next" "$phase" done "$P_GEN" "$P_ROLE" "$P_ROUNDS" "$P_ACTOR" manual-advance "$P_BASELINE"
+    plan_event "$id" manual-advance phase="$phase" next="$next"
+    plan_event "$id" phase-done phase="$phase"
+    release_plan_lock "$id"; printf 'PLAN_ADVANCED plan=%s from=%s to=%s\n' "$id" "$phase" "$next"
+  else
+    upsert_state "$id" complete "$phase" "$phase" done "$P_GEN" "$P_ROLE" "$P_ROUNDS" "$P_ACTOR" manual-advance "$P_BASELINE"
+    write_terminal_handoff "$id" "$phase" complete "operator advance completed plan $id" || true
+    plan_event "$id" manual-advance phase="$phase"
+    plan_event "$id" plan-complete phases="$total"
+    release_plan_lock "$id"; printf 'PLAN_COMPLETE plan=%s (operator advance)\n' "$id"
+  fi
+}
+
+watch_phase_walker() {
+  while true; do
+    sleep "$PHASE_WALKER_SECONDS"
+    phase_walker_tick \
+      || printf '%s [mercury-live] phase_walker_tick nonzero; loop continues\n' "$(date '+%H:%M:%S')"
+  done
+}
+
+# --- loop supervisor / health-check ---------------------------------------------------------------
+# Detect a dead background loop and restart it (logged), so a silent loop death can never permanently
+# break the coordinator (observed 2026-06-16: watch_handoff died under set -e -> ALL handoffs dropped
+# while the coordinator still looked alive). A loop with a disable-gate is restarted ONLY while enabled
+# (so a deliberately-off loop is not respawn-stormed); restarts are capped to bound any storm.
+SUPERVISOR_INTERVAL="${MERCURY_SUPERVISOR_INTERVAL:-5}"
+SUP_RESTART_CAP="${MERCURY_SUPERVISOR_RESTART_CAP:-20}"
+# Stall detector: a HUNG handoff loop (alive but its fingerprint frozen) never dispatches a pending
+# actionable baton, and death checks miss it. If the live HANDOFF fingerprint differs from what the
+# watcher last dispatched for this long, restart the handoff loop.
+HANDOFF_STALL_SECONDS="${MERCURY_HANDOFF_STALL_SECONDS:-30}"
+SUP_LABELS=(); SUP_CMDS=(); SUP_PREDS=(); SUP_PIDS=(); SUP_RESTARTS=()
+
+sup_register() {  # label, run-command, enabled-predicate (empty = always enabled)
+  SUP_LABELS+=("$1"); SUP_CMDS+=("$2"); SUP_PREDS+=("$3"); SUP_PIDS+=(""); SUP_RESTARTS+=("0")
+}
+
+sup_spawn() {  # index -> launch the loop in background, record its pid
+  local i="$1"
+  eval "${SUP_CMDS[$i]} &"
+  SUP_PIDS[$i]=$!
+}
+
+sup_enabled() {  # index -> 0 if the loop should currently be running
+  local pred="${SUP_PREDS[$1]}"
+  if [ -z "$pred" ]; then return 0; fi
+  eval "$pred"
+}
+
+sup_running() {  # pid -> 0 if alive (exists and not a zombie)
+  local pid="$1"
+  [ -n "$pid" ] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  case "$(ps -o state= -p "$pid" 2>/dev/null || true)" in
+    *Z*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+# Force a loop's child to die WITHOUT ever blocking the supervisor. A hung watcher may be merely STOPPED
+# (e.g. SIGSTOP), and a stopped process does not act on SIGTERM until resumed -> a naive `kill; wait` blocks
+# forever, so the stall-restart would itself hang on exactly the case it exists to fix (codex needs-revision
+# 20260616-mercury-handoff-stall). Sequence: CONT (resume so signals are deliverable) -> TERM (ask to exit)
+# -> short BOUNDED grace -> KILL (terminates even a stopped process) -> reap (now guaranteed to return).
+sup_force_kill() {
+  local pid="$1" i=0
+  [ -n "$pid" ] || return 0
+  kill -CONT "$pid" 2>/dev/null || true
+  kill -TERM "$pid" 2>/dev/null || true
+  while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 5 ]; do
+    sleep 0.1 2>/dev/null || sleep 1
+    i=$((i + 1))
+  done
+  kill -KILL "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+}
+
+# The supervisor itself must be crash-proof: every per-iteration call is guarded.
+run_supervisor() {
+  local i pid handoff_idx=-1 stall_since=0 live_fp last_fp now
+  for i in "${!SUP_LABELS[@]}"; do
+    if [ "${SUP_LABELS[$i]}" = "handoff" ]; then handoff_idx="$i"; break; fi
+  done
+  while true; do
+    sleep "$SUPERVISOR_INTERVAL" 2>/dev/null || true
+    # (1) DEATH check: restart any loop whose process is gone/zombie.
+    for i in "${!SUP_LABELS[@]}"; do
+      pid="${SUP_PIDS[$i]}"
+      if sup_running "$pid"; then
+        continue
+      fi
+      if [ -n "$pid" ]; then wait "$pid" 2>/dev/null || true; fi   # reap a zombie
+      if ! sup_enabled "$i"; then
+        SUP_PIDS[$i]=""                                            # intentionally disabled; leave it
+        continue
+      fi
+      if [ "${SUP_RESTARTS[$i]}" -ge "$SUP_RESTART_CAP" ]; then
+        continue                                                  # capped (already logged); stop trying
+      fi
+      SUP_RESTARTS[$i]=$(( ${SUP_RESTARTS[$i]} + 1 ))
+      printf '%s [mercury-live] supervisor: loop %s (pid=%s) not running; restarting (#%s)\n' \
+        "$(date '+%H:%M:%S')" "${SUP_LABELS[$i]}" "${pid:-none}" "${SUP_RESTARTS[$i]}"
+      sup_spawn "$i" 2>/dev/null \
+        || printf '%s [mercury-live] supervisor: restart of %s FAILED\n' "$(date '+%H:%M:%S')" "${SUP_LABELS[$i]}"
+      if [ "${SUP_RESTARTS[$i]}" -ge "$SUP_RESTART_CAP" ]; then
+        printf '%s [mercury-live] supervisor: loop %s hit restart cap=%s; no longer restarting it\n' \
+          "$(date '+%H:%M:%S')" "${SUP_LABELS[$i]}" "$SUP_RESTART_CAP"
+      fi
+    done
+    # (2) STALL check: the handoff loop can be ALIVE but hung (fingerprint frozen) so a pending actionable
+    # baton never dispatches. If the live HANDOFF fingerprint differs from last-handoff for too long, the
+    # watcher is stuck -> force-restart it. A healthy watcher catches up within a cycle, so stall_since
+    # resets and this never fires on normal churn.
+    if [ "$handoff_idx" -ge 0 ]; then
+      live_fp="$(current_fingerprint 2>/dev/null || true)"
+      last_fp="$(cat "$LIVE_DIR/last-handoff" 2>/dev/null || true)"
+      if [ -n "$live_fp" ] && [ "$live_fp" != "$last_fp" ]; then
+        now="$(date +%s 2>/dev/null || echo 0)"
+        if [ "$stall_since" -eq 0 ]; then stall_since="$now"; fi
+        if [ "$now" -gt 0 ] && [ "$((now - stall_since))" -ge "$HANDOFF_STALL_SECONDS" ]; then
+          pid="${SUP_PIDS[$handoff_idx]}"
+          printf '%s [mercury-live] supervisor: handoff dispatch STALLED %ss (live!=last-handoff); restarting handoff loop (pid=%s)\n' \
+            "$(date '+%H:%M:%S')" "$((now - stall_since))" "${pid:-none}"
+          # Bounded, non-blocking kill so a STOPPED/hung watcher cannot wedge the supervisor before respawn.
+          sup_force_kill "$pid"
+          sup_spawn "$handoff_idx" 2>/dev/null || true
+          stall_since=0
+        fi
+      else
+        stall_since=0
+      fi
+    fi
+  done
+}
+
+run_feed() {
+  claim_single_instance
+  trap 'release_single_instance' EXIT
+  trap 'release_single_instance; exit 0' INT TERM
+  setup_pipes
+  local pane_log="$LIVE_DIR/panes.log"
+  printf 'Mercury live feed\n'
+  printf '  pane output: %s\n' "$pane_log"
+  printf '  auto handoff: %s\n' "$AUTO_HANDOFF"
+  printf '  peer listener: %s\n' "$PEER_LISTENER"
+  printf '  presence listener: %s\n' "$PRESENCE_LISTENER"
+  printf '  presence trigger: %s\n' "$PRESENCE_TRIGGER"
+  printf '  compact prompts: %s\n' "$COMPACT_PROMPTS"
+  printf '  auto input: %s\n' "$AUTO_INPUT"
+  printf '  presence auto input: %s\n' "$PRESENCE_AUTO_INPUT"
+  printf '  handoff auto input: %s\n' "$HANDOFF_AUTO_INPUT"
+  printf '  peer auto input: %s\n' "$PEER_AUTO_INPUT"
+  printf '  presence trigger auto input: %s\n' "$PRESENCE_TRIGGER_AUTO_INPUT"
+  printf '  display raw panes: %s\n' "$DISPLAY_PANES"
+  printf '  current task: %s\n' "$(current_task_file)"
+  printf '  coordinator pid: %s\n' "$$"
+  printf '  auto dispatch cap: %s\n' "$(auto_dispatch_cap)"
+  printf '  presence dispatch cap: %s\n' "$(presence_dispatch_cap)"
+  printf '  handoff stable seconds: %s\n' "$HANDOFF_STABLE_SECONDS"
+  printf '  disable handoff with MERCURY_AUTO_HANDOFF=0 (or legacy MERCURY_AUTO_NUDGE=0)\n'
+  printf '  disable peer listener with MERCURY_PEER_LISTENER=0\n\n'
+  printf '  disable presence listener with MERCURY_PRESENCE_LISTENER=0\n'
+  printf '  disable pane-trigger fallback with MERCURY_PRESENCE_TRIGGER=0\n\n'
+  printf '  enable visible pane input with MERCURY_AUTO_INPUT=1\n'
+  printf '  disable realtime presence pane wake with MERCURY_PRESENCE_AUTO_INPUT=0\n'
+  printf '  enable coarse trigger pane wake with MERCURY_PRESENCE_TRIGGER_AUTO_INPUT=1\n'
+  printf '  disable realtime handoff pane wake with MERCURY_HANDOFF_AUTO_INPUT=0\n'
+  printf '  enable realtime peer-log pane wake with MERCURY_PEER_AUTO_INPUT=1\n'
+  printf '  enable raw pane text display with MERCURY_DISPLAY_PANES=1\n'
+  printf '  disable compact wake files with MERCURY_COMPACT_PROMPTS=0\n\n'
+  local tail_pid=""
+  if display_panes_enabled; then
+    tail -n 0 -F "$pane_log" | perl -pe 's/\e\[[0-9;?]*[ -\/]*[@-~]//g; s/\e\][^\a]*(\a|\e\\)//g; s/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]//g' &
+    tail_pid=$!
+  else
+    printf '  raw pane text display disabled; pane capture still feeds automation/logs\n\n'
+  fi
+  # Register every background loop with the supervisor. Empty predicate = always enabled; the
+  # presence-trigger loop is supervised only while its listener+trigger are on (else it exits on
+  # purpose and must not be respawn-stormed).
+  sup_register handoff           "watch_handoff"                 ""
+  sup_register log-claude-code   "watch_log_shard claude-code"   ""
+  sup_register log-codex         "watch_log_shard codex"         ""
+  sup_register queue-claude-code "watch_agent_queue claude-code" ""
+  sup_register queue-codex       "watch_agent_queue codex"       ""
+  sup_register baton-reconcile   "watch_baton_reconcile"         ""
+  sup_register phase-walker      "watch_phase_walker"            ""
+  sup_register presence-trigger  "watch_presence_triggers"       '[ "$PRESENCE_LISTENER" = "1" ] && [ "$PRESENCE_TRIGGER" = "1" ]'
+  local i
+  for i in "${!SUP_LABELS[@]}"; do sup_spawn "$i"; done
+
+  cleanup_run_feed() {
+    if [ -n "${tail_pid:-}" ]; then
+      kill "$tail_pid" 2>/dev/null || true
+    fi
+    local p
+    for p in "${SUP_PIDS[@]}"; do
+      if [ -n "$p" ]; then kill "$p" 2>/dev/null || true; fi
+    done
+    release_single_instance
+  }
+  shutdown_run_feed() {
+    cleanup_run_feed
+    exit 0
+  }
+  trap cleanup_run_feed EXIT
+  trap shutdown_run_feed INT TERM
+  # run_supervisor replaces the old `wait`: it keeps the coordinator alive AND restarts any dead loop.
+  run_supervisor
+}
+
+status() {
+  printf 'collab=%s\nsession=%s\nwindow=%s\nlive_dir=%s\n' "$COLLAB" "$SESSION" "$WINDOW" "$LIVE_DIR"
+  printf 'claude_pane=%s\n' "$(resolve_agent_pane claude-code)"
+  printf 'codex_pane=%s\n' "$(resolve_agent_pane codex)"
+  print_handoff_summary
+  printf 'peer_listener=%s\n' "$PEER_LISTENER"
+  printf 'presence_listener=%s\n' "$PRESENCE_LISTENER"
+  printf 'presence_trigger=%s\n' "$PRESENCE_TRIGGER"
+  printf 'compact_prompts=%s\n' "$COMPACT_PROMPTS"
+  printf 'auto_input=%s\n' "$AUTO_INPUT"
+  printf 'presence_auto_input=%s\n' "$PRESENCE_AUTO_INPUT"
+  printf 'handoff_auto_input=%s\n' "$HANDOFF_AUTO_INPUT"
+  printf 'peer_auto_input=%s\n' "$PEER_AUTO_INPUT"
+  printf 'presence_trigger_auto_input=%s\n' "$PRESENCE_TRIGGER_AUTO_INPUT"
+  printf 'memory_recall_on_task=%s\n' "$MEMORY_RECALL_ON_TASK"
+  printf 'presence_marker_wait_seconds=%s\n' "$(presence_marker_wait_seconds)"
+  printf 'codex_submit_verify_seconds=%s\n' "$CODEX_SUBMIT_VERIFY_SECONDS"
+  printf 'codex_submit_settle_seconds=%s\n' "$(codex_submit_settle_seconds)"
+  printf 'codex_submit_retry_seconds=%s\n' "$(codex_submit_retry_seconds)"
+  printf 'codex_submit_retry_count=%s\n' "$(codex_submit_retry_count)"
+  printf 'codex_resume_blocked_goal=%s\n' "$CODEX_RESUME_BLOCKED_GOAL"
+  printf 'codex_resume_cooldown_seconds=%s\n' "$(codex_resume_cooldown_seconds)"
+  printf 'display_raw_panes=%s\n' "$DISPLAY_PANES"
+  if [ -f "$(instance_pid_file)" ]; then
+    printf 'coordinator_pid=%s\n' "$(cat "$(instance_pid_file)")"
+  else
+    printf 'coordinator_pid=\n'
+  fi
+  printf 'current_task_file=%s\n' "$(current_task_file)"
+  printf 'task_archive_count=%s\n' "$(task_archive_count)"
+  printf 'recall_packet_count=%s\n' "$(recall_packet_count)"
+  if [ -f "$(current_task_file)" ]; then
+    printf 'current_task_updated=%s\n' "$(field_value "$(current_task_file)" updated)"
+    printf 'current_task_summary=%s\n' "$(field_value "$(current_task_file)" summary)"
+  else
+    printf 'current_task_updated=\n'
+    printf 'current_task_summary=\n'
+  fi
+  printf 'auto_dispatch_cap=%s\n' "$(auto_dispatch_cap)"
+  printf 'presence_dispatch_cap=%s\n' "$(presence_dispatch_cap)"
+  printf 'claude_log_lines=%s\n' "$(line_count "$(log_shard claude-code)")"
+  printf 'codex_log_lines=%s\n' "$(line_count "$(log_shard codex)")"
+  printf 'claude_queue=%s\n' "$(queue_count "$(queue_file claude-code)")"
+  printf 'codex_queue=%s\n' "$(queue_count "$(queue_file codex)")"
+  printf 'claude_presence_queue=%s\n' "$(presence_queue_count "$(queue_file claude-code)")"
+  printf 'codex_presence_queue=%s\n' "$(presence_queue_count "$(queue_file codex)")"
+  printf 'claude_inbox=%s\n' "$(inbox_count claude-code)"
+  printf 'codex_inbox=%s\n' "$(inbox_count codex)"
+  printf 'presence_claude_pending_trigger=%s\n' "$(pending_presence_trigger claude-code)"
+  printf 'presence_codex_pending_trigger=%s\n' "$(pending_presence_trigger codex)"
+  if [ -f "$(presence_file claude-code)" ]; then
+    printf 'presence_claude_updated=%s\n' "$(field_value "$(presence_file claude-code)" updated)"
+    printf 'presence_claude_notification=%s\n' "$(field_value "$(presence_file claude-code)" notification)"
+  else
+    printf 'presence_claude_updated=\n'
+    printf 'presence_claude_notification=\n'
+  fi
+  if [ -f "$(presence_file codex)" ]; then
+    printf 'presence_codex_updated=%s\n' "$(field_value "$(presence_file codex)" updated)"
+    printf 'presence_codex_notification=%s\n' "$(field_value "$(presence_file codex)" notification)"
+  else
+    printf 'presence_codex_updated=\n'
+    printf 'presence_codex_notification=\n'
+  fi
+}
+
+case "${1:-run}" in
+  run) run_feed ;;
+  setup) setup_pipes ;;
+  status) status ;;
+  plan-ctl) shift; plan_control_cmd "$@" ;;
+  help|--help|-h) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

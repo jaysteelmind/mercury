@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Mercury frozen-repo pre-push guard (SECONDARY control — mercury-publish's own gates are primary; this
+# hook is a loud last line and is bypassable with `git push --no-verify`, so it is never the sole control).
+# Installed into .git/hooks/pre-push in the frozen distribution clone. It refuses a push whose effective
+# remote URL is not the one allowlisted distribution repo, defeating an accidental push to the wrong remote.
+set -euo pipefail
+
+ALLOWED_SSH="git@github.com:jaysteelmind/mercury.git"
+ALLOWED_HTTPS="https://github.com/jaysteelmind/mercury.git"
+
+remote_url="${2:-}"
+# Normalize a trailing .git and any embedded credentials in an https URL for the comparison.
+norm="$remote_url"
+norm="${norm%.git}.git"
+case "$norm" in
+  https://*@github.com/*) norm="https://github.com/${norm#https://*@github.com/}" ;;
+esac
+
+case "$norm" in
+  "$ALLOWED_SSH"|"$ALLOWED_HTTPS") : ;;
+  *)
+    printf 'pre-push BLOCKED: refusing to push to non-allowlisted remote: %s\n' "$remote_url" >&2
+    printf 'This frozen distribution clone may only push to jaysteelmind/mercury.\n' >&2
+    exit 1
+    ;;
+esac
+exit 0

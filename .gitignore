@@ -1,0 +1,6 @@
+# Frozen Mercury distribution repo — .gitignore
+# (stamped in by mercury-publish as the repo-root .gitignore; kept minimal — the tracked content is only
+# the root furniture + dist/, both written deterministically by the publisher.)
+.DS_Store
+*.swp
+*~

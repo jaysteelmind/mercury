@@ -1,0 +1,16 @@
+# secrets / credentials
+*.key
+*.pem
+*.env
+.env*
+**/credentials/**
+secrets/
+
+# dependencies / generated state
+node_modules/
+*.log
+state/
+projects/
+artifacts/**/large/
+*.tmp
+.DS_Store

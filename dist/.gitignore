@@ -1,0 +1,19 @@
+# secrets / credentials
+*.key
+*.pem
+*.env
+.env*
+**/credentials/**
+secrets/
+# bulky / generated
+node_modules/
+*.log
+artifacts/**/large/
+state/presence/
+state/inbox/
+state/tasks/
+state/recall/
+state/current-task.md
+local-profile/
+*.tmp
+.DS_Store
