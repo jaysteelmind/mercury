@@ -69,8 +69,11 @@ LAUNCH_PROFILE_KIND=""
 # lets the launcher pick a project from a menu instead of inferring it from $(pwd). This makes `mercury`
 # pwd-independent: run it from anywhere and choose the project. An explicit MERCURY_PROJECT/COLLAB/HOME (env or
 # local-profile) overrides the menu. `MERCURY_PROJECT_SELECT=<n>` pre-answers the menu (0 = create new; scripting
-# / --dry-run). FIRST CONTACT: no registry, no valid rows, or selection 0 launches agent-driven onboarding (NO
-# pwd fallback, NO bash project prompts) — the agents align, then wait for the Operator to define the project.
+# / --dry-run). The menu ALWAYS renders when no explicit binding is set: with no registry / no valid rows it
+# shows just "0. Create a new project" plus first-run guidance (default 0), so a fresh install is never a silent
+# launch. FIRST CONTACT: no registry, no valid rows, or selection 0 launches agent-driven onboarding (NO pwd
+# fallback, NO bash prompt for project DETAILS — registration stays agent-driven via `add-project`) — the agents
+# align, then wait for the Operator to define the project.
 PICKED_NAME=""
 PICKED_SESSION=""
 PICKED_BRIEF=""
@@ -90,38 +93,58 @@ mercury_select_project() {
     return 0
   fi
   local reg; reg="$(mercury_registry_file)"
-  # No registry or no valid rows -> FIRST CONTACT (never silently bind $(pwd) as the project).
-  [ -f "$reg" ] || { FIRST_CONTACT=1; return 0; }
   local names=() collabs=() repos=() briefs=() n c r b _rest
-  while IFS=$'\t' read -r n c r b _rest; do
-    # Strip a trailing CR so CRLF-edited registries don't leak \r into paths/briefs.
-    n="${n%$'\r'}"; c="${c%$'\r'}"; r="${r%$'\r'}"; b="${b%$'\r'}"
-    # A data row needs name+collab+repo. Header/comment lines have no tabs (so collab parses empty) and fall
-    # out here — which means a legitimate display name beginning with '#' (a real tab-separated row) stays
-    # selectable rather than being mistaken for a comment.
-    [ -n "$n" ] && [ -n "$c" ] && [ -n "$r" ] || continue
-    names+=("$n"); collabs+=("$c"); repos+=("$r"); briefs+=("$b")
-  done < "$reg"
-  [ "${#names[@]}" -gt 0 ] || { FIRST_CONTACT=1; return 0; }
+  # Load registered projects when a registry exists. A missing registry (or one with no valid data rows) is
+  # NOT an early exit: we still render the menu below so first-run users get "0. Create a new project" plus
+  # guidance instead of a silent launch. Selection 0 (or the empty-registry default) still means FIRST CONTACT
+  # — we never silently bind $(pwd) as the project.
+  if [ -f "$reg" ]; then
+    while IFS=$'\t' read -r n c r b _rest; do
+      # Strip a trailing CR so CRLF-edited registries don't leak \r into paths/briefs.
+      n="${n%$'\r'}"; c="${c%$'\r'}"; r="${r%$'\r'}"; b="${b%$'\r'}"
+      # A data row needs name+collab+repo. Header/comment lines have no tabs (so collab parses empty) and fall
+      # out here — which means a legitimate display name beginning with '#' (a real tab-separated row) stays
+      # selectable rather than being mistaken for a comment.
+      [ -n "$n" ] && [ -n "$c" ] && [ -n "$r" ] || continue
+      names+=("$n"); collabs+=("$c"); repos+=("$r"); briefs+=("$b")
+    done < "$reg"
+  fi
+  local count="${#names[@]}"
+  # First-run guidance: when nothing is registered yet, explain what "0. Create a new project" does and how to
+  # register non-interactively. The menu is still shown below (Operator choice: always show the menu).
+  if [ "$count" -eq 0 ]; then
+    printf '\nMercury is installed, but no projects are registered yet.\n' >&2
+    printf 'Choose "0. Create a new project" to launch the agents — they help you define and\n' >&2
+    printf 'register your first project (name, repo path, first job). Or register it yourself:\n' >&2
+    printf '  mercury add-project "<name>" "<collab_dir>" "<repo_dir>"\n' >&2
+    printf 'then run `mercury` again to pick it from this menu.\n' >&2
+  fi
   printf '\nMercury projects:\n' >&2
   printf '  0. Create a new project\n' >&2
   local i=1 nm
   for nm in "${names[@]}"; do printf '  %d. %s\n' "$i" "$nm" >&2; i=$((i + 1)); done
+  # Default selection: the first registered project, or "0. Create a new project" when none exist yet.
+  local default_sel=0; [ "$count" -ge 1 ] && default_sel=1
   local sel="${MERCURY_PROJECT_SELECT:-}"
   if [ -z "$sel" ]; then
-    printf 'Select [0-%d] (default 1): ' "${#names[@]}" >&2
-    if [ -t 0 ]; then read -r sel || sel=""
-    elif [ -r /dev/tty ]; then read -r sel </dev/tty || sel=""
-    else read -r sel || sel=""; fi
+    if [ -n "${MERCURY_DRY:-}" ]; then
+      # --dry-run must never block on input and must write nothing: take the default non-interactively.
+      sel="$default_sel"
+    else
+      printf 'Select [0-%d] (default %d): ' "$count" "$default_sel" >&2
+      if [ -t 0 ]; then read -r sel || sel=""
+      elif [ -r /dev/tty ]; then read -r sel </dev/tty || sel=""
+      else read -r sel || sel=""; fi
+      [ -n "$sel" ] || sel="$default_sel"
+    fi
   fi
-  [ -n "$sel" ] || sel=1
   case "$sel" in *[!0-9]*) echo "mercury: invalid selection '$sel'" >&2; exit 2 ;; esac
   # 0 = create a new project -> agent-driven first contact; the registry is NOT mutated here.
   if [ "$sel" -eq 0 ]; then
     FIRST_CONTACT=1; return 0
   fi
-  if [ "$sel" -lt 1 ] || [ "$sel" -gt "${#names[@]}" ]; then
-    echo "mercury: selection out of range (0-${#names[@]})" >&2; exit 2
+  if [ "$sel" -lt 1 ] || [ "$sel" -gt "$count" ]; then
+    echo "mercury: selection out of range (0-$count)" >&2; exit 2
   fi
   local idx=$((sel - 1))
   export MERCURY_COLLAB="${collabs[$idx]}"
@@ -157,11 +180,12 @@ usage() {
   cat <<'EOF'
 usage: mercury [--profile generic|trusted] [add-project <name> <collab> <repo>|init [--dry-run]|new [label]|sessions|resume <id> [--full]|plan <init|list|show|validate>|doctor [--profile live|generic]|package ...|update ...|--check [--profile live|generic]|--dry-run|--help]
 
-With no arguments, shows the PROJECT MENU (from the registry): option 0 creates a new project (agent-driven
-onboarding), 1..N continue a registered project, regardless of the directory you launched from. An explicit
-MERCURY_PROJECT/MERCURY_COLLAB (env or local profile) skips the menu. With NO registry (or menu option 0), the
-launcher starts FIRST CONTACT: it launches the agents to align and then wait for you to define the first
-project — it never silently uses the current directory and never prompts for project details in the shell.
+With no arguments, shows the PROJECT MENU: option 0 creates a new project (agent-driven onboarding), 1..N
+continue a registered project, regardless of the directory you launched from. An explicit
+MERCURY_PROJECT/MERCURY_COLLAB (env or local profile) skips the menu. With NO registry the menu still renders,
+listing just option 0 with first-run guidance (default 0). Menu option 0 (or a fresh install) starts FIRST
+CONTACT: it launches the agents to align and then wait for you to define the first project — it never silently
+uses the current directory and never prompts for project details in the shell.
 
   add-project <name> <collab> <repo>
                        register a project + write its brief (default registry: ~/.config/mercury/projects.tsv,

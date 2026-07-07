@@ -46,6 +46,27 @@ echo "$out" | grep -q '^first_contact=1$' && ! echo "$out" | grep -q 'project=<p
 out="$(MERCURY_PROJECTS_FILE="$REG.none" run --dry-run 2>/dev/null)"
 echo "$out" | grep -q '^first_contact=1$' && ok T2-no-registry-first-contact || no T2-no-registry-first-contact "$out"
 
+# T15: empty registry -> the menu STILL renders (option 0 + first-run guidance banner) on stderr, and dry-run
+# resolves to first-contact via the empty-registry default (0) WITHOUT blocking on input, writing no row.
+menu="$(MERCURY_PROJECTS_FILE="$REG" run --dry-run 2>&1 >/dev/null)"
+out="$(MERCURY_PROJECTS_FILE="$REG" run --dry-run 2>/dev/null)"
+echo "$menu" | grep -q '0. Create a new project' \
+  && echo "$menu" | grep -q 'no projects are registered yet' \
+  && echo "$menu" | grep -q 'mercury add-project' \
+  && echo "$out" | grep -q '^first_contact=1$' \
+  && ok T15-empty-registry-shows-menu-and-banner || no T15-empty-registry-shows-menu-and-banner "$menu || $out"
+[ "$(grep -cv '^#' "$REG" 2>/dev/null | tr -d ' ')" = "0" ] && ok T15-no-row-written || no T15-no-row-written "$(cat "$REG")"
+
+# T16: no registry file at all -> same menu + guidance banner (first-run legibility on a truly fresh install).
+menu="$(MERCURY_PROJECTS_FILE="$REG.none" run --dry-run 2>&1 >/dev/null)"
+echo "$menu" | grep -q '0. Create a new project' && echo "$menu" | grep -q 'no projects are registered yet' \
+  && ok T16-no-registry-shows-menu-and-banner || no T16-no-registry-shows-menu-and-banner "$menu"
+
+# T17: empty registry + an explicit out-of-range selection (no project 1 exists yet) refuses without launching.
+MERCURY_PROJECTS_FILE="$REG" MERCURY_PROJECT_SELECT=1 run --dry-run >/dev/null 2>&1
+rc=$?
+[ "$rc" != "0" ] && ok T17-empty-registry-select-1-out-of-range || no T17-empty-registry-select-1-out-of-range "rc=$rc"
+
 # T5: add-project writes one row + one brief; duplicate name refuses, mutating neither.
 MERCURY_PROJECTS_FILE="$REG" MERCURY_PROJECT_BRIEF_DIR="$BRIEFS" run add-project "Alpha" "$WORK/cA" "$WORK/rA" >/dev/null 2>&1
 rows="$(grep -cv '^#' "$REG" | tr -d ' ')"; briefn="$(ls "$BRIEFS" 2>/dev/null | wc -l | tr -d ' ')"
