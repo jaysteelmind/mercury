@@ -29,6 +29,16 @@ run() {
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 REG="$WORK/projects.tsv"
 BRIEFS="$WORK/briefs"
+# Hermetic HOME: the launcher's default workspace resolution ($HOME/collab, or $HOME/.mercury when
+# SOURCE_ROOT carries a .mercury-install-root marker) must never depend on this machine's real home
+# state — first-contact dry-runs used to fail on hosts without a scaffolded default workspace and
+# silently pass on hosts with one. Scaffold BOTH candidates with a minimal STARTUP.md so prereq
+# checks resolve deterministically whichever default applies. (T18 overrides HOME again with a
+# real-init-scaffolded home to prove the app-source invariant.)
+export HOME="$WORK/home"
+mkdir -p "$HOME/collab" "$HOME/.mercury"
+printf 'startup\n' > "$HOME/collab/STARTUP.md"
+printf 'startup\n' > "$HOME/.mercury/STARTUP.md"
 mkdir -p "$WORK/cA" "$WORK/cB" "$WORK/rA" "$WORK/rB"
 # Self-contained: check_prereqs only needs a STARTUP.md to EXIST in each collab dir, so synthesize one
 # rather than copying the source's root STARTUP.md (local-profile; absent from an installed/shipped tree).
@@ -93,6 +103,7 @@ echo "$out" | grep -q '^project=Mercury$' \
   && echo "$out" | grep -q "^codex_dir=$self_dir$" \
   && ok T18-select-1-mercury-self-mode || no T18-select-1-mercury-self-mode "$out"
 [ -n "$self_dir" ] && [ -x "$self_dir/bin/mercury" ] && [ -d "$self_dir/templates" ] && [ -d "$self_dir/tests" ] \
+  && [ -x "$self_dir/install.sh" ] \
   && ok T18-self-repo-carries-app-source || no T18-self-repo-carries-app-source "self_dir=$self_dir $(ls "$self_dir" 2>/dev/null | tr '\n' ' ')"
 [ "$(grep -cv '^#' "$REG" 2>/dev/null | tr -d ' ')" = "0" ] && ok T18-no-row-written || no T18-no-row-written "$(cat "$REG")"
 
@@ -154,7 +165,7 @@ out="$(MERCURY_PROJECTS_FILE="$LEG" MERCURY_PROJECT_SELECT=2 run --dry-run 2>/de
 echo "$out" | grep -q '^project_name=Gamma$' && echo "$out" | grep -q '^project_brief=$' && ok T11-legacy-3col-loads || no T11-legacy-3col-loads "$out"
 
 # T-explicit: an explicit MERCURY_PROJECT binding still skips the menu (no regression).
-out="$(env -u MERCURY_COLLAB -u MERCURY_HOME -u MERCURY_REPO MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" MERCURY_INIT_BIN="$TRUE" MERCURY_PROJECTS_FILE="$REG" MERCURY_PROJECT="$WORK/rA" "$MERC" --dry-run 2>/dev/null)"
+out="$(env -u MERCURY_COLLAB -u MERCURY_HOME -u MERCURY_REPO MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" MERCURY_INIT_BIN="$TRUE" MERCURY_LIVE_BIN="$ROOT/bin/mercury-live" MERCURY_PROJECTS_FILE="$REG" MERCURY_PROJECT="$WORK/rA" "$MERC" --dry-run 2>/dev/null)"
 echo "$out" | grep -q '^first_contact=0$' && echo "$out" | grep -q '^project=<pwd-default>$' && ok T-explicit-binding-skips-menu || no T-explicit-binding-skips-menu "$out"
 
 # T12: a valid display name that starts with # must not be written as an unselectable comment row.
