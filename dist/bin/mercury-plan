@@ -156,9 +156,12 @@ cmd_init() {
   # un-reprocessable (no placeholder collision, e.g. a plan id literally "TITLE").
   local body tmp
   body="$(cat "$TEMPLATE")"
-  body="${body//@@PLAN_ID@@/$plan_id}"
-  body="${body//@@CREATED@@/$created}"
-  body="${body//@@TITLE@@/$title}"
+  # Replacements QUOTED: bash 5.2 patsub_replacement (default on) treats & in an UNQUOTED replacement
+  # as "the matched pattern" (sed-style), so a title like "A&B" would round-trip as "A@@TITLE@@B".
+  # Quoting the replacement inhibits that expansion while staying literal on older bash.
+  body="${body//@@PLAN_ID@@/"$plan_id"}"
+  body="${body//@@CREATED@@/"$created"}"
+  body="${body//@@TITLE@@/"$title"}"
   tmp="$(mktemp "$PLANS_DIR/.${plan_id}.XXXXXX")" || die "cannot create temp file in $PLANS_DIR"
   printf '%s\n' "$body" > "$tmp" || { rm -f "$tmp"; die "failed to write plan body"; }
   mv "$tmp" "$dest" || { rm -f "$tmp"; die "failed to place plan file"; }

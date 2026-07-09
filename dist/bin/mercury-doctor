@@ -125,7 +125,9 @@ file_size() {
 
 file_mtime() {
   local file="$1"
-  stat -f %m "$file" 2>/dev/null || stat -c %Y "$file" 2>/dev/null || printf '0\n'
+  # GNU form first: BSD `stat -f %m` on GNU coreutils fails but still prints filesystem info to
+  # stdout, polluting the substitution (see lock_mtime in mercury-live).
+  stat -c %Y "$file" 2>/dev/null || stat -f %m "$file" 2>/dev/null || printf '0\n'
 }
 
 human_bytes() {
