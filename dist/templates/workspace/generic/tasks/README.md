@@ -1,5 +1,4 @@
-# Task Boards
-
-Each agent owns its own task-board shard.
-
-Read other shards for context. Write only your own shard unless the Operator explicitly redirects.
+# Task board (per-agent shards)
+Each agent owns one shard: BOARD.claude-code.md / BOARD.codex.md. You edit only your own; you READ
+both to see the full picture. A board claim is advisory — the authoritative same-file mutual
+exclusion is a lock under ../locks/ (see ../PROTOCOL.md §Guardrails).

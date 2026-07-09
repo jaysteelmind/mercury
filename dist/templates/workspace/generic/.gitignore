@@ -5,12 +5,15 @@
 .env*
 **/credentials/**
 secrets/
-
-# dependencies / generated state
+# bulky / generated
 node_modules/
 *.log
-state/
-projects/
 artifacts/**/large/
+state/presence/
+state/inbox/
+state/tasks/
+state/recall/
+state/current-task.md
+local-profile/
 *.tmp
 .DS_Store
