@@ -112,6 +112,12 @@ build_managed_scaffold() {
   # Ship the generic self-tests too: GENERIC_SMOKE hard-requires tests/mercury-handoff.test.sh, so a
   # fresh workspace must carry tests/ to build/export cleanly (codex frozen-revalidation).
   copy_tree "$SOURCE_ROOT/tests" "$target/tests" || return 1
+  # Ship the installer: packaging/manifest.tsv classes install.sh as shipped and mercury-update
+  # requires it inside the built export, so a workspace without it cannot self-package as an update
+  # source (20260709-ship-gate-fixes found this the hard way).
+  [ -f "$SOURCE_ROOT/install.sh" ] || die "source installer missing: $SOURCE_ROOT/install.sh"
+  copy_file "$SOURCE_ROOT/install.sh" "$target/install.sh" || return 1
+  chmod +x "$target/install.sh" || return 1
 }
 
 managed_refresh_paths() {
@@ -125,6 +131,7 @@ PROTOCOL.md
 PROTOCOL_VERSION
 README.md
 STARTUP.md
+install.sh
 locks/README.md
 tasks/README.md
 EOF
@@ -213,6 +220,7 @@ plan_files() {
     bin/mercurynew \
     bin/mercury-package \
     bin/mercury-update \
+    install.sh \
     templates/workspace/generic/.gitignore \
     templates/workspace/generic/PROTOCOL.md \
     templates/workspace/generic/PROTOCOL_VERSION \
