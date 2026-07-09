@@ -68,16 +68,21 @@ LAUNCH_PROFILE_KIND=""
 # A registry file (default ~/.config/mercury/projects.tsv, rows: name<TAB>collab_dir<TAB>repo_dir[<TAB>brief_path])
 # lets the launcher pick a project from a menu instead of inferring it from $(pwd). This makes `mercury`
 # pwd-independent: run it from anywhere and choose the project. An explicit MERCURY_PROJECT/COLLAB/HOME (env or
-# local-profile) overrides the menu. `MERCURY_PROJECT_SELECT=<n>` pre-answers the menu (0 = create new; scripting
-# / --dry-run). The menu ALWAYS renders when no explicit binding is set: with no registry / no valid rows it
-# shows just "0. Create a new project" plus first-run guidance (default 0), so a fresh install is never a silent
-# launch. FIRST CONTACT: no registry, no valid rows, or selection 0 launches agent-driven onboarding (NO pwd
+# local-profile) overrides the menu. `MERCURY_PROJECT_SELECT=<n>` pre-answers the menu (0 = create new,
+# 1 = Mercury self mode, 2..N+1 = registered projects; scripting / --dry-run). Option 1 "Mercury" is STATIC —
+# always rendered, never persisted to the registry: it selects the Mercury application itself (the collab
+# workspace, which mercury-init guarantees carries the editable app source) so both agents launch knowing the
+# Operator intends to modify or learn about Mercury. The menu ALWAYS renders when no explicit binding is set:
+# with no registry / no valid rows it shows "0. Create a new project" and "1. Mercury" plus first-run guidance
+# (default 0), so a fresh install is never a silent launch. FIRST CONTACT: no registry, no valid rows, or
+# selection 0 launches agent-driven onboarding (NO pwd
 # fallback, NO bash prompt for project DETAILS — registration stays agent-driven via `add-project`) — the agents
 # align, then wait for the Operator to define the project.
 PICKED_NAME=""
 PICKED_SESSION=""
 PICKED_BRIEF=""
 FIRST_CONTACT=0
+MERCURY_SELF_SELECTED=0
 mercury_registry_file() { printf '%s\n' "${MERCURY_PROJECTS_FILE:-$HOME/.config/mercury/projects.tsv}"; }
 mercury_brief_dir() { printf '%s\n' "${MERCURY_PROJECT_BRIEF_DIR:-$HOME/.config/mercury/projects}"; }
 
@@ -87,7 +92,7 @@ mercury_slug() {
 }
 
 mercury_select_project() {
-  PICKED_NAME=""; PICKED_SESSION=""; PICKED_BRIEF=""; FIRST_CONTACT=0
+  PICKED_NAME=""; PICKED_SESSION=""; PICKED_BRIEF=""; FIRST_CONTACT=0; MERCURY_SELF_SELECTED=0
   # Explicit binding wins — never override an Operator-provided project/collab/home.
   if [ -n "${MERCURY_PROJECT:-}" ] || [ -n "${MERCURY_REPO:-}" ] || [ -n "${MERCURY_COLLAB:-}" ] || [ -n "${MERCURY_HOME:-}" ]; then
     return 0
@@ -121,17 +126,22 @@ mercury_select_project() {
   fi
   printf '\nMercury projects:\n' >&2
   printf '  0. Create a new project\n' >&2
-  local i=1 nm
+  # Option 1 is STATIC (never a registry row): the Mercury application itself. Registered projects
+  # therefore render and select from 2.
+  printf '  1. Mercury\n' >&2
+  local i=2 nm
   for nm in "${names[@]}"; do printf '  %d. %s\n' "$i" "$nm" >&2; i=$((i + 1)); done
-  # Default selection: the first registered project, or "0. Create a new project" when none exist yet.
-  local default_sel=0; [ "$count" -ge 1 ] && default_sel=1
+  local top=$((count + 1))
+  # Default selection: the first registered project (menu number 2), or "0. Create a new project" when
+  # none exist yet. Mercury self mode (1) is always an explicit Operator choice, never a default.
+  local default_sel=0; [ "$count" -ge 1 ] && default_sel=2
   local sel="${MERCURY_PROJECT_SELECT:-}"
   if [ -z "$sel" ]; then
     if [ -n "${MERCURY_DRY:-}" ]; then
       # --dry-run must never block on input and must write nothing: take the default non-interactively.
       sel="$default_sel"
     else
-      printf 'Select [0-%d] (default %d): ' "$count" "$default_sel" >&2
+      printf 'Select [0-%d] (default %d): ' "$top" "$default_sel" >&2
       if [ -t 0 ]; then read -r sel || sel=""
       elif [ -r /dev/tty ]; then read -r sel </dev/tty || sel=""
       else read -r sel || sel=""; fi
@@ -143,10 +153,23 @@ mercury_select_project() {
   if [ "$sel" -eq 0 ]; then
     FIRST_CONTACT=1; return 0
   fi
-  if [ "$sel" -lt 1 ] || [ "$sel" -gt "$count" ]; then
-    echo "mercury: selection out of range (0-$count)" >&2; exit 2
+  # 1 = Mercury self mode: the project IS the Mercury application. Bind to the collab workspace — the
+  # editable app source lives there (mercury-init guarantees bin/, templates/, tests/); the installed
+  # snapshot under ~/.local/share/mercury is immutable and must never become the working tree.
+  if [ "$sel" -eq 1 ]; then
+    MERCURY_SELF_SELECTED=1
+    export MERCURY_COLLAB="$COLLAB"
+    export MERCURY_PROJECT="$COLLAB"
+    PICKED_NAME="Mercury"
+    PICKED_BRIEF=""; [ -f "$COLLAB/README.md" ] && PICKED_BRIEF="$COLLAB/README.md"
+    PICKED_SESSION="mercury-Mercury"
+    printf 'mercury: selected project=Mercury (self mode) collab=%s repo=%s\n' "$MERCURY_COLLAB" "$MERCURY_PROJECT" >&2
+    return 0
   fi
-  local idx=$((sel - 1))
+  if [ "$sel" -gt "$top" ]; then
+    echo "mercury: selection out of range (0-$top)" >&2; exit 2
+  fi
+  local idx=$((sel - 2))
   export MERCURY_COLLAB="${collabs[$idx]}"
   export MERCURY_PROJECT="${repos[$idx]}"
   PICKED_NAME="${names[$idx]}"
@@ -180,17 +203,22 @@ usage() {
   cat <<'EOF'
 usage: mercury [--profile generic|trusted] [add-project <name> <collab> <repo>|init [--dry-run]|new [label]|sessions|resume <id> [--full]|plan <init|list|show|validate>|doctor [--profile live|generic]|package ...|update ...|--check [--profile live|generic]|--dry-run|--help]
 
-With no arguments, shows the PROJECT MENU: option 0 creates a new project (agent-driven onboarding), 1..N
-continue a registered project, regardless of the directory you launched from. An explicit
-MERCURY_PROJECT/MERCURY_COLLAB (env or local profile) skips the menu. With NO registry the menu still renders,
-listing just option 0 with first-run guidance (default 0). Menu option 0 (or a fresh install) starts FIRST
-CONTACT: it launches the agents to align and then wait for you to define the first project — it never silently
-uses the current directory and never prompts for project details in the shell.
+With no arguments, shows the PROJECT MENU: option 0 creates a new project (agent-driven onboarding), option 1
+"Mercury" is STATIC and selects the Mercury application itself (self mode: both agents launch knowing the
+Operator intends to modify or learn about Mercury; exports MERCURY_SELF=1), and 2..N+1 continue a registered
+project, regardless of the directory you launched from. An explicit MERCURY_PROJECT/MERCURY_COLLAB (env or
+local profile) skips the menu. With NO registry the menu still renders, listing options 0 and 1 with first-run
+guidance (default 0; with registered projects the default is 2, the first project — self mode is never a
+default). MERCURY_PROJECT_SELECT pre-answers the menu with the same numbering (note: 1 selects Mercury, not
+the first registered project). Menu option 0 (or a fresh install) starts FIRST CONTACT: it launches the agents
+to align and then wait for you to define the first project — it never silently uses the current directory and
+never prompts for project details in the shell.
 
   add-project <name> <collab> <repo>
                        register a project + write its brief (default registry: ~/.config/mercury/projects.tsv,
                        briefs: ~/.config/mercury/projects/<slug>.md; override with MERCURY_PROJECTS_FILE /
-                       MERCURY_PROJECT_BRIEF_DIR). Refuses duplicate names and same-collab collisions.
+                       MERCURY_PROJECT_BRIEF_DIR). Refuses duplicate names, same-collab collisions, and the
+                       reserved name "Mercury" (static menu option 1).
   init [--dry-run]    scaffold a generic Mercury workspace at MERCURY_HOME
   new [label]          archive the in-flight session, reset state, start a FRESH project (= mercurynew)
   sessions             list archived sessions
@@ -263,6 +291,11 @@ mercury_add_project() {
   case "$repo" in /*) ;; *) die_usage "repo path must be absolute: $repo" ;; esac
   local slug; slug="$(mercury_slug "$name")"
   [ -n "$slug" ] || die_usage "project name '$name' has no usable slug characters"
+  # "Mercury" is reserved: menu option 1 is always the Mercury application itself (static, never a
+  # registry row). Slug comparison makes the check case/punctuation-insensitive.
+  if [ "$slug" = "mercury" ]; then
+    echo "mercury: project name '$name' is reserved - menu option 1 is always the Mercury application itself" >&2; exit 2
+  fi
   local reg brief_dir brief
   reg="$(mercury_registry_file)"
   brief_dir="$(mercury_brief_dir)"
@@ -510,9 +543,9 @@ case "${1:-}" in
     mercury_apply_pick
     resolve_launch_profile
     check_prereqs
-    printf 'project=%s\nfirst_contact=%s\nproject_name=%s\nproject_brief=%s\nsession=%s\nlaunch_profile=%s\nlaunch_profile_source=%s\nlaunch_profile_raw=%s\nlaunch_profile_kind=%s\nclaude_dir=%s\ncodex_dir=%s\nclaude_launcher=%s\ncodex_launcher=%s\nlive=%s\nstartup=%s\nlive_percent=%s\nattach=%s\n' \
+    printf 'project=%s\nfirst_contact=%s\nmercury_self=%s\nproject_name=%s\nproject_brief=%s\nsession=%s\nlaunch_profile=%s\nlaunch_profile_source=%s\nlaunch_profile_raw=%s\nlaunch_profile_kind=%s\nclaude_dir=%s\ncodex_dir=%s\nclaude_launcher=%s\ncodex_launcher=%s\nlive=%s\nstartup=%s\nlive_percent=%s\nattach=%s\n' \
       "$([ "$FIRST_CONTACT" = "1" ] && printf '<first-contact>' || printf '%s' "${PICKED_NAME:-<pwd-default>}")" \
-      "$FIRST_CONTACT" "${PICKED_NAME:-}" "${PICKED_BRIEF:-}" \
+      "$FIRST_CONTACT" "${MERCURY_SELF_SELECTED:-0}" "${PICKED_NAME:-}" "${PICKED_BRIEF:-}" \
       "$SESSION" "$LAUNCH_PROFILE" "$LAUNCH_PROFILE_SOURCE" "$LAUNCH_PROFILE_RAW" "$LAUNCH_PROFILE_KIND" "$CLAUDE_DIR" "$CODEX_DIR" "$CLAUDE_BIN" "$CODEX_BIN" "$LIVE_BIN" "$STARTUP" "$LIVE_PERCENT" "$ATTACH"
     exit 0
     ;;
@@ -548,6 +581,8 @@ fi
 if [ "$FIRST_CONTACT" = "1" ] || [ "${MERCURY_NEW_PROJECT:-0}" = "1" ]; then
   SUFFIX=" This is FIRST CONTACT: no project is selected yet. Do NOT modify code, pick up a baton, or start work. Align to the Mercury environment, then follow STARTUP's \"First contact\" section: ask the Operator to define the project (name, repo path, first job), then wait."
   [ -n "${MERCURY_PROJECT_LABEL:-}" ] && SUFFIX="$SUFFIX The Operator's new project: ${MERCURY_PROJECT_LABEL}."
+elif [ "${MERCURY_SELF_SELECTED:-0}" = "1" ]; then
+  SUFFIX=" Selected project: Mercury — the Mercury application itself (${MERCURY_PROJECT_RESOLVED}). The Operator intends to modify or learn about Mercury. Orient in bin/, templates/, and tests/ before anything else, then follow STARTUP. Changes here affect the launcher and live session tooling: work tests-first (tests/*.test.sh); the installed snapshot under ~/.local/share/mercury is updated only via mercury update/package, never edited directly."
 elif [ -n "$PICKED_BRIEF" ]; then
   SUFFIX=" Selected project: ${PICKED_NAME}. Read the project brief at ${PICKED_BRIEF} and orient in the repo (${MERCURY_PROJECT_RESOLVED}) before anything else, then follow STARTUP."
 elif [ -n "$PICKED_NAME" ]; then
@@ -567,6 +602,8 @@ else
   AGENT_ENV="$AGENT_ENV MERCURY_PROJECT=$(quote "$MERCURY_PROJECT_RESOLVED") MERCURY_REPO=$(quote "$MERCURY_PROJECT_RESOLVED")"
   [ -n "$PICKED_NAME" ] && AGENT_ENV="$AGENT_ENV MERCURY_PROJECT_NAME=$(quote "$PICKED_NAME")"
   [ -n "$PICKED_BRIEF" ] && AGENT_ENV="$AGENT_ENV MERCURY_PROJECT_BRIEF=$(quote "$PICKED_BRIEF")"
+  # Self mode is detectable by tooling/agents without parsing prompt text.
+  [ "${MERCURY_SELF_SELECTED:-0}" = "1" ] && AGENT_ENV="$AGENT_ENV MERCURY_SELF=1"
 fi
 
 submit_pane_command() {
