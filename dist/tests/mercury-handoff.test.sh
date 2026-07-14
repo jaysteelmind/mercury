@@ -91,6 +91,39 @@ AUTO_HANDOFF=1 baton_reconcile_tick
 grep -q "reconcile-armed" "$LIVE_DIR/dispatch.log" && ok "active-tick-logged" || bad "active-tick-not-logged"
 rm -f "$COLLAB/HANDOFF.md"; clear_baton_ledger
 
+# --- presence-trigger hygiene (20260714-presence-trigger-fixes) ---
+# Vectors modeled byte-for-byte on real pane-mirror captures: a genuine submission echoes the prompt
+# text in palette colors (SGR 38;5;231) and never contains SGR-dim; placeholder hints, ghost previews,
+# and transcript-history glyph decorations are all SGR-dim (ESC[2m).
+E=$'\033'
+RAW_REAL="13:43:18 [claude-code] ${E}[48;5;237m${E}[38;5;239m❯ ${E}[38;5;231mi want to check something carefully${E}[39m"
+RAW_HINT="19:25:20 [claude-code] ❯ ${E}[2mTry \"edit <filepath> to...\"${E}[22m"
+RAW_GHOST="20:03:45 [claude-code] ❯ ${E}[2mi${E}[5Gtested${E}[12Git${E}[22m"
+RAW_HIST="13:53:58 [codex] ${E}[39;49m${E}[K${E}[1m${E}[2m› ${E}[22m${E}[22mrun the suites again please"
+RAW_CODEX="13:40:00 [codex] › fix the walker bug please"
+t_strip() { printf '%s\n' "$1" | strip_ansi; }
+is_presence_trigger_line claude-code "$(t_strip "$RAW_REAL")" "$RAW_REAL" && ok "trigger-real-submission" || bad "trigger-real-submission-rejected"
+is_presence_trigger_line claude-code "$(t_strip "$RAW_HINT")" "$RAW_HINT" && bad "trigger-dim-hint-accepted" || ok "trigger-dim-hint-rejected"
+is_presence_trigger_line claude-code "$(t_strip "$RAW_GHOST")" "$RAW_GHOST" && bad "trigger-dim-ghost-accepted" || ok "trigger-dim-ghost-rejected"
+is_presence_trigger_line codex "$(t_strip "$RAW_HIST")" "$RAW_HIST" && bad "trigger-history-redraw-accepted" || ok "trigger-history-redraw-rejected"
+is_presence_trigger_line codex "$(t_strip "$RAW_CODEX")" "$RAW_CODEX" && ok "trigger-codex-plain" || bad "trigger-codex-plain-rejected"
+is_mercury_generated_input "You are codex in the Mercury collaboration. Read /tmp/x/STARTUP.md in full and follow it before doing anything else." \
+  && ok "launch-prompt-is-generated-input" || bad "launch-prompt-not-generated-input"
+
+# Startup resume clamp: panes.log is cumulative across sessions while the saved offset dies with the
+# previous watcher; a stale saved offset must only move the start FORWARD (pre-startup backlog is dead).
+RS="$TMP_LIVE/resume.state"
+rm -f "$RS";           [ "$(presence_watch_resume_line "$RS" 500)" = 500 ] && ok "resume-no-state" || bad "resume-no-state"
+printf '100\n' > "$RS"; [ "$(presence_watch_resume_line "$RS" 500)" = 500 ] && ok "resume-stale-clamped" || bad "resume-stale-NOT-clamped"
+printf '700\n' > "$RS"; [ "$(presence_watch_resume_line "$RS" 500)" = 700 ] && ok "resume-forward-kept" || bad "resume-forward-kept"
+printf 'junk\n' > "$RS"; [ "$(presence_watch_resume_line "$RS" 500)" = 500 ] && ok "resume-garbage-clamped" || bad "resume-garbage-clamped"
+
+# Content dedup: transcript redraws re-render past prompts at NEW offsets, so the offset-keyed
+# fingerprint can never dedup them; the content ring fires each distinct prompt at most once.
+presence_trigger_content_seen claude-code "❯ same prompt" && bad "dedup-first-already-seen" || ok "dedup-first-unseen"
+presence_trigger_content_seen claude-code "❯ same prompt" && ok "dedup-repeat-seen" || bad "dedup-repeat-NOT-seen"
+presence_trigger_content_seen claude-code "❯ different prompt" && bad "dedup-new-content-blocked" || ok "dedup-new-content-passes"
+
 # real-state immutability
 REAL_AFTER=""; [ -f "$REAL_GUARD" ] && REAL_AFTER="$(cksum "$REAL_GUARD" 2>/dev/null | awk '{print $1":"$2}')"
 [ "$REAL_BEFORE" = "$REAL_AFTER" ] && ok "real-registry-immutable" || bad "REAL REGISTRY MUTATED"

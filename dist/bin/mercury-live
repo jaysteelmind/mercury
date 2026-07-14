@@ -1582,13 +1582,27 @@ is_mercury_generated_input() {
     *"Mercury automated handoff:"*|*"Mercury peer update"*|*"Mercury peer reconcile:"*|*"Mercury observer update:"*|*"Mercury presence:"*|*"Mercury wake:"*)
       return 0
       ;;
+    *" in the Mercury collaboration. Read "*)
+      # The launch prompt bin/mercury types into each agent pane ("You are <agent> in the Mercury
+      # collaboration. Read .../STARTUP.md ..."). It re-renders on every transcript redraw and must
+      # never read as an Operator prompt.
+      return 0
+      ;;
   esac
   return 1
 }
 
 is_presence_trigger_line() {
-  local source="$1" line="$2"
+  local source="$1" line="$2" raw="${3:-$2}"
   is_mercury_generated_input "$line" && return 1
+  # SGR-dim anywhere in the raw capture means UI chrome -- a placeholder hint, an unsubmitted ghost
+  # preview, or a transcript-history glyph decoration. A live submission echoes in plain/palette
+  # colors and never carries dim. Missing a rare decorated real prompt is acceptable: the marker-based
+  # presence update still delivers it with a real summary.
+  local dim=$'\033[2m'
+  case "$raw" in
+    *"$dim"*) return 1 ;;
+  esac
   case "$line" in
     *"Working("*|*"Enchanting"*|*"Manifesting"*|*"Osmosing"*|*"Crunching"*|*"Thinking"*|*"Wandering"*|*"Press up to edit queued messages"*)
       return 1
@@ -1607,10 +1621,38 @@ is_presence_trigger_line() {
   esac
 }
 
+presence_trigger_content_file() {
+  printf '%s/presence-trigger-seen-%s.state\n' "$LIVE_DIR" "$1"
+}
+
+# Returns 0 when this content already fired a trigger for this source (caller skips), else records it
+# and returns 1. Transcript redraws re-render past prompts at NEW pane-log offsets, so the
+# offset-keyed presence fingerprint can never dedup them; a bounded ring (16) of content keys can,
+# while a genuinely new prompt always passes.
+presence_trigger_content_seen() {
+  local source="$1" content="$2" key file tmp
+  key="$(printf '%s' "$content" | cksum | awk '{print $1":"$2}')"
+  file="$(presence_trigger_content_file "$source")"
+  if [ -f "$file" ] && grep -qxF "$key" "$file" 2>/dev/null; then
+    return 0
+  fi
+  mkdir -p "$LIVE_DIR"
+  tmp="$file.tmp.$$"
+  {
+    if [ -f "$file" ]; then tail -n 15 "$file"; fi
+    printf '%s\n' "$key"
+  } > "$tmp"
+  mv "$tmp" "$file"
+  return 1
+}
+
 record_presence_trigger() {
-  local source="$1" offset="$2"
+  local source="$1" offset="$2" content="${3-}"
   [ "$PRESENCE_LISTENER" = "1" ] || return 0
   [ "$PRESENCE_TRIGGER" = "1" ] || return 0
+  if [ -n "$content" ] && presence_trigger_content_seen "$source" "$content"; then
+    return 0
+  fi
   mkdir -p "$LIVE_DIR"
   local target_agent trigger_id
   target_agent="$(other_agent "$source")" || return 0
@@ -1650,6 +1692,26 @@ flush_presence_pending_triggers() {
   flush_presence_pending_trigger codex
 }
 
+# panes.log is cumulative across sessions while the saved offset dies with the previous watcher, so a
+# stale saved offset would replay yesterday's pane lines as fresh triggers at startup -- and burn the
+# presence-dispatch window cap, starving triggers for REAL Operator prompts (observed 2026-07-14).
+# The saved offset may therefore only move the start FORWARD; lines from before watcher startup are
+# dead history. (A saved offset beyond the current end -- truncated log -- is kept as-is; the watch
+# loop already resets to the current end when the log shrinks.)
+presence_watch_resume_line() {
+  local state_file="$1" current="$2" last=""
+  if [ -f "$state_file" ]; then
+    IFS= read -r last < "$state_file" || true
+  fi
+  case "$last" in
+    ''|*[!0-9]*) last="$current" ;;
+  esac
+  if [ "$last" -lt "$current" ]; then
+    last="$current"
+  fi
+  printf '%s\n' "$last"
+}
+
 watch_presence_triggers() {
   [ "$PRESENCE_LISTENER" = "1" ] || return 0
   [ "$PRESENCE_TRIGGER" = "1" ] || return 0
@@ -1658,15 +1720,8 @@ watch_presence_triggers() {
   touch "$pane_log"
   local current last line_no raw line source
   current="$(line_count "$pane_log")"
-  if [ -f "$state_file" ]; then
-    last="$(cat "$state_file")"
-    case "$last" in
-      ''|*[!0-9]*) last="$current" ;;
-    esac
-  else
-    last="$current"
-    printf '%s\n' "$last" > "$state_file"
-  fi
+  last="$(presence_watch_resume_line "$state_file" "$current")"
+  printf '%s\n' "$last" > "$state_file"
   while true; do
     sleep "$POLL_SECONDS"
     flush_presence_pending_triggers
@@ -1688,8 +1743,9 @@ watch_presence_triggers() {
         *"[codex]"*) source="codex" ;;
         *"[claude-code]"*) source="claude-code" ;;
       esac
-      if [ -n "$source" ] && is_presence_trigger_line "$source" "$line"; then
-        record_presence_trigger "$source" "$line_no"
+      if [ -n "$source" ] && is_presence_trigger_line "$source" "$line" "$raw"; then
+        # Content key drops the varying HH:MM:SS mirror prefix so a redraw of the same prompt dedups.
+        record_presence_trigger "$source" "$line_no" "${line#*"[$source] "}"
       fi
       line_no=$((line_no + 1))
     done
