@@ -615,8 +615,19 @@ submit_pane_command() {
   tmux send-keys -t "$pane" C-m
 }
 
+# A launch that dies mid-setup must not leave a half-built session behind: the next run would see it,
+# print "already running - attaching", and drop the Operator into a broken layout with no agents.
+cleanup_partial_session() {
+  tmux kill-session -t "$SESSION" 2>/dev/null || true
+  echo "mercury: session setup failed - removed partial session '$SESSION' (see the tmux error above)." >&2
+}
+trap cleanup_partial_session ERR
 CLAUDE_PANE="$(tmux new-session -d -s "$SESSION" -n agents -c "$CLAUDE_DIR" -P -F '#{pane_id}')"
-LIVE_PANE="$(tmux split-window -v -p "$LIVE_PERCENT" -t "$CLAUDE_PANE" -c "$COLLAB" -P -F '#{pane_id}')"
+# Size the live pane with -l N% (tmux >= 3.0). The deprecated -p percentage flag is broken on tmux 3.4
+# (upstream typo: its handler reads -l and errors "size missing"); keep -p only as a fallback for
+# pre-3.0 tmux, where -l takes plain line counts and rejects percentages.
+LIVE_PANE="$(tmux split-window -v -l "${LIVE_PERCENT}%" -t "$CLAUDE_PANE" -c "$COLLAB" -P -F '#{pane_id}' 2>/dev/null)" \
+  || LIVE_PANE="$(tmux split-window -v -p "$LIVE_PERCENT" -t "$CLAUDE_PANE" -c "$COLLAB" -P -F '#{pane_id}')"
 CODEX_PANE="$(tmux split-window -h -t "$CLAUDE_PANE" -c "$CODEX_DIR" -P -F '#{pane_id}')"
 tmux select-pane -t "$CLAUDE_PANE" -T claude-code 2>/dev/null || true
 tmux select-pane -t "$CODEX_PANE" -T codex 2>/dev/null || true
@@ -629,6 +640,7 @@ LIVE_CMD="MERCURY_PEER_AUTO_INPUT=${MERCURY_PEER_AUTO_INPUT:-1} MERCURY_HOME=$(q
 submit_pane_command "$LIVE_PANE" "$LIVE_CMD"
 tmux select-pane -t "$CODEX_PANE" 2>/dev/null || true
 tmux set-option -t "$SESSION" mouse on 2>/dev/null || true
+trap - ERR
 
 echo "mercury: launched profile=$LAUNCH_PROFILE claude-code ($CLAUDE_PANE, $CLAUDE_DIR), codex ($CODEX_PANE, $CODEX_DIR), live feed ($LIVE_PANE). Attaching..."
 if [ "$ATTACH" = "0" ]; then
