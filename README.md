@@ -4,6 +4,13 @@ Mercury runs a two-agent adversarial collaboration (Claude Code + Codex) over a 
 workspace, launched with a single `mercury` command. This is the **frozen distribution** of the generic,
 project-less Mercury: a clean install ready to add your own projects.
 
+## Requirements
+
+- Linux (or macOS) with `bash` and `tmux` on PATH. tmux 3.0+ recommended; tmux 3.4 works — its broken
+  `split-window -p` flag (upstream bug, fails with `size missing`) is avoided by the launcher.
+- The two agent CLIs on PATH: `claude` (Claude Code) and `codex`.
+- `~/.local/bin` on your PATH so the installed `mercury` command resolves.
+
 ## Install (new server)
 
 This is a **private** repository. Grant the server read access with a fine-grained, read-only GitHub
@@ -39,17 +46,27 @@ new install never clobbers an old one.
 ## Update
 
 ```bash
-git fetch --tags
-git checkout <version-tag>
+git pull                  # or pin a release: git fetch --tags && git checkout <version-tag>
 ./install.sh
 ```
 Updates install a new versioned tree and repoint `current`; your workspace state is preserved.
+
+## Troubleshooting
+
+- **`size missing` when launching `mercury`** — you are running a build from before 2026-07-13 on
+  tmux 3.4, whose deprecated `split-window -p` flag is broken upstream. `git pull` and `./install.sh`
+  to get the fixed launcher.
+- **`mercury: session 'mercury' already running - attaching.` into an empty or broken layout** — a
+  stale or half-built tmux session is left over (e.g. from a failed launch on an older build). Run
+  `tmux kill-session -t mercury` and launch again; current builds remove half-built sessions
+  automatically when session setup fails.
 
 ## What's here
 
 - `install.sh` — one-step convenience wrapper: `./install.sh` -> a real install of the bundled `dist/`.
 - `dist/` — the verified generic Mercury program tree (`bin/`, `install.sh`, `tests/`, `templates/`,
-  `packaging/`). This is the entire installable payload.
+  `packaging/`, `PROTOCOL_VERSION`, plus generic workspace scaffolding under `locks/` and `tasks/`).
+  This is the entire installable payload.
 - `PROVENANCE.txt` — the source commit + content hash this release was built from (reproducible).
 - `LICENSE` — see the license file.
 

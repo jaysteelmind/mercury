@@ -29,3 +29,31 @@ shows the project menu:
 `--dry-run` (note: `1` selects Mercury self mode, not the first registered project). The name
 "Mercury" is reserved: `mercury add-project` refuses it so a registry row can never shadow the
 static option.
+
+## Commands
+
+- `mercury` — launch the two-agent session (shows the project menu when no binding is set).
+- `mercury new` — archive the current session state and start fresh (first contact).
+- `mercury add-project "<name>" "<collab_dir>" "<repo_dir>"` — register a project and write its brief.
+- `mercury --check [--profile generic]` / `mercury doctor` — verify the install / run health checks.
+- `mercury update --dry-run|--confirm` — Operator-approved update of the installed snapshot from a
+  source tree (builds a verified export, then installs it as a new version and repoints `current`).
+- `mercury package export|build|classify|status` — packaging, export verification, and drift tooling.
+- `bash tests/<suite>.test.sh` — behavior suites (first-contact, handoff, plan, plan-control, walker).
+
+## Requirements & sizing
+
+- `tmux` on PATH; 3.0+ recommended. The launcher sizes the bottom live pane with `split-window -l N%`
+  and falls back to the deprecated `-p` flag only on pre-3.0 tmux. (tmux 3.4's `-p` handler is broken
+  upstream — it fails with `size missing` — which the `-l N%` form avoids.)
+- The two agent CLIs on PATH: `claude` and `codex` (override with `MERCURY_CLAUDE_BIN` /
+  `MERCURY_CODEX_BIN`).
+- Set `MERCURY_LIVE_PERCENT` to size the bottom live pane; default is 32 (percent of the window).
+
+## Troubleshooting
+
+- `size missing` at launch: the install predates the tmux-3.4 split fix (2026-07-13). Update the
+  install from a current source (`mercury update --confirm`) or reinstall from the repo.
+- `mercury: session 'mercury' already running - attaching.` into an empty or broken layout: a stale or
+  half-built tmux session is present — run `tmux kill-session -t mercury`, then launch again. Current
+  versions remove half-built sessions automatically when session setup fails.
