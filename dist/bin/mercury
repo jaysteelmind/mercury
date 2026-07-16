@@ -204,7 +204,7 @@ mercury_apply_pick() {
 
 usage() {
   cat <<'EOF'
-usage: mercury [--profile generic|trusted] [add-project <name> <collab> <repo>|init [--dry-run]|new [label]|sessions|resume <id> [--full]|plan <init|list|show|validate>|doctor [--profile live|generic]|package ...|update ...|--check [--profile live|generic]|--dry-run|--help]
+usage: mercury [--profile generic|trusted] [add-project <name> <collab> <repo>|init [--dry-run]|new [label]|sessions|resume <id> [--full]|plan <command>|doctor [--profile live|generic]|package ...|update ...|--check [--profile live|generic]|--dry-run|--help]
 
 With no arguments, shows the PROJECT MENU: option 0 creates a new project (agent-driven onboarding), option 1
 "Mercury" is STATIC and selects the Mercury application itself (self mode: both agents launch knowing the
@@ -226,6 +226,8 @@ never prompts for project details in the shell.
   new [label]          archive the in-flight session, reset state, start a FRESH project (= mercurynew)
   sessions             list archived sessions
   resume <id> [--full] archive current, then restore a parked session over current memory
+  plan <command>       plan instances + the autonomous phase walker (init/list/show/validate/status/
+                       start/pause/resume/advance/abort — run `mercury plan` for per-verb usage)
   doctor [--profile]   read-only health checks; live is default, generic validates an export root
   package export --dry-run
                        build a temp generic package export and run fail-safe gates

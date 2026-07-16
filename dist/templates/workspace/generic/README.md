@@ -33,8 +33,13 @@ static option.
 ## Commands
 
 - `mercury` — launch the two-agent session (shows the project menu when no binding is set).
-- `mercury new` — archive the current session state and start fresh (first contact).
+- `mercury new [label]` — archive the current session state and start fresh (first contact).
+- `mercury sessions` / `mercury resume <id> [--full]` — list archived sessions / archive current and
+  restore a parked one.
 - `mercury add-project "<name>" "<collab_dir>" "<repo_dir>"` — register a project and write its brief.
+- `mercury init [--dry-run]` — scaffold a generic Mercury workspace at `MERCURY_HOME`.
+- `mercury plan <command>` — plan instances + the autonomous phase walker (`init`/`list`/`show`/
+  `validate`/`status`/`start`/`pause`/`resume`/`advance`/`abort`; run `mercury plan` for usage).
 - `mercury --check [--profile generic]` / `mercury doctor` — verify the install / run health checks.
 - `mercury update --dry-run|--confirm` — Operator-approved update of the installed snapshot from a
   source tree (builds a verified export, then installs it as a new version and repoints `current`).
