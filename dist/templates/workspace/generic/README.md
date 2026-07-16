@@ -46,6 +46,9 @@ static option.
 - `tmux` on PATH; 3.0+ recommended. The launcher sizes the bottom live pane with `split-window -l N%`
   and falls back to the deprecated `-p` flag only on pre-3.0 tmux. (tmux 3.4's `-p` handler is broken
   upstream — it fails with `size missing` — which the `-l N%` form avoids.)
+- `bash` 3.2+ — macOS stock `/bin/bash` 3.2.57 works (the launch path is verified under a real
+  bash 3.2.57; pre-4.4 bash fatals on empty-array expansion under `set -u`, so launch-path scripts
+  guard those expansions — see the T21 suite family).
 - The two agent CLIs on PATH: `claude` and `codex` (override with `MERCURY_CLAUDE_BIN` /
   `MERCURY_CODEX_BIN`).
 - Set `MERCURY_LIVE_PERCENT` to size the bottom live pane; default is 32 (percent of the window).
@@ -54,6 +57,8 @@ static option.
 
 - `size missing` at launch: the install predates the tmux-3.4 split fix (2026-07-13). Update the
   install from a current source (`mercury update --confirm`) or reinstall from the repo.
+- `names[@]: unbound variable` at menu render (macOS, fresh install): the install predates the
+  bash-3.2 empty-array fix (2026-07-16). Update from a current source or reinstall from the repo.
 - `mercury: session 'mercury' already running - attaching.` into an empty or broken layout: a stale or
   half-built tmux session is present — run `tmux kill-session -t mercury`, then launch again. Current
   versions remove half-built sessions automatically when session setup fails.

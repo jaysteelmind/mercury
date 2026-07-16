@@ -343,5 +343,68 @@ else
   no T20d-failed-setup-kills-partial-session "no kill-session recorded: $(cat "$KILLS" 2>/dev/null)"
 fi
 
+# T21 family: fresh-install portability to pre-4.4 bash (macOS ships bash 3.2.57 frozen, and the
+# launcher's `#!/usr/bin/env bash` resolves to it on a stock Mac). Bash < 4.4 treats expanding an
+# EMPTY array ("${names[@]}") under `set -u` as a fatal unbound-variable error (4.4+ exempts empty
+# arrays), so the menu's loop over registered projects must use the ${arr[@]+"${arr[@]}"} guard.
+# Real-world failure (2026-07-16, fresh macOS install): menu prints options 0/1, then
+# "line 94: names[@]: unbound variable" (line 94 = the mercury_select_project() definition line —
+# bash 3.2 reports in-function errors at the function's definition line), exit 1, before the Select
+# prompt. Modern bash cannot emulate this (BASH_COMPAT=4.3 does NOT restore the old semantics), so
+# these probes need a REAL pre-4.4 bash: point MERCURY_TEST_OLDBASH at one (e.g. a built bash-3.2.57
+# or a copy of macOS /bin/bash). They SKIP when none is provided; the semantics gate below makes a
+# wrong binary skip rather than fake a pass.
+OLDBASH="${MERCURY_TEST_OLDBASH:-}"
+run_oldbash() { # like run(), but executes the launcher under $OLDBASH instead of its shebang bash
+  env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME \
+    MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" MERCURY_INIT_BIN="$TRUE" \
+    MERCURY_LIVE_BIN="$ROOT/bin/mercury-live" \
+    "$OLDBASH" "$MERC" "$@"
+}
+if [ -z "$OLDBASH" ] || [ ! -x "$OLDBASH" ]; then
+  skip T21-oldbash-family "set MERCURY_TEST_OLDBASH to a pre-4.4 bash binary to run the macOS-bash-3.2 probes"
+elif "$OLDBASH" -c 'set -u; a=(); : "${a[@]}"' 2>/dev/null; then
+  skip T21-oldbash-family "MERCURY_TEST_OLDBASH ($OLDBASH) lacks pre-4.4 nounset semantics; probes would prove nothing"
+else
+  # T21a: EMPTY registry (the fresh-install state) -> the full menu renders, dry-run resolves to
+  # first-contact, exit 0, and no unbound-variable abort anywhere on stderr.
+  T21ERR="$WORK/t21a.err"
+  out="$(MERCURY_PROJECTS_FILE="$WORK/t21-none.tsv" run_oldbash --dry-run 2>"$T21ERR")"; rc=$?
+  if [ "$rc" = "0" ] && echo "$out" | grep -q '^first_contact=1$' \
+    && grep -q '0. Create a new project' "$T21ERR" && grep -q '1. Mercury' "$T21ERR" \
+    && ! grep -q 'unbound variable' "$T21ERR"; then
+    ok T21a-oldbash-empty-registry-menu
+  else
+    no T21a-oldbash-empty-registry-menu "rc=$rc err=$(cat "$T21ERR" 2>/dev/null | tail -2)"
+  fi
+  # T21b: registered projects still render from 2 and select normally under old bash.
+  T21ERRB="$WORK/t21b.err"
+  out="$(MERCURY_PROJECTS_FILE="$REG" MERCURY_PROJECT_SELECT=2 run_oldbash --dry-run 2>"$T21ERRB")"; rc=$?
+  if [ "$rc" = "0" ] && echo "$out" | grep -q '^project_name=Alpha$' \
+    && grep -q '2. Alpha' "$T21ERRB" && grep -q '3. Beta' "$T21ERRB" \
+    && ! grep -q 'unbound variable' "$T21ERRB"; then
+    ok T21b-oldbash-registered-menu-selects
+  else
+    no T21b-oldbash-registered-menu-selects "rc=$rc err=$(cat "$T21ERRB" 2>/dev/null | tail -2)"
+  fi
+  # T21c: the static self-mode selection (1) works under old bash too.
+  out="$(HOME="$SELF_HOME" MERCURY_PROJECTS_FILE="$WORK/t21-none.tsv" MERCURY_PROJECT_SELECT=1 run_oldbash --dry-run 2>/dev/null)"; rc=$?
+  if [ "$rc" = "0" ] && echo "$out" | grep -q '^mercury_self=1$' && echo "$out" | grep -q '^project_name=Mercury$'; then
+    ok T21c-oldbash-self-mode-selects
+  else
+    no T21c-oldbash-self-mode-selects "rc=$rc out=$out"
+  fi
+  # T21d: a REAL (non-dry) launch under old bash reaches a successful end-to-end setup with tmux
+  # shimmed (T14b/T20 technique) — proves the whole launch path executes under pre-4.4 bash, not
+  # just the menu.
+  M21D="$WORK/mercury-t21d"
+  shim_copy "$M21D" 'tmux(){ case "$1" in has-session) return 1;; new-session) echo "%0";; split-window) echo "%1";; *) return 0;; esac; }'
+  if t20_run MERCURY_SESSION=t21d "$OLDBASH" "$M21D" >/dev/null 2>&1; then
+    ok T21d-oldbash-full-launch
+  else
+    no T21d-oldbash-full-launch "launch under $OLDBASH exited nonzero"
+  fi
+fi
+
 printf '\n== %d passed, %d failed ==\n' "$pass" "$fail"
 [ "$fail" = "0" ]

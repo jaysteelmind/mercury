@@ -130,7 +130,10 @@ mercury_select_project() {
   # therefore render and select from 2.
   printf '  1. Mercury\n' >&2
   local i=2 nm
-  for nm in "${names[@]}"; do printf '  %d. %s\n' "$i" "$nm" >&2; i=$((i + 1)); done
+  # ${names[@]+...} guard: bash < 4.4 (notably macOS stock 3.2.57, which `#!/usr/bin/env bash`
+  # resolves to on a stock Mac) treats expanding an EMPTY array under `set -u` as a fatal
+  # unbound-variable error, killing a fresh install at menu render. 4.4+ exempts empty arrays.
+  for nm in ${names[@]+"${names[@]}"}; do printf '  %d. %s\n' "$i" "$nm" >&2; i=$((i + 1)); done
   local top=$((count + 1))
   # Default selection: the first registered project (menu number 2), or "0. Create a new project" when
   # none exist yet. Mercury self mode (1) is always an explicit Operator choice, never a default.

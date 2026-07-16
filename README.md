@@ -8,6 +8,8 @@ project-less Mercury: a clean install ready to add your own projects.
 
 - Linux (or macOS) with `bash` and `tmux` on PATH. tmux 3.0+ recommended; tmux 3.4 works — its broken
   `split-window -p` flag (upstream bug, fails with `size missing`) is avoided by the launcher.
+  macOS stock `/bin/bash` 3.2.57 is supported: the launch path guards the empty-array expansions
+  that pre-4.4 bash treats as fatal under `set -u`.
 - The two agent CLIs on PATH: `claude` (Claude Code) and `codex`.
 - `~/.local/bin` on your PATH so the installed `mercury` command resolves.
 
@@ -53,6 +55,10 @@ Updates install a new versioned tree and repoint `current`; your workspace state
 
 ## Troubleshooting
 
+- **`names[@]: unbound variable` at the project menu (macOS, fresh install)** — you are running a
+  build from before 2026-07-16 on macOS stock bash 3.2, which aborts on empty-array expansion under
+  `set -u` when no projects are registered yet. `git pull` and `./install.sh` to get the fixed
+  launcher.
 - **`size missing` when launching `mercury`** — you are running a build from before 2026-07-13 on
   tmux 3.4, whose deprecated `split-window -p` flag is broken upstream. `git pull` and `./install.sh`
   to get the fixed launcher.
