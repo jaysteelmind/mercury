@@ -65,10 +65,16 @@ option `0`, or `mercury new`), do ONLY this, in order, and nothing else:
 2. **Ask the Operator to define the first project:** display name, repo path (existing or to be created),
    and the first job. Ask in your pane and wait for the answer.
 3. **Register it (one command):** `mercury add-project "<name>" "<collab_dir>" "<repo_dir>"`. Give each
-   project its OWN dedicated collaboration dir — one collab dir = one project. This writes the project brief
-   and adds the menu entry. Then report the registered name, repo, collab, and brief paths.
+   project its OWN dedicated collaboration dir — one collab dir = one project, and it must live OUTSIDE
+   the shared self workspace (never the current `$MERCURY_HOME` itself or anything nested inside it;
+   `add-project` refuses those). This writes the project brief and adds the menu entry. Then report the
+   registered name, repo, collab, and brief paths.
 4. **Wait.** Do not modify any code until the Operator has been told where the project repo is AND has
    stated the next job. Once they do, work the repo via its absolute path (no relaunch needed).
+   Registration does NOT rebind this session: the coordinator and both agents keep using the CURRENT
+   `$MERCURY_HOME` — write ALL coordination files (HANDOFF.md, logs, inbox, memory, notes) there, never
+   into the newly registered collab dir. The new dir becomes active only when the Operator relaunches
+   `mercury` and selects the project from the menu.
 This OVERRIDES the "If no baton" path below.
 
 ## Returning project

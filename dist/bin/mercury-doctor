@@ -653,13 +653,21 @@ norm_path() {
   printf '%s\n' "$p"
 }
 
+# True when $1 is a PROPER ancestor of $2 (both already normalized); mirrors the launcher's
+# mercury_path_contains.
+path_contains() {
+  [ "$1" = "/" ] && [ "$2" != "/" ] && return 0
+  case "$2" in "$1"/*) return 0 ;; esac
+  return 1
+}
+
 check_registry_bindings() {
-  # A registry row whose collab dir is the shared self workspace (DEFAULT_MERCURY_HOME) mixes
-  # cross-project HANDOFF/memory state and starves baton dispatch. `mercury add-project` refuses NEW
-  # rows like this; surface PRE-EXISTING ones here. WARN, not FAIL: the registry is Operator data and
-  # an update gate must not hard-fail on it — the remedy is re-registering the project with a
-  # dedicated collab dir.
-  local reg self bad rows n c _rest
+  # A registry row whose collab dir is the shared self workspace (DEFAULT_MERCURY_HOME) — or nests
+  # inside it, or would contain it — mixes cross-project HANDOFF/memory state and starves baton
+  # dispatch. `mercury add-project` refuses NEW rows like this; surface PRE-EXISTING ones here. WARN,
+  # not FAIL: the registry is Operator data and an update gate must not hard-fail on it — the remedy
+  # is re-registering the project with a dedicated collab dir.
+  local reg self bad rows n c nc _rest
   reg="${MERCURY_PROJECTS_FILE:-$HOME/.config/mercury/projects.tsv}"
   if [ ! -f "$reg" ]; then
     emit PASS registry.collab-binding "no registry file=$reg"
@@ -672,14 +680,15 @@ check_registry_bindings() {
     n="${n%$'\r'}"; c="${c%$'\r'}"
     [ -n "$n" ] && [ -n "$c" ] || continue
     rows=$((rows + 1))
-    if [ "$(norm_path "$c")" = "$self" ]; then
+    nc="$(norm_path "$c")"
+    if [ "$nc" = "$self" ] || path_contains "$self" "$nc" || path_contains "$nc" "$self"; then
       bad="${bad:+$bad,}$n"
     fi
   done < "$reg"
   if [ -n "$bad" ]; then
-    emit WARN registry.collab-binding "projects [$bad] are bound to the shared self workspace $self — re-register each with its own dedicated collab dir (one collab = one project) file=$reg"
+    emit WARN registry.collab-binding "projects [$bad] have collab dirs that are, nest inside, or contain the shared self workspace $self — re-register each with its own dedicated collab dir (one collab = one project) file=$reg"
   else
-    emit PASS registry.collab-binding "rows=$rows none bound to self workspace file=$reg"
+    emit PASS registry.collab-binding "rows=$rows none overlap self workspace file=$reg"
   fi
 }
 

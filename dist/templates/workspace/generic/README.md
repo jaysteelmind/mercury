@@ -29,10 +29,13 @@ shows the project menu:
 `--dry-run` (note: `1` selects Mercury self mode, not the first registered project). The name
 "Mercury" is reserved: `mercury add-project` refuses it so a registry row can never shadow the
 static option. Every project needs its OWN dedicated collab dir (one collab = one project):
-`add-project` also refuses a collab dir that resolves to the shared self workspace (`~/.mercury`
-on an installed host, `$HOME/collab` otherwise), because that directory carries Mercury's own
-coordination state and a project bound there would mix batons across projects. `mercury doctor`
-warns about registry rows that predate this guard.
+`add-project` also refuses a collab dir that resolves to, nests inside, or would contain the
+shared self workspace (`~/.mercury` on an installed host, `$HOME/collab` otherwise), because that
+directory carries Mercury's own coordination state and a project overlapping it would mix batons
+across projects. `mercury doctor` warns about registry rows that predate these guards. Registering
+a project never rebinds a running session: coordination stays in the session's current workspace
+until the project is selected at the next `mercury` launch (`add-project` prints a reminder when
+run inside a bound session).
 
 ## Commands
 

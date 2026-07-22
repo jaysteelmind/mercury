@@ -104,6 +104,13 @@ mercury_norm_path() {
   printf '%s\n' "$p"
 }
 
+# True when $1 is a PROPER ancestor of $2 (both already normalized). Root is an ancestor of everything.
+mercury_path_contains() {
+  [ "$1" = "/" ] && [ "$2" != "/" ] && return 0
+  case "$2" in "$1"/*) return 0 ;; esac
+  return 1
+}
+
 mercury_select_project() {
   PICKED_NAME=""; PICKED_SESSION=""; PICKED_BRIEF=""; FIRST_CONTACT=0; MERCURY_SELF_SELECTED=0
   # Explicit binding wins — never override an Operator-provided project/collab/home.
@@ -318,10 +325,22 @@ mercury_add_project() {
   # otherwise) is SHARED Mercury state — menu option 1 and first contact bind it, and it holds its own
   # HANDOFF/log/memory. A project registered there mixes cross-project batons, so the coordinator can
   # sit on stale state and never dispatch the new project's first baton (fresh-install field failure
-  # 2026-07-22). Refuse before any write; compare physically-normalized paths so a trailing slash or a
-  # symlink alias cannot sneak past.
-  if [ "$(mercury_norm_path "$collab")" = "$(mercury_norm_path "$DEFAULT_MERCURY_HOME")" ]; then
+  # 2026-07-22). NESTING is refused in both directions for the same reason: a collab INSIDE the self
+  # workspace plants a project workspace in its local state (field failure #3: ~/.mercury/projects/<x>
+  # registered cleanly, then coordination split-brained), and a collab CONTAINING it would scaffold a
+  # project workspace around it. Refuse before any write; compare physically-normalized paths so a
+  # trailing slash or a symlink alias cannot sneak past.
+  local norm_collab norm_self
+  norm_collab="$(mercury_norm_path "$collab")"
+  norm_self="$(mercury_norm_path "$DEFAULT_MERCURY_HOME")"
+  if [ "$norm_collab" = "$norm_self" ]; then
     echo "mercury: collab dir '$collab' is the shared Mercury self workspace (menu option 1) - give each project its OWN dedicated collab dir, e.g. \$HOME/.mercury-$slug (one collab = one project)" >&2; exit 2
+  fi
+  if mercury_path_contains "$norm_self" "$norm_collab"; then
+    echo "mercury: collab dir '$collab' is nested inside the shared Mercury self workspace ($norm_self) - use a dedicated dir OUTSIDE it, e.g. \$HOME/.mercury-$slug (one collab = one project)" >&2; exit 2
+  fi
+  if mercury_path_contains "$norm_collab" "$norm_self"; then
+    echo "mercury: collab dir '$collab' would contain the shared Mercury self workspace ($norm_self) - use a dedicated dir OUTSIDE it, e.g. \$HOME/.mercury-$slug (one collab = one project)" >&2; exit 2
   fi
   local reg brief_dir brief
   reg="$(mercury_registry_file)"
@@ -379,6 +398,15 @@ BRIEF
       || printf 'mercury: note: run "mercury init" in %s if needed\n' "$collab" >&2
   fi
   echo "mercury: registered project '$name' -> collab=$collab repo=$repo brief=$brief"
+  # Registration never rebinds a RUNNING session: the coordinator and both agents keep the collab dir
+  # they were launched with, so coordination files written to the NEW dir are invisible to them until
+  # the Operator relaunches mercury and selects the project. Say so whenever an explicit session
+  # binding points elsewhere — the split-brain that stranded a first-contact baton (field failure #3,
+  # 2026-07-22: agent wrote HANDOFF into the new collab; the coordinator watched the bound home).
+  if { [ -n "${MERCURY_HOME:-}" ] || [ -n "${MERCURY_COLLAB:-}" ]; } \
+    && [ "$(mercury_norm_path "$MERCURY_HOME_RESOLVED")" != "$norm_collab" ]; then
+    printf 'mercury: note: this session stays bound to %s - keep ALL coordination files (HANDOFF, logs, inbox, memory) THERE; %s becomes active when the project is selected at the next mercury launch\n' "$MERCURY_HOME_RESOLVED" "$collab" >&2
+  fi
   exit 0
 }
 

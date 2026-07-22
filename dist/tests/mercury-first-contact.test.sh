@@ -457,6 +457,42 @@ rc=$?
 [ "$rc" = "0" ] && [ "$(grep -cv '^#' "$G_REG" 2>/dev/null | tr -d ' ')" = "1" ] && [ -f "$G_BRIEFS/mlops.md" ] \
   && ok T22d-add-accepts-dedicated-dir || no T22d-add-accepts-dedicated-dir "rc=$rc reg=$(cat "$G_REG" 2>/dev/null)"
 
+# T22f: a collab dir NESTED INSIDE the self workspace is refused too (fresh-install field failure #3,
+# 2026-07-22: ~/.mercury/projects/<name> registered cleanly, planting a project workspace inside the
+# self workspace's own local state and inviting coordination split-brain).
+: > "$G_REG"; rm -rf "$G_BRIEFS"
+err="$(MERCURY_PROJECTS_FILE="$G_REG" MERCURY_PROJECT_BRIEF_DIR="$G_BRIEFS" run_installed add-project "Nested" "$HOME/.mercury/projects/nested" "$WORK/rA" 2>&1 >/dev/null)"
+rc=$?
+[ "$rc" != "0" ] && [ "$(grep -cv '^#' "$G_REG" 2>/dev/null | tr -d ' ')" = "0" ] \
+  && [ "$(ls "$G_BRIEFS" 2>/dev/null | wc -l | tr -d ' ')" = "0" ] \
+  && echo "$err" | grep -qi 'inside the shared Mercury self workspace' \
+  && ok T22f-add-refuses-nested-collab || no T22f-add-refuses-nested-collab "rc=$rc err=$err"
+
+# T22g: the reverse containment — a collab dir that CONTAINS the self workspace (e.g. $HOME itself) —
+# is refused: mercury-init would scaffold a project workspace around the shared self workspace.
+err="$(MERCURY_PROJECTS_FILE="$G_REG" MERCURY_PROJECT_BRIEF_DIR="$G_BRIEFS" run_installed add-project "Container" "$HOME" "$WORK/rA" 2>&1 >/dev/null)"
+rc=$?
+[ "$rc" != "0" ] && [ "$(grep -cv '^#' "$G_REG" 2>/dev/null | tr -d ' ')" = "0" ] \
+  && echo "$err" | grep -qi 'contain the shared Mercury self workspace' \
+  && ok T22g-add-refuses-containing-collab || no T22g-add-refuses-containing-collab "rc=$rc err=$err"
+
+# T22h: registration inside a BOUND session prints the session-binding note (coordination stays in the
+# session's current workspace until relaunch/selection — the split-brain that stranded a first-contact
+# baton: agent wrote HANDOFF into the new collab while the coordinator watched the bound home). No
+# note when there is no explicit session binding.
+: > "$G_REG"; rm -rf "$G_BRIEFS"
+err="$(env MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$INSTALLROOT" MERCURY_INIT_BIN="$TRUE" \
+  MERCURY_HOME="$HOME/.mercury" MERCURY_PROJECTS_FILE="$G_REG" MERCURY_PROJECT_BRIEF_DIR="$G_BRIEFS" \
+  "$MERC" add-project "NoteProj" "$HOME/.mercury-note" "$WORK/rA" 2>&1 >/dev/null)"
+rc=$?
+[ "$rc" = "0" ] && echo "$err" | grep -q 'session stays bound to' \
+  && ok T22h-add-notes-session-binding || no T22h-add-notes-session-binding "rc=$rc err=$err"
+: > "$G_REG"; rm -rf "$G_BRIEFS"
+err="$(MERCURY_PROJECTS_FILE="$G_REG" MERCURY_PROJECT_BRIEF_DIR="$G_BRIEFS" run_installed add-project "NoNote" "$HOME/.mercury-nonote" "$WORK/rA" 2>&1 >/dev/null)"
+rc=$?
+[ "$rc" = "0" ] && ! echo "$err" | grep -q 'session stays bound to' \
+  && ok T22h-no-note-without-binding || no T22h-no-note-without-binding "rc=$rc err=$err"
+
 # T22e: doctor surfaces a PRE-EXISTING bad row (registered before the guard existed) as a WARN, and
 # reports clean registries as PASS. Doctor exit code is not asserted: other generic checks may fail in
 # this hermetic env; the registry check itself is advisory (WARN never fails doctor).
@@ -464,12 +500,16 @@ BAD_REG="$WORK/projects-bad.tsv"
 printf '# Mercury projects: name<TAB>collab_dir<TAB>repo_dir<TAB>brief_path\n' > "$BAD_REG"
 printf 'Good\t%s\t%s\t-\n' "$HOME/.mercury-good" "$WORK/rA" >> "$BAD_REG"
 printf 'MLBad\t%s\t%s\t-\n' "$HOME/.mercury" "$WORK/rA" >> "$BAD_REG"
+printf 'MLNested\t%s\t%s\t-\n' "$HOME/.mercury/projects/nested" "$WORK/rA" >> "$BAD_REG"
 dout="$(env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME \
   MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$INSTALLROOT" \
   MERCURY_HOME="$ROOT" MERCURY_PROJECTS_FILE="$BAD_REG" "$ROOT/bin/mercury-doctor" --profile generic 2>&1)"
 echo "$dout" | grep -q 'WARN registry.collab-binding' && echo "$dout" | grep -q 'MLBad' \
   && ! echo "$dout" | grep -q 'Good.*collab-binding\|collab-binding.*Good' \
   && ok T22e-doctor-warns-on-bad-row || no T22e-doctor-warns-on-bad-row "$(echo "$dout" | grep -i 'registry' || echo "$dout" | tail -3)"
+# T22i: the same doctor pass also flags the NESTED row (containment, not just equality).
+echo "$dout" | grep -q 'MLNested' \
+  && ok T22i-doctor-warns-on-nested-row || no T22i-doctor-warns-on-nested-row "$(echo "$dout" | grep -i 'registry' || echo "$dout" | tail -3)"
 GOOD_REG="$WORK/projects-good.tsv"
 printf 'Good\t%s\t%s\t-\n' "$HOME/.mercury-good" "$WORK/rA" > "$GOOD_REG"
 dout="$(env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME \
