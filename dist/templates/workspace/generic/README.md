@@ -33,9 +33,10 @@ static option. Every project needs its OWN dedicated collab dir (one collab = on
 shared self workspace (`~/.mercury` on an installed host, `$HOME/collab` otherwise), because that
 directory carries Mercury's own coordination state and a project overlapping it would mix batons
 across projects. `mercury doctor` warns about registry rows that predate these guards. Registering
-a project never rebinds a running session: coordination stays in the session's current workspace
-until the project is selected at the next `mercury` launch (`add-project` prints a reminder when
-run inside a bound session).
+a project never rebinds a running session — the agents continue the new project's work in the
+current session (repo via its absolute path) while coordination stays in the session's current
+workspace; the new collab dir is used by future `mercury` launches when the project is selected
+from the menu (`add-project` prints a reminder when run inside a bound session).
 
 ## Commands
 

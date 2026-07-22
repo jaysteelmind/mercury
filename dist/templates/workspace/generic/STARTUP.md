@@ -69,12 +69,14 @@ option `0`, or `mercury new`), do ONLY this, in order, and nothing else:
    the shared self workspace (never the current `$MERCURY_HOME` itself or anything nested inside it;
    `add-project` refuses those). This writes the project brief and adds the menu entry. Then report the
    registered name, repo, collab, and brief paths.
-4. **Wait.** Do not modify any code until the Operator has been told where the project repo is AND has
-   stated the next job. Once they do, work the repo via its absolute path (no relaunch needed).
-   Registration does NOT rebind this session: the coordinator and both agents keep using the CURRENT
-   `$MERCURY_HOME` — write ALL coordination files (HANDOFF.md, logs, inbox, memory, notes) there, never
-   into the newly registered collab dir. The new dir becomes active only when the Operator relaunches
-   `mercury` and selects the project from the menu.
+4. **Wait for the first job, then continue HERE.** Do not modify any code until the Operator has been
+   told where the project repo is AND has stated the next job. Once they do, continue in THIS session:
+   work the repo via its absolute path (no relaunch needed) — never ask the Operator for a restart to
+   begin work. Keep ALL coordination files (HANDOFF.md, logs, inbox, memory, notes) in the CURRENT
+   `$MERCURY_HOME`: registration does not rebind a running session, so files written to the new collab
+   dir are invisible to this session's coordinator and peer. The newly registered collab dir is for
+   FUTURE mercury launches — the Operator selects the project from the menu when they want a dedicated
+   session later.
 This OVERRIDES the "If no baton" path below.
 
 ## Returning project

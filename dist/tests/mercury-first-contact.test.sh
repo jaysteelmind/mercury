@@ -511,13 +511,31 @@ err="$(env MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$INSTALLROOT" ME
   MERCURY_HOME="$HOME/.mercury" MERCURY_PROJECTS_FILE="$G_REG" MERCURY_PROJECT_BRIEF_DIR="$G_BRIEFS" \
   "$MERC" add-project "NoteProj" "$HOME/.mercury-note" "$WORK/rA" 2>&1 >/dev/null)"
 rc=$?
-[ "$rc" = "0" ] && echo "$err" | grep -q 'session stays bound to' \
+# Semantic contract (not full-prose pins): the note must lead with CONTINUITY (work continues in this
+# session, anchored to the repo), state the coordination rule with the bound home, and must NOT read
+# as a restart/relaunch instruction — the exact over-correction that regressed first-contact UX.
+[ "$rc" = "0" ] \
+  && echo "$err" | grep -qi 'continue.*this session' \
+  && echo "$err" | grep -q "$WORK/rA" \
+  && echo "$err" | grep -qi 'coordination files' \
+  && echo "$err" | grep -q "$HOME/.mercury" \
+  && ! echo "$err" | grep -qiE 'restart|relaunch' \
   && ok T22h-add-notes-session-binding || no T22h-add-notes-session-binding "rc=$rc err=$err"
 : > "$G_REG"; rm -rf "$G_BRIEFS"
 err="$(MERCURY_PROJECTS_FILE="$G_REG" MERCURY_PROJECT_BRIEF_DIR="$G_BRIEFS" run_installed add-project "NoNote" "$HOME/.mercury-nonote" "$WORK/rA" 2>&1 >/dev/null)"
 rc=$?
-[ "$rc" = "0" ] && ! echo "$err" | grep -q 'session stays bound to' \
+[ "$rc" = "0" ] && ! echo "$err" | grep -qi 'coordination files' \
   && ok T22h-no-note-without-binding || no T22h-no-note-without-binding "rc=$rc err=$err"
+
+# T22l: the shipped first-contact docs pin the continuity contract semantically: STARTUP keeps the
+# "no relaunch needed" continuity phrase, frames the new collab as a FUTURE-launch concern, and both
+# doc template pairs stay byte-identical with their workspace copies.
+grep -q 'no relaunch needed' "$ROOT/STARTUP.md" \
+  && grep -qi 'future.*launch' "$ROOT/STARTUP.md" \
+  && ok T22l-startup-continuity-wording || no T22l-startup-continuity-wording "$(grep -n 'relaunch\|future' "$ROOT/STARTUP.md" | head -4)"
+diff -q "$ROOT/STARTUP.md" "$ROOT/templates/workspace/generic/STARTUP.md" >/dev/null 2>&1 \
+  && diff -q "$ROOT/README.md" "$ROOT/templates/workspace/generic/README.md" >/dev/null 2>&1 \
+  && ok T22l-doc-template-pairs-identical || no T22l-doc-template-pairs-identical "STARTUP or README differs from its template copy"
 
 # T22e: doctor surfaces a PRE-EXISTING bad row (registered before the guard existed) as a WARN, and
 # reports clean registries as PASS. Doctor exit code is not asserted: other generic checks may fail in

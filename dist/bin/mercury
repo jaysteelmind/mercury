@@ -428,9 +428,12 @@ BRIEF
   # the Operator relaunches mercury and selects the project. Say so whenever an explicit session
   # binding points elsewhere — the split-brain that stranded a first-contact baton (field failure #3,
   # 2026-07-22: agent wrote HANDOFF into the new collab; the coordinator watched the bound home).
+  # CONTINUITY LEADS: the first regression fix's note read as "cannot work until relaunch" and agents
+  # started asking the Operator to restart. Work continues NOW in this session against the repo; only
+  # coordination stays put; the new collab dir is a future-launch concern.
   if { [ -n "${MERCURY_HOME:-}" ] || [ -n "${MERCURY_COLLAB:-}" ]; } \
     && [ "$(mercury_norm_path "$MERCURY_HOME_RESOLVED")" != "$norm_collab" ]; then
-    printf 'mercury: note: this session stays bound to %s - keep ALL coordination files (HANDOFF, logs, inbox, memory) THERE; %s becomes active when the project is selected at the next mercury launch\n' "$MERCURY_HOME_RESOLVED" "$collab" >&2
+    printf 'mercury: note: continue the project work NOW in this session, against the repo at %s. Keep this session'\''s coordination files (HANDOFF, logs, inbox, memory) in %s. The new collab dir %s is used by future mercury launches when '\''%s'\'' is selected from the menu.\n' "$repo" "$MERCURY_HOME_RESOLVED" "$collab" "$name" >&2
   fi
   exit 0
 }
