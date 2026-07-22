@@ -444,7 +444,13 @@ done
   && ok T22b-add-refuses-install-home-aliases || no T22b-add-refuses-install-home-aliases "rc_all=$rc_all reg=$(cat "$G_REG" 2>/dev/null)"
 
 # T22c: non-installed context (no marker) — the default self workspace is $HOME/collab; refused there.
-MERCURY_PROJECTS_FILE="$G_REG" MERCURY_PROJECT_BRIEF_DIR="$G_BRIEFS" run add-project "Collabish" "$HOME/collab" "$WORK/rA" >/dev/null 2>&1
+SOURCE_LIKE_ROOT="$WORK/source-like-root"
+mkdir -p "$SOURCE_LIKE_ROOT"
+env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME \
+  MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$SOURCE_LIKE_ROOT" MERCURY_INIT_BIN="$TRUE" \
+  MERCURY_LIVE_BIN="$ROOT/bin/mercury-live" \
+  MERCURY_PROJECTS_FILE="$G_REG" MERCURY_PROJECT_BRIEF_DIR="$G_BRIEFS" \
+  "$MERC" add-project "Collabish" "$HOME/collab" "$WORK/rA" >/dev/null 2>&1
 rc=$?
 [ "$rc" != "0" ] && [ "$(grep -cv '^#' "$G_REG" 2>/dev/null | tr -d ' ')" = "0" ] \
   && ok T22c-add-refuses-default-collab-home || no T22c-add-refuses-default-collab-home "rc=$rc reg=$(cat "$G_REG" 2>/dev/null)"
@@ -529,13 +535,23 @@ rc=$?
 
 # T22l: the shipped first-contact docs pin the continuity contract semantically: STARTUP keeps the
 # "no relaunch needed" continuity phrase, frames the new collab as a FUTURE-launch concern, and both
-# doc template pairs stay byte-identical with their workspace copies.
-grep -q 'no relaunch needed' "$ROOT/STARTUP.md" \
-  && grep -qi 'future.*launch' "$ROOT/STARTUP.md" \
-  && ok T22l-startup-continuity-wording || no T22l-startup-continuity-wording "$(grep -n 'relaunch\|future' "$ROOT/STARTUP.md" | head -4)"
-diff -q "$ROOT/STARTUP.md" "$ROOT/templates/workspace/generic/STARTUP.md" >/dev/null 2>&1 \
-  && diff -q "$ROOT/README.md" "$ROOT/templates/workspace/generic/README.md" >/dev/null 2>&1 \
-  && ok T22l-doc-template-pairs-identical || no T22l-doc-template-pairs-identical "STARTUP or README differs from its template copy"
+# doc template pairs stay byte-identical with their workspace copies when the source-local top-level
+# docs are present. Exported/installed trees intentionally ship only the workspace templates.
+DOC_STARTUP="$ROOT/templates/workspace/generic/STARTUP.md"
+DOC_README="$ROOT/templates/workspace/generic/README.md"
+[ -f "$ROOT/STARTUP.md" ] && DOC_STARTUP="$ROOT/STARTUP.md"
+[ -f "$ROOT/README.md" ] && DOC_README="$ROOT/README.md"
+grep -q 'no relaunch needed' "$DOC_STARTUP" \
+  && grep -qi 'future.*launch' "$DOC_STARTUP" \
+  && ok T22l-startup-continuity-wording || no T22l-startup-continuity-wording "$(grep -n 'relaunch\|future' "$DOC_STARTUP" 2>/dev/null | head -4)"
+if [ -f "$ROOT/STARTUP.md" ] || [ -f "$ROOT/README.md" ]; then
+  diff -q "$ROOT/STARTUP.md" "$ROOT/templates/workspace/generic/STARTUP.md" >/dev/null 2>&1 \
+    && diff -q "$ROOT/README.md" "$ROOT/templates/workspace/generic/README.md" >/dev/null 2>&1 \
+    && ok T22l-doc-template-pairs-identical || no T22l-doc-template-pairs-identical "STARTUP or README differs from its template copy"
+else
+  [ -f "$DOC_STARTUP" ] && [ -f "$DOC_README" ] \
+    && ok T22l-doc-template-pairs-identical || no T22l-doc-template-pairs-identical "workspace README/STARTUP templates are missing"
+fi
 
 # T22e: doctor surfaces a PRE-EXISTING bad row (registered before the guard existed) as a WARN, and
 # reports clean registries as PASS. Doctor exit code is not asserted: other generic checks may fail in
