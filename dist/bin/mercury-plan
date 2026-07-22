@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# mercury-plan — read-only plan schema + inspection CLI (20260703 slice 2).
+# mercury-plan — plan schema, inspection, and control CLI (20260703 slice 2 + control verbs).
 #
-# A PLAN is a durable multi-phase spec the coordinator can later walk autonomously (phase 1 -> complete
-# -> validate -> revise -> next). This slice is READ-ONLY apart from `init` (an Operator-initiated
-# scaffold): create/list/show/validate. NO auto-advance and NO coordinator state writes here — the phase
-# walker (a later slice) owns advancement and `state/plans/<id>.state.tsv`.
+# A PLAN is a durable multi-phase spec the coordinator can walk autonomously (phase 1 -> complete
+# -> validate -> revise -> next). Inspection verbs (list/show/validate/status) are read-only; `init` is
+# an Operator-initiated scaffold; the control verbs (start/pause/resume/advance/abort) delegate to the
+# coordinator engine (mercury-live plan-ctl), which owns advancement and `state/plans/<id>.state.tsv` —
+# NO plan-state writes happen in this script.
 #
 # Two-tree safety: plan INSTANCES live in `plans/<id>.md` (local-state, never shipped); coordinator state
 # in `state/plans/` (local-state); only `templates/plans/` ships. Generic-by-construction: no project
@@ -48,9 +49,10 @@ usage: mercury plan <command>
   advance [<plan-id>]                 manually force the current phase done and hand to the next
   abort [<plan-id>]                   terminally stop the active plan and quiet the transport
 
-Read-only apart from `init` + `status`. The mutating verbs (start/pause/resume/advance/abort) delegate to
-the coordinator engine, which is the sole writer of plan state. Plan instances live in plans/ (never
-shipped); a fresh install has none and every command degrades cleanly.
+`list`, `show`, `validate`, and `status` are read-only. `init` scaffolds a new plan spec. The mutating
+control verbs (start/pause/resume/advance/abort) delegate to the coordinator engine, which is the sole
+writer of plan state. Plan instances live in plans/ (never shipped); a fresh install has none and every
+command degrades cleanly.
 USAGE
 }
 
