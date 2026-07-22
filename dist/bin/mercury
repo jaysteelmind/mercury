@@ -92,15 +92,27 @@ mercury_slug() {
 }
 
 # Physically normalize a path for IDENTITY COMPARISON only (never to rewrite what gets stored): resolve
-# via `pwd -P` when the directory exists (collapses symlinks and dot segments), else strip trailing
-# slashes textually — the dir may legitimately not exist yet (add-project scaffolds it later).
+# the deepest existing parent via `pwd -P` (collapses symlinks and dot segments), then append any
+# not-yet-created tail textually — add-project may scaffold the final directory later.
 mercury_norm_path() {
-  local p="$1" phys
+  local p="$1" probe suffix leaf parent phys
+  while [ "$p" != "/" ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done
   if [ -d "$p" ] && phys="$(cd "$p" 2>/dev/null && pwd -P)"; then
     printf '%s\n' "$phys"
     return 0
   fi
-  while [ "$p" != "/" ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done
+  probe="$p"; suffix=""
+  while [ "$probe" != "/" ] && [ ! -d "$probe" ]; do
+    leaf="${probe##*/}"
+    suffix="/$leaf$suffix"
+    parent="${probe%/*}"
+    [ "$parent" != "$probe" ] || parent="."
+    probe="$parent"
+  done
+  if [ -d "$probe" ] && phys="$(cd "$probe" 2>/dev/null && pwd -P)"; then
+    printf '%s%s\n' "$phys" "$suffix"
+    return 0
+  fi
   printf '%s\n' "$p"
 }
 

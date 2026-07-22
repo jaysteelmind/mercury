@@ -468,8 +468,18 @@ rc=$?
   && echo "$err" | grep -qi 'inside the shared Mercury self workspace' \
   && ok T22f-add-refuses-nested-collab || no T22f-add-refuses-nested-collab "rc=$rc err=$err"
 
+# T22j: the nested guard follows an existing symlink parent even when the final collab dir does not
+# exist yet (add-project would create it later).
+ln -sfn "$HOME/.mercury" "$WORK/selflink-nested"
+err="$(MERCURY_PROJECTS_FILE="$G_REG" MERCURY_PROJECT_BRIEF_DIR="$G_BRIEFS" run_installed add-project "SymlinkNested" "$WORK/selflink-nested/projects/sym" "$WORK/rA" 2>&1 >/dev/null)"
+rc=$?
+[ "$rc" != "0" ] && [ "$(grep -cv '^#' "$G_REG" 2>/dev/null | tr -d ' ')" = "0" ] \
+  && echo "$err" | grep -qi 'inside the shared Mercury self workspace' \
+  && ok T22j-add-refuses-symlink-parent-nested-collab || no T22j-add-refuses-symlink-parent-nested-collab "rc=$rc err=$err"
+
 # T22g: the reverse containment — a collab dir that CONTAINS the self workspace (e.g. $HOME itself) —
 # is refused: mercury-init would scaffold a project workspace around the shared self workspace.
+: > "$G_REG"; rm -rf "$G_BRIEFS"
 err="$(MERCURY_PROJECTS_FILE="$G_REG" MERCURY_PROJECT_BRIEF_DIR="$G_BRIEFS" run_installed add-project "Container" "$HOME" "$WORK/rA" 2>&1 >/dev/null)"
 rc=$?
 [ "$rc" != "0" ] && [ "$(grep -cv '^#' "$G_REG" 2>/dev/null | tr -d ' ')" = "0" ] \
@@ -501,6 +511,8 @@ printf '# Mercury projects: name<TAB>collab_dir<TAB>repo_dir<TAB>brief_path\n' >
 printf 'Good\t%s\t%s\t-\n' "$HOME/.mercury-good" "$WORK/rA" >> "$BAD_REG"
 printf 'MLBad\t%s\t%s\t-\n' "$HOME/.mercury" "$WORK/rA" >> "$BAD_REG"
 printf 'MLNested\t%s\t%s\t-\n' "$HOME/.mercury/projects/nested" "$WORK/rA" >> "$BAD_REG"
+printf 'MLContainer\t%s\t%s\t-\n' "$HOME" "$WORK/rA" >> "$BAD_REG"
+printf 'MLSymlinkNested\t%s\t%s\t-\n' "$WORK/selflink-nested/projects/sym" "$WORK/rA" >> "$BAD_REG"
 dout="$(env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME \
   MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$INSTALLROOT" \
   MERCURY_HOME="$ROOT" MERCURY_PROJECTS_FILE="$BAD_REG" "$ROOT/bin/mercury-doctor" --profile generic 2>&1)"
@@ -510,6 +522,10 @@ echo "$dout" | grep -q 'WARN registry.collab-binding' && echo "$dout" | grep -q 
 # T22i: the same doctor pass also flags the NESTED row (containment, not just equality).
 echo "$dout" | grep -q 'MLNested' \
   && ok T22i-doctor-warns-on-nested-row || no T22i-doctor-warns-on-nested-row "$(echo "$dout" | grep -i 'registry' || echo "$dout" | tail -3)"
+echo "$dout" | grep -q 'MLContainer' \
+  && ok T22i-doctor-warns-on-containing-row || no T22i-doctor-warns-on-containing-row "$(echo "$dout" | grep -i 'registry' || echo "$dout" | tail -3)"
+echo "$dout" | grep -q 'MLSymlinkNested' \
+  && ok T22i-doctor-warns-on-symlink-nested-row || no T22i-doctor-warns-on-symlink-nested-row "$(echo "$dout" | grep -i 'registry' || echo "$dout" | tail -3)"
 GOOD_REG="$WORK/projects-good.tsv"
 printf 'Good\t%s\t%s\t-\n' "$HOME/.mercury-good" "$WORK/rA" > "$GOOD_REG"
 dout="$(env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME \

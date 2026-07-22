@@ -641,15 +641,27 @@ check_environment() {
   check_command_on_path
 }
 
-# Same comparison-only normalization as the launcher's mercury_norm_path: physical resolution when the
-# dir exists, textual trailing-slash strip otherwise.
+# Same comparison-only normalization as the launcher's mercury_norm_path: physical resolution for the
+# deepest existing parent, textual tail append for not-yet-created children.
 norm_path() {
-  local p="$1" phys
+  local p="$1" probe suffix leaf parent phys
+  while [ "$p" != "/" ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done
   if [ -d "$p" ] && phys="$(cd "$p" 2>/dev/null && pwd -P)"; then
     printf '%s\n' "$phys"
     return 0
   fi
-  while [ "$p" != "/" ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done
+  probe="$p"; suffix=""
+  while [ "$probe" != "/" ] && [ ! -d "$probe" ]; do
+    leaf="${probe##*/}"
+    suffix="/$leaf$suffix"
+    parent="${probe%/*}"
+    [ "$parent" != "$probe" ] || parent="."
+    probe="$parent"
+  done
+  if [ -d "$probe" ] && phys="$(cd "$probe" 2>/dev/null && pwd -P)"; then
+    printf '%s%s\n' "$phys" "$suffix"
+    return 0
+  fi
   printf '%s\n' "$p"
 }
 
