@@ -33,6 +33,11 @@ fi
 
 MERCURY_HOME_RESOLVED="${MERCURY_HOME:-${MERCURY_COLLAB:-$HOME/collab}}"
 COLLAB="$MERCURY_HOME_RESOLVED"
+# The launcher's default/self workspace (menu option 1): $HOME/.mercury when the source root carries the
+# install marker, $HOME/collab otherwise. Used by check_registry_bindings only — COLLAB resolution above
+# is unchanged.
+DEFAULT_MERCURY_HOME="$HOME/collab"
+[ -f "$SOURCE_ROOT/.mercury-install-root" ] && DEFAULT_MERCURY_HOME="$HOME/.mercury"
 PROFILE="${MERCURY_PROFILE:-generic}"
 DOCTOR_MODE="${MERCURY_DOCTOR_MODE:-generic}"
 LIVE_DIR="${MERCURY_LIVE_DIR:-${TMPDIR:-/tmp}/mercury-live-${USER:-user}}"
@@ -636,6 +641,48 @@ check_environment() {
   check_command_on_path
 }
 
+# Same comparison-only normalization as the launcher's mercury_norm_path: physical resolution when the
+# dir exists, textual trailing-slash strip otherwise.
+norm_path() {
+  local p="$1" phys
+  if [ -d "$p" ] && phys="$(cd "$p" 2>/dev/null && pwd -P)"; then
+    printf '%s\n' "$phys"
+    return 0
+  fi
+  while [ "$p" != "/" ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done
+  printf '%s\n' "$p"
+}
+
+check_registry_bindings() {
+  # A registry row whose collab dir is the shared self workspace (DEFAULT_MERCURY_HOME) mixes
+  # cross-project HANDOFF/memory state and starves baton dispatch. `mercury add-project` refuses NEW
+  # rows like this; surface PRE-EXISTING ones here. WARN, not FAIL: the registry is Operator data and
+  # an update gate must not hard-fail on it — the remedy is re-registering the project with a
+  # dedicated collab dir.
+  local reg self bad rows n c _rest
+  reg="${MERCURY_PROJECTS_FILE:-$HOME/.config/mercury/projects.tsv}"
+  if [ ! -f "$reg" ]; then
+    emit PASS registry.collab-binding "no registry file=$reg"
+    return
+  fi
+  self="$(norm_path "$DEFAULT_MERCURY_HOME")"
+  bad=""
+  rows=0
+  while IFS=$'\t' read -r n c _rest; do
+    n="${n%$'\r'}"; c="${c%$'\r'}"
+    [ -n "$n" ] && [ -n "$c" ] || continue
+    rows=$((rows + 1))
+    if [ "$(norm_path "$c")" = "$self" ]; then
+      bad="${bad:+$bad,}$n"
+    fi
+  done < "$reg"
+  if [ -n "$bad" ]; then
+    emit WARN registry.collab-binding "projects [$bad] are bound to the shared self workspace $self — re-register each with its own dedicated collab dir (one collab = one project) file=$reg"
+  else
+    emit PASS registry.collab-binding "rows=$rows none bound to self workspace file=$reg"
+  fi
+}
+
 check_generic_profile() {
   local output status
   if [ ! -x "$VERIFY_BIN" ]; then
@@ -711,6 +758,7 @@ if [ "$DOCTOR_MODE" = "generic" ]; then
   check_static_boundary
   check_generic_profile
   check_environment
+  check_registry_bindings
   printf 'SUMMARY doctor pass=%s warn=%s fail=%s collab=%s live_dir=%s mode=%s source=%s raw=%s\n' "$passes" "$warnings" "$failures" "$COLLAB" "$LIVE_DIR" "$DOCTOR_MODE" "$PROFILE_SOURCE" "$PROFILE_RAW"
   if [ "$failures" -gt 0 ]; then
     exit 1
@@ -726,6 +774,7 @@ fi
 
 check_static_boundary
 check_environment
+check_registry_bindings
 check_coordinator
 check_panes_log
 check_queues

@@ -28,7 +28,11 @@ shows the project menu:
 `MERCURY_PROJECT_SELECT=<n>` pre-answers the menu with the same numbering for scripting and
 `--dry-run` (note: `1` selects Mercury self mode, not the first registered project). The name
 "Mercury" is reserved: `mercury add-project` refuses it so a registry row can never shadow the
-static option.
+static option. Every project needs its OWN dedicated collab dir (one collab = one project):
+`add-project` also refuses a collab dir that resolves to the shared self workspace (`~/.mercury`
+on an installed host, `$HOME/collab` otherwise), because that directory carries Mercury's own
+coordination state and a project bound there would mix batons across projects. `mercury doctor`
+warns about registry rows that predate this guard.
 
 ## Commands
 

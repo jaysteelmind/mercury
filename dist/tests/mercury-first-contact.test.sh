@@ -406,5 +406,77 @@ else
   fi
 fi
 
+# T22: add-project must refuse binding a project onto the install-home / self-mode workspace
+# (DEFAULT_MERCURY_HOME): that dir is SHARED Mercury state (menu option 1 / first contact bind it), and
+# a project registered there mixes cross-project HANDOFF/notes state so the coordinator can hold a
+# stale baton and never dispatch the new project's first baton (fresh-install field failure
+# 2026-07-22). Covers both defaults: $HOME/.mercury when SOURCE_ROOT carries .mercury-install-root
+# (installed launcher), $HOME/collab otherwise.
+INSTALLROOT="$WORK/installroot"
+mkdir -p "$INSTALLROOT"
+touch "$INSTALLROOT/.mercury-install-root"
+run_installed() { # like run(), but SOURCE_ROOT carries the install marker (installed-launcher context)
+  env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME \
+    MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$INSTALLROOT" MERCURY_INIT_BIN="$TRUE" \
+    MERCURY_LIVE_BIN="$ROOT/bin/mercury-live" \
+    "$MERC" "$@"
+}
+G_REG="$WORK/projects-guard.tsv"
+G_BRIEFS="$WORK/briefs-guard"
+
+# T22a: installed context — collab=$HOME/.mercury (the install home) refused before ANY write.
+: > "$G_REG"
+err="$(MERCURY_PROJECTS_FILE="$G_REG" MERCURY_PROJECT_BRIEF_DIR="$G_BRIEFS" run_installed add-project "MLOps" "$HOME/.mercury" "$WORK/rA" 2>&1 >/dev/null)"
+rc=$?
+[ "$rc" != "0" ] && [ "$(grep -cv '^#' "$G_REG" 2>/dev/null | tr -d ' ')" = "0" ] \
+  && [ "$(ls "$G_BRIEFS" 2>/dev/null | wc -l | tr -d ' ')" = "0" ] \
+  && echo "$err" | grep -qi 'dedicated collab dir' \
+  && ok T22a-add-refuses-install-home || no T22a-add-refuses-install-home "rc=$rc err=$err"
+
+# T22b: non-normalized aliases of the install home (trailing slash, symlink) are refused too.
+ln -s "$HOME/.mercury" "$WORK/selflink"
+rc_all=0
+for alias_path in "$HOME/.mercury/" "$WORK/selflink"; do
+  MERCURY_PROJECTS_FILE="$G_REG" MERCURY_PROJECT_BRIEF_DIR="$G_BRIEFS" run_installed add-project "Aliased" "$alias_path" "$WORK/rA" >/dev/null 2>&1
+  [ "$?" != "0" ] || rc_all=1
+done
+[ "$rc_all" = "0" ] && [ "$(grep -cv '^#' "$G_REG" 2>/dev/null | tr -d ' ')" = "0" ] \
+  && ok T22b-add-refuses-install-home-aliases || no T22b-add-refuses-install-home-aliases "rc_all=$rc_all reg=$(cat "$G_REG" 2>/dev/null)"
+
+# T22c: non-installed context (no marker) — the default self workspace is $HOME/collab; refused there.
+MERCURY_PROJECTS_FILE="$G_REG" MERCURY_PROJECT_BRIEF_DIR="$G_BRIEFS" run add-project "Collabish" "$HOME/collab" "$WORK/rA" >/dev/null 2>&1
+rc=$?
+[ "$rc" != "0" ] && [ "$(grep -cv '^#' "$G_REG" 2>/dev/null | tr -d ' ')" = "0" ] \
+  && ok T22c-add-refuses-default-collab-home || no T22c-add-refuses-default-collab-home "rc=$rc reg=$(cat "$G_REG" 2>/dev/null)"
+
+# T22d: a DEDICATED dir is still accepted in the installed context (no false positive). Fresh
+# registry/briefs: this must hold regardless of what the refusal probes above did.
+: > "$G_REG"; rm -rf "$G_BRIEFS"
+MERCURY_PROJECTS_FILE="$G_REG" MERCURY_PROJECT_BRIEF_DIR="$G_BRIEFS" run_installed add-project "MLOps" "$HOME/.mercury-mlops" "$WORK/rA" >/dev/null 2>&1
+rc=$?
+[ "$rc" = "0" ] && [ "$(grep -cv '^#' "$G_REG" 2>/dev/null | tr -d ' ')" = "1" ] && [ -f "$G_BRIEFS/mlops.md" ] \
+  && ok T22d-add-accepts-dedicated-dir || no T22d-add-accepts-dedicated-dir "rc=$rc reg=$(cat "$G_REG" 2>/dev/null)"
+
+# T22e: doctor surfaces a PRE-EXISTING bad row (registered before the guard existed) as a WARN, and
+# reports clean registries as PASS. Doctor exit code is not asserted: other generic checks may fail in
+# this hermetic env; the registry check itself is advisory (WARN never fails doctor).
+BAD_REG="$WORK/projects-bad.tsv"
+printf '# Mercury projects: name<TAB>collab_dir<TAB>repo_dir<TAB>brief_path\n' > "$BAD_REG"
+printf 'Good\t%s\t%s\t-\n' "$HOME/.mercury-good" "$WORK/rA" >> "$BAD_REG"
+printf 'MLBad\t%s\t%s\t-\n' "$HOME/.mercury" "$WORK/rA" >> "$BAD_REG"
+dout="$(env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME \
+  MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$INSTALLROOT" \
+  MERCURY_HOME="$ROOT" MERCURY_PROJECTS_FILE="$BAD_REG" "$ROOT/bin/mercury-doctor" --profile generic 2>&1)"
+echo "$dout" | grep -q 'WARN registry.collab-binding' && echo "$dout" | grep -q 'MLBad' \
+  && ! echo "$dout" | grep -q 'Good.*collab-binding\|collab-binding.*Good' \
+  && ok T22e-doctor-warns-on-bad-row || no T22e-doctor-warns-on-bad-row "$(echo "$dout" | grep -i 'registry' || echo "$dout" | tail -3)"
+GOOD_REG="$WORK/projects-good.tsv"
+printf 'Good\t%s\t%s\t-\n' "$HOME/.mercury-good" "$WORK/rA" > "$GOOD_REG"
+dout="$(env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME \
+  MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$INSTALLROOT" \
+  MERCURY_HOME="$ROOT" MERCURY_PROJECTS_FILE="$GOOD_REG" "$ROOT/bin/mercury-doctor" --profile generic 2>&1)"
+echo "$dout" | grep -q 'PASS registry.collab-binding' \
+  && ok T22e-doctor-passes-clean-registry || no T22e-doctor-passes-clean-registry "$(echo "$dout" | grep -i 'registry' || echo "$dout" | tail -3)"
+
 printf '\n== %d passed, %d failed ==\n' "$pass" "$fail"
 [ "$fail" = "0" ]
