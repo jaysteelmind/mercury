@@ -92,10 +92,13 @@ mercury_slug() {
 }
 
 # Physically normalize a path for IDENTITY COMPARISON only (never to rewrite what gets stored): resolve
-# the deepest existing parent via `pwd -P` (collapses symlinks and dot segments), then append any
-# not-yet-created tail textually — add-project may scaffold the final directory later.
+# the deepest existing parent via `pwd -P` (collapses symlinks and dot segments), then append the
+# not-yet-created tail with its own "." / ".." squashed TEXTUALLY — add-project may scaffold the final
+# directory later. Textual squashing of the tail is physically correct because components that do not
+# exist cannot be symlinks; without it, <nonexistent>/../<self-home> escapes the containment guard and
+# mkdir -p would materialize the path INSIDE the self workspace.
 mercury_norm_path() {
-  local p="$1" probe suffix leaf parent phys
+  local p="$1" probe suffix leaf parent phys out rest comp
   while [ "$p" != "/" ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done
   if [ -d "$p" ] && phys="$(cd "$p" 2>/dev/null && pwd -P)"; then
     printf '%s\n' "$phys"
@@ -110,7 +113,17 @@ mercury_norm_path() {
     probe="$parent"
   done
   if [ -d "$probe" ] && phys="$(cd "$probe" 2>/dev/null && pwd -P)"; then
-    printf '%s%s\n' "$phys" "$suffix"
+    out="$phys"; rest="${suffix#/}"
+    while [ -n "$rest" ]; do
+      comp="${rest%%/*}"
+      case "$rest" in */*) rest="${rest#*/}" ;; *) rest="" ;; esac
+      case "$comp" in
+        ''|.) ;;
+        ..) out="${out%/*}"; [ -n "$out" ] || out="/" ;;
+        *) if [ "$out" = "/" ]; then out="/$comp"; else out="$out/$comp"; fi ;;
+      esac
+    done
+    printf '%s\n' "$out"
     return 0
   fi
   printf '%s\n' "$p"

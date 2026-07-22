@@ -477,6 +477,22 @@ rc=$?
   && echo "$err" | grep -qi 'inside the shared Mercury self workspace' \
   && ok T22j-add-refuses-symlink-parent-nested-collab || no T22j-add-refuses-symlink-parent-nested-collab "rc=$rc err=$err"
 
+# T22k: dot-dot THROUGH a non-existent intermediate must not escape normalization: the deepest existing
+# parent stops below the "..", so the tail's dot segments must be squashed textually (sound: components
+# that do not exist cannot be symlinks). Without this, $HOME/<nope>/../.mercury/<x> registers and
+# mkdir -p would materialize it INSIDE the self workspace.
+: > "$G_REG"; rm -rf "$G_BRIEFS"
+err="$(MERCURY_PROJECTS_FILE="$G_REG" MERCURY_PROJECT_BRIEF_DIR="$G_BRIEFS" run_installed add-project "DotDot" "$HOME/.does-not-exist/../.mercury/projects/dd" "$WORK/rA" 2>&1 >/dev/null)"
+rc=$?
+[ "$rc" != "0" ] && [ "$(grep -cv '^#' "$G_REG" 2>/dev/null | tr -d ' ')" = "0" ] \
+  && echo "$err" | grep -qi 'inside the shared Mercury self workspace' \
+  && ok T22k-add-refuses-dotdot-nonexistent-tail || no T22k-add-refuses-dotdot-nonexistent-tail "rc=$rc err=$err"
+# ...and a dot-dot tail that resolves to a SAFE sibling must still register (no false positive).
+err="$(MERCURY_PROJECTS_FILE="$G_REG" MERCURY_PROJECT_BRIEF_DIR="$G_BRIEFS" run_installed add-project "DotDotSafe" "$HOME/.does-not-exist/../.mercury-ddsafe" "$WORK/rA" 2>&1 >/dev/null)"
+rc=$?
+[ "$rc" = "0" ] && [ "$(grep -cv '^#' "$G_REG" 2>/dev/null | tr -d ' ')" = "1" ] \
+  && ok T22k-dotdot-safe-sibling-registers || no T22k-dotdot-safe-sibling-registers "rc=$rc err=$err reg=$(cat "$G_REG" 2>/dev/null)"
+
 # T22g: the reverse containment — a collab dir that CONTAINS the self workspace (e.g. $HOME itself) —
 # is refused: mercury-init would scaffold a project workspace around the shared self workspace.
 : > "$G_REG"; rm -rf "$G_BRIEFS"

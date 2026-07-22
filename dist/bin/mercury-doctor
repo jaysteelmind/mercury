@@ -644,7 +644,7 @@ check_environment() {
 # Same comparison-only normalization as the launcher's mercury_norm_path: physical resolution for the
 # deepest existing parent, textual tail append for not-yet-created children.
 norm_path() {
-  local p="$1" probe suffix leaf parent phys
+  local p="$1" probe suffix leaf parent phys out rest comp
   while [ "$p" != "/" ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done
   if [ -d "$p" ] && phys="$(cd "$p" 2>/dev/null && pwd -P)"; then
     printf '%s\n' "$phys"
@@ -659,7 +659,19 @@ norm_path() {
     probe="$parent"
   done
   if [ -d "$probe" ] && phys="$(cd "$probe" 2>/dev/null && pwd -P)"; then
-    printf '%s%s\n' "$phys" "$suffix"
+    # Squash "." / ".." in the not-yet-created tail textually (non-existent components cannot be
+    # symlinks) — mirrors the launcher's mercury_norm_path; see the guard rationale there.
+    out="$phys"; rest="${suffix#/}"
+    while [ -n "$rest" ]; do
+      comp="${rest%%/*}"
+      case "$rest" in */*) rest="${rest#*/}" ;; *) rest="" ;; esac
+      case "$comp" in
+        ''|.) ;;
+        ..) out="${out%/*}"; [ -n "$out" ] || out="/" ;;
+        *) if [ "$out" = "/" ]; then out="/$comp"; else out="$out/$comp"; fi ;;
+      esac
+    done
+    printf '%s\n' "$out"
     return 0
   fi
   printf '%s\n' "$p"
