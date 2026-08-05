@@ -82,6 +82,7 @@ PICKED_NAME=""
 PICKED_SESSION=""
 PICKED_BRIEF=""
 FIRST_CONTACT=0
+IMPORT_MODE=0
 MERCURY_SELF_SELECTED=0
 mercury_registry_file() { printf '%s\n' "${MERCURY_PROJECTS_FILE:-$HOME/.config/mercury/projects.tsv}"; }
 mercury_brief_dir() { printf '%s\n' "${MERCURY_PROJECT_BRIEF_DIR:-$HOME/.config/mercury/projects}"; }
@@ -137,7 +138,7 @@ mercury_path_contains() {
 }
 
 mercury_select_project() {
-  PICKED_NAME=""; PICKED_SESSION=""; PICKED_BRIEF=""; FIRST_CONTACT=0; MERCURY_SELF_SELECTED=0
+  PICKED_NAME=""; PICKED_SESSION=""; PICKED_BRIEF=""; FIRST_CONTACT=0; IMPORT_MODE=0; MERCURY_SELF_SELECTED=0
   # Explicit binding wins — never override an Operator-provided project/collab/home.
   if [ -n "${MERCURY_PROJECT:-}" ] || [ -n "${MERCURY_REPO:-}" ] || [ -n "${MERCURY_COLLAB:-}" ] || [ -n "${MERCURY_HOME:-}" ]; then
     return 0
@@ -171,6 +172,10 @@ mercury_select_project() {
   fi
   printf '\nMercury projects:\n' >&2
   printf '  0. Create a new project\n' >&2
+  # 0.a is STATIC: import a project from a completed Mercury Transfer Dossier (MERCURY-DOSSIER.md).
+  # Deliberately a sub-option of 0 so EXISTING numbers never shift: 1 stays Mercury, projects stay 2..N
+  # (Operator decision 2026-08-05 — a renumbering would silently change MERCURY_PROJECT_SELECT scripts).
+  printf '  0.a New Project Import\n' >&2
   # Option 1 is STATIC (never a registry row): the Mercury application itself. Registered projects
   # therefore render and select from 2.
   printf '  1. Mercury\n' >&2
@@ -189,13 +194,19 @@ mercury_select_project() {
       # --dry-run must never block on input and must write nothing: take the default non-interactively.
       sel="$default_sel"
     else
-      printf 'Select [0-%d] (default %d): ' "$top" "$default_sel" >&2
+      printf 'Select [0-%d or 0.a] (default %d): ' "$top" "$default_sel" >&2
       if [ -t 0 ]; then read -r sel || sel=""
       elif [ -r /dev/tty ]; then read -r sel </dev/tty || sel=""
       else read -r sel || sel=""; fi
       [ -n "$sel" ] || sel="$default_sel"
     fi
   fi
+  # 0a / 0.a = New Project Import (exact tokens, checked BEFORE the digits-only validation below,
+  # which rejects every other non-numeric input). Import mode launches the agents to receive a
+  # Mercury Transfer Dossier — agent-driven, like first contact; the registry is NOT mutated here.
+  case "$sel" in
+    0a|0.a) IMPORT_MODE=1; return 0 ;;
+  esac
   case "$sel" in *[!0-9]*) echo "mercury: invalid selection '$sel'" >&2; exit 2 ;; esac
   # 0 = create a new project -> agent-driven first contact; the registry is NOT mutated here.
   if [ "$sel" -eq 0 ]; then
@@ -228,8 +239,9 @@ mercury_select_project() {
 
 # Re-derive the launch-relevant dirs from a menu selection (the top-level resolution ran before the pick).
 mercury_apply_pick() {
-  if [ "$FIRST_CONTACT" = "1" ]; then
-    # No project chosen yet — agents bootstrap. Use the collab workspace as a harmless cwd; never $(pwd).
+  if [ "$FIRST_CONTACT" = "1" ] || [ "$IMPORT_MODE" = "1" ]; then
+    # No project chosen yet — agents bootstrap (first contact) or receive a transfer dossier (import
+    # mode). Use the collab workspace as a harmless cwd; never $(pwd).
     CLAUDE_DIR="${MERCURY_CLAUDE_DIR:-$COLLAB}"
     CODEX_DIR="${MERCURY_CODEX_DIR:-$COLLAB}"
     return 0
@@ -249,24 +261,33 @@ mercury_apply_pick() {
 
 usage() {
   cat <<'EOF'
-usage: mercury [--profile generic|trusted] [add-project <name> <collab> <repo>|init [--dry-run]|new [label]|sessions|resume <id> [--full]|plan <command>|doctor [--profile live|generic]|package ...|update ...|--check [--profile live|generic]|--dry-run|--help]
+usage: mercury [--profile generic|trusted] [add-project <name> <collab> <repo>|import <dossier.md> [--dry-run]|init [--dry-run]|new [label]|sessions|resume <id> [--full]|plan <command>|doctor [--profile live|generic]|package ...|update ...|--check [--profile live|generic]|--dry-run|--help]
 
-With no arguments, shows the PROJECT MENU: option 0 creates a new project (agent-driven onboarding), option 1
-"Mercury" is STATIC and selects the Mercury application itself (self mode: both agents launch knowing the
-Operator intends to modify or learn about Mercury; exports MERCURY_SELF=1), and 2..N+1 continue a registered
-project, regardless of the directory you launched from. An explicit MERCURY_PROJECT/MERCURY_COLLAB (env or
-local profile) skips the menu. With NO registry the menu still renders, listing options 0 and 1 with first-run
-guidance (default 0; with registered projects the default is 2, the first project — self mode is never a
-default). MERCURY_PROJECT_SELECT pre-answers the menu with the same numbering (note: 1 selects Mercury, not
-the first registered project). Menu option 0 (or a fresh install) starts FIRST CONTACT: it launches the agents
-to align and then wait for you to define the first project — it never silently uses the current directory and
-never prompts for project details in the shell.
+With no arguments, shows the PROJECT MENU: option 0 creates a new project (agent-driven onboarding), option
+0.a "New Project Import" is STATIC and launches the agents to receive a completed Mercury Transfer Dossier
+(exports MERCURY_IMPORT_MODE=1; existing numbers never shift), option 1 "Mercury" is STATIC and selects the
+Mercury application itself (self mode: both agents launch knowing the Operator intends to modify or learn
+about Mercury; exports MERCURY_SELF=1), and 2..N+1 continue a registered project, regardless of the directory
+you launched from. An explicit MERCURY_PROJECT/MERCURY_COLLAB (env or local profile) skips the menu. With NO
+registry the menu still renders, listing options 0, 0.a and 1 with first-run guidance (default 0; with
+registered projects the default is 2, the first project — self mode and import are never a default).
+MERCURY_PROJECT_SELECT pre-answers the menu with the same numbering (note: 1 selects Mercury, not the first
+registered project; the exact tokens 0a / 0.a select import). Menu option 0 (or a fresh install) starts FIRST
+CONTACT: it launches the agents to align and then wait for you to define the first project — it never silently
+uses the current directory and never prompts for project details in the shell.
 
   add-project <name> <collab> <repo>
                        register a project + write its brief (default registry: ~/.config/mercury/projects.tsv,
                        briefs: ~/.config/mercury/projects/<slug>.md; override with MERCURY_PROJECTS_FILE /
                        MERCURY_PROJECT_BRIEF_DIR). Refuses duplicate names, same-collab collisions, and the
                        reserved name "Mercury" (static menu option 1).
+  import <dossier.md> [--dry-run]
+                       register a project from a completed Mercury Transfer Dossier (produced by an
+                       external Claude session following templates/transfer/TRANSFER-SHEET.md).
+                       Fail-closed: a strict parse + the full add-project guard set run before any
+                       write; --dry-run prints the import plan and writes nothing. The project brief
+                       carries the imported First Job + context marked UNVERIFIED; the dossier is
+                       copied to <collab>/imports/ for provenance. Never writes HANDOFF/memory.
   init [--dry-run]    scaffold a generic Mercury workspace at MERCURY_HOME
   new [label]          archive the in-flight session, reset state, start a FRESH project (= mercurynew)
   sessions             list archived sessions
@@ -329,10 +350,13 @@ die_usage() {
   exit 2
 }
 
-# Atomic, non-interactive project registration + brief creation. The agents call this AFTER the Operator
-# supplies the project details (agent-driven onboarding); it is never an interactive shell prompt. Validates
-# first so a refusal mutates neither the registry nor any brief.
-mercury_add_project() {
+# --- Shared registration core (add-project + import) -----------------------------------------------
+# validate: every guard with ZERO writes; commit: move a caller-STAGED brief into place + append the
+# registry + scaffold. The split exists so `mercury import` can stage a transferred brief through the
+# SAME guards without the shell-out-then-patch shape that would leave partial registration behind if
+# later staging failed. Validation results are exported via V_* globals for the caller/commit step.
+V_SLUG=""; V_REG=""; V_BRIEF_DIR=""; V_BRIEF=""
+mercury_validate_project_registration() {
   local name="$1" collab="$2" repo="$3"
   case "$name" in *[$'\t\n']*) die_usage "project name must not contain tabs/newlines" ;; esac
   case "$collab" in *[$'\t\n']*) die_usage "collab path must not contain tabs/newlines" ;; esac
@@ -384,13 +408,53 @@ mercury_add_project() {
   if [ -e "$brief" ]; then
     echo "mercury: refusing to overwrite existing brief: $brief" >&2; exit 2
   fi
-  # Write the brief first (atomic tmp+rename), then append the registry row referencing it.
-  mkdir -p "$brief_dir"
+  V_SLUG="$slug"; V_REG="$reg"; V_BRIEF_DIR="$brief_dir"; V_BRIEF="$brief"
+}
+
+# Commit a validated registration: move the caller-STAGED brief into place (atomic rename), then append
+# the registry row, then scaffold the collab workspace ONLY when it has no STARTUP.md yet (never refresh
+# existing collaboration state). Callers run mercury_validate_project_registration first.
+mercury_commit_project_registration() {
+  local name="$1" collab="$2" repo="$3" staged_brief="$4"
+  mv "$staged_brief" "$V_BRIEF"
+  mkdir -p "$(dirname "$V_REG")"
+  [ -f "$V_REG" ] || printf '# Mercury projects: name<TAB>collab_dir<TAB>repo_dir<TAB>brief_path\n' > "$V_REG"
+  printf '%s\t%s\t%s\t%s\n' "$name" "$collab" "$repo" "$V_BRIEF" >> "$V_REG"
+  if [ ! -f "$collab/STARTUP.md" ] && [ -x "$INIT_BIN" ]; then
+    MERCURY_HOME="$collab" MERCURY_COLLAB="$collab" "$INIT_BIN" >/dev/null 2>&1 \
+      && printf 'mercury: initialized Mercury workspace at %s\n' "$collab" >&2 \
+      || printf 'mercury: note: run "mercury init" in %s if needed\n' "$collab" >&2
+  fi
+}
+
+# Registration never rebinds a RUNNING session: the coordinator and both agents keep the collab dir
+# they were launched with, so coordination files written to the NEW dir are invisible to them until
+# the Operator relaunches mercury and selects the project. Say so whenever an explicit session
+# binding points elsewhere — the split-brain that stranded a first-contact baton (field failure #3,
+# 2026-07-22: agent wrote HANDOFF into the new collab; the coordinator watched the bound home).
+# CONTINUITY LEADS: the first regression fix's note read as "cannot work until relaunch" and agents
+# started asking the Operator to restart. Work continues NOW in this session against the repo; only
+# coordination stays put; the new collab dir is a future-launch concern.
+mercury_registration_note() {
+  local name="$1" collab="$2" repo="$3"
+  if { [ -n "${MERCURY_HOME:-}" ] || [ -n "${MERCURY_COLLAB:-}" ]; } \
+    && [ "$(mercury_norm_path "$MERCURY_HOME_RESOLVED")" != "$(mercury_norm_path "$collab")" ]; then
+    printf 'mercury: note: continue the project work NOW in this session, against the repo at %s. Keep this session'\''s coordination files (HANDOFF, logs, inbox, memory) in %s. The new collab dir %s is used by future mercury launches when '\''%s'\'' is selected from the menu.\n' "$repo" "$MERCURY_HOME_RESOLVED" "$collab" "$name" >&2
+  fi
+}
+
+# Atomic, non-interactive project registration + brief creation. The agents call this AFTER the Operator
+# supplies the project details (agent-driven onboarding); it is never an interactive shell prompt. Validates
+# first so a refusal mutates neither the registry nor any brief.
+mercury_add_project() {
+  local name="$1" collab="$2" repo="$3"
+  mercury_validate_project_registration "$name" "$collab" "$repo"
+  mkdir -p "$V_BRIEF_DIR"
   local now; now="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf 'unknown')"
-  local tmp; tmp="$(mktemp "$brief_dir/.$slug.XXXXXX")" || die_usage "could not create temp brief"
+  local tmp; tmp="$(mktemp "$V_BRIEF_DIR/.$V_SLUG.XXXXXX")" || die_usage "could not create temp brief"
   cat > "$tmp" <<BRIEF
 protocol_version: 1
-project_id: $slug
+project_id: $V_SLUG
 project_name: $name
 repo_dir: $repo
 collab_dir: $collab
@@ -412,29 +476,64 @@ $collab
 ## First Job
 pending
 BRIEF
-  mv "$tmp" "$brief"
-  mkdir -p "$(dirname "$reg")"
-  [ -f "$reg" ] || printf '# Mercury projects: name<TAB>collab_dir<TAB>repo_dir<TAB>brief_path\n' > "$reg"
-  printf '%s\t%s\t%s\t%s\n' "$name" "$collab" "$repo" "$brief" >> "$reg"
-  # Scaffold the collab workspace ONLY when it has no STARTUP.md yet; never refresh existing collaboration state.
-  if [ ! -f "$collab/STARTUP.md" ] && [ -x "$INIT_BIN" ]; then
-    MERCURY_HOME="$collab" MERCURY_COLLAB="$collab" "$INIT_BIN" >/dev/null 2>&1 \
-      && printf 'mercury: initialized Mercury workspace at %s\n' "$collab" >&2 \
-      || printf 'mercury: note: run "mercury init" in %s if needed\n' "$collab" >&2
+  mercury_commit_project_registration "$name" "$collab" "$repo" "$tmp"
+  echo "mercury: registered project '$name' -> collab=$collab repo=$repo brief=$V_BRIEF"
+  mercury_registration_note "$name" "$collab" "$repo"
+  exit 0
+}
+
+# `mercury import <dossier.md> [--dry-run]` — consume a Mercury Transfer Dossier produced by an external
+# Claude session (see templates/transfer/TRANSFER-SHEET.md). Fail-closed: the strict parse
+# (bin/mercury-intake) and the FULL add-project guard set run before any write; --dry-run stops there
+# and prints the plan. The staged brief carries the imported First Job + context marked UNVERIFIED —
+# imported content is external CLAIMS the agents verify against the repo before trusting. Import never
+# writes live coordination state (HANDOFF/logs/inbox/locks) and never seeds memory/facts.
+mercury_import() {
+  local dry=0 dossier=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --dry-run) dry=1 ;;
+      -*) die_usage "unknown import option: $1" ;;
+      *) [ -z "$dossier" ] || die_usage "import takes exactly one dossier file"; dossier="$1" ;;
+    esac
+    shift
+  done
+  [ -n "$dossier" ] || die_usage "import requires: <dossier.md> [--dry-run]"
+  [ -f "$dossier" ] || { printf 'mercury: dossier not found: %s\n' "$dossier" >&2; exit 2; }
+  local intake="${MERCURY_INTAKE_BIN:-$SOURCE_ROOT/bin/mercury-intake}"
+  [ -x "$intake" ] || { echo "mercury: intake helper missing: $intake" >&2; exit 1; }
+  local fields; fields="$("$intake" parse "$dossier")" || exit 2
+  local name repo collab
+  name="$(printf '%s\n' "$fields" | awk -F '\t' '$1=="project_name"{print $2; exit}')"
+  repo="$(printf '%s\n' "$fields" | awk -F '\t' '$1=="repo_dir"{print $2; exit}')"
+  collab="$(printf '%s\n' "$fields" | awk -F '\t' '$1=="collab_dir"{print $2; exit}')"
+  mercury_validate_project_registration "$name" "$collab" "$repo"
+  # Import exists to launch agents INTO the repo with context — a dossier pointing at a repo that is
+  # not there is a broken transfer, caught before any write.
+  [ -d "$repo" ] || { printf 'mercury: dossier repo_dir does not exist or is not a directory: %s\n' "$repo" >&2; exit 2; }
+  local copy="$collab/imports/$V_SLUG-dossier.md"
+  if [ "$dry" = "1" ]; then
+    printf 'mercury: import plan (dry-run - nothing written):\n'
+    printf '  project_name: %s\n  slug: %s\n  repo_dir: %s\n  collab_dir: %s\n  brief: %s\n  registry: %s\n  dossier_copy: %s\n' \
+      "$name" "$V_SLUG" "$repo" "$collab" "$V_BRIEF" "$V_REG" "$copy"
+    exit 0
   fi
-  echo "mercury: registered project '$name' -> collab=$collab repo=$repo brief=$brief"
-  # Registration never rebinds a RUNNING session: the coordinator and both agents keep the collab dir
-  # they were launched with, so coordination files written to the NEW dir are invisible to them until
-  # the Operator relaunches mercury and selects the project. Say so whenever an explicit session
-  # binding points elsewhere — the split-brain that stranded a first-contact baton (field failure #3,
-  # 2026-07-22: agent wrote HANDOFF into the new collab; the coordinator watched the bound home).
-  # CONTINUITY LEADS: the first regression fix's note read as "cannot work until relaunch" and agents
-  # started asking the Operator to restart. Work continues NOW in this session against the repo; only
-  # coordination stays put; the new collab dir is a future-launch concern.
-  if { [ -n "${MERCURY_HOME:-}" ] || [ -n "${MERCURY_COLLAB:-}" ]; } \
-    && [ "$(mercury_norm_path "$MERCURY_HOME_RESOLVED")" != "$norm_collab" ]; then
-    printf 'mercury: note: continue the project work NOW in this session, against the repo at %s. Keep this session'\''s coordination files (HANDOFF, logs, inbox, memory) in %s. The new collab dir %s is used by future mercury launches when '\''%s'\'' is selected from the menu.\n' "$repo" "$MERCURY_HOME_RESOLVED" "$collab" "$name" >&2
+  local now; now="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf 'unknown')"
+  mkdir -p "$V_BRIEF_DIR"
+  local tmp; tmp="$(mktemp "$V_BRIEF_DIR/.$V_SLUG.XXXXXX")" || die_usage "could not create temp brief"
+  if ! "$intake" brief "$dossier" "$V_SLUG" "$now" "$copy" > "$tmp"; then
+    rm -f "$tmp"
+    echo "mercury: staging the imported brief failed - nothing was registered" >&2
+    exit 2
   fi
+  mercury_commit_project_registration "$name" "$collab" "$repo" "$tmp"
+  # Keep a durable provenance copy in the new collab: launch context must not depend on the Operator's
+  # original dossier file surviving. A copy failure is reported, not rolled back (registration stands).
+  if mkdir -p "$collab/imports" && cp "$dossier" "$copy"; then :; else
+    printf 'mercury: note: could not copy the dossier to %s - copy it manually for provenance\n' "$copy" >&2
+  fi
+  echo "mercury: imported project '$name' -> collab=$collab repo=$repo brief=$V_BRIEF"
+  mercury_registration_note "$name" "$collab" "$repo"
   exit 0
 }
 
@@ -600,6 +699,11 @@ case "${1:-}" in
     [ $# -ge 3 ] || die_usage "add-project requires: <name> <collab_dir> <repo_dir>"
     mercury_add_project "$1" "$2" "$3"
     ;;
+  import)
+    shift
+    warn_unused_launch_profile
+    mercury_import "$@"
+    ;;
   --dry-run|dry-run)
     shift
     while [ $# -gt 0 ]; do
@@ -626,9 +730,12 @@ case "${1:-}" in
     mercury_apply_pick
     resolve_launch_profile
     check_prereqs
-    printf 'project=%s\nfirst_contact=%s\nmercury_self=%s\nproject_name=%s\nproject_brief=%s\nsession=%s\nlaunch_profile=%s\nlaunch_profile_source=%s\nlaunch_profile_raw=%s\nlaunch_profile_kind=%s\nclaude_dir=%s\ncodex_dir=%s\nclaude_launcher=%s\ncodex_launcher=%s\nlive=%s\nstartup=%s\nlive_percent=%s\nattach=%s\n' \
-      "$([ "$FIRST_CONTACT" = "1" ] && printf '<first-contact>' || printf '%s' "${PICKED_NAME:-<pwd-default>}")" \
-      "$FIRST_CONTACT" "${MERCURY_SELF_SELECTED:-0}" "${PICKED_NAME:-}" "${PICKED_BRIEF:-}" \
+    DRY_PROJECT="${PICKED_NAME:-<pwd-default>}"
+    [ "$FIRST_CONTACT" = "1" ] && DRY_PROJECT='<first-contact>'
+    [ "$IMPORT_MODE" = "1" ] && DRY_PROJECT='<import>'
+    printf 'project=%s\nfirst_contact=%s\nimport_mode=%s\nmercury_self=%s\nproject_name=%s\nproject_brief=%s\nsession=%s\nlaunch_profile=%s\nlaunch_profile_source=%s\nlaunch_profile_raw=%s\nlaunch_profile_kind=%s\nclaude_dir=%s\ncodex_dir=%s\nclaude_launcher=%s\ncodex_launcher=%s\nlive=%s\nstartup=%s\nlive_percent=%s\nattach=%s\n' \
+      "$DRY_PROJECT" \
+      "$FIRST_CONTACT" "$IMPORT_MODE" "${MERCURY_SELF_SELECTED:-0}" "${PICKED_NAME:-}" "${PICKED_BRIEF:-}" \
       "$SESSION" "$LAUNCH_PROFILE" "$LAUNCH_PROFILE_SOURCE" "$LAUNCH_PROFILE_RAW" "$LAUNCH_PROFILE_KIND" "$CLAUDE_DIR" "$CODEX_DIR" "$CLAUDE_BIN" "$CODEX_BIN" "$LIVE_BIN" "$STARTUP" "$LIVE_PERCENT" "$ATTACH"
     exit 0
     ;;
@@ -642,9 +749,10 @@ case "${1:-}" in
     ;;
 esac
 
-# FIRST CONTACT with a missing collab workspace: scaffold it so the agents have STARTUP.md/PROTOCOL.md to
-# align against. Never touches an existing workspace. (Not done in dry-run, which must not write.)
-if [ "$FIRST_CONTACT" = "1" ] && [ ! -f "$STARTUP" ] && [ -x "$INIT_BIN" ]; then
+# FIRST CONTACT / IMPORT MODE with a missing collab workspace: scaffold it so the agents have
+# STARTUP.md/PROTOCOL.md to align against. Never touches an existing workspace. (Not done in dry-run,
+# which must not write.)
+if { [ "$FIRST_CONTACT" = "1" ] || [ "$IMPORT_MODE" = "1" ]; } && [ ! -f "$STARTUP" ] && [ -x "$INIT_BIN" ]; then
   MERCURY_HOME="$COLLAB" MERCURY_COLLAB="$COLLAB" "$INIT_BIN" >/dev/null 2>&1 \
     && printf 'mercury: initialized Mercury workspace at %s\n' "$COLLAB" >&2 \
     || printf 'mercury: note: run "mercury init" in %s if needed\n' "$COLLAB" >&2
@@ -661,7 +769,9 @@ fi
 # Pane prompt suffix: tell the agents which mode this is. FIRST CONTACT (new install / menu 0 / mercurynew)
 # means align + wait for the Operator to define the project; a selected project means load its brief first;
 # in all cases STARTUP governs whether an active baton resumes or the agents align/report/wait.
-if [ "$FIRST_CONTACT" = "1" ] || [ "${MERCURY_NEW_PROJECT:-0}" = "1" ]; then
+if [ "$IMPORT_MODE" = "1" ]; then
+  SUFFIX=" This is PROJECT IMPORT (menu option 0.a): the Operator wants to transfer a project from an external Claude session. Do NOT modify code, pick up a baton, or start work yet. Follow STARTUP's \"Project import\" section: ask the Operator to drag their completed MERCURY-DOSSIER.md into your pane — or, if they need the template first, copy the transfer sheet to a visible path for them and WAIT for the completed file. When a dossier path arrives, run 'mercury import --dry-run <file>', show the plan, then 'mercury import <file>', report the result, and continue the project work NOW in this session against the imported repo path."
+elif [ "$FIRST_CONTACT" = "1" ] || [ "${MERCURY_NEW_PROJECT:-0}" = "1" ]; then
   SUFFIX=" This is FIRST CONTACT: no project is selected yet. Do NOT modify code, pick up a baton, or start work. Align to the Mercury environment, then follow STARTUP's \"First contact\" section: ask the Operator to define the project (name, repo path, first job), then wait."
   [ -n "${MERCURY_PROJECT_LABEL:-}" ] && SUFFIX="$SUFFIX The Operator's new project: ${MERCURY_PROJECT_LABEL}."
 elif [ "${MERCURY_SELF_SELECTED:-0}" = "1" ]; then
@@ -679,7 +789,15 @@ P_CODEX="You are codex in the Mercury collaboration. Read $STARTUP in full and f
 # Project context exported into BOTH agent processes (not just named in the prompt), so the agents can read
 # the active selection from their environment. First contact carries no project — only the bootstrap flag.
 AGENT_ENV="MERCURY_HOME=$(quote "$COLLAB") MERCURY_COLLAB=$(quote "$COLLAB")"
-if [ "$FIRST_CONTACT" = "1" ] || [ "${MERCURY_NEW_PROJECT:-0}" = "1" ]; then
+if [ "$IMPORT_MODE" = "1" ]; then
+  # Import mode carries no project either — the dossier defines it. MERCURY_IMPORT_MODE=1 makes the
+  # mode detectable without parsing prompt text (codex consensus pin, 20260805-claude-transfer-intake);
+  # MERCURY_TRANSFER_SHEET points the agents at the shipped sheet for the template-offer step.
+  AGENT_ENV="$AGENT_ENV MERCURY_IMPORT_MODE=1"
+  for sheet_cand in "$COLLAB/templates/transfer/TRANSFER-SHEET.md" "$SOURCE_ROOT/templates/transfer/TRANSFER-SHEET.md"; do
+    [ -f "$sheet_cand" ] && { AGENT_ENV="$AGENT_ENV MERCURY_TRANSFER_SHEET=$(quote "$sheet_cand")"; break; }
+  done
+elif [ "$FIRST_CONTACT" = "1" ] || [ "${MERCURY_NEW_PROJECT:-0}" = "1" ]; then
   AGENT_ENV="$AGENT_ENV MERCURY_FIRST_CONTACT=1"
 else
   AGENT_ENV="$AGENT_ENV MERCURY_PROJECT=$(quote "$MERCURY_PROJECT_RESOLVED") MERCURY_REPO=$(quote "$MERCURY_PROJECT_RESOLVED")"

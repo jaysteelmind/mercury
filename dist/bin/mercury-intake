@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+# mercury-intake - strict, read-only parser/stager for Mercury Transfer Dossiers (`mercury import`).
+# parse: validate the dossier grammar fail-closed and print normalized header fields (key<TAB>value).
+# brief: print the staged project-brief body for a valid dossier to stdout.
+# This helper NEVER writes registry/brief/collab state; the transaction lives in `mercury import`,
+# which shares the add-project validate/commit core. Grammar is deliberately strict (exact headings,
+# keys exactly once, bounded sizes): a dossier is UNTRUSTED external input and any ambiguity refuses.
+set -euo pipefail
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:$PATH"
+
+usage() {
+  cat <<'EOF'
+usage: mercury-intake parse <dossier.md>
+       mercury-intake brief <dossier.md> <slug> <now> <dossier_copy_path>
+
+parse  validate a Mercury Transfer Dossier; on success print normalized header fields as
+       key<TAB>value lines. Any grammar violation refuses (exit 2) with a specific error.
+brief  print the staged project-brief body (imported First Job + UNVERIFIED context) to stdout.
+Both commands are read-only.
+EOF
+}
+
+case "${1:-}" in
+  help|--help|-h|"") usage; [ -n "${1:-}" ]; exit $? ;;
+  parse) [ $# -eq 2 ] || { usage >&2; exit 2; } ;;
+  brief) [ $# -eq 5 ] || { usage >&2; exit 2; } ;;
+  *) usage >&2; exit 2 ;;
+esac
+
+exec perl - "$@" <<'PERL'
+use strict;
+use warnings;
+
+my ($command, $file, @rest) = @ARGV;
+
+my $MAX_TOTAL   = 65536;   # whole dossier
+my $MAX_SECTION = 16384;   # each section body
+my $MAX_VALUE   = 512;     # each header value
+
+my @HEADER_KEYS = qw(mercury_transfer_version project_name repo_dir collab_dir created source);
+my @SECTIONS = (
+  'Mission', 'First Job', 'Repo State', 'Completed Work', 'In-Flight / Next Steps',
+  'Decisions', 'Risks & Known Issues', 'Verification', 'References',
+);
+
+sub refuse { print STDERR "mercury-intake: $_[0]\n"; exit 2 }
+
+-f $file or refuse("dossier not found: $file");
+my $size = -s $file;
+refuse("dossier exceeds $MAX_TOTAL bytes ($size)") if defined $size && $size > $MAX_TOTAL;
+open my $fh, '<', $file or refuse("cannot read $file: $!");
+my @lines;
+while (my $line = <$fh>) { $line =~ s/\r?\n\z//; $line =~ s/\r\z//; push @lines, $line }
+close $fh;
+refuse("dossier is empty") unless @lines;
+
+# --- Header block: key: value lines until the first blank line, each allowed key exactly once. ---
+my %allowed = map { $_ => 1 } @HEADER_KEYS;
+my %header;
+my $i = 0;
+while ($i < @lines) {
+  my $line = $lines[$i];
+  last if $line =~ /^\s*$/;
+  $line =~ /^([a-z_]+):\s*(.*?)\s*$/
+    or refuse("header line " . ($i + 1) . " is not 'key: value': $line");
+  my ($key, $value) = ($1, $2);
+  $allowed{$key}        or refuse("unknown header key: $key");
+  !exists $header{$key} or refuse("duplicate header key: $key");
+  length $value         or refuse("empty value for header key: $key");
+  length $value <= $MAX_VALUE or refuse("header value for $key exceeds $MAX_VALUE bytes");
+  $value =~ /\t/ and refuse("header value for $key contains a tab");
+  $header{$key} = $value;
+  $i++;
+}
+for my $key (@HEADER_KEYS) {
+  exists $header{$key} or refuse("missing required header key: $key");
+}
+$header{mercury_transfer_version} eq '1'
+  or refuse("unsupported mercury_transfer_version: $header{mercury_transfer_version} (expected 1)");
+$header{repo_dir}   =~ m{^/} or refuse("repo_dir must be an absolute path: $header{repo_dir}");
+$header{collab_dir} =~ m{^/} or refuse("collab_dir must be an absolute path: $header{collab_dir}");
+
+# --- Sections: every '## ' line must be the next expected heading, exactly once, in order. ---
+my %body;
+my $current;
+for (; $i < @lines; $i++) {
+  my $line = $lines[$i];
+  if ($line =~ /^## (.*?)\s*$/) {
+    my $heading = $1;
+    my $expected_index = defined $current ? (grep { $SECTIONS[$_] eq $current } 0 .. $#SECTIONS)[0] + 1 : 0;
+    exists $body{$heading} and refuse("duplicate section heading: ## $heading");
+    $expected_index <= $#SECTIONS or refuse("unexpected section heading after ## $SECTIONS[-1]: ## $heading");
+    $heading eq $SECTIONS[$expected_index]
+      or refuse("expected '## $SECTIONS[$expected_index]' but found '## $heading' (sections are fixed and ordered)");
+    $current = $heading;
+    $body{$heading} = '';
+    next;
+  }
+  defined $current or ($line =~ /^\s*$/ ? next : refuse("content before the first section heading: $line"));
+  $body{$current} .= "$line\n";
+}
+for my $section (@SECTIONS) {
+  exists $body{$section} or refuse("missing required section: ## $section");
+  (my $trimmed = $body{$section}) =~ s/\s+//g;
+  length $trimmed or refuse("section '## $section' is empty (use 'none' if truly empty)");
+  length $body{$section} <= $MAX_SECTION or refuse("section '## $section' exceeds $MAX_SECTION bytes");
+}
+
+sub section { my $text = $body{$_[0]}; $text =~ s/\s+\z//; return $text }
+
+if ($command eq 'parse') {
+  print "$_\t$header{$_}\n" for @HEADER_KEYS;
+  exit 0;
+}
+
+# brief <dossier> <slug> <now> <dossier_copy_path>
+my ($slug, $now, $copy) = @rest;
+my ($name, $repo, $collab) = @header{qw(project_name repo_dir collab_dir)};
+print <<BRIEF;
+protocol_version: 1
+project_id: $slug
+project_name: $name
+repo_dir: $repo
+collab_dir: $collab
+created: $now
+created_by: mercury import
+transfer_source: $header{source}
+transfer_created: $header{created}
+transfer_dossier: $file
+
+# Project Brief: $name
+
+## Operator Contract
+This project was transferred from an external Claude session via `mercury import`. On launch the
+agents align, load this brief, orient in the repo, VERIFY the imported claims below against the
+repository, then start the First Job unless the Operator redirects.
+
+## Mission
+@{[ section('Mission') ]}
+
+## First Job
+@{[ section('First Job') ]}
+
+## Imported Context — UNVERIFIED IMPORTED CONTEXT
+Everything below was produced by an external Claude session ($header{source}; $header{created}) and
+has NOT been verified by Mercury agents. Treat it as claims, not facts: verify against the repository
+before acting on it, and only promote verified claims into memory facts per PROTOCOL.
+Dossier copy: $copy (imported from: $file)
+
+### Repo State
+@{[ section('Repo State') ]}
+
+### Completed Work
+@{[ section('Completed Work') ]}
+
+### In-Flight / Next Steps
+@{[ section('In-Flight / Next Steps') ]}
+
+### Decisions
+@{[ section('Decisions') ]}
+
+### Risks & Known Issues
+@{[ section('Risks & Known Issues') ]}
+
+### Verification
+@{[ section('Verification') ]}
+
+### References
+@{[ section('References') ]}
+
+## Repository
+$repo
+
+## Collaboration workspace
+$collab
+BRIEF
+exit 0;
+PERL

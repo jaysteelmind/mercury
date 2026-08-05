@@ -19,6 +19,12 @@ shows the project menu:
 
 - `0. Create a new project` — FIRST CONTACT: the agents align, then help you define and register
   the first project. Default on a fresh install.
+- `0.a New Project Import` — STATIC sub-option of 0 (deliberately lettered so existing numbers
+  never shift): transfer a project from an external Claude session. The agents launch with
+  `MERCURY_IMPORT_MODE=1`, offer you the transfer sheet (`templates/transfer/TRANSFER-SHEET.md`)
+  if you still need to produce the dossier, then wait — drag-and-drop your completed
+  `MERCURY-DOSSIER.md` into either agent pane and that agent validates and runs `mercury import`,
+  then continues the work in-session. Never the default — always an explicit choice.
 - `1. Mercury` — STATIC self mode, always listed and never stored in the registry: work on the
   Mercury application itself. Both agents launch knowing the Operator intends to modify or learn
   about Mercury, with `MERCURY_SELF=1` exported. Never the default — always an explicit choice.
@@ -26,7 +32,8 @@ shows the project menu:
   default selection is `2` (the first project).
 
 `MERCURY_PROJECT_SELECT=<n>` pre-answers the menu with the same numbering for scripting and
-`--dry-run` (note: `1` selects Mercury self mode, not the first registered project). The name
+`--dry-run` (note: `1` selects Mercury self mode, not the first registered project; the exact
+tokens `0a` / `0.a` select New Project Import). The name
 "Mercury" is reserved: `mercury add-project` refuses it so a registry row can never shadow the
 static option. Every project needs its OWN dedicated collab dir (one collab = one project):
 `add-project` also refuses a collab dir that resolves to, nests inside, or would contain the
@@ -45,6 +52,12 @@ from the menu (`add-project` prints a reminder when run inside a bound session).
 - `mercury sessions` / `mercury resume <id> [--full]` — list archived sessions / archive current and
   restore a parked one.
 - `mercury add-project "<name>" "<collab_dir>" "<repo_dir>"` — register a project and write its brief.
+- `mercury import <dossier.md> [--dry-run]` — register a project from a completed Mercury Transfer
+  Dossier (an external Claude session fills in `templates/transfer/TRANSFER-SHEET.md`). Fail-closed:
+  a strict parse plus the full `add-project` guard set run before any write; `--dry-run` prints the
+  plan and writes nothing. The generated brief carries the imported First Job and context marked
+  UNVERIFIED (agents verify against the repo before trusting it), and the dossier is copied to
+  `<collab_dir>/imports/` for provenance. Never writes HANDOFF, logs, or memory facts.
 - `mercury init [--dry-run]` — scaffold a generic Mercury workspace at `MERCURY_HOME`.
 - `mercury plan <command>` — plan instances + the autonomous phase walker (`init`/`list`/`show`/
   `validate`/`status`/`start`/`pause`/`resume`/`advance`/`abort`; run `mercury plan` for usage).

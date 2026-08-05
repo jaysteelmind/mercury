@@ -125,7 +125,7 @@ verify_generic_tooling_group() {
   require_file "$COLLAB/packaging/manifest.tsv"
   require_file "$COLLAB/packaging/installed-command-contract.md"
 
-  for script in "$COLLAB/bin/mercury" "$COLLAB/bin/mercury-init" "$COLLAB/bin/mercury-live" "$COLLAB/bin/mercury-memory" "$COLLAB/bin/mercury-doctor" "$COLLAB/bin/mercury-verify" "$COLLAB/bin/mercury-session" "$COLLAB/bin/mercurynew" "$COLLAB/bin/mercury-package" "$COLLAB/bin/mercury-update"; do
+  for script in "$COLLAB/bin/mercury" "$COLLAB/bin/mercury-init" "$COLLAB/bin/mercury-intake" "$COLLAB/bin/mercury-live" "$COLLAB/bin/mercury-memory" "$COLLAB/bin/mercury-doctor" "$COLLAB/bin/mercury-verify" "$COLLAB/bin/mercury-session" "$COLLAB/bin/mercurynew" "$COLLAB/bin/mercury-package" "$COLLAB/bin/mercury-update"; do
     if [ -x "$script" ]; then
       bash -n "$script" && ok "generic script syntax ok: $script" || fail "generic script syntax bad: $script"
     else

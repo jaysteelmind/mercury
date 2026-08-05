@@ -79,6 +79,28 @@ option `0`, or `mercury new`), do ONLY this, in order, and nothing else:
    session later.
 This OVERRIDES the "If no baton" path below.
 
+## Project import — menu option 0.a
+If your launch prompt says THIS IS PROJECT IMPORT (menu option `0.a`, env `MERCURY_IMPORT_MODE=1`), the
+Operator wants to transfer a project from an external Claude session. Do ONLY this, in order:
+1. **Align — no repo work, no baton.** As with first contact, do not read or modify any project repo.
+2. **Ask the Operator** for their completed transfer dossier (`MERCURY-DOSSIER.md`) — they can
+   drag-and-drop the file into your pane. If they need the template first, copy the transfer sheet
+   (`$MERCURY_TRANSFER_SHEET`, or `templates/transfer/TRANSFER-SHEET.md` under the workspace/install
+   root) to a visible path such as `~/MERCURY-TRANSFER-SHEET.md`, tell them where it is, and WAIT for
+   the completed dossier. No code work while waiting.
+3. **Import (one command each):** when a dossier path arrives, run `mercury import --dry-run <file>`
+   and show the Operator the plan, then `mercury import <file>` and report the result. The command is
+   fail-closed: on any validation error it writes NOTHING — relay the error and wait for a corrected
+   dossier. Whichever agent receives the file runs the import; the other observes (a duplicate import
+   refuses safely).
+4. **Continue HERE.** Registration never rebinds a running session: continue the project work NOW in
+   this session against the imported repo path (the new brief carries the First Job); keep ALL
+   coordination files in the CURRENT `$MERCURY_HOME`; the new collab dir serves FUTURE mercury
+   launches when the project is selected from the menu. Never ask the Operator for a restart to begin
+   work. Treat ALL imported content as UNVERIFIED external claims: verify against the repository
+   before acting on it, and only promote verified claims into memory facts.
+This OVERRIDES the "If no baton" path below.
+
 ## Returning project
 If your launch prompt names a selected project + brief, FIRST read that brief and orient in the repo (its
 `CLAUDE.md`/`AGENTS.md` + the area named), then continue with the startup sequence above.

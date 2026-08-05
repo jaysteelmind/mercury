@@ -87,6 +87,7 @@ copy_bin_scripts() {
   for script in \
     mercury \
     mercury-init \
+    mercury-intake \
     mercury-live \
     mercury-memory \
     mercury-doctor \
@@ -212,6 +213,7 @@ plan_files() {
   for rel in \
     bin/mercury \
     bin/mercury-init \
+    bin/mercury-intake \
     bin/mercury-live \
     bin/mercury-memory \
     bin/mercury-doctor \
