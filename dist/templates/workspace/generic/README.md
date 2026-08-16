@@ -45,6 +45,25 @@ current session (repo via its absolute path) while coordination stays in the ses
 workspace; the new collab dir is used by future `mercury` launches when the project is selected
 from the menu (`add-project` prints a reminder when run inside a bound session).
 
+## Transferring a project from another Claude session
+
+To move work that lives in an external Claude session (claude.ai, another Claude Code instance, …)
+into Mercury with its context intact:
+
+1. Give that session the transfer sheet (`templates/transfer/TRANSFER-SHEET.md` — one file holding
+   the instructions and the dossier skeleton). It produces a single `MERCURY-DOSSIER.md`: project
+   name, repo path, a dedicated collab dir, mission, a concrete First Job, repo state, completed and
+   in-flight work, decisions with rejected alternatives, risks, verification commands, references.
+   No secrets — the sheet forbids them.
+2. Run `mercury`, choose `0.a New Project Import`, and drag-and-drop the dossier into either agent
+   pane (the agents offer to copy the sheet out for you first if you still need it, then wait).
+   The receiving agent runs `mercury import --dry-run` to show the plan, then `mercury import`, and
+   continues the work in the same session. Alternatively, run
+   `mercury import <dossier.md> [--dry-run]` yourself and select the project from the menu.
+3. Everything imported is treated as UNVERIFIED external claims: the brief labels it, the agents
+   verify against the repository before acting on it, and the original dossier is kept at
+   `<collab_dir>/imports/` for provenance. A dossier that fails validation writes nothing.
+
 ## Commands
 
 - `mercury` — launch the two-agent session (shows the project menu when no binding is set).
@@ -65,7 +84,8 @@ from the menu (`add-project` prints a reminder when run inside a bound session).
 - `mercury update --dry-run|--confirm` — Operator-approved update of the installed snapshot from a
   source tree (builds a verified export, then installs it as a new version and repoints `current`).
 - `mercury package export|build|classify|status` — packaging, export verification, and drift tooling.
-- `bash tests/<suite>.test.sh` — behavior suites (first-contact, handoff, plan, plan-control, walker).
+- `bash tests/<suite>.test.sh` — behavior suites (first-contact, handoff, import, plan, plan-control,
+  walker).
 
 ## Requirements & sizing
 
