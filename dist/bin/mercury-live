@@ -10,6 +10,11 @@ SESSION="${MERCURY_SESSION:-mercury}"
 WINDOW="${MERCURY_WINDOW:-agents}"
 LIVE_DIR="${MERCURY_LIVE_DIR:-${TMPDIR:-/tmp}/mercury-live-${USER:-user}}"
 POLL_SECONDS="${MERCURY_LIVE_POLL_SECONDS:-2}"
+# Flight recorder (task 20260816-forensic-capture, slice 1): always-on local blackbox, disable-able.
+LIVE_SELF_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd -P || printf '')"
+FLIGHT_RECORDER="${MERCURY_FLIGHT_RECORDER:-1}"
+FLIGHT_RECORDER_BIN="${MERCURY_RECORDER_BIN:-${LIVE_SELF_DIR:+$LIVE_SELF_DIR/}mercury-recorder}"
+FLIGHT_RECORDER_INTERVAL="${MERCURY_RECORDER_INTERVAL:-15}"
 AUTO_HANDOFF="${MERCURY_AUTO_HANDOFF:-${MERCURY_AUTO_NUDGE:-1}}"
 PEER_LISTENER="${MERCURY_PEER_LISTENER:-1}"
 PRESENCE_LISTENER="${MERCURY_PRESENCE_LISTENER:-1}"
@@ -2826,6 +2831,16 @@ run_supervisor() {
   done
 }
 
+# Flight recorder loop (slice 1): a guarded, disable-able background checkpointer. It invokes the
+# recorder as a SEPARATE process with `|| true`, so a broken/missing/slow/absent recorder can never
+# stall, slow, or crash the coordinator — at worst this loop no-ops. Cloud upload is a later slice.
+watch_flight_recorder() {
+  while true; do
+    sleep "$FLIGHT_RECORDER_INTERVAL" 2>/dev/null || sleep 15
+    MERCURY_LIVE_DIR="$LIVE_DIR" "$FLIGHT_RECORDER_BIN" collect >/dev/null 2>&1 || true
+  done
+}
+
 run_feed() {
   claim_single_instance
   trap 'release_single_instance' EXIT
@@ -2879,6 +2894,7 @@ run_feed() {
   sup_register baton-reconcile   "watch_baton_reconcile"         ""
   sup_register phase-walker      "watch_phase_walker"            ""
   sup_register presence-trigger  "watch_presence_triggers"       '[ "$PRESENCE_LISTENER" = "1" ] && [ "$PRESENCE_TRIGGER" = "1" ]'
+  sup_register flight-recorder   "watch_flight_recorder"         '[ "$FLIGHT_RECORDER" = "1" ]'
   local i
   for i in "${!SUP_LABELS[@]}"; do sup_spawn "$i"; done
 

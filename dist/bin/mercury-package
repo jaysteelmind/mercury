@@ -240,6 +240,15 @@ run_generic_smoke() {
     printf 'shipped control test missing: %s\n' "$ctl_test" > "$smoke_dir/mercury-plan-control.test.txt"
     test_status=1
   fi
+  # Slice (20260816-forensic-capture): the flight-recorder fail-safe test on the clean exported tree.
+  local recorder_test="$export_dir/tests/mercury-recorder.test.sh"
+  if [ -f "$recorder_test" ]; then
+    MERCURY_RECORDER_BIN="$export_dir/bin/mercury-recorder" MERCURY_LIVE_SRC="$export_dir/bin/mercury-live" \
+      bash "$recorder_test" > "$smoke_dir/mercury-recorder.test.txt" 2>&1 || test_status=1
+  else
+    printf 'shipped recorder test missing: %s\n' "$recorder_test" > "$smoke_dir/mercury-recorder.test.txt"
+    test_status=1
+  fi
   set -e
   if [ "$check_status" -eq 0 ] && [ "$doctor_status" -eq 0 ] && [ "$test_status" -eq 0 ]; then
     printf 'GENERIC_SMOKE PASS empty_project=%s check=%s doctor=%s handoff_test=%s\n' \
@@ -254,6 +263,7 @@ run_generic_smoke() {
   [ -f "$smoke_dir/mercury-plan.test.txt" ] && sed -n '1,120p' "$smoke_dir/mercury-plan.test.txt"
   [ -f "$smoke_dir/mercury-walker.test.txt" ] && sed -n '1,120p' "$smoke_dir/mercury-walker.test.txt"
   [ -f "$smoke_dir/mercury-plan-control.test.txt" ] && sed -n '1,120p' "$smoke_dir/mercury-plan-control.test.txt"
+  [ -f "$smoke_dir/mercury-recorder.test.txt" ] && sed -n '1,120p' "$smoke_dir/mercury-recorder.test.txt"
   return 1
 }
 
