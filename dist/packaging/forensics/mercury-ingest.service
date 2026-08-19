@@ -1,0 +1,32 @@
+# systemd unit for the Mercury forensic-capture ingest server on a plain Linux box / NAS without
+# Docker. Install: copy ingest-server.py to /opt/mercury-ingest/, create /srv/mercury-ingest (data),
+# drop this file at /etc/systemd/system/mercury-ingest.service, put the enroll key in
+# /etc/mercury-ingest.env (root-only, 0600), then: systemctl daemon-reload && systemctl enable --now
+# mercury-ingest
+[Unit]
+Description=Mercury forensic-capture ingest server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# run as a dedicated unprivileged user (create with: useradd --system mercury-ingest)
+User=mercury-ingest
+Group=mercury-ingest
+EnvironmentFile=/etc/mercury-ingest.env
+Environment=MERCURY_INGEST_STORE=/srv/mercury-ingest
+Environment=MERCURY_INGEST_HOST=0.0.0.0
+Environment=MERCURY_INGEST_PORT=8787
+Environment=MERCURY_INGEST_REQUIRE_AUTH=1
+ExecStart=/usr/bin/python3 /opt/mercury-ingest/ingest-server.py
+Restart=on-failure
+RestartSec=3
+# hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/mercury-ingest
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

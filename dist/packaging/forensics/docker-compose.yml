@@ -1,0 +1,27 @@
+# Mercury forensic-capture ingest server — on-network deployment (NAS / small Linux box).
+# Usage:
+#   1. put a strong secret in a sibling .env file:   MERCURY_INGEST_ENROLL_KEY=<random-32+ chars>
+#   2. point INGEST_DATA at a directory on your big NAS storage (default ./data)
+#   3. docker compose up -d
+# Reach it from Mercury installs over your LAN or (recommended) Tailscale; see DEPLOY.md.
+services:
+  mercury-ingest:
+    build: .
+    # or, if you don't build locally, pin an image you've pushed to a private registry.
+    image: mercury-ingest:latest
+    container_name: mercury-ingest
+    restart: unless-stopped
+    environment:
+      # require a Bearer token on all data endpoints; installs get one at enroll time.
+      MERCURY_INGEST_REQUIRE_AUTH: "1"
+      # gate enrollment on a shared team secret (set in .env; never commit it).
+      MERCURY_INGEST_ENROLL_KEY: "${MERCURY_INGEST_ENROLL_KEY:?set MERCURY_INGEST_ENROLL_KEY in .env}"
+      MERCURY_INGEST_STORE: "/data"
+      MERCURY_INGEST_HOST: "0.0.0.0"
+      MERCURY_INGEST_PORT: "8787"
+    volumes:
+      # the corpus (blobs + event index). Put this on your NAS's redundant storage and back it up.
+      - "${INGEST_DATA:-./data}:/data"
+    ports:
+      # bind to the host; keep this host on a private LAN / Tailscale network, NOT the public internet.
+      - "8787:8787"
