@@ -125,26 +125,8 @@ else
   ok "events-valid-json (no python3; skipped)"
 fi
 
-# ---- integration is GUARDED: the live coordinator calls the recorder as a separate, guarded,
-#      disable-able background process, never synchronously on a hot path ----
-if [ -f "$LIVE_SRC" ]; then
-  LIVE_TXT="$(cat "$LIVE_SRC" 2>/dev/null || true)"
-  has "mercury-recorder" "$LIVE_TXT" && ok "live-wires-recorder" || bad "live-wires-recorder"
-  # the recorder invocation must be || true-guarded (cannot propagate failure into the coordinator)
-  if grep -nE 'mercury-recorder|RECORDER_BIN' "$LIVE_SRC" | grep -q 'watch_flight_recorder\|FLIGHT_RECORDER\|collect'; then
-    ok "live-recorder-in-watch-loop"
-  else
-    bad "live-recorder-in-watch-loop"
-  fi
-  grep -nE '(RECORDER_BIN|mercury-recorder).*collect' "$LIVE_SRC" | grep -q '|| true' && ok "live-recorder-guarded" || bad "live-recorder-guarded"
-  # disable-able + defaults on (always-on per Operator), behind a predicate
-  has 'FLIGHT_RECORDER' "$LIVE_TXT" && ok "live-recorder-toggle" || bad "live-recorder-toggle"
-else
-  ok "live-wires-recorder (live src absent; skipped)"
-  ok "live-recorder-in-watch-loop (skipped)"
-  ok "live-recorder-guarded (skipped)"
-  ok "live-recorder-toggle (skipped)"
-fi
+# NOTE: the live-coordinator integration (the recorder runs via the removable forensic-capture module,
+# not called by mercury-live directly) is covered by tests/mercury-forensics.test.sh.
 
 rm -rf "$TMP"
 printf '\n== mercury-recorder shipped test: %s passed, %s failed ==\n' "$PASS" "$FAIL"

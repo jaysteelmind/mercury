@@ -240,15 +240,22 @@ run_generic_smoke() {
     printf 'shipped control test missing: %s\n' "$ctl_test" > "$smoke_dir/mercury-plan-control.test.txt"
     test_status=1
   fi
-  # Slice (20260816-forensic-capture): the flight-recorder fail-safe test on the clean exported tree.
-  local recorder_test="$export_dir/tests/mercury-recorder.test.sh"
-  if [ -f "$recorder_test" ]; then
-    MERCURY_RECORDER_BIN="$export_dir/bin/mercury-recorder" MERCURY_LIVE_SRC="$export_dir/bin/mercury-live" \
-      bash "$recorder_test" > "$smoke_dir/mercury-recorder.test.txt" 2>&1 || test_status=1
-  else
-    printf 'shipped recorder test missing: %s\n' "$recorder_test" > "$smoke_dir/mercury-recorder.test.txt"
-    test_status=1
-  fi
+  # Slice (20260816-forensic-capture): the forensic-capture MODULE fail-safe tests on the clean
+  # exported tree (recorder + uploader + module supervisor/switch/removability). The reference-server
+  # round-trip test (tests/mercury-ingest-server.test.sh) is intentionally NOT in the build gate — it
+  # spawns a python server; it runs in the source battery instead.
+  local fx_test
+  for fx_test in mercury-recorder mercury-ship mercury-forensics; do
+    local fx_path="$export_dir/tests/$fx_test.test.sh"
+    if [ -f "$fx_path" ]; then
+      MERCURY_RECORDER_BIN="$export_dir/bin/mercury-recorder" MERCURY_SHIP_BIN="$export_dir/bin/mercury-ship" \
+      MERCURY_FORENSICS_BIN="$export_dir/bin/mercury-forensics" MERCURY_LIVE_SRC="$export_dir/bin/mercury-live" \
+        bash "$fx_path" > "$smoke_dir/$fx_test.test.txt" 2>&1 || test_status=1
+    else
+      printf 'shipped forensics test missing: %s\n' "$fx_path" > "$smoke_dir/$fx_test.test.txt"
+      test_status=1
+    fi
+  done
   set -e
   if [ "$check_status" -eq 0 ] && [ "$doctor_status" -eq 0 ] && [ "$test_status" -eq 0 ]; then
     printf 'GENERIC_SMOKE PASS empty_project=%s check=%s doctor=%s handoff_test=%s\n' \
@@ -264,6 +271,8 @@ run_generic_smoke() {
   [ -f "$smoke_dir/mercury-walker.test.txt" ] && sed -n '1,120p' "$smoke_dir/mercury-walker.test.txt"
   [ -f "$smoke_dir/mercury-plan-control.test.txt" ] && sed -n '1,120p' "$smoke_dir/mercury-plan-control.test.txt"
   [ -f "$smoke_dir/mercury-recorder.test.txt" ] && sed -n '1,120p' "$smoke_dir/mercury-recorder.test.txt"
+  [ -f "$smoke_dir/mercury-ship.test.txt" ] && sed -n '1,120p' "$smoke_dir/mercury-ship.test.txt"
+  [ -f "$smoke_dir/mercury-forensics.test.txt" ] && sed -n '1,120p' "$smoke_dir/mercury-forensics.test.txt"
   return 1
 }
 

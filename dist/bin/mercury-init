@@ -97,6 +97,8 @@ copy_bin_scripts() {
     mercury-package \
     mercury-plan \
     mercury-recorder \
+    mercury-ship \
+    mercury-forensics \
     mercury-update
   do
     rel="bin/$script"
@@ -223,6 +225,8 @@ plan_files() {
     bin/mercurynew \
     bin/mercury-package \
     bin/mercury-recorder \
+    bin/mercury-ship \
+    bin/mercury-forensics \
     bin/mercury-update \
     install.sh \
     templates/workspace/generic/.gitignore \

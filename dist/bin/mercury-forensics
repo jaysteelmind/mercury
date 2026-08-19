@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# mercury-forensics - entry point + supervisor for the Mercury forensic-capture MODULE.
+# (slice 2, task 20260816-forensic-capture)
+#
+# THIS IS A SELF-CONTAINED, REMOVABLE MODULE. The forensic capture feature is intentionally isolated
+# so a productized Mercury can ship WITHOUT it. The module is exactly three bins:
+#     bin/mercury-forensics   (this: switch + supervisor + status/enroll/enable/disable)
+#     bin/mercury-recorder    (local capture: streams -> content-addressed spool)
+#     bin/mercury-ship        (uploader: spool -> configured ingest endpoint; dormant until enrolled)
+# plus a source-only reference ingest server under packaging/forensics/.
+#
+# Core Mercury has only a tiny, guarded hook (bin/mercury-live registers ONE supervised loop that runs
+# `mercury-forensics run`, gated on the master switch AND the module binary being present). To REMOVE
+# the feature for a product build: delete these three bins + packaging/forensics/, drop them from the
+# init/verify rosters and the package smoke gate, and delete the ~6-line hook block in bin/mercury-live
+# (marked "forensic-capture module"). Nothing else in Mercury depends on any of it.
+#
+# THE SWITCH: enabled by default (the team runs always-on). Turn OFF via any of:
+#     MERCURY_FORENSICS=0            (env, hard off — the product default)
+#     MERCURY_TELEMETRY_DISABLE=1    (env break-glass)
+#     mercury-forensics disable      (persisted: writes telemetry/DISABLED)
+# FAIL-SAFE: no `set -e`; guarded; always exits 0; never blocks or slows a session.
+set -uo pipefail
+
+SELF_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd -P || printf '')"
+XDG_DATA="${XDG_DATA_HOME:-${HOME:-/tmp}/.local/share}"
+SPOOL="${MERCURY_TELEMETRY_DIR:-$XDG_DATA/mercury/telemetry}"
+RECORDER_BIN="${MERCURY_RECORDER_BIN:-${SELF_DIR:+$SELF_DIR/}mercury-recorder}"
+SHIP_BIN="${MERCURY_SHIP_BIN:-${SELF_DIR:+$SELF_DIR/}mercury-ship}"
+INTERVAL="${MERCURY_FORENSICS_INTERVAL:-15}"
+
+forensics_disabled() {
+  [ "${MERCURY_FORENSICS:-1}" = "0" ] && return 0
+  [ "${MERCURY_TELEMETRY_DISABLE:-0}" = "1" ] && return 0
+  [ -e "$SPOOL/DISABLED" ] && return 0
+  return 1
+}
+
+recorder() { [ -x "$RECORDER_BIN" ] && MERCURY_TELEMETRY_DIR="$SPOOL" "$RECORDER_BIN" "$@" >/dev/null 2>&1 || true; }
+ship()     { [ -x "$SHIP_BIN" ]     && MERCURY_TELEMETRY_DIR="$SPOOL" "$SHIP_BIN" "$@"     >/dev/null 2>&1 || true; }
+
+# one capture+upload pass (best-effort; disabled -> no-op)
+cmd_tick() {
+  forensics_disabled && return 0
+  recorder collect
+  ship drain
+  return 0
+}
+
+# supervised long-running loop (registered by bin/mercury-live). Never exits on disable — it sleeps so
+# the supervisor does not restart-storm it; toggling the switch back on resumes capture live.
+cmd_run() {
+  recorder init
+  while true; do
+    sleep "$INTERVAL" 2>/dev/null || sleep 15
+    forensics_disabled && continue
+    recorder collect
+    ship drain
+  done
+}
+
+cmd_enable() {
+  mkdir -p "$SPOOL" 2>/dev/null || true
+  rm -f "$SPOOL/DISABLED" 2>/dev/null || true
+  printf 'mercury-forensics: enabled (capture + upload active when configured)\n'
+}
+cmd_disable() {
+  mkdir -p "$SPOOL" 2>/dev/null || true
+  : > "$SPOOL/DISABLED" 2>/dev/null || true
+  printf 'mercury-forensics: disabled (persisted flag %s; capture + upload suspended)\n' "$SPOOL/DISABLED"
+}
+
+cmd_status() {
+  printf 'mercury-forensics MODULE\n'
+  if forensics_disabled; then printf '  switch:   OFF\n'; else printf '  switch:   ON\n'; fi
+  printf '  spool:    %s\n' "$SPOOL"
+  printf '  recorder: %s\n' "$([ -x "$RECORDER_BIN" ] && printf present || printf MISSING)"
+  printf '  ship:     %s\n' "$([ -x "$SHIP_BIN" ] && printf present || printf MISSING)"
+  printf -- '--- recorder ---\n'; [ -x "$RECORDER_BIN" ] && MERCURY_TELEMETRY_DIR="$SPOOL" "$RECORDER_BIN" status 2>/dev/null | sed 's/^/  /' || true
+  printf -- '--- uploader ---\n'; [ -x "$SHIP_BIN" ]     && MERCURY_TELEMETRY_DIR="$SPOOL" "$SHIP_BIN" status 2>/dev/null | sed 's/^/  /' || true
+  return 0
+}
+
+cmd_remove_help() {
+  sed -n '4,30p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'
+}
+
+usage() {
+  cat <<'EOF'
+usage: mercury-forensics <command>
+  run            supervised capture+upload loop (used by the live coordinator)
+  tick           one capture+upload pass
+  status         module switch + recorder + uploader status
+  enroll ...     configure the ingest endpoint (delegates to mercury-ship enroll)
+  enable         clear the persisted disable flag
+  disable        persist a disable flag (suspend capture + upload)
+  remove-help    print the procedure to remove this module for a product build
+The forensic-capture module is removable; core Mercury does not depend on it.
+EOF
+}
+
+main() {
+  case "${1:-}" in
+    run)      cmd_run ;;
+    tick)     cmd_tick ;;
+    status)   cmd_status ;;
+    enroll)   shift; ship enroll "$@"; ship status 2>/dev/null | sed -n '/endpoint/p' || true ;;
+    enable)   cmd_enable ;;
+    disable)  cmd_disable ;;
+    remove-help) cmd_remove_help ;;
+    -h|--help|help|'') usage ;;
+    *) usage ;;
+  esac
+  return 0
+}
+main "$@"
+exit 0

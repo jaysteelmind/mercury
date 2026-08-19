@@ -1,0 +1,267 @@
+#!/usr/bin/env bash
+# mercury-ship - Mercury Flight Recorder uploader (slice 2, task 20260816-forensic-capture).
+#
+# Part of the REMOVABLE forensic-capture module (bin/mercury-forensics + mercury-recorder +
+# mercury-ship). Drains the local spool to a configured ingest endpoint. Dormant until enrolled, so
+# with no cloud endpoint configured it does nothing. Offline-tolerant (queue stays on disk, backoff),
+# idempotent (content-addressed blobs + deterministic event_ids), and FAIL-CLOSED: a rejected batch is
+# PARKED locally and shipping stops in order; nothing is ever deleted on a reject. Never runs on a
+# Mercury hot path; never blocks a session.
+#
+# FAIL-SAFE: no `set -e`; every expansion defaulted; every write guarded; always exits 0. All network
+# I/O is hard-capped curl in the sidecar; a session has no code path that reaches this tool.
+set -uo pipefail
+
+XDG_DATA="${XDG_DATA_HOME:-${HOME:-/tmp}/.local/share}"
+SPOOL="${MERCURY_TELEMETRY_DIR:-$XDG_DATA/mercury/telemetry}"
+CONFIG="$SPOOL/config"
+SHIP_DIR="$SPOOL/ship"
+BATCH_LINES="${MERCURY_SHIP_BATCH_LINES:-500}"
+CONNECT_TIMEOUT="${MERCURY_SHIP_CONNECT_TIMEOUT:-5}"
+MAX_TIME="${MERCURY_SHIP_MAX_TIME:-30}"
+SIMULATE="${MERCURY_SHIP_SIMULATE:-}"      # test/ops seam: reject|neterr|ok (forces transport result)
+
+log() { printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || printf now)" "${1:-}" >> "$SHIP_DIR/ship.log" 2>/dev/null || true; }
+
+# master switch for the whole forensic module (env off, break-glass, or persisted DISABLED flag)
+forensics_disabled() {
+  [ "${MERCURY_FORENSICS:-1}" = "0" ] && return 0
+  [ "${MERCURY_TELEMETRY_DISABLE:-0}" = "1" ] && return 0
+  [ -e "$SPOOL/DISABLED" ] && return 0
+  return 1
+}
+
+cfg_get() { [ -f "$CONFIG" ] && sed -n "s/^$1=//p" "$CONFIG" 2>/dev/null | tail -1 || true; }
+endpoint() { printf '%s' "${MERCURY_SHIP_ENDPOINT:-$(cfg_get endpoint)}"; }
+token()    { printf '%s' "${MERCURY_SHIP_TOKEN:-$(cfg_get token)}"; }
+install_id() { cat "$SPOOL/install-id" 2>/dev/null || true; }
+
+# ---- transport: returns 0=ok, 1=permanent-reject (park), 2=transient (backoff) ----
+transport_result_override() {
+  case "$SIMULATE" in
+    reject) return 1 ;;
+    neterr) return 2 ;;
+    ok)     return 0 ;;
+    *)      return 3 ;;   # 3 = "no override, do the real thing"
+  esac
+}
+
+http_status_class() {  # curl exit + http code -> 0 ok / 1 reject / 2 transient
+  local curl_rc="${1:-0}" code="${2:-0}"
+  if [ "$curl_rc" -ne 0 ]; then return 2; fi                 # connect/timeout -> transient
+  case "$code" in
+    2*) return 0 ;;
+    408|429|5*) return 2 ;;                                   # retryable
+    4*) return 1 ;;                                           # permanent reject
+    *) return 2 ;;
+  esac
+}
+
+send_blob() {  # sha, path -> 0/1/2
+  local sha="${1:-}" path="${2:-}" ep; ep="$(endpoint)"
+  transport_result_override; local o=$?; [ "$o" -ne 3 ] && return "$o"
+  [ -n "$sha" ] && [ -f "$path" ] || return 0
+  case "$ep" in
+    file://*)
+      local dir="${ep#file://}"; mkdir -p "$dir/blobs" 2>/dev/null || return 2
+      [ -f "$dir/blobs/$sha" ] || cp "$path" "$dir/blobs/$sha" 2>/dev/null || return 2
+      return 0 ;;
+    http://*|https://*)
+      command -v curl >/dev/null 2>&1 || return 2
+      local tok code; tok="$(token)"
+      code="$(curl -s -o /dev/null -w '%{http_code}' -I --connect-timeout "$CONNECT_TIMEOUT" --max-time "$MAX_TIME" \
+        ${tok:+-H "Authorization: Bearer $tok"} "$ep/v1/blobs/$sha" 2>/dev/null)"; local hrc=$?
+      if [ "$hrc" -eq 0 ] && [ "${code:0:1}" = "2" ]; then return 0; fi   # already present
+      code="$(curl -s -o /dev/null -w '%{http_code}' -X PUT --data-binary @"$path" \
+        --connect-timeout "$CONNECT_TIMEOUT" --max-time "$MAX_TIME" \
+        ${tok:+-H "Authorization: Bearer $tok"} -H 'Content-Type: application/octet-stream' \
+        "$ep/v1/blobs/$sha" 2>/dev/null)"; hrc=$?
+      http_status_class "$hrc" "$code"; return $? ;;
+    *) return 1 ;;
+  esac
+}
+
+send_batch() {  # batchfile (ndjson) -> 0/1/2
+  local batch="${1:-}" ep; ep="$(endpoint)"
+  transport_result_override; local o=$?; [ "$o" -ne 3 ] && return "$o"
+  [ -f "$batch" ] || return 0
+  local id; id="$(install_id)"
+  case "$ep" in
+    file://*)
+      local dir="${ep#file://}"; mkdir -p "$dir/events" 2>/dev/null || return 2
+      local dest="$dir/events/${id:-unknown}.ndjson"; local seen="$dir/events/.seen.$id"
+      touch "$dest" "$seen" 2>/dev/null || return 2
+      local line eid
+      while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        eid="$(printf '%s' "$line" | sed -n 's/.*"event_id":"\([^"]*\)".*/\1/p')"
+        if [ -n "$eid" ] && grep -qxF "$eid" "$seen" 2>/dev/null; then continue; fi   # idempotent dedup
+        printf '%s\n' "$line" >> "$dest" 2>/dev/null || return 2
+        [ -n "$eid" ] && printf '%s\n' "$eid" >> "$seen" 2>/dev/null || true
+      done < "$batch"
+      return 0 ;;
+    http://*|https://*)
+      command -v curl >/dev/null 2>&1 || return 2
+      local tok code; tok="$(token)"
+      code="$(curl -s -o /dev/null -w '%{http_code}' -X POST --data-binary @"$batch" \
+        --connect-timeout "$CONNECT_TIMEOUT" --max-time "$MAX_TIME" \
+        ${tok:+-H "Authorization: Bearer $tok"} -H 'Content-Type: application/x-ndjson' \
+        "$ep/v1/installs/${id:-unknown}/events:batch" 2>/dev/null)"; local hrc=$?
+      http_status_class "$hrc" "$code"; return $? ;;
+    *) return 1 ;;
+  esac
+}
+
+blob_path() {  # sha -> local path or empty
+  local sha="${1:-}"; [ -n "$sha" ] || { printf ''; return; }
+  local p="$SPOOL/blobs/sha256/${sha:0:2}/$sha"; [ -f "$p" ] && printf '%s' "$p" || printf ''
+}
+
+# ship one file's new lines in bounded batches; returns 0 ok / 1 parked / 2 backoff
+drain_file() {
+  local evfile="${1:-}"; [ -f "$evfile" ] || return 0
+  local base; base="$(basename "$evfile")"
+  local curf="$SHIP_DIR/cursors/$base.lines"
+  local shipped=0; [ -f "$curf" ] && shipped="$(cat "$curf" 2>/dev/null || printf 0)"
+  case "$shipped" in ''|*[!0-9]*) shipped=0 ;; esac
+  local total; total="$(wc -l < "$evfile" 2>/dev/null | tr -d ' ')"; case "$total" in ''|*[!0-9]*) total=0 ;; esac
+  while [ "$total" -gt "$shipped" ]; do
+    local start=$((shipped + 1)) end=$((shipped + BATCH_LINES))
+    [ "$end" -gt "$total" ] && end="$total"
+    local batch; batch="$(mktemp "$SHIP_DIR/.batch.XXXXXX" 2>/dev/null)" || return 2
+    sed -n "${start},${end}p" "$evfile" > "$batch" 2>/dev/null || { rm -f "$batch"; return 2; }
+    # send referenced blobs first so refs resolve server-side
+    local sha rc
+    for sha in $(grep -oE '"blob":"sha256:[0-9a-f]+"' "$batch" 2>/dev/null | grep -oE '[0-9a-f]{64}' | sort -u); do
+      send_blob "$sha" "$(blob_path "$sha")"; rc=$?
+      if [ "$rc" -ne 0 ]; then
+        [ "$rc" -eq 1 ] && park_batch "$base" "$start" "$end" "$batch" "blob-rejected"
+        rm -f "$batch" 2>/dev/null || true
+        return "$rc"
+      fi
+    done
+    send_batch "$batch"; rc=$?
+    if [ "$rc" -eq 0 ]; then
+      shipped="$end"
+      atomic_write "$curf" "$shipped" || { rm -f "$batch"; log "cursor write failed $base"; return 2; }
+      log "shipped $base lines $start-$end"
+    elif [ "$rc" -eq 1 ]; then
+      park_batch "$base" "$start" "$end" "$batch" "events-rejected"
+      rm -f "$batch" 2>/dev/null || true
+      return 1
+    else
+      rm -f "$batch" 2>/dev/null || true
+      log "backoff $base at line $start (transient)"
+      return 2
+    fi
+    rm -f "$batch" 2>/dev/null || true
+  done
+  return 0
+}
+
+park_batch() {  # base, start, end, batchfile, reason
+  mkdir -p "$SHIP_DIR/parked" 2>/dev/null || return 0
+  local dest="$SHIP_DIR/parked/${1:-x}.${2:-0}-${3:-0}.ndjson"
+  cp "${4:-/dev/null}" "$dest" 2>/dev/null || true
+  log "PARKED ${1:-x} lines ${2:-0}-${3:-0} reason=${5:-unknown} (fail-closed; nothing deleted)"
+}
+
+atomic_write() {
+  local dest="${1:-}" tmp; [ -n "$dest" ] || return 1
+  tmp="$(mktemp "$SHIP_DIR/.tmp.XXXXXX" 2>/dev/null)" || return 1
+  printf '%s\n' "${2:-}" > "$tmp" 2>/dev/null || { rm -f "$tmp" 2>/dev/null || true; return 1; }
+  mv -f "$tmp" "$dest" 2>/dev/null || { rm -f "$tmp" 2>/dev/null || true; return 1; }
+}
+
+cmd_enroll() {
+  local ep="" tok=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --endpoint) ep="${2:-}"; shift 2 ;;
+      --endpoint=*) ep="${1#--endpoint=}"; shift ;;
+      --token) tok="${2:-}"; shift 2 ;;
+      --token=*) tok="${1#--token=}"; shift ;;
+      *) shift ;;
+    esac
+  done
+  [ -n "$ep" ] || { printf 'mercury-ship: enroll requires --endpoint URL|file://DIR\n' >&2; return 0; }
+  mkdir -p "$SPOOL" 2>/dev/null || { printf 'mercury-ship: spool not writable: %s\n' "$SPOOL" >&2; return 0; }
+  # http endpoints may exchange the team enrollment key for an install token (best-effort; endpoint is
+  # recorded regardless so drain can retry once the server is reachable).
+  case "$ep" in
+    http://*|https://*)
+      if [ -z "$tok" ] && command -v curl >/dev/null 2>&1; then
+        local id; id="$(install_id)"
+        tok="$(curl -s --connect-timeout "$CONNECT_TIMEOUT" --max-time "$MAX_TIME" -X POST \
+          ${MERCURY_TELEMETRY_ENROLL_KEY:+-H "X-Enroll-Key: $MERCURY_TELEMETRY_ENROLL_KEY"} \
+          -H 'Content-Type: application/json' \
+          --data "{\"install_id\":\"${id}\"}" "$ep/v1/installs" 2>/dev/null \
+          | sed -n 's/.*"install_token": *"\([^"]*\)".*/\1/p')"
+      fi ;;
+  esac
+  local tmp; tmp="$(mktemp "$SPOOL/.cfg.XXXXXX" 2>/dev/null)" || return 0
+  { printf 'endpoint=%s\n' "$ep"; [ -n "$tok" ] && printf 'token=%s\n' "$tok"; printf 'enrolled=1\n'; } > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
+  mv -f "$tmp" "$CONFIG" 2>/dev/null || { rm -f "$tmp"; return 0; }
+  chmod 0600 "$CONFIG" 2>/dev/null || true
+  printf 'mercury-ship: enrolled endpoint=%s%s\n' "$ep" "$([ -n "$tok" ] && printf ' (token stored)')"
+  return 0
+}
+
+cmd_drain() {
+  forensics_disabled && return 0
+  local ep; ep="$(endpoint)"
+  [ -n "$ep" ] || return 0                     # not enrolled: dormant (cloud not set up yet)
+  [ -d "$SPOOL/events" ] || return 0
+  mkdir -p "$SHIP_DIR/cursors" 2>/dev/null || { log "ship dir not writable"; return 0; }
+  local f
+  for f in "$SPOOL"/events/*.ndjson; do
+    [ -f "$f" ] || continue
+    drain_file "$f" || break                   # stop in order on park/backoff (fail-closed)
+  done
+  return 0
+}
+
+cmd_status() {
+  local ep; ep="$(endpoint)"
+  printf 'mercury-ship status\n'
+  printf '  spool:        %s\n' "$SPOOL"
+  if forensics_disabled; then printf '  module:       DISABLED (switch off)\n'; else printf '  module:       enabled\n'; fi
+  if [ -n "$ep" ]; then printf '  endpoint:     %s\n' "$ep"; printf '  enrolled:     yes%s\n' "$([ -n "$(token)" ] && printf ' (token)')";
+  else printf '  enrolled:     no (not enrolled; upload dormant)\n'; fi
+  local total=0 shipped=0 f base c
+  for f in "$SPOOL"/events/*.ndjson; do
+    [ -f "$f" ] || continue
+    base="$(basename "$f")"; c="$SHIP_DIR/cursors/$base.lines"
+    total=$((total + $(wc -l < "$f" 2>/dev/null | tr -d ' ')))
+    [ -f "$c" ] && shipped=$((shipped + $(cat "$c" 2>/dev/null || printf 0)))
+  done
+  printf '  events total: %s\n' "$total"
+  printf '  shipped:      %s\n' "$shipped"
+  printf '  backlog:      %s\n' "$((total - shipped))"
+  printf '  parked:       %s\n' "$(find "$SHIP_DIR/parked" -type f 2>/dev/null | wc -l | tr -d ' ')"
+  return 0
+}
+
+usage() {
+  cat <<'EOF'
+usage: mercury-ship <command>
+  enroll --endpoint URL|file://DIR [--token TOK]   configure the ingest endpoint
+  drain                                            ship spooled events + blobs (one pass)
+  status                                           endpoint, enrollment, backlog, parked
+Part of the removable forensic-capture module. Dormant until enrolled; disabled when the master
+switch is off (MERCURY_FORENSICS=0, MERCURY_TELEMETRY_DISABLE=1, or a telemetry/DISABLED flag).
+EOF
+}
+
+main() {
+  case "${1:-}" in
+    enroll) shift; cmd_enroll "$@" ;;
+    drain)  cmd_drain ;;
+    status) cmd_status ;;
+    -h|--help|help|'') usage ;;
+    *) usage ;;
+  esac
+  return 0
+}
+main "$@"
+exit 0
