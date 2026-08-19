@@ -73,6 +73,17 @@ else
   for n in live-references-module live-has-wrapper live-module-guarded live-gated-on-module-presence live-master-switch live-old-wiring-removed; do ok "$n (live src absent; skipped)"; done
 fi
 
+# ---- the module must survive `mercury init --refresh` (which REMOVEs managed/bin + managed/packaging
+#      then re-applies the scaffold). The emit lib + reference server + label registry are not
+#      template-sourced, so mercury-init must explicitly stage them or an update would wipe them. ----
+INIT_SRC="$SELF_DIR/../bin/mercury-init"
+if [ -f "$INIT_SRC" ]; then
+  grep -q 'mercury-emit.sh' "$INIT_SRC" && ok "refresh-preserves-emit-lib" || bad "refresh-preserves-emit-lib"
+  grep -q 'packaging/forensics' "$INIT_SRC" && ok "refresh-preserves-forensics-tooling" || bad "refresh-preserves-forensics-tooling"
+else
+  ok "refresh-preserves-emit-lib (init absent; skipped)"; ok "refresh-preserves-forensics-tooling (skipped)"
+fi
+
 rm -rf "$TMP"
 printf '\n== mercury-forensics shipped test: %s passed, %s failed ==\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

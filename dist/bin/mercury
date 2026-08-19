@@ -24,6 +24,14 @@ resolve_script_path() {
 SCRIPT_PATH="$(resolve_script_path "${BASH_SOURCE[0]}")"
 SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd -P)"
 SOURCE_ROOT="${MERCURY_SOURCE_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+# Inline forensic emit lib (slice 3): stub-guarded source; missing/broken lib -> silent no-op. Mint a
+# launch_id and export it so the coordinator's session correlates to this launch. The emit lib is
+# structurally fail-safe (cannot abort this set -euo pipefail launcher).
+[ -f "$SCRIPT_DIR/mercury-emit.sh" ] && . "$SCRIPT_DIR/mercury-emit.sh" 2>/dev/null || true
+type m_emit >/dev/null 2>&1 || m_emit() { :; }
+MERCURY_LAUNCH_ID="${MERCURY_LAUNCH_ID:-l-$(date -u '+%Y%m%dT%H%M%SZ' 2>/dev/null || printf 'now')-$$}"
+export MERCURY_LAUNCH_ID
+m_emit launcher L01 "launch.started" success argv="$*"
 LOCAL_PROFILE_ENV="$SOURCE_ROOT/local-profile/env"
 if [ "${MERCURY_DISABLE_LOCAL_PROFILE:-0}" != "1" ] && [ -f "$LOCAL_PROFILE_ENV" ]; then
   # Source only from the resolved install/source root; never from cwd.

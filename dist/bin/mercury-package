@@ -245,7 +245,7 @@ run_generic_smoke() {
   # round-trip test (tests/mercury-ingest-server.test.sh) is intentionally NOT in the build gate — it
   # spawns a python server; it runs in the source battery instead.
   local fx_test
-  for fx_test in mercury-recorder mercury-ship mercury-forensics; do
+  for fx_test in mercury-emit mercury-recorder mercury-ship mercury-forensics; do
     local fx_path="$export_dir/tests/$fx_test.test.sh"
     if [ -f "$fx_path" ]; then
       MERCURY_RECORDER_BIN="$export_dir/bin/mercury-recorder" MERCURY_SHIP_BIN="$export_dir/bin/mercury-ship" \

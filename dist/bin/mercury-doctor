@@ -24,6 +24,9 @@ resolve_script_path() {
 SCRIPT_PATH="$(resolve_script_path "${BASH_SOURCE[0]}")"
 SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd -P)"
 SOURCE_ROOT="${MERCURY_SOURCE_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+# Inline forensic emit lib (slice 3): stub-guarded source; missing/broken lib -> silent no-op.
+[ -f "$SCRIPT_DIR/mercury-emit.sh" ] && . "$SCRIPT_DIR/mercury-emit.sh" 2>/dev/null || true
+type m_emit >/dev/null 2>&1 || m_emit() { :; }
 LOCAL_PROFILE_ENV="$SOURCE_ROOT/local-profile/env"
 if [ "${MERCURY_DISABLE_LOCAL_PROFILE:-0}" != "1" ] && [ -f "$LOCAL_PROFILE_ENV" ]; then
   # Source only from the resolved install/source root; never from cwd.
@@ -793,6 +796,10 @@ if [ "$DOCTOR_MODE" = "generic" ]; then
   check_environment
   check_registry_bindings
   printf 'SUMMARY doctor pass=%s warn=%s fail=%s collab=%s live_dir=%s mode=%s source=%s raw=%s\n' "$passes" "$warnings" "$failures" "$COLLAB" "$LIVE_DIR" "$DOCTOR_MODE" "$PROFILE_SOURCE" "$PROFILE_RAW"
+  m_dg=success
+  if [ "${warnings:-0}" -gt 0 ]; then m_dg=degraded; fi
+  if [ "${failures:-0}" -gt 0 ]; then m_dg=blocked; fi
+  m_emit doctor summary "doctor.summary" "$m_dg" pass="${passes:-0}" warn="${warnings:-0}" fail="${failures:-0}" mode="${DOCTOR_MODE:-}"
   if [ "$failures" -gt 0 ]; then
     exit 1
   fi
@@ -818,6 +825,12 @@ check_memory
 check_generated_state
 
 printf 'SUMMARY doctor pass=%s warn=%s fail=%s collab=%s live_dir=%s mode=%s source=%s raw=%s\n' "$passes" "$warnings" "$failures" "$COLLAB" "$LIVE_DIR" "$DOCTOR_MODE" "$PROFILE_SOURCE" "$PROFILE_RAW"
+
+# Forensic auto-labeled doctor rollup (slice 3): degraded on warnings, blocked on failures.
+m_do=success
+if [ "${warnings:-0}" -gt 0 ]; then m_do=degraded; fi
+if [ "${failures:-0}" -gt 0 ]; then m_do=blocked; fi
+m_emit doctor summary "doctor.summary" "$m_do" pass="${passes:-0}" warn="${warnings:-0}" fail="${failures:-0}" mode="${DOCTOR_MODE:-}"
 
 if [ "$failures" -gt 0 ]; then
   exit 1

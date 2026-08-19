@@ -20,6 +20,9 @@ resolve_script_path() {
 
 SCRIPT_PATH="$(resolve_script_path "${BASH_SOURCE[0]}")"
 SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd -P)"
+# Inline forensic emit lib (slice 3): stub-guarded source; missing/broken lib -> silent no-op.
+[ -f "$SCRIPT_DIR/mercury-emit.sh" ] && . "$SCRIPT_DIR/mercury-emit.sh" 2>/dev/null || true
+type m_emit >/dev/null 2>&1 || m_emit() { :; }
 DEFAULT_SOURCE="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 SOURCE="${MERCURY_UPDATE_SOURCE:-${MERCURY_SOURCE_ROOT:-$DEFAULT_SOURCE}}"
 CURRENT_LINK="${MERCURY_UPDATE_INSTALLED:-${MERCURY_CURRENT_LINK:-$HOME/.local/share/mercury/current}}"
@@ -198,6 +201,9 @@ append_update_log() {
     printf '\terror=%s' "${error:-none}"
     printf '\n'
   } >> "$UPDATE_LOG"
+  # Forensic auto-labeled update event (slice 3): success ships, anything else is blocked.
+  m_uo=blocked; if [ "${result:-}" = "success" ]; then m_uo=success; fi
+  m_emit update log "update.event" "$m_uo" result="${result:-}" version="${INSTALL_DIR:-}" error="${error:-none}"
 }
 
 fail_update() {

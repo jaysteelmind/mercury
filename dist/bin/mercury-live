@@ -18,6 +18,33 @@ POLL_SECONDS="${MERCURY_LIVE_POLL_SECONDS:-2}"
 LIVE_SELF_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd -P || printf '')"
 MERCURY_FORENSICS="${MERCURY_FORENSICS:-1}"
 FORENSICS_BIN="${MERCURY_FORENSICS_BIN:-${LIVE_SELF_DIR:+$LIVE_SELF_DIR/}mercury-forensics}"
+# Inline forensic emit lib (slice 3): stub-guarded source so a missing/broken lib is a silent no-op.
+[ -f "${LIVE_SELF_DIR:+$LIVE_SELF_DIR/}mercury-emit.sh" ] && . "${LIVE_SELF_DIR:+$LIVE_SELF_DIR/}mercury-emit.sh" 2>/dev/null || true
+type m_emit >/dev/null 2>&1 || m_emit() { :; }
+# map a dispatch.log leading token to a closed-vocabulary auto-label (best-effort; defaults to noop)
+m_dispatch_outcome() {
+  case "${1:-}" in
+    edge-failed*) printf fell_back ;;
+    edge-parked*|edge-suppressed*|gate-blocked*) printf blocked ;;
+    cap-suppressed*) printf suppressed ;;
+    queue-drop*) printf degraded ;;
+    *timeout*|*retry*|*reclaim*) printf retried ;;
+    queue-flush-skipped*|queue-append-skipped*) printf deferred ;;
+    *) printf success ;;
+  esac
+}
+# map a plan FSM action to a closed-vocabulary auto-label
+m_plan_outcome() {
+  case "${1:-}" in
+    *transition-ignored*|*manual-advance-blocked*) printf blocked ;;
+    revision-round*) printf retried ;;
+    aborted*) printf gave_up ;;
+    paused*) printf deferred ;;
+    resumed*|phase-selfheal*) printf recovered ;;
+    phase-done*|plan-complete*|*transition-accepted*) printf validated ;;
+    *) printf success ;;
+  esac
+}
 AUTO_HANDOFF="${MERCURY_AUTO_HANDOFF:-${MERCURY_AUTO_NUDGE:-1}}"
 PEER_LISTENER="${MERCURY_PEER_LISTENER:-1}"
 PRESENCE_LISTENER="${MERCURY_PRESENCE_LISTENER:-1}"
@@ -226,6 +253,9 @@ hash_text() {
 dispatch_log() {
   mkdir -p "$LIVE_DIR"
   printf '%s\t%s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$*" >> "$LIVE_DIR/dispatch.log" 2>/dev/null || true
+  # forensic auto-labeled event for every dispatch (the richest existing insight stream). m_emit is
+  # structurally fail-safe; the leading token drives the outcome label.
+  m_emit live dispatch "live.dispatch" "$(m_dispatch_outcome "${1:-}")" msg="$*"
 }
 
 baton_ledger_file() {
@@ -2178,6 +2208,7 @@ plan_event() {
   mkdir -p "$(plan_state_dir)"
   printf '%s\t%s\t%s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$id" "$*" >> "$(plan_events_file "$id")" 2>/dev/null || true
   dispatch_log "plan=$id $*"
+  m_emit plan plan-event "plan.event" "$(m_plan_outcome "${1:-}")" plan="$id" action="$*"
 }
 
 # Read a phase row into P_* (empty/defaults if absent). Fields per schema above.
@@ -2844,6 +2875,10 @@ run_forensics_module() {
 
 run_feed() {
   claim_single_instance
+  # Forensic session id (slice 3): mint once, export so supervised loops + inline emits share it.
+  MERCURY_SESSION_ID="${MERCURY_SESSION_ID:-s-$(date -u '+%Y%m%dT%H%M%SZ' 2>/dev/null || printf 'now')-$$}"
+  export MERCURY_SESSION_ID
+  m_emit live session-start "live.session-started" success session="$MERCURY_SESSION_ID"
   trap 'release_single_instance' EXIT
   trap 'release_single_instance; exit 0' INT TERM
   setup_pipes

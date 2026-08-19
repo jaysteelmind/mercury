@@ -99,6 +99,7 @@ copy_bin_scripts() {
     mercury-recorder \
     mercury-ship \
     mercury-forensics \
+    mercury-emit.sh \
     mercury-update
   do
     rel="bin/$script"
@@ -116,6 +117,12 @@ build_managed_scaffold() {
   # Ship the generic self-tests too: GENERIC_SMOKE hard-requires tests/mercury-handoff.test.sh, so a
   # fresh workspace must carry tests/ to build/export cleanly (codex frozen-revalidation).
   copy_tree "$SOURCE_ROOT/tests" "$target/tests" || return 1
+  # Stage the source-only forensic-capture module tooling (reference ingest server + label registry).
+  # These live under packaging/ but are NOT template-sourced, so a refresh (which REMOVEs
+  # managed/packaging and re-applies the staged scaffold) would wipe them unless staged here.
+  if [ -d "$SOURCE_ROOT/packaging/forensics" ]; then
+    copy_tree "$SOURCE_ROOT/packaging/forensics" "$target/packaging/forensics" || return 1
+  fi
   # Ship the installer: packaging/manifest.tsv classes install.sh as shipped and mercury-update
   # requires it inside the built export, so a workspace without it cannot self-package as an update
   # source (20260709-ship-gate-fixes found this the hard way).
@@ -227,6 +234,7 @@ plan_files() {
     bin/mercury-recorder \
     bin/mercury-ship \
     bin/mercury-forensics \
+    bin/mercury-emit.sh \
     bin/mercury-update \
     install.sh \
     templates/workspace/generic/.gitignore \

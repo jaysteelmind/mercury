@@ -1,0 +1,21 @@
+# protocol_version: 1
+# Mercury forensic-capture AUTO-LABEL registry (slice 3, task 20260816-forensic-capture).
+# The training-label contract: every inline emit site is registered here so labels stay consistent and
+# a build-time gate can prove each registered capture_point still emits. This file is SOURCE-ONLY
+# module tooling (part of the removable forensic-capture module).
+#
+# Columns: subsystem<TAB>capture_point<TAB>event_type<TAB>allowed_outcomes(space-sep)<TAB>note
+# allowed_outcomes MUST be drawn from the closed vocabulary in bin/mercury-emit.sh (M_OUTCOME_VOCAB):
+#   success validated needs_info asked_operator blocked refused retried fell_back degraded
+#   suppressed superseded deferred recovered gave_up rolled_back noop
+#
+# The outcome is the AUTO-LABEL, minted at the code site where the condition is detected -- no post-hoc
+# inference. "Insight" labels (needs_info/asked_operator/blocked/retried/fell_back/deferred/gave_up)
+# are first-class so the training corpus records where Mercury lacked information or changed course.
+launcher	L01	launch.started	success	every mercury launch begins (launch_id minted + exported here)
+live	session-start	live.session-started	success	coordinator run_feed begins (session_id minted here)
+live	dispatch	live.dispatch	success needs_info asked_operator blocked refused retried fell_back degraded suppressed deferred noop	one dispatch.log line; outcome derived from its leading token
+live	plan-event	plan.event	success validated blocked refused retried fell_back deferred superseded recovered noop	one plan FSM event
+doctor	summary	doctor.summary	success degraded blocked	doctor run pass/warn/fail rollup
+verify	check	verify.result	success blocked	generic verification pass/fail
+update	log	update.event	success blocked rolled_back deferred	installed-snapshot update lifecycle
