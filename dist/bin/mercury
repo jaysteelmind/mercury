@@ -697,6 +697,12 @@ case "${1:-}" in
     warn_unused_launch_profile
     exec_resolved_env "$COLLAB/bin/mercury-plan" "$@"
     ;;
+  forensics)
+    # Forensic-capture module (removable): status/enroll/enable/disable/tick/remove-help.
+    shift
+    warn_unused_launch_profile
+    exec_resolved_env "$COLLAB/bin/mercury-forensics" "$@"
+    ;;
   update)
     shift
     warn_unused_launch_profile

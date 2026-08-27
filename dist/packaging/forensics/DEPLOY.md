@@ -72,12 +72,12 @@ the shared `MERCURY_INGEST_ENROLL_KEY`, and every install then uses a per-instal
 On each machine, enroll once (the enroll key authorizes issuing a per-install token):
 
     MERCURY_TELEMETRY_ENROLL_KEY=<same secret> \
-      mercury-forensics enroll --endpoint http://<nas-host-or-tailscale-name>:8787
+      mercury forensics enroll --endpoint http://<nas-host-or-tailscale-name>:8787
 
 Then confirm and drain:
 
-    mercury-forensics status      # endpoint shown, enrolled: yes (token)
-    mercury-forensics tick        # captures + uploads one pass (the live coordinator does this on a loop)
+    mercury forensics status      # endpoint shown, enrolled: yes (token)
+    mercury forensics tick        # captures + uploads one pass (the live coordinator does this on a loop)
 
 Verify server-side that the corpus is growing:
 

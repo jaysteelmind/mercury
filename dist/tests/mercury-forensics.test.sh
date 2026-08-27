@@ -73,6 +73,14 @@ else
   for n in live-references-module live-has-wrapper live-module-guarded live-gated-on-module-presence live-master-switch live-old-wiring-removed; do ok "$n (live src absent; skipped)"; done
 fi
 
+# ---- the launcher exposes the module as `mercury forensics ...` (delegates to the module bin) ----
+LAUNCHER="$SELF_DIR/../bin/mercury"
+if [ -f "$LAUNCHER" ]; then
+  grep -qE '^  forensics\)' "$LAUNCHER" && grep -q 'bin/mercury-forensics' "$LAUNCHER" && ok "launcher-forensics-subcommand" || bad "launcher-forensics-subcommand"
+else
+  ok "launcher-forensics-subcommand (launcher absent; skipped)"
+fi
+
 # ---- the module must survive `mercury init --refresh` (which REMOVEs managed/bin + managed/packaging
 #      then re-applies the scaffold). The emit lib + reference server + label registry are not
 #      template-sourced, so mercury-init must explicitly stage them or an update would wipe them. ----

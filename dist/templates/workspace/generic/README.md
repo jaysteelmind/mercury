@@ -84,8 +84,43 @@ into Mercury with its context intact:
 - `mercury update --dry-run|--confirm` — Operator-approved update of the installed snapshot from a
   source tree (builds a verified export, then installs it as a new version and repoints `current`).
 - `mercury package export|build|classify|status` — packaging, export verification, and drift tooling.
+- `mercury forensics <status|enroll|enable|disable|tick|remove-help>` — the removable forensic-capture
+  module (always-on local capture; uploads once enrolled). See "Forensic capture" below.
 - `bash tests/<suite>.test.sh` — behavior suites (first-contact, handoff, import, plan, plan-control,
-  walker).
+  walker, emit, recorder, ship, forensics, ingest-server).
+
+## Forensic capture (removable module)
+
+Mercury ships an **always-on forensic-capture module** that records a durable history of what Mercury
+does and the full agent/Operator I/O — for permanent history and as a future training corpus. It is a
+**self-contained, removable module**: a productized Mercury can ship without it.
+
+- **What it captures.** Fine-grained, auto-labeled forensic events (every launch, dispatch, plan
+  transition, doctor/verify/update outcome — including the moments Mercury lacked information, blocked,
+  retried, or fell back), plus the raw I/O corpus (pane transcript and the streams Mercury already
+  writes) as content-addressed (SHA-256) blobs that the events reference. Each event carries a closed
+  outcome vocabulary as its training label.
+- **Where it lives.** A per-install spool at `~/.local/share/mercury/telemetry/` — outside the collab
+  workspace and outside any package export, and it survives updates. Nothing leaves the machine until
+  you enroll an endpoint, so with no server configured it captures locally only.
+- **The switch.** On by default. Turn it off with `MERCURY_FORENSICS=0` (env — the natural default for
+  a productized build), `MERCURY_TELEMETRY_DISABLE=1` (break-glass), or `mercury forensics disable`
+  (persisted); `mercury forensics status` shows the switch, enrollment, and backlog.
+- **Fail-safe.** Capture never blocks or slows a launch or a live session, and a missing or broken
+  module degrades to exactly stock Mercury — a build gate proves the inline emit path can never abort a
+  `set -euo pipefail` caller.
+- **The pieces.** `mercury-forensics` (supervisor + switch), `mercury-recorder` (local capture),
+  `mercury-ship` (uploader, dormant until enrolled), the inline `bin/mercury-emit.sh` library, and the
+  source-only tooling under `packaging/forensics/` (a self-hosted reference ingest server, the
+  auto-label registry, and a Docker/systemd deploy kit). `mercury forensics remove-help` prints how to
+  remove the feature entirely for a product build.
+- **Uploading to your own store.** Stand up the reference ingest server where your installs can reach
+  it (a local Linux NAS is the recommended default — see `packaging/forensics/DEPLOY.md`), then per
+  install run `mercury forensics enroll --endpoint http://<host>:8787`. The uploader is
+  offline-tolerant, idempotent, and fail-closed: a rejected batch is parked locally, never dropped.
+- **Status.** Slices 1–3 are shipped (durable local blackbox; uploader + reference server; inline
+  auto-labeled emit hooks). Planned next: agent-native transcript + git commit/diff capture, and a
+  training-export CLI.
 
 ## Requirements & sizing
 
