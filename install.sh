@@ -43,8 +43,20 @@ fi
 printf 'WRAPPER integrity=verified version=%s inventory_hash=%s trust=integrity-only verifier=bundled\n' "$version" "$declared"
 
 sha="$(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || true)"
+full_sha="$(git -C "$HERE" rev-parse HEAD 2>/dev/null || printf 'none')"
 label="$version-${sha:-nogit}"
 WORKSPACE="${MERCURY_HOME:-$HOME/.mercury}"
+# Channel bootstrap (once): the clone's origin and branch become this install root's update channel, so
+# a plain `mercury update` works from the first install on. A copy without an origin saves nothing.
+origin="$(git -C "$HERE" config --get remote.origin.url 2>/dev/null || true)"
+branch="$(git -C "$HERE" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+case "$branch" in ''|HEAD) branch="main" ;; esac
+channel_args=""
+if [ -n "$origin" ]; then
+  case "$origin" in *://*@*) printf 'mercury install: note: origin URL carries credentials; channel not saved (set it with mercury update --check --from <url> --save)\n' >&2 ;; *) channel_args=1 ;; esac
+else
+  printf 'mercury install: note: no git origin here; set the update channel later with: mercury update --check --from <url> --save\n' >&2
+fi
 
 dry=0 has_version=0 has_dir=0 has_workspace=0 has_project=0 has_install=0
 for arg in "$@"; do
@@ -62,4 +74,6 @@ set -- "$@"
 [ "$has_workspace" -eq 1 ] || set -- --workspace "$WORKSPACE" "$@"
 [ "$has_project" -eq 1 ] || set -- --project "$WORKSPACE" "$@"
 if [ "$dry" -eq 0 ] && [ "$has_install" -eq 0 ]; then set -- --install --confirm "$@"; fi
+set -- --release "$version" --channel-commit "$full_sha" "$@"
+[ -z "$channel_args" ] || set -- --channel "$origin" --ref "$branch" "$@"
 exec "$INNER" "$@"

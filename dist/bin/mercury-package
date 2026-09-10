@@ -33,8 +33,9 @@ usage: mercury-package export --dry-run [--source DIR] [--manifest FILE] [--keep
        mercury-package build --output DIR [--source DIR] [--manifest FILE]
        mercury-package classify [--source DIR] [--manifest FILE]
        mercury-package status [--source DIR] [--installed DIR] [--manifest FILE] [--diff]
-       mercury-package inventory DIR
-       mercury-package hash DIR
+       mercury-package inventory [--skip-marker] DIR
+       mercury-package hash [--skip-marker] DIR
+       mercury-package verify-commit REPO COMMIT
 
 export --dry-run
   Build a fresh temporary export from manifest class=ship paths, print include/exclude decisions, and
@@ -68,6 +69,15 @@ inventory DIR
 hash DIR
   Print `inventory_hash=<sha256 of the inventory bytes>` (mode-aware, authoritative for releases) and
   `tree_hash=<mode-blind tree hash>` (the scheme mercury-update logs, kept for continuity).
+
+verify-commit REPO COMMIT
+  Verify a distribution commit as GIT OBJECTS (never a checkout, never code from the commit): typed
+  root allowlist, git-hooks == {pre-push 755}, PROVENANCE inventory_hash == sha256 of the manifest
+  blob, furniture_hash from the wrapper/hook blobs with contract mode 755, every dist/ entry equal to
+  its manifest row (mode, sha256 or exact link bytes, canonical link rules) with equal counts. Prints
+  `VERIFY_COMMIT commit= release= inventory_hash= furniture_hash= state_schema= files= result=ok`, or
+  refuses (exit 3). This is the consumer's verifier — the same rules the publisher's pre-push hook
+  applies on the sending side.
 EOF
 }
 
@@ -646,6 +656,7 @@ tree_hash_of() {
 
 # Canonical inventory: the content identity a release is bound to. Fail-closed on anything git or a
 # consumer could not represent or that would pull bytes from outside the tree.
+INVENTORY_SKIP_MARKER=0
 inventory_of() {
   local dir="$1" phys rel target tphys mode digest bad
   phys="$(cd "$dir" 2>/dev/null && pwd -P)" || die "inventory: not a directory: $dir"
@@ -654,6 +665,9 @@ inventory_of() {
   printf '# mercury-release-inventory-v1\n'
   while IFS= read -r -d '' rel; do
     rel="${rel#./}"
+    # Precise self-reference rule: an installed version carries the install marker at its top level; it
+    # is not part of the release identity and is skipped only when the caller says so.
+    [ "$INVENTORY_SKIP_MARKER" -eq 1 ] && [ "$rel" = .mercury-install-root ] && continue
     case "$rel" in
       *$'\t'*) die "inventory: path contains a tab: $rel" ;;
       *$'\n'*) die "inventory: path contains a newline" ;;
@@ -681,12 +695,94 @@ inventory_of() {
   done < <(cd "$phys" && find . -mindepth 1 \( -type f -o -type l \) -print0 | LC_ALL=C sort -z)
 }
 
+# ---- consumer-side verifier over git objects (claude-code — 2026-09-09 — protocol_version: 1) -------
+link_target_inside_tree() { # $1 tree path of the link, $2 target bytes; textual walk, git-safe
+  local path="$1" target="$2" depth comp rest
+  case "$target" in ''|/*) return 1 ;; esac
+  case "$target" in *$'\t'*|*$'\n'*) return 1 ;; esac
+  depth="$(printf '%s' "$(dirname "$path")" | awk -F / '{ print NF }')"
+  rest="$target"
+  while [ -n "$rest" ]; do
+    comp="${rest%%/*}"
+    case "$rest" in */*) rest="${rest#*/}" ;; *) rest="" ;; esac
+    case "$comp" in
+      ''|.) ;;
+      ..) depth=$((depth - 1)); [ "$depth" -ge 1 ] || return 1 ;;
+      *) depth=$((depth + 1)) ;;
+    esac
+  done
+  return 0
+}
+vc_refuse() { printf 'VERIFY_COMMIT commit=%s result=refused reason=%s\n' "$VC_COMMIT" "$1"; [ -z "${VC_TMP:-}" ] || rm -rf -- "$VC_TMP"; exit 3; }
+vc_git() { git -C "$VC_REPO" -c core.quotePath=false "$@"; }
+vc_blob_sha() { vc_git cat-file blob "$1" | shasum -a 256 | awk '{ print $1 }'; }
+cmd_verify_commit() {
+  [ $# -eq 2 ] || { usage >&2; exit 2; }
+  VC_REPO="$1"; VC_COMMIT=""
+  VC_COMMIT="$(git -C "$VC_REPO" rev-parse --verify -q "$2^{commit}" 2>/dev/null)" || { VC_COMMIT="$2"; vc_refuse "not-a-commit"; }
+  VC_TMP="$(mktemp -d "${TMPDIR:-/tmp}/mercury-verify.XXXXXX")"
+  local meta path mode type oid declared actual n_rows n_tree furniture row imode release schema
+  vc_git ls-tree --full-tree "$VC_COMMIT" > "$VC_TMP/root" || vc_refuse "unreadable-tree"
+  while IFS=$'\t' read -r meta path; do
+    mode="${meta%% *}"; type="$(printf '%s' "$meta" | awk '{ print $2 }')"
+    case "$path" in
+      dist|git-hooks) [ "$type" = tree ] || vc_refuse "root-$path-not-a-directory" ;;
+      RELEASE-MANIFEST.tsv|PROVENANCE.txt|README.md|LICENSE|.gitignore) [ "$type" = blob ] && [ "$mode" = 100644 ] || vc_refuse "root-$path-type-or-mode" ;;
+      install.sh) [ "$type" = blob ] && [ "$mode" = 100755 ] || vc_refuse "install.sh-type-or-mode" ;;
+      *) vc_refuse "non-allowlisted-root-entry" ;;
+    esac
+  done < "$VC_TMP/root"
+  for path in dist RELEASE-MANIFEST.tsv PROVENANCE.txt install.sh git-hooks; do
+    grep -q "	$path\$" "$VC_TMP/root" || vc_refuse "missing-$path"
+  done
+  vc_git ls-tree --full-tree -r "$VC_COMMIT" -- git-hooks > "$VC_TMP/hooks"
+  [ "$(wc -l < "$VC_TMP/hooks" | tr -d ' ')" = 1 ] && grep -q "^100755 blob [0-9a-f]*	git-hooks/pre-push\$" "$VC_TMP/hooks" || vc_refuse "git-hooks-content"
+  vc_git cat-file blob "$(awk -F '\t' '$2 == "RELEASE-MANIFEST.tsv" { print $1 }' "$VC_TMP/root" | awk '{ print $3 }')" > "$VC_TMP/manifest"
+  vc_git cat-file blob "$(awk -F '\t' '$2 == "PROVENANCE.txt" { print $1 }' "$VC_TMP/root" | awk '{ print $3 }')" > "$VC_TMP/provenance"
+  head -n 1 "$VC_TMP/manifest" | grep -q '^# mercury-release-inventory-v1$' || vc_refuse "inventory-format"
+  declared="$(sed -n 's/^inventory_hash:[[:space:]]*//p' "$VC_TMP/provenance" | head -n 1)"
+  actual="$(shasum -a 256 "$VC_TMP/manifest" | awk '{ print $1 }')"
+  [ -n "$declared" ] && [ "$declared" = "$actual" ] || vc_refuse "inventory-hash-mismatch"
+  local inventory_hash="$actual"
+  declared="$(sed -n 's/^furniture_hash:[[:space:]]*//p' "$VC_TMP/provenance" | head -n 1)"
+  furniture="$( {
+    printf 'install.sh\t755\t%s\n' "$(vc_blob_sha "$(awk -F '\t' '$2 == "install.sh" { print $1 }' "$VC_TMP/root" | awk '{ print $3 }')")"
+    printf 'git-hooks/pre-push\t755\t%s\n' "$(vc_blob_sha "$(awk '{ print $3 }' "$VC_TMP/hooks")")"
+  } | shasum -a 256 | awk '{ print $1 }')"
+  [ -n "$declared" ] && [ "$declared" = "$furniture" ] || vc_refuse "furniture-hash-mismatch"
+  vc_git ls-tree --full-tree -r "$VC_COMMIT" -- dist > "$VC_TMP/tree"
+  n_tree="$(wc -l < "$VC_TMP/tree" | tr -d ' ')"; n_rows="$(grep -c -v '^#' "$VC_TMP/manifest" || true)"
+  [ "$n_tree" = "$n_rows" ] || vc_refuse "entry-count-$n_tree-vs-$n_rows"
+  while IFS=$'\t' read -r meta path; do
+    mode="${meta%% *}"; oid="$(printf '%s' "$meta" | awk '{ print $3 }')"; path="${path#dist/}"
+    row="$(awk -F '\t' -v p="$path" '!/^#/ && $4 == p { print; exit }' "$VC_TMP/manifest")"
+    [ -n "$row" ] || vc_refuse "uninventoried-$path"
+    type="$(printf '%s' "$row" | cut -f1)"; imode="$(printf '%s' "$row" | cut -f2)"; declared="$(printf '%s' "$row" | cut -f3)"
+    case "$mode:$type:$imode" in
+      100755:f:755|100644:f:644) [ "$(vc_blob_sha "$oid")" = "$declared" ] || vc_refuse "bytes-$path" ;;
+      120000:l:-) vc_git cat-file blob "$oid" > "$VC_TMP/link"
+                  printf '%s' "$declared" | cmp -s - "$VC_TMP/link" || vc_refuse "link-bytes-$path"
+                  [ -s "$VC_TMP/link" ] || vc_refuse "empty-link-$path"
+                  link_target_inside_tree "dist/$path" "$declared" || vc_refuse "link-escapes-$path" ;;
+      *) vc_refuse "mode-or-type-$path" ;;
+    esac
+  done < "$VC_TMP/tree"
+  release="$(sed -n 's/^version:[[:space:]]*//p' "$VC_TMP/provenance" | head -n 1)"
+  schema="$(sed -n 's/^state_schema:[[:space:]]*//p' "$VC_TMP/provenance" | head -n 1)"
+  case "$release" in v[0-9]*) case "$release" in *[!v0-9.]*) vc_refuse "release-id" ;; esac ;; *) vc_refuse "release-id" ;; esac
+  case "${schema:-1}" in *[!0-9]*|'') vc_refuse "state-schema" ;; esac
+  rm -rf -- "$VC_TMP"
+  printf 'VERIFY_COMMIT commit=%s release=%s inventory_hash=%s furniture_hash=%s state_schema=%s files=%s result=ok\n' "$VC_COMMIT" "$release" "$inventory_hash" "$furniture" "${schema:-1}" "$n_rows"
+}
+
 cmd_inventory() {
+  [ "${1:-}" = --skip-marker ] && { INVENTORY_SKIP_MARKER=1; shift; }
   [ $# -eq 1 ] || { usage >&2; exit 2; }
   inventory_of "$1"
 }
 
 cmd_hash() {
+  [ "${1:-}" = --skip-marker ] && { INVENTORY_SKIP_MARKER=1; shift; }
   [ $# -eq 1 ] || { usage >&2; exit 2; }
   local inv
   inv="$(inventory_of "$1")" || exit 1
@@ -706,6 +802,10 @@ case "${1:-}" in
   hash)
     shift
     cmd_hash "$@"
+    ;;
+  verify-commit)
+    shift
+    cmd_verify_commit "$@"
     ;;
   build)
     shift

@@ -94,10 +94,41 @@ into Mercury with its context intact:
 - `mercury whoami` — inside a Mercury session (an agent pane), print the binding: collab, repo, app,
   app version, the STARTUP the agents were pointed at, and the mode; exits 2 in a plain shell (it
   never guesses from the current directory or a default workspace).
-- `mercury update --dry-run|--confirm` — Operator-approved update of the installed snapshot from a
-  source tree (builds a verified export, then installs it as a new version and repoints `current`).
-  Existing workspaces and development source files are preserved. Version directories are immutable;
-  failed or interrupted installs recover through the installer journal on the next attempt.
+- `mercury update` — one command on a consumer host: fetch the configured channel into a private,
+  push-disabled cache under the install root, verify the fetched commit's exact git objects with the
+  INSTALLED tool (nothing fetched runs before that), install the release as `versions/<release>-<sha>`
+  through the unchanged install chain, and repoint `current`. While a Mercury session is live the
+  release is staged and recorded as pending instead (`<install root>/pending`, bound to the expected
+  current and the verified inventory); it activates at the next idle launch, with `--activate-pending`,
+  or immediately with `--activate-now` (running sessions keep their version). `--check` only reports:
+  exit 0 up-to-date, 10 available, 11 fetch failed (the installed app stays usable offline), 3
+  unverifiable (tampered, no manifest, or a rewind of the installed commit without `--allow-rewind`),
+  12 not installed; it writes the cache and one status line (`update-check.tsv`), nothing else.
+  `--from URL|DIR [--ref NAME] [--save]` selects or saves the channel (`<install root>/update.conf`,
+  0600, written once by the distribution clone's `./install.sh`); a URL carrying credentials is refused
+  and never stored or printed — authentication is git's (credential helper or deploy key).
+  `--rollback [--to DIR] [--allow-downgrade]` activates the previous version (`<install root>/previous`,
+  written with every activation) or DIR through the same verified primitive; a legacy snapshot without
+  an inventory activates with a printed `activate.legacy=1`. `--prune [--keep N] [--include-legacy]
+  [--confirm]` previews, then deletes, retained managed versions; it never touches current, previous,
+  pending, a version referenced by a running process, unmanaged directories, symlinks, or installer
+  residue, and refuses when liveness cannot be established. `--discard-pending` forgets a staged
+  release. `--source DIR --dry-run|--confirm` keeps the developer-host form (source tree -> verified
+  export -> new version); a host whose `update.conf` says `role=source` (`mercury update --save --role
+  source --from <source home>`, one-time) updates from that source home and refuses `--from`.
+  `--source` with `--from`/`--save` is refused. Existing workspaces and development source files are
+  never touched (an inherited `MERCURY_HOME` that is not a Mercury workspace never becomes one).
+  `mercury` prints a one-line notice from the cached check at launch and never fetches; the installed
+  launcher activates a pending release before launching when no session is live. `mercury doctor`
+  WARNs `update.available`, `update.pending` and `install.residue` (owner + next command, no deletion).
+  An installed command binds to ITS OWN installation by default (the marker records `current_link`,
+  `bin_dir`, `workspace`; a custom root never updates the home-directory root by accident);
+  `--installed`/`--bin-dir`/`MERCURY_CURRENT_LINK` override deliberately. `--dry-run` previews every
+  verb and activates, discards or saves nothing (a channel preview still fills the private 0700 cache
+  and says `writes=cache`). Pending records are created and discarded only by the installer under its
+  lock, with physical identities, so prune and activation never disagree about a target. A rebuilt or
+  deleted cache never weakens the rewind rule: the installed commit must be proven an ancestor of the
+  channel head, otherwise `--allow-rewind` is required (also for switching to an unrelated channel).
 - `mercury release --dry-run|--confirm [--dist DIR]` — publish the dogfooded source as ONE verified
   distribution commit + annotated tag in a local, clean git checkout of the distribution repo
   (`--dist` or `MERCURY_DIST_DIR`). Runs the package build gates, writes the canonical inventory

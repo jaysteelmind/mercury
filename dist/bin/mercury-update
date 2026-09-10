@@ -27,14 +27,37 @@ type m_emit >/dev/null 2>&1 || m_emit() { :; }
 DEFAULT_SOURCE="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 . "$SCRIPT_DIR/mercury-install-state.sh"
 SOURCE="${MERCURY_UPDATE_SOURCE:-${MERCURY_SOURCE_ROOT:-$DEFAULT_SOURCE}}"
-CURRENT_LINK="${MERCURY_UPDATE_INSTALLED:-${MERCURY_CURRENT_LINK:-$HOME/.local/share/mercury/current}}"
-BIN_DIR="${MERCURY_UPDATE_BIN_DIR:-${MERCURY_BIN_DIR:-$HOME/.local/bin}}"
-WORKSPACE_DIR="${MERCURY_UPDATE_WORKSPACE:-${MERCURY_INSTALL_WORKSPACE:-${MERCURY_HOME:-$HOME/.mercury}}}"
+# An installed command binds to ITS OWN installation by default (marker of the tree it runs from; a legacy
+# marker falls back to the <root>/versions/<v> shape); explicit flags/env override; a source tree uses HOME.
+OWN_MARKER="$DEFAULT_SOURCE/.mercury-install-root"
+OWN_CURRENT_LINK=""; OWN_BIN_DIR=""; OWN_WORKSPACE=""
+if [ -f "$OWN_MARKER" ]; then
+  OWN_CURRENT_LINK="$(sed -n 's/^current_link:[[:space:]]*//p' "$OWN_MARKER" | head -n 1)"
+  OWN_BIN_DIR="$(sed -n 's/^bin_dir:[[:space:]]*//p' "$OWN_MARKER" | head -n 1)"
+  OWN_WORKSPACE="$(sed -n 's/^workspace:[[:space:]]*//p' "$OWN_MARKER" | head -n 1)"
+  if [ -z "$OWN_CURRENT_LINK" ] && [ "$(basename "$(dirname "$DEFAULT_SOURCE")")" = versions ] && [ -L "$(dirname "$(dirname "$DEFAULT_SOURCE")")/current" ]; then
+    OWN_CURRENT_LINK="$(dirname "$(dirname "$DEFAULT_SOURCE")")/current"
+  fi
+fi
+CURRENT_LINK="${MERCURY_UPDATE_INSTALLED:-${MERCURY_CURRENT_LINK:-${OWN_CURRENT_LINK:-$HOME/.local/share/mercury/current}}}"
+BIN_DIR="${MERCURY_UPDATE_BIN_DIR:-${MERCURY_BIN_DIR:-${OWN_BIN_DIR:-$HOME/.local/bin}}}"
+WORKSPACE_DEFAULT="${OWN_WORKSPACE:-$HOME/.mercury}"
+WORKSPACE_DIR="${MERCURY_UPDATE_WORKSPACE:-${MERCURY_INSTALL_WORKSPACE:-${MERCURY_HOME:-$WORKSPACE_DEFAULT}}}"
 PROJECT_DIR="${MERCURY_PROJECT:-${MERCURY_REPO:-$(pwd -P)}}"
 PROFILE="${MERCURY_UPDATE_PROFILE:-${MERCURY_INSTALL_PROFILE:-generic}}"
 VERSION="${MERCURY_UPDATE_VERSION:-}"
 DRY_RUN=0
 CONFIRM=0
+# claude-code — 2026-09-09 — protocol_version: 1 (consumer slice)
+ORIGINAL_ARGS=("$@")
+SOURCE_EXPLICIT=0; [ -n "${MERCURY_UPDATE_SOURCE:-}" ] && SOURCE_EXPLICIT=1
+WORKSPACE_EXPLICIT=0; { [ -n "${MERCURY_UPDATE_WORKSPACE:-}" ] || [ -n "${MERCURY_INSTALL_WORKSPACE:-}" ]; } && WORKSPACE_EXPLICIT=1
+CHECK=0; FROM=""; REF=""; SAVE=0; ROLE=""; QUIET=0
+ACTIVATE_NOW=0; ACTIVATE_PENDING=0; DISCARD_PENDING=0; ROLLBACK=0; TO=""; ALLOW_DOWNGRADE=0; ALLOW_REWIND=0
+PRUNE=0; KEEP=3; INCLUDE_LEGACY=0
+EXTRA_INSTALL_ARGS=(); STAGE=0; CONSUMER=0
+CANDIDATE_COMMIT=""; CANDIDATE_RELEASE=""; CANDIDATE_HASH=""; CANDIDATE_SCHEMA=""
+WORK=""
 UPDATE_LOG=""
 INSTALL_DIR=""
 BUILD_WORK=""
@@ -49,6 +72,20 @@ usage: mercury update --dry-run [options]
        mercury update --confirm [options]
 
 Manual, Operator-approved update of an installed Mercury snapshot.
+
+Consumer verbs (channel = --from, or <install root>/update.conf saved once by the first install):
+  (no flags)         check the channel and install the available release (stage + defer while a
+                     Mercury session is live); exit 0
+  --check            fetch + verify only; exit 0 up-to-date / 10 available / 11 fetch-failed /
+                     3 unverifiable / 12 not-installed; writes=cache (private clone + one status line)
+  --from URL|DIR     channel for this run; --ref NAME (default main); --save writes update.conf (0600)
+  --activate-pending publish a staged release when no session is live; --activate-now overrides
+  --discard-pending  forget a staged release (its directory stays for --prune)
+  --rollback [--to DIR] [--allow-downgrade]
+                     activate the previous target (or DIR) through the same verified primitive
+  --prune [--keep N] [--include-legacy] [--confirm]
+                     preview/delete retained versions; never current, previous, pending or live ones
+  --allow-rewind     accept a channel that no longer descends from the installed commit
 
 Options:
   --source DIR       source Mercury tree to export (default: current resolved source root)
@@ -148,6 +185,7 @@ fail_update() {
   local message="$1"
   # install.sh exclusively owns activation and rollback. Never remove a committed version here.
   [ -z "${BUILD_WORK:-}" ] || rm -rf -- "$BUILD_WORK"
+  [ -z "${WORK:-}" ] || rm -rf -- "$WORK"
   append_update_log failed "$message"
   die "$message"
 }
@@ -164,13 +202,30 @@ while [ $# -gt 0 ]; do
       ;;
     --source)
       [ $# -ge 2 ] || die "--source requires DIR"
-      SOURCE="$2"
+      SOURCE="$2"; SOURCE_EXPLICIT=1
       shift 2
       ;;
     --source=*)
-      SOURCE="${1#--source=}"
+      SOURCE="${1#--source=}"; SOURCE_EXPLICIT=1
       shift
       ;;
+    --check) CHECK=1; shift ;;
+    --from) [ $# -ge 2 ] || die "--from requires URL|DIR"; FROM="$2"; shift 2 ;;
+    --from=*) FROM="${1#--from=}"; shift ;;
+    --ref) [ $# -ge 2 ] || die "--ref requires NAME"; REF="$2"; shift 2 ;;
+    --save) SAVE=1; shift ;;
+    --role) [ $# -ge 2 ] || die "--role requires NAME"; ROLE="$2"; shift 2 ;;
+    --quiet) QUIET=1; shift ;;
+    --activate-now) ACTIVATE_NOW=1; shift ;;
+    --activate-pending) ACTIVATE_PENDING=1; shift ;;
+    --discard-pending) DISCARD_PENDING=1; shift ;;
+    --rollback) ROLLBACK=1; shift ;;
+    --to) [ $# -ge 2 ] || die "--to requires DIR"; TO="$2"; shift 2 ;;
+    --allow-downgrade) ALLOW_DOWNGRADE=1; shift ;;
+    --allow-rewind) ALLOW_REWIND=1; shift ;;
+    --prune) PRUNE=1; shift ;;
+    --keep) [ $# -ge 2 ] || die "--keep requires N"; KEEP="$2"; shift 2 ;;
+    --include-legacy) INCLUDE_LEGACY=1; shift ;;
     --installed)
       [ $# -ge 2 ] || die "--installed requires PATH"
       CURRENT_LINK="$2"
@@ -191,11 +246,11 @@ while [ $# -gt 0 ]; do
       ;;
     --workspace)
       [ $# -ge 2 ] || die "--workspace requires DIR"
-      WORKSPACE_DIR="$2"
+      WORKSPACE_DIR="$2"; WORKSPACE_EXPLICIT=1
       shift 2
       ;;
     --workspace=*)
-      WORKSPACE_DIR="${1#--workspace=}"
+      WORKSPACE_DIR="${1#--workspace=}"; WORKSPACE_EXPLICIT=1
       shift
       ;;
     --project)
@@ -237,6 +292,348 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$DRY_RUN" -eq 0 ] || [ "$CONFIRM" -eq 0 ] || die "--dry-run and --confirm are mutually exclusive"
+
+# ===== consumer verbs (claude-code — 2026-09-09 — protocol_version: 1) ==============================
+# Every piece of consumer state lives under the SELECTED install root (dirname of the current link):
+# update.conf (channel/ref/role), dist (private push-disabled cache), dist.lock, update-check.tsv
+# (one cached status line), pending (a staged release, bound to its hash + expected current), previous
+# (the rollback target, journaled with each activation). Nothing under ~/.config.
+INSTALL_ROOT="$(dirname "$CURRENT_LINK")"
+VERSIONS_DIR="$INSTALL_ROOT/versions"
+UPDATE_LOG="$INSTALL_ROOT/update.log"
+CONF="$INSTALL_ROOT/update.conf"; CACHE="$INSTALL_ROOT/dist"; CACHE_LOCK="$INSTALL_ROOT/dist.lock"
+CHECK_CACHE="$INSTALL_ROOT/update-check.tsv"; PENDING="$INSTALL_ROOT/pending"; PREVIOUS="$INSTALL_ROOT/previous"
+LIVE_DIR="${MERCURY_LIVE_DIR:-${TMPDIR:-/tmp}/mercury-live-${USER:-user}}"
+INSTALLED_SCRIPT="$(cd "$SCRIPT_DIR/.." && pwd -P)/install.sh"
+PKG="$SCRIPT_DIR/mercury-package"
+usage_die() { printf 'mercury-update: %s\n' "$*" >&2; usage >&2; exit 2; }
+conf_get() { [ -f "$CONF" ] && sed -n "s/^$1=//p" "$CONF" | head -n 1; return 0; }
+marker_of() { [ -f "$1/.mercury-install-root" ] && sed -n "s/^$2:[[:space:]]*//p" "$1/.mercury-install-root" | head -n 1; return 0; }
+installed_real() { [ -L "$CURRENT_LINK" ] && ( cd "$CURRENT_LINK" 2>/dev/null && pwd -P ); }
+write_cache_line() { # result release commit inventory_hash
+  local tmp; mkdir -p "$INSTALL_ROOT"
+  tmp="$(mktemp "$INSTALL_ROOT/.update-check.XXXXXX")" || return 0
+  printf 'ts=%s\tresult=%s\trelease=%s\tcommit=%s\tinventory_hash=%s\tinstalled=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" "$3" "$4" "$(installed_real || printf none)" > "$tmp"
+  mercury_atomic_rename "$tmp" "$CHECK_CACHE" 2>/dev/null || rm -f -- "$tmp"
+}
+# Liveness is host-wide for THIS install root: a coordinator pid file, or any process whose command
+# line references this root's versions or current tree (sessions are pinned to those paths since S0).
+# The process table minus this tool's own ancestry and Mercury's maintenance tools: whatever remains
+# and references this root's trees is a session (agent panes, a coordinator, a shell pinned to a version).
+own_chain() { local p=$$ out=" "; while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null; do out="$out$p "; p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')"; done; printf '%s' "$out"; }
+foreign_processes() { # args of processes outside our chain that are not maintenance tools; fails when ps fails
+  local chain table line pid args
+  chain="$(own_chain)"
+  table="$(ps -eo pid=,args= 2>/dev/null)" || return 1
+  [ -n "$table" ] || return 1
+  printf '%s\n' "$table" | while IFS= read -r line; do
+    line="${line#"${line%%[! ]*}"}"; pid="${line%% *}"; args="${line#* }"
+    case "$chain" in *" $pid "*) continue ;; esac
+    case "$args" in *mercury-update*|*mercury-package*|*mercury-doctor*|*install.sh*|*mercury-release*) continue ;; esac
+    printf '%s\n' "$args"
+  done
+}
+session_live() {
+  local pid procs
+  if [ -f "$LIVE_DIR/mercury-live.pid" ] && pid="$(cat "$LIVE_DIR/mercury-live.pid" 2>/dev/null)" && [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then return 0; fi
+  procs="$(foreign_processes)" || return 0   # liveness unknown -> treat as live (defer; never publish blind)
+  printf '%s\n' "$procs" | grep -qF -e "$INSTALL_ROOT/versions/" -e "$INSTALL_ROOT/current/" && return 0
+  return 1
+}
+phys_or() { mercury_physical_path "$1" 2>/dev/null || printf '%s\n' "$1"; }
+installer_args() { printf '%s\n' --current-link "$CURRENT_LINK" --bin-dir "$BIN_DIR" --workspace "$WORKSPACE_DIR" --project "$PROJECT_DIR"; }
+write_pending() { # target expected_current inventory_hash — installer-owned: lock, recovery, identity, integrity
+  local args=(--record-pending "$1" --current-link "$CURRENT_LINK" --bin-dir "$BIN_DIR" --workspace "$WORKSPACE_DIR" --project "$PROJECT_DIR")
+  [ -z "$2" ] || args+=(--expected-current "$2")
+  [ -z "$3" ] || args+=(--pending-hash "$3")
+  [ -x "$INSTALLED_SCRIPT" ] || die "installed installer missing: $INSTALLED_SCRIPT"
+  MERCURY_INSTALL_PROFILE="$PROFILE" scrub "$INSTALLED_SCRIPT" "${args[@]}" || die "the pending record was not written (see above)"
+}
+scrub() { mercury_without_lock env -u MERCURY_DEFAULT_PROFILE -u MERCURY_VERIFY_MODE -u MERCURY_DOCTOR_MODE -u MERCURY_TRUSTED_CLAUDE_BIN -u MERCURY_TRUSTED_CODEX_BIN -u MERCURY_SOURCE_ROOT MERCURY_DISABLE_LOCAL_PROFILE=1 "$@"; }
+
+# An update never creates, selects or edits a workspace: the workspace only hosts the candidate's
+# post-install checks. An INHERITED binding (MERCURY_HOME from some shell) that is not a Mercury workspace
+# must not turn an update into a scaffold or a refusal; fall back to this user's default workspace.
+workspace_usable() { [ ! -e "$1" ] || { [ -d "$1" ] && { [ -z "$(find "$1" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ] || { [ -f "$1/PROTOCOL_VERSION" ] && { [ -f "$1/STARTUP.md" ] || [ -f "$1/PROTOCOL.md" ]; }; }; }; }; }
+if [ "$WORKSPACE_EXPLICIT" -eq 0 ] && ! workspace_usable "$WORKSPACE_DIR"; then
+  if workspace_usable "$WORKSPACE_DEFAULT"; then
+    printf 'UPDATE workspace=%s note=inherited MERCURY_HOME=%s is not a Mercury workspace; updates never touch workspaces (pass --workspace to choose one)\n' "$WORKSPACE_DEFAULT" "$WORKSPACE_DIR"
+    WORKSPACE_DIR="$WORKSPACE_DEFAULT"
+  else
+    die "no usable workspace for the post-install checks: $WORKSPACE_DIR (inherited) and $WORKSPACE_DEFAULT are not Mercury workspaces; pass --workspace DIR"
+  fi
+fi
+
+# Exclusive modes.
+verbs=$((CHECK + ACTIVATE_PENDING + DISCARD_PENDING + ROLLBACK + PRUNE))
+[ "$verbs" -le 1 ] || usage_die "--check, --activate-pending, --discard-pending, --rollback and --prune are mutually exclusive"
+if [ "$SOURCE_EXPLICIT" -eq 1 ]; then
+  [ -z "$FROM" ] || usage_die "--source and --from are different modes; pass one"
+  [ "$SAVE" -eq 0 ] || usage_die "--save configures a channel; it does not apply to --source (nothing saved)"
+fi
+case "$FROM" in *://*@*) die "the channel URL carries credentials; Mercury never stores them — use git's credential helper or a deploy key and pass the plain URL" ;; esac
+case "$REF" in *[!A-Za-z0-9._/-]*|-*) usage_die "invalid --ref" ;; esac
+if [ -n "$ROLE" ]; then
+  # One-time setup of a publishing host: bare `mercury update` then means "from this source home".
+  [ "$ROLE" = source ] || usage_die "--role accepts: source"
+  [ "$SAVE" -eq 1 ] || usage_die "--role source is a configuration; pass --save"
+  [ -n "$FROM" ] && [ -d "$FROM" ] && [ -x "$FROM/bin/mercury" ] && [ -f "$FROM/packaging/manifest.tsv" ] || usage_die "--role source needs --from <source home> (the Mercury tree this host publishes from)"
+  if [ "$DRY_RUN" -eq 1 ]; then printf 'CHANNEL_DRY_RUN would_save=%s role=source source=%s writes=0\n' "$CONF" "$(mercury_physical_path "$FROM")"; exit 0; fi
+  mkdir -p "$INSTALL_ROOT"
+  tmp="$(mktemp "$INSTALL_ROOT/.update.conf.XXXXXX")"; printf 'role=source\nsource=%s\n' "$(mercury_physical_path "$FROM")" > "$tmp"; chmod 600 "$tmp"; mercury_atomic_rename "$tmp" "$CONF"
+  printf 'CHANNEL saved=%s role=source source=%s\n' "$CONF" "$(mercury_physical_path "$FROM")"
+  exit 0
+fi
+
+# ---- --discard-pending
+if [ "$DISCARD_PENDING" -eq 1 ]; then
+  if [ "$DRY_RUN" -eq 1 ]; then
+    if [ -f "$PENDING" ]; then printf 'PENDING_DRY_RUN would_discard=%s writes=0\n' "$(sed -n 's/^candidate=//p' "$PENDING" | head -n 1)"; else printf 'PENDING_DRY_RUN pending=none writes=0\n'; fi
+    exit 0
+  fi
+  [ -x "$INSTALLED_SCRIPT" ] || die "installed installer missing: $INSTALLED_SCRIPT"
+  MERCURY_INSTALL_PROFILE="$PROFILE" scrub "$INSTALLED_SCRIPT" --discard-pending --current-link "$CURRENT_LINK" --bin-dir "$BIN_DIR" --workspace "$WORKSPACE_DIR" --project "$PROJECT_DIR" || die "the pending record was not discarded (see above)"
+  exit 0
+fi
+
+# ---- activation of a staged release (deferred activation), shared with rollback
+activate_dir() { # target expected_current pending_hash logresult [extra install args...]
+  local target="$1" expected="$2" phash="$3" logresult="$4"; shift 4
+  local args=(--activate "$target" --current-link "$CURRENT_LINK" --bin-dir "$BIN_DIR" --workspace "$WORKSPACE_DIR" --project "$PROJECT_DIR")
+  [ -z "$expected" ] || args+=(--expected-current "$expected")
+  [ -z "$phash" ] || args+=(--pending-hash "$phash")
+  [ "$ALLOW_DOWNGRADE" -eq 0 ] || args+=(--allow-downgrade)
+  [ -x "$INSTALLED_SCRIPT" ] || die "installed installer missing: $INSTALLED_SCRIPT"
+  OLD_TARGET="$(readlink "$CURRENT_LINK" 2>/dev/null || printf none)"; INSTALL_DIR="$target"; SOURCE="$target"; SOURCE_COMMIT="$(marker_of "$target" channel_commit)"
+  local noop=0; [ "$OLD_TARGET" != "$target" ] || noop=1   # already current: the installer only completes recovery
+  if ! MERCURY_INSTALL_PROFILE="$PROFILE" scrub "$INSTALLED_SCRIPT" "${args[@]}" "$@"; then
+    append_update_log "failed" "$logresult refused; current remained at $OLD_TARGET"
+    die "$logresult refused; current remained at $OLD_TARGET"
+  fi
+  [ "$noop" -eq 1 ] || append_update_log "$logresult" ""
+  write_cache_line up-to-date "$(marker_of "$target" release)" "$(marker_of "$target" channel_commit)" "$(marker_of "$target" inventory_hash)"
+}
+# A staged release is activated by --activate-pending (idle only) or --activate-now (also while live).
+if [ "$ACTIVATE_PENDING" -eq 1 ] || { [ "$ACTIVATE_NOW" -eq 1 ] && [ -f "$PENDING" ] && [ "$ROLLBACK" -eq 0 ] && [ "$PRUNE" -eq 0 ] && [ "$CHECK" -eq 0 ]; }; then
+  if [ ! -f "$PENDING" ]; then printf 'ACTIVATE pending=none\n'; exit 0; fi
+  cand="$(sed -n 's/^candidate=//p' "$PENDING" | head -n 1)"; exp="$(sed -n 's/^expected_current=//p' "$PENDING" | head -n 1)"; ph="$(sed -n 's/^inventory_hash=//p' "$PENDING" | head -n 1)"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    printf 'ACTIVATE_DRY_RUN candidate=%s expected_current=%s current=%s live=%s writes=0\n' "$cand" "$exp" "$(readlink "$CURRENT_LINK" 2>/dev/null || printf none)" "$(session_live && printf 1 || printf 0)"
+    exit 0
+  fi
+  if [ "$ACTIVATE_NOW" -eq 0 ] && session_live; then
+    die "a Mercury session is live on this install root; the staged release stays pending (rerun when idle, or --activate-now to publish it: new shells then run the new version until relaunch)"
+  fi
+  [ "$ACTIVATE_NOW" -eq 0 ] || printf 'ACTIVATE_LIVE note=sessions keep their current app; new shells use the new version after publication\n'
+  activate_dir "$cand" "$exp" "$ph" activate
+  printf 'ACTIVATE PASS target=%s\n' "$cand"
+  exit 0
+fi
+
+# ---- --rollback
+if [ "$ROLLBACK" -eq 1 ]; then
+  target="$TO"
+  if [ -z "$target" ]; then
+    if [ -f "$PREVIOUS" ]; then target="$(head -n 1 "$PREVIOUS")"
+    elif [ -f "$UPDATE_LOG" ]; then
+      target="$(awk -F '\t' '{ for (i = 1; i <= NF; i++) { if ($i ~ /^result=(success|activate|rollback)$/) ok = 1; if ($i ~ /^old_target=/) ot = substr($i, 12) } if (ok) last = ot; ok = 0 } END { print last }' "$UPDATE_LOG")"
+      printf 'ROLLBACK previous.source=update.log note=legacy root without a previous file\n'
+    fi
+  fi
+  [ -n "$target" ] && [ "$target" != none ] || die "no rollback target recorded (no previous activation on this root)"
+  [ -d "$target" ] || die "rollback target missing: $target"
+  target="$(mercury_physical_path "$target")"
+  cur="$(readlink "$CURRENT_LINK" 2>/dev/null || printf none)"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    printf 'ROLLBACK_DRY_RUN target=%s current=%s mode=%s writes=0\n' "$target" "$cur" "$( { [ "$ACTIVATE_NOW" -eq 0 ] && session_live; } && printf 'stage-pending' || printf 'activate')"
+    exit 0
+  fi
+  if [ "$target" = "$cur" ]; then
+    activate_dir "$target" "" "" rollback   # completes any interrupted activation; publishes nothing new
+    printf 'ROLLBACK result=no-op target=%s already current\n' "$target"; exit 0
+  fi
+  if [ "$ACTIVATE_NOW" -eq 0 ] && session_live; then
+    # Stage the rollback: a pending record bound to the target as the installed packager sees it now.
+    [ -f "$target/.mercury-install-root" ] || die "rollback target carries no install marker: $target"
+    write_pending "$target" "$cur" "$("$PKG" hash --skip-marker "$target" 2>/dev/null | sed -n 's/^inventory_hash=//p')"
+    printf 'ROLLBACK result=staged pending=%s target=%s note=a session is live; run mercury update --activate-pending when idle\n' "$PENDING" "$target"
+    exit 0
+  fi
+  activate_dir "$target" "$cur" "" rollback
+  printf 'ROLLBACK PASS target=%s previous=%s\n' "$target" "$cur"
+  exit 0
+fi
+
+# ---- --prune
+if [ "$PRUNE" -eq 1 ]; then
+  case "$KEEP" in *[!0-9]*|'') usage_die "--keep requires a number" ;; esac
+  mkdir -p "$INSTALL_ROOT"
+  mercury_lock_enter "$INSTALL_ROOT/.install.lock" "$BASH" "$SCRIPT_PATH" ${ORIGINAL_ARGS[@]+"${ORIGINAL_ARGS[@]}"}
+  procs="$(foreign_processes)" || die "liveness cannot be established (ps failed or empty process table); prune refused — nothing deleted"
+  cur="$(installed_real || printf none)"; prev="$(phys_or "$( [ -f "$PREVIOUS" ] && head -n 1 "$PREVIOUS" || printf none)")"; pend="$(phys_or "$( [ -f "$PENDING" ] && sed -n 's/^candidate=//p' "$PENDING" | head -n 1 || printf none)")"
+  [ -d "$VERSIONS_DIR" ] || { printf 'PRUNE_PLAN keep=0 delete=0 (no versions directory)\n'; exit 0; }
+  del_list=""; nkeep=0; ndel=0; seen=0
+  # newest first by mtime; only real directories that are direct managed children are candidates; the
+  # --keep window counts every managed version from the newest (current included) before protection rules
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    d="$VERSIONS_DIR/$name"
+    if [ -L "$d" ] || [ ! -d "$d" ]; then printf 'PRUNE_RETAIN\t%s\treason=not a real directory (symlink or file)\n' "$d"; continue; fi
+    if [ ! -f "$d/.mercury-install-root" ]; then printf 'PRUNE_RETAIN\t%s\treason=unmanaged (no install marker)\n' "$d"; continue; fi
+    if [ "$(marker_of "$d" version)" != "$name" ]; then printf 'PRUNE_RETAIN\t%s\treason=unmanaged (marker version differs from the directory name)\n' "$d"; continue; fi
+    phys="$(cd "$d" && pwd -P)"; seen=$((seen + 1))
+    if [ "$phys" = "$cur" ]; then nkeep=$((nkeep + 1)); printf 'PRUNE_KEEP\t%s\treason=current\n' "$d"; continue; fi
+    if [ "$phys" = "$prev" ]; then nkeep=$((nkeep + 1)); printf 'PRUNE_KEEP\t%s\treason=previous (rollback target)\n' "$d"; continue; fi
+    if [ "$phys" = "$pend" ]; then nkeep=$((nkeep + 1)); printf 'PRUNE_KEEP\t%s\treason=pending activation\n' "$d"; continue; fi
+    if printf '%s\n' "$procs" | grep -qF "$phys/"; then nkeep=$((nkeep + 1)); printf 'PRUNE_KEEP\t%s\treason=referenced by a running process\n' "$d"; continue; fi
+    if [ -z "$(marker_of "$d" inventory_hash)" ] && [ "$INCLUDE_LEGACY" -eq 0 ]; then printf 'PRUNE_RETAIN\t%s\treason=legacy snapshot without inventory (pass --include-legacy deliberately)\n' "$d"; continue; fi
+    if [ "$seen" -le "$KEEP" ]; then nkeep=$((nkeep + 1)); printf 'PRUNE_KEEP\t%s\treason=within --keep %s\n' "$d" "$KEEP"; continue; fi
+    del_list="$del_list$phys"$'\n'; ndel=$((ndel + 1))
+    printf 'PRUNE_DELETE\t%s\n' "$d"
+  done < <(ls -t "$VERSIONS_DIR" 2>/dev/null)
+  printf 'PRUNE_PLAN keep=%s delete=%s confirm=%s\n' "$nkeep" "$ndel" "$CONFIRM"
+  if [ "$CONFIRM" -eq 1 ] && [ "$ndel" -gt 0 ]; then
+    printf '%s' "$del_list" | while IFS= read -r d; do
+      [ -n "$d" ] || continue
+      # recheck the protected set immediately before each deletion
+      procs="$(foreign_processes)" || { printf 'PRUNE_ABORT liveness lost; nothing further deleted\n'; exit 1; }
+      cur="$(installed_real || printf none)"; prev="$(phys_or "$( [ -f "$PREVIOUS" ] && head -n 1 "$PREVIOUS" || printf none)")"; pend="$(phys_or "$( [ -f "$PENDING" ] && sed -n 's/^candidate=//p' "$PENDING" | head -n 1 || printf none)")"
+      if [ "$d" = "$cur" ] || [ "$d" = "$prev" ] || [ "$d" = "$pend" ] || printf '%s\n' "$procs" | grep -qF "$d/"; then printf 'PRUNE_SKIP\t%s\treason=became protected\n' "$d"; continue; fi
+      rm -rf -- "$d" && printf 'PRUNE_DELETED\t%s\n' "$d"
+      INSTALL_DIR="$d"; OLD_TARGET="$cur"; SOURCE="prune"; SOURCE_COMMIT=none; append_update_log prune ""
+    done
+  fi
+  exit 0
+fi
+
+# ---- mode: explicit --source (dev host / advanced) keeps the historical contract below.
+if [ "$SOURCE_EXPLICIT" -eq 1 ]; then
+  :
+else
+  role="$(conf_get role)"
+  if [ "$role" = source ]; then
+    [ -z "$FROM" ] || die "this host publishes (role=source in $CONF); update it from its source home, not a channel"
+    SOURCE="$(conf_get source)"; [ -n "$SOURCE" ] || die "role=source but no source= in $CONF"
+    if [ "$CHECK" -eq 1 ]; then
+      st="$(run_mercury_env "$SOURCE" "$PROJECT_DIR" "$PROFILE" "$SOURCE/bin/mercury" package status --source "$SOURCE" --installed "$CURRENT_LINK" 2>&1 | sed -n 's/^STATUS .*result=\([a-z-]*\).*/\1/p' | head -n 1)"
+      printf 'UPDATE_CHECK channel=source source=%s result=%s writes=none\n' "$SOURCE" "${st:-unverifiable}"
+      case "$st" in up-to-date) exit 0 ;; stale) exit 10 ;; not-installed) exit 12 ;; *) exit 3 ;; esac
+    fi
+    [ "$DRY_RUN" -eq 1 ] || CONFIRM=1
+  else
+    CHANNEL="${FROM:-$(conf_get channel)}"; REF="${REF:-$(conf_get ref)}"; REF="${REF:-main}"
+    [ -n "$CHANNEL" ] || usage_die "no update channel configured for $INSTALL_ROOT: run  mercury update --check --from <git-url-or-path> --save  once (a distribution clone's ./install.sh saves it automatically)"
+    CONSUMER=1
+  fi
+fi
+
+if [ "$CONSUMER" -eq 1 ]; then
+  if ! installed_real >/dev/null 2>&1; then
+    printf 'UPDATE_CHECK channel=%s ref=%s result=not-installed installed=none writes=none\n' "$CHANNEL" "$REF"
+    [ "$CHECK" -eq 1 ] || die "no installed Mercury under $INSTALL_ROOT; bootstrap it with the distribution clone's ./install.sh"
+    exit 12
+  fi
+  mkdir -p "$INSTALL_ROOT"
+  # The lock helper re-executes this script in place (an exec never runs EXIT traps): scratch is allocated
+  # only after it, so nothing leaks per invocation.
+  mercury_lock_enter "$CACHE_LOCK" "$BASH" "$SCRIPT_PATH" ${ORIGINAL_ARGS[@]+"${ORIGINAL_ARGS[@]}"}
+  WORK="$(mktemp -d "${TMPDIR:-/tmp}/mercury-update.XXXXXX")"; trap 'rm -rf -- "$WORK"' EXIT
+  if [ ! -d "$CACHE/objects" ]; then
+    # Private cache: created 0700 by this tool; a pre-existing directory keeps whatever mode its owner chose.
+    [ -d "$CACHE" ] || mkdir -m 700 "$CACHE" || die "cannot create the update cache: $CACHE"
+    git init -q --bare "$CACHE" || die "cannot create the update cache: $CACHE"
+  fi
+  mkdir -p "$CACHE/no-hooks"
+  git -C "$CACHE" config remote.origin.url "$CHANNEL"; git -C "$CACHE" config remote.origin.pushurl DISABLED; git -C "$CACHE" config core.hooksPath "$CACHE/no-hooks"
+  export GIT_TERMINAL_PROMPT=0
+  [ -n "${GIT_SSH_COMMAND:-}" ] || export GIT_SSH_COMMAND='ssh -o BatchMode=yes'
+  case "$REF" in refs/*) refspec="$REF" ;; *) refspec="refs/heads/$REF" ;; esac
+  fetched=0
+  if scrub git -C "$CACHE" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 fetch -q --no-tags "$CHANNEL" "+$refspec:refs/mercury/candidate" 2>"$WORK/fetch.err"; then fetched=1
+  else case "$REF" in refs/*) ;; *) scrub git -C "$CACHE" fetch -q --no-tags "$CHANNEL" "+refs/tags/$REF:refs/mercury/candidate" 2>>"$WORK/fetch.err" && fetched=1 ;; esac; fi
+  if [ "$fetched" -eq 0 ] || ! commit="$(git -C "$CACHE" rev-parse --verify -q 'refs/mercury/candidate^{commit}' 2>/dev/null)" || [ -z "$commit" ]; then
+    printf 'UPDATE_CHECK channel=%s ref=%s result=fetch-failed installed=%s writes=cache note=%s\n' "$CHANNEL" "$REF" "$(installed_real)" "$(tr '\n' ' ' < "$WORK/fetch.err" | cut -c1-160)"
+    exit 11
+  fi
+  if ! vout="$(scrub "$PKG" verify-commit "$CACHE" "$commit" 2>&1)"; then
+    printf 'UPDATE_CHECK channel=%s ref=%s commit=%s result=unverifiable writes=cache reason=%s\n' "$CHANNEL" "$REF" "$commit" "$(printf '%s\n' "$vout" | sed -n 's/.*reason=//p' | head -n 1)"
+    exit 3
+  fi
+  CANDIDATE_COMMIT="$commit"
+  CANDIDATE_RELEASE="$(printf '%s\n' "$vout" | sed -n 's/.*release=\([^ ]*\).*/\1/p' | head -n 1)"
+  CANDIDATE_HASH="$(printf '%s\n' "$vout" | sed -n 's/.*inventory_hash=\([0-9a-f]*\).*/\1/p' | head -n 1)"
+  CANDIDATE_SCHEMA="$(printf '%s\n' "$vout" | sed -n 's/.*state_schema=\([0-9]*\).*/\1/p' | head -n 1)"
+  inst="$(installed_real)"; inst_commit="$(marker_of "$inst" channel_commit)"; inst_hash="$(marker_of "$inst" inventory_hash)"
+  [ -n "$inst_hash" ] || inst_hash="$("$PKG" hash --skip-marker "$inst" 2>/dev/null | sed -n 's/^inventory_hash=//p')"
+  if [ -n "$inst_commit" ] && [ "$inst_commit" != none ] && [ "$inst_commit" != "$commit" ]; then
+    # The cache is disposable; the installed commit is authoritative. Ancestry must be PROVEN: the installed
+    # commit must be present (a full fetch of the ref brings every ancestor of the candidate; a missing one
+    # means the channel moved backwards or is a different history) and be an ancestor of the candidate.
+    git -C "$CACHE" cat-file -e "$inst_commit^{commit}" 2>/dev/null || scrub git -C "$CACHE" fetch -q --no-tags "$CHANNEL" "$inst_commit" >/dev/null 2>&1 || true
+    if ! { git -C "$CACHE" cat-file -e "$inst_commit^{commit}" 2>/dev/null && git -C "$CACHE" merge-base --is-ancestor "$inst_commit" "$commit" 2>/dev/null; }; then
+      if [ "$ALLOW_REWIND" -eq 0 ]; then
+        printf 'UPDATE_CHECK channel=%s ref=%s commit=%s result=unverifiable writes=cache reason=rewind installed_commit=%s note=the installed commit is not an ancestor of the channel head (rewind, or a different channel); pass --allow-rewind deliberately\n' "$CHANNEL" "$REF" "$commit" "$inst_commit"
+        exit 3
+      fi
+      printf 'UPDATE_CHECK note=--allow-rewind: installed commit %s is not an ancestor of %s\n' "$inst_commit" "$commit"
+    fi
+  fi
+  if [ "$SAVE" -eq 1 ] && [ "$DRY_RUN" -eq 1 ]; then
+    printf 'CHANNEL_DRY_RUN would_save=%s channel=%s ref=%s writes=cache\n' "$CONF" "$CHANNEL" "$REF"
+  elif [ "$SAVE" -eq 1 ]; then
+    tmp="$(mktemp "$INSTALL_ROOT/.update.conf.XXXXXX")"; printf 'channel=%s\nref=%s\n' "$CHANNEL" "$REF" > "$tmp"; chmod 600 "$tmp"; mercury_atomic_rename "$tmp" "$CONF"
+    printf 'CHANNEL saved=%s\n' "$CONF"
+  fi
+  if [ "$inst_hash" = "$CANDIDATE_HASH" ]; then
+    write_cache_line up-to-date "$CANDIDATE_RELEASE" "$commit" "$CANDIDATE_HASH"
+    [ "$QUIET" -eq 1 ] || printf 'UPDATE_CHECK channel=%s ref=%s commit=%s release=%s inventory_hash=%s installed=%s result=up-to-date writes=cache\n' "$CHANNEL" "$REF" "$commit" "$CANDIDATE_RELEASE" "$CANDIDATE_HASH" "$inst"
+    [ "$CHECK" -eq 1 ] || printf 'UPDATE result=up-to-date action=no-op\n'
+    exit 0
+  fi
+  write_cache_line available "$CANDIDATE_RELEASE" "$commit" "$CANDIDATE_HASH"
+  [ "$QUIET" -eq 1 ] || printf 'UPDATE_CHECK channel=%s ref=%s commit=%s release=%s inventory_hash=%s installed=%s installed_inventory_hash=%s result=available writes=cache\n' "$CHANNEL" "$REF" "$commit" "$CANDIDATE_RELEASE" "$CANDIDATE_HASH" "$inst" "$inst_hash"
+  [ "$CHECK" -eq 0 ] || exit 10
+  if [ -f "$PENDING" ]; then
+    if [ "$(sed -n 's/^inventory_hash=//p' "$PENDING" | head -n 1)" = "$CANDIDATE_HASH" ]; then
+      printf 'UPDATE result=pending-exists candidate=%s note=already staged; run mercury update --activate-pending (or --activate-now)\n' "$(sed -n 's/^candidate=//p' "$PENDING" | head -n 1)"; exit 0
+    fi
+    die "a different release is already staged ($PENDING); activate it (--activate-pending) or forget it (--discard-pending) first"
+  fi
+  # Owned, verified staging input: the commit's dist/ extracted from the cache objects; its inventory
+  # must equal the commit's manifest BEFORE anything from it executes.
+  mkdir -p "$WORK/cand"
+  git -C "$CACHE" archive "$commit" dist | tar -x -C "$WORK/cand" || die "cannot extract the candidate"
+  git -C "$CACHE" cat-file blob "$commit:RELEASE-MANIFEST.tsv" > "$WORK/cand/manifest"
+  "$PKG" inventory "$WORK/cand/dist" 2>/dev/null | cmp -s - "$WORK/cand/manifest" || die "extracted candidate does not match its manifest; nothing executed, nothing installed"
+  SOURCE="$WORK/cand/dist"; SOURCE_EXPLICIT=1
+  [ -n "$VERSION" ] || VERSION="$CANDIDATE_RELEASE-$(git -C "$CACHE" rev-parse --short "$commit")"
+  EXTRA_INSTALL_ARGS=(--release "$CANDIDATE_RELEASE" --channel-commit "$commit" --state-schema "${CANDIDATE_SCHEMA:-1}")
+  if [ -e "$VERSIONS_DIR/$VERSION" ]; then
+    # This release was installed before (e.g. staged, then discarded) and is retained: reuse it only if the
+    # installed packager recomputes exactly the verified inventory over it; otherwise leave it to --prune.
+    existing="$VERSIONS_DIR/$VERSION"
+    [ -f "$existing/.mercury-install-root" ] && [ "$("$PKG" inventory --skip-marker "$existing" 2>/dev/null | shasum -a 256 | awk '{ print $1 }')" = "$CANDIDATE_HASH" ] \
+      || die "a directory already occupies $existing but does not match the verified release; remove it with mercury update --prune (or by hand) and rerun"
+    printf 'UPDATE result=retained candidate=%s note=this release is already installed and byte-identical to the channel; activating it\n' "$existing"
+    [ "$DRY_RUN" -eq 0 ] || { printf 'UPDATE_DRY_RUN PASS writes=cache\n'; exit 0; }
+    if [ "$ACTIVATE_NOW" -eq 0 ] && session_live; then
+      write_pending "$existing" "$(readlink "$CURRENT_LINK")" "$CANDIDATE_HASH"
+      printf 'UPDATE result=staged candidate=%s pending=%s release=%s next=mercury update --activate-pending\n' "$existing" "$PENDING" "$CANDIDATE_RELEASE"; exit 0
+    fi
+    activate_dir "$existing" "$(readlink "$CURRENT_LINK")" "$CANDIDATE_HASH" activate
+    printf 'UPDATE PASS old_target=%s new_target=%s log=%s\n' "$OLD_TARGET" "$existing" "$UPDATE_LOG"; exit 0
+  fi
+  if [ "$DRY_RUN" -eq 0 ]; then
+    CONFIRM=1
+    if [ "$ACTIVATE_NOW" -eq 0 ] && session_live; then
+      STAGE=1; EXTRA_INSTALL_ARGS+=(--stage-only --pending-hash "$CANDIDATE_HASH")
+      printf 'UPDATE live_session=1 action=stage note=the release is installed and recorded as pending; activate when idle (mercury update --activate-pending) or now (--activate-now)\n'
+    elif [ "$ACTIVATE_NOW" -eq 1 ] && session_live; then
+      printf 'UPDATE live_session=1 action=activate-now note=sessions keep their current app; new shells use the new version after publication\n'
+    fi
+  fi
+fi
+
 if [ "$DRY_RUN" -eq 0 ] && [ "$CONFIRM" -eq 0 ]; then
   usage >&2
   die "real update requires --confirm; rerun with --dry-run to preview"
@@ -253,6 +650,7 @@ esac
 
 SOURCE="$(canonical_dir "$SOURCE")"
 SOURCE_COMMIT="$(source_commit)"
+[ "$CONSUMER" -eq 0 ] || SOURCE_COMMIT="$CANDIDATE_COMMIT"
 if source_is_dirty; then
   die "refusing dirty source tree: $SOURCE"
 fi
@@ -306,18 +704,19 @@ case "$STATUS_OUTPUT" in
 esac
 
 if [ "$DRY_RUN" -eq 1 ]; then
+  [ "$CONSUMER" -eq 0 ] || printf 'UPDATE_DRY_RUN channel=%s commit=%s release=%s inventory_hash=%s staging=%s\n' "$CHANNEL" "$CANDIDATE_COMMIT" "$CANDIDATE_RELEASE" "$CANDIDATE_HASH" "$( { [ "$ACTIVATE_NOW" -eq 0 ] && session_live; } && printf deferred || printf immediate)"
   printf 'UPDATE_DRY_RUN planned_export=%s\n' "$INSTALL_ROOT/.update-build-$VERSION/export"
   printf 'UPDATE_DRY_RUN planned_install_dir=%s\n' "$INSTALL_DIR"
   print_command "$SOURCE/bin/mercury" package build --source "$SOURCE" --output "$INSTALL_ROOT/.update-build-$VERSION/export"
   print_command "$INSTALL_ROOT/.update-build-$VERSION/export/install.sh" --install --confirm --source "$INSTALL_ROOT/.update-build-$VERSION/export" --install-dir "$INSTALL_DIR" --current-link "$CURRENT_LINK" --bin-dir "$BIN_DIR" --workspace "$WORKSPACE_DIR" --project "$PROJECT_DIR" --version "$VERSION"
-  printf 'UPDATE_DRY_RUN PASS writes=0\n'
+  printf 'UPDATE_DRY_RUN PASS writes=%s\n' "$( [ "$CONSUMER" -eq 1 ] && printf cache || printf 0)"
   exit 0
 fi
 
 [ ! -e "$INSTALL_DIR" ] || die "fresh install dir already exists: $INSTALL_DIR"
 
 mkdir -p "$INSTALL_ROOT" "$VERSIONS_DIR"
-trap '[ -z "${BUILD_WORK:-}" ] || rm -rf -- "$BUILD_WORK"' EXIT
+trap '[ -z "${BUILD_WORK:-}" ] || rm -rf -- "$BUILD_WORK"; [ -z "${WORK:-}" ] || rm -rf -- "$WORK"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -327,16 +726,27 @@ if ! run_mercury_env "$SOURCE" "$PROJECT_DIR" "$PROFILE" "$SOURCE/bin/mercury" p
   fail_update "package build failed"
 fi
 EXPORT_HASH="$(tree_hash "$EXPORT_DIR")"
-if ! MERCURY_INSTALL_PROFILE="$PROFILE" "$EXPORT_DIR/install.sh" --install --confirm --source "$EXPORT_DIR" \
+if ! MERCURY_INSTALL_PROFILE="$PROFILE" scrub "$EXPORT_DIR/install.sh" --install --confirm --source "$EXPORT_DIR" \
   --install-dir "$INSTALL_DIR" --current-link "$CURRENT_LINK" --bin-dir "$BIN_DIR" \
-  --workspace "$WORKSPACE_DIR" --project "$PROJECT_DIR" --version "$VERSION"; then
+  --workspace "$WORKSPACE_DIR" --project "$PROJECT_DIR" --version "$VERSION" ${EXTRA_INSTALL_ARGS[@]+"${EXTRA_INSTALL_ARGS[@]}"}; then
   fail_update "install failed; current remained at $OLD_TARGET"
 fi
 
+if [ "$STAGE" -eq 1 ]; then
+  [ -f "$PENDING" ] || fail_update "staging finished but no pending record was published"
+  append_update_log "staged" ""
+  rm -rf "$BUILD_WORK"
+  trap - EXIT INT TERM
+  [ -z "$WORK" ] || rm -rf -- "$WORK"
+  printf 'UPDATE result=staged candidate=%s pending=%s release=%s next=mercury update --activate-pending\n' "$INSTALL_DIR" "$PENDING" "${CANDIDATE_RELEASE:-none}"
+  exit 0
+fi
 if [ "$(readlink "$CURRENT_LINK")" != "$INSTALL_DIR" ]; then
   fail_update "current link did not point at new install after install"
 fi
 append_update_log "success" ""
+[ "$CONSUMER" -eq 0 ] || write_cache_line up-to-date "$CANDIDATE_RELEASE" "$CANDIDATE_COMMIT" "$CANDIDATE_HASH"
 rm -rf "$BUILD_WORK"
 trap - EXIT INT TERM
+[ -z "$WORK" ] || rm -rf -- "$WORK"
 printf 'UPDATE PASS old_target=%s new_target=%s export_hash=%s log=%s\n' "$OLD_TARGET" "$INSTALL_DIR" "$EXPORT_HASH" "$UPDATE_LOG"

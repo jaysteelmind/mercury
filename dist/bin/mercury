@@ -76,6 +76,53 @@ TRUSTED_CODEX_BIN="${MERCURY_TRUSTED_CODEX_BIN:-}"
 LIVE_BIN="${MERCURY_LIVE_BIN:-$SOURCE_ROOT/bin/mercury-live}"
 PACKAGE_BIN="${MERCURY_PACKAGE_BIN:-$SOURCE_ROOT/bin/mercury-package}"
 UPDATE_BIN="${MERCURY_UPDATE_BIN:-$SOURCE_ROOT/bin/mercury-update}"
+# Slice 3 consumer (claude-code — 2026-09-09 — protocol_version: 1): launch reads ONLY the cached result
+# of the last `mercury update --check` and the pending record under the install root; it never fetches.
+# The launcher binds to the installation of the tree it runs from (marker current_link, legacy shape
+# fallback); MERCURY_CURRENT_LINK overrides; a source tree falls back to the home default.
+mercury_own_current_link() {
+  local m="$SOURCE_ROOT/.mercury-install-root" cl=""
+  [ -f "$m" ] && cl="$(sed -n 's/^current_link:[[:space:]]*//p' "$m" | head -n 1)"
+  if [ -z "$cl" ] && [ -f "$m" ] && [ "$(basename "$(dirname "$SOURCE_ROOT")")" = versions ] && [ -L "$(dirname "$(dirname "$SOURCE_ROOT")")/current" ]; then cl="$(dirname "$(dirname "$SOURCE_ROOT")")/current"; fi
+  printf '%s\n' "${MERCURY_CURRENT_LINK:-${cl:-$HOME/.local/share/mercury/current}}"
+}
+MERCURY_INSTALL_ROOT_DIR="$(dirname "$(mercury_own_current_link)")"
+mercury_update_notice() {
+  local link cur line hash release cur_hash
+  link="$MERCURY_INSTALL_ROOT_DIR/current"
+  [ -L "$link" ] || return 0
+  cur="$(cd "$link" 2>/dev/null && pwd -P)" || return 0
+  if [ -f "$MERCURY_INSTALL_ROOT_DIR/update-check.tsv" ] && line="$(tail -n 1 "$MERCURY_INSTALL_ROOT_DIR/update-check.tsv" 2>/dev/null)" && [ -n "$line" ]; then
+    case "$line" in *"result=available"*)
+      hash="$(printf '%s\n' "$line" | tr '\t' '\n' | sed -n 's/^inventory_hash=//p' | head -n 1)"
+      release="$(printf '%s\n' "$line" | tr '\t' '\n' | sed -n 's/^release=//p' | head -n 1)"
+      cur_hash="$(sed -n 's/^inventory_hash:[[:space:]]*//p' "$cur/.mercury-install-root" 2>/dev/null | head -n 1)"
+      [ -n "$hash" ] && [ "$hash" = "$cur_hash" ] || printf 'mercury: update available: %s (installed %s); run: mercury update\n' "$release" "$(basename "$cur")" >&2 ;;
+    esac
+  fi
+  if [ -f "$MERCURY_INSTALL_ROOT_DIR/pending" ]; then
+    printf 'mercury: update pending: %s staged; it activates at the next idle launch, or now with: mercury update --activate-pending\n' "$(sed -n 's/^candidate=//p' "$MERCURY_INSTALL_ROOT_DIR/pending" | head -n 1)" >&2
+  fi
+}
+# Deferred activation at launch: only the INSTALLED launcher, only when no coordinator is alive, local and
+# offline (the installed installer revalidates the candidate under the install lock). On success the new
+# version is launched through the current link; on refusal this version launches and the record stays.
+mercury_activate_pending_at_launch() {
+  local pid live_dir="${MERCURY_LIVE_DIR:-${TMPDIR:-/tmp}/mercury-live-${USER:-user}}"
+  [ -f "$MERCURY_INSTALL_ROOT_DIR/pending" ] || return 0
+  [ "${MERCURY_ACTIVATED_RELAUNCH:-0}" != 1 ] || return 0
+  [ -f "$SOURCE_ROOT/.mercury-install-root" ] || return 0
+  [ -x "$UPDATE_BIN" ] || return 0
+  if [ -f "$live_dir/mercury-live.pid" ] && pid="$(cat "$live_dir/mercury-live.pid" 2>/dev/null)" && [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then return 0; fi
+  if "$UPDATE_BIN" --activate-pending >&2; then
+    if [ -x "$MERCURY_INSTALL_ROOT_DIR/current/bin/mercury" ] && [ "$(cd "$MERCURY_INSTALL_ROOT_DIR/current" 2>/dev/null && pwd -P)" != "$SOURCE_ROOT" ]; then
+      printf 'mercury: activated the pending release; launching it\n' >&2
+      MERCURY_ACTIVATED_RELAUNCH=1 exec "$MERCURY_INSTALL_ROOT_DIR/current/bin/mercury" "$@"
+    fi
+  else
+    printf 'mercury: the pending release was not activated (see above); launching the installed version\n' >&2
+  fi
+}
 INIT_BIN="${MERCURY_INIT_BIN:-$SOURCE_ROOT/bin/mercury-init}"
 LIVE_PERCENT="${MERCURY_LIVE_PERCENT:-32}"
 ATTACH="${MERCURY_ATTACH:-1}"
@@ -940,6 +987,8 @@ case "${1:-}" in
     resolve_startup_doc
     resolve_launch_profile
     check_prereqs
+    mercury_update_notice
+    [ ! -f "$MERCURY_INSTALL_ROOT_DIR/pending" ] || printf 'update_pending=%s\n' "$(sed -n 's/^candidate=//p' "$MERCURY_INSTALL_ROOT_DIR/pending" | head -n 1)"
     DRY_PROJECT="${PICKED_NAME:-<pwd-default>}"
     [ "$FIRST_CONTACT" = "1" ] && DRY_PROJECT='<first-contact>'
     [ "$IMPORT_MODE" = "1" ] && DRY_PROJECT='<import>'
@@ -955,6 +1004,7 @@ case "${1:-}" in
     mercury_whoami "$@"
     ;;
   "")
+    mercury_activate_pending_at_launch "$@"
     mercury_select_project
     mercury_apply_pick
     ;;
@@ -981,6 +1031,7 @@ if tmux has-session -t "$SESSION" 2>/dev/null; then
   echo "mercury: session '$SESSION' already running - attaching."
   exec tmux attach -t "$SESSION"
 fi
+mercury_update_notice
 
 # Pane prompt suffix: tell the agents which mode this is. FIRST CONTACT (new install / menu 0 / mercurynew)
 # means align + wait for the Operator to define the project; a selected project means load its brief first;

@@ -23,6 +23,23 @@ DRY_RUN=0
 INSTALL=0
 CONFIRM=0
 MARKER_FILE=".mercury-install-root"
+# claude-code — 2026-09-09 — protocol_version: 1 (consumer slice): identity + channel + activation
+RELEASE="${MERCURY_INSTALL_RELEASE:-none}"
+CHANNEL_COMMIT="${MERCURY_INSTALL_CHANNEL_COMMIT:-none}"
+STATE_SCHEMA="${MERCURY_INSTALL_STATE_SCHEMA:-1}"
+CHANNEL=""
+CHANNEL_REF="main"
+STAGE_ONLY=0
+ACTIVATE=""
+EXPECTED_CURRENT=""
+PENDING_HASH=""
+ALLOW_DOWNGRADE=0
+INVENTORY_HASH=""
+RECORD_PENDING=""
+DISCARD_PENDING_OP=0
+# Comparison identity for install paths: physical when the path exists, textual tail otherwise.
+norm_path() { mercury_physical_path "$1" 2>/dev/null || printf '%s\n' "$1"; }
+link_identity() { printf '%s/%s\n' "$(norm_path "$(dirname "$1")")" "$(basename "$1")"; }
 
 usage() {
   cat <<'EOF'
@@ -42,6 +59,17 @@ Options:
   --project DIR          project repo for agents (default: MERCURY_PROJECT,
                          MERCURY_REPO, or cwd)
   --source DIR           packaged source tree (default: directory containing install.sh)
+  --release ID           release id recorded in the install marker (default: none)
+  --channel-commit SHA   distribution commit recorded in the marker (default: none)
+  --state-schema N       state schema recorded in the marker (default: 1)
+  --channel URL --ref R  save the update channel ONCE into <install root>/update.conf (never overwrites)
+  --stage-only           install the version directory and record it as PENDING; publish no links
+  --activate DIR         publish an already-installed version directory (deferred activation, rollback):
+                         verified with THIS installer's packager before its code runs, checks before the
+                         current commit, previous target journaled with it
+  --expected-current P   with --activate: refuse unless current resolves to P (pending record binding)
+  --pending-hash H       with --activate: refuse unless the recomputed inventory equals H
+  --allow-downgrade      with --activate: allow a lower state_schema than the current one
 EOF
 }
 
@@ -225,9 +253,191 @@ prepare_install_dir() {
   mkdir -p "$(dirname "$INSTALL_DIR")"
   stage="$(mercury_tx_stage "$JOURNAL" "$(dirname "$INSTALL_DIR")")"
   cp -pR "$SOURCE_ROOT/." "$stage/"
-  printf 'protocol_version: 1\nversion: %s\nsource: %s\n' "$VERSION" "$SOURCE_ROOT" > "$stage/$MARKER_FILE"
+  local inv_hash=""
+  if [ -x "$SOURCE_ROOT/bin/mercury-package" ]; then
+    # Provenance of what is installed: the SOURCE tree's own packager over the source tree.
+    inv_hash="$("$SOURCE_ROOT/bin/mercury-package" hash "$SOURCE_ROOT" 2>/dev/null | sed -n 's/^inventory_hash=//p')" || inv_hash=""
+    [ -n "$inv_hash" ] || die "cannot compute the inventory of $SOURCE_ROOT"
+  else
+    printf 'INSTALL note=source carries no packager; marker without inventory (legacy identity)\n'
+  fi
+  INVENTORY_HASH="$inv_hash"
+  # The binding lines let every installed command (updater, launcher, doctor) resolve ITS OWN installation
+  # by default instead of the home directory's; explicit flags/env still override.
+  printf 'protocol_version: 1\nversion: %s\nsource: %s\ninventory_hash: %s\nrelease: %s\nchannel_commit: %s\nstate_schema: %s\ninstalled_utc: %s\ncurrent_link: %s\nbin_dir: %s\nworkspace: %s\n' \
+    "$(basename "$INSTALL_DIR")" "$SOURCE_ROOT" "$inv_hash" "$RELEASE" "$CHANNEL_COMMIT" "$STATE_SCHEMA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    "$(link_identity "$CURRENT_LINK")" "$(norm_path "$BIN_DIR")" "$(norm_path "$WORKSPACE_DIR")" > "$stage/$MARKER_FILE"
   install_dir_is_replaceable
   mercury_tx_publish "$JOURNAL" "$stage" "$INSTALL_DIR"
+}
+
+# The previous target lands with the current commit: journaled publish immediately before the links.
+record_previous() {
+  local old stage
+  old="$(readlink "$CURRENT_LINK" 2>/dev/null || printf 'none')"
+  stage="$(mercury_tx_stage "$JOURNAL" "$(dirname "$CURRENT_LINK")")"
+  printf '%s\n' "$old" > "$stage/previous"
+  mercury_tx_publish "$JOURNAL" "$stage/previous" "$(dirname "$CURRENT_LINK")/previous"
+}
+
+# One-time channel bootstrap: written only when no conf exists (a source role or an explicit channel wins).
+save_channel_once() {
+  local conf="$(dirname "$CURRENT_LINK")/update.conf" tmp
+  [ -n "$CHANNEL" ] || return 0
+  case "$CHANNEL" in *://*@*) printf 'WARN channel with embedded credentials not saved\n'; return 0 ;; esac
+  if [ -e "$conf" ]; then printf 'CHANNEL kept=%s\n' "$conf"; return 0; fi
+  tmp="$(mktemp "$(dirname "$CURRENT_LINK")/.update.conf.XXXXXX")"
+  printf 'channel=%s\nref=%s\n' "$CHANNEL" "$CHANNEL_REF" > "$tmp"; chmod 600 "$tmp"
+  mercury_atomic_rename "$tmp" "$conf"
+  printf 'CHANNEL saved=%s ref=%s\n' "$conf" "$CHANNEL_REF"
+}
+
+# Pending record (stage-only): the commit point of a staged install. Bound to the candidate, the hash the
+# INSTALLED packager computed (passed in by the updater), the channel commit and the expected current.
+current_identity() { # physical path of the current target, or none
+  local old; old="$(readlink "$CURRENT_LINK" 2>/dev/null || printf 'none')"
+  if [ "$old" != none ] && [ -d "$old" ]; then norm_path "$old"; else printf 'none\n'; fi
+}
+# The pending record names ONE intent per install root. Both writers (a stage-only install and
+# --record-pending) hold the install owner lock here, but the lock was taken AFTER their preflight: the
+# record is re-read now, at publication time, and a record naming a DIFFERENT candidate is preserved
+# byte-for-byte while this transaction fails and rolls back only what it owns.
+pending_conflict_check() {
+  local root existing
+  root="$(dirname "$CURRENT_LINK")"
+  [ -f "$root/pending" ] || return 0
+  existing="$(norm_path "$(sed -n 's/^candidate=//p' "$root/pending" | head -n 1)")"
+  [ "$existing" = "$(norm_path "$INSTALL_DIR")" ] || die "PENDING refused: another candidate is already staged ($existing) — its record is preserved; activate it (mercury update --activate-pending) or forget it (--discard-pending) before staging $(norm_path "$INSTALL_DIR")"
+}
+record_pending() {
+  local stage
+  pending_conflict_check
+  stage="$(mercury_tx_stage "$JOURNAL" "$(dirname "$CURRENT_LINK")")"
+  printf 'candidate=%s\nexpected_current=%s\ninventory_hash=%s\nchannel_commit=%s\nrelease=%s\nstate_schema=%s\nts=%s\n' \
+    "$(norm_path "$INSTALL_DIR")" "$(current_identity)" "${PENDING_HASH:-$INVENTORY_HASH}" "$CHANNEL_COMMIT" "$RELEASE" "$STATE_SCHEMA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$stage/pending"
+  mercury_tx_publish "$JOURNAL" "$stage/pending" "$(dirname "$CURRENT_LINK")/pending" commit
+}
+
+marker_field() { sed -n "s/^$2:[[:space:]]*//p" "$1/$MARKER_FILE" 2>/dev/null | head -n 1; }
+
+# Activation of an already-installed version directory: verification with THIS (installed) tree's
+# packager BEFORE the target's code runs, checks BEFORE the current commit, previous journaled with it.
+run_activate() {
+  local root versions target base old old_phys cur_schema new_schema recomputed marker_hash legacy=0
+  root="$(dirname "$CURRENT_LINK")"; versions="$root/versions"
+  target="$(mercury_physical_path "$ACTIVATE")"
+  [ -d "$target" ] && [ ! -L "$ACTIVATE" ] || die "ACTIVATE target is not a real directory: $ACTIVATE"
+  [ "$(dirname "$target")" = "$(mercury_physical_path "$versions")" ] || die "ACTIVATE target is not a direct child of $versions: $target"
+  base="$(basename "$target")"
+  [ -f "$target/$MARKER_FILE" ] || die "ACTIVATE target carries no install marker: $target"
+  [ "$(marker_field "$target" version)" = "$base" ] || die "ACTIVATE target is not a managed version (marker version differs from the directory name): $target"
+  mercury_lock_enter "$root/.install.lock" "$BASH" "$SCRIPT_DIR/install.sh" "${ORIGINAL_ARGS[@]}"
+  JOURNAL="$root/.install-transaction"
+  mercury_tx_recover "$JOURNAL" || die "previous install has a recovery conflict: $JOURNAL"
+  old="$(readlink "$CURRENT_LINK" 2>/dev/null || printf 'none')"
+  old_phys="$(current_identity)"
+  if [ "$old_phys" = "$target" ]; then
+    # This SAME candidate is already current: either our own interrupted activation (recovery above finished
+    # its remaining journaled ops) or another activation that published it. Idempotent: consume a pending
+    # record naming this target, publish nothing. A record expecting some OTHER current is still refused below.
+    if [ -f "$root/pending" ] && [ "$(norm_path "$(sed -n 's/^candidate=//p' "$root/pending" | head -n 1)")" = "$target" ]; then rm -f -- "$root/pending"; fi
+    printf 'ACTIVATE result=no-op target=%s note=already current; recovery completed, nothing published\n' "$target"
+    return 0
+  fi
+  if [ -n "$EXPECTED_CURRENT" ] && [ "$old_phys" != "$(norm_path "$EXPECTED_CURRENT")" ]; then
+    die "ACTIVATE refused: current resolves to $old_phys, the pending record expected $EXPECTED_CURRENT (a newer activation happened; the record is stale)"
+  fi
+  # Integrity with the INSTALLED packager (this tree), never the target's: pending hash, else marker hash, else legacy.
+  recomputed="$("$SCRIPT_DIR/bin/mercury-package" inventory --skip-marker "$target" 2>/dev/null | shasum -a 256 | awk '{ print $1 }')"
+  marker_hash="$(marker_field "$target" inventory_hash)"
+  if [ -n "$PENDING_HASH" ]; then
+    [ "$recomputed" = "$PENDING_HASH" ] || die "ACTIVATE refused: the candidate's inventory ($recomputed) no longer matches the pending record ($PENDING_HASH) — revalidation failed, nothing published"
+  elif [ -n "$marker_hash" ]; then
+    [ "$recomputed" = "$marker_hash" ] || die "ACTIVATE refused: the target's inventory ($recomputed) does not match its marker ($marker_hash); a managed version must be byte-identical to its record"
+  else
+    legacy=1
+  fi
+  cur_schema="$(marker_field "$(readlink -f "$CURRENT_LINK" 2>/dev/null || printf /nonexistent)" state_schema)"
+  new_schema="$(marker_field "$target" state_schema)"
+  if [ -n "$cur_schema" ] && [ -n "$new_schema" ] && [ "$new_schema" -lt "$cur_schema" ] 2>/dev/null && [ "$ALLOW_DOWNGRADE" -ne 1 ]; then
+    die "ACTIVATE refused: state_schema $new_schema is lower than the current $cur_schema (pass --allow-downgrade deliberately)"
+  fi
+  printf 'ACTIVATE_START target=%s current=%s legacy=%s\n' "$target" "$old" "$legacy"
+  [ "$legacy" -eq 0 ] || printf 'activate.legacy=1 target=%s note=no inventory in its marker; activated as managed history only\n' "$target"
+  # Required checks BEFORE the current commit (the target's own tooling, after verification).
+  INSTALL_DIR="$target"
+  post_install_verify
+  mercury_tx_begin "$JOURNAL"
+  trap cleanup_install EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  record_previous
+  link_commands
+  verify_command_links
+  mercury_tx_commit "$JOURNAL"
+  trap - EXIT INT TERM
+  # A pending record naming this target is consumed; another candidate's record stays for its owner.
+  if [ -f "$root/pending" ] && [ "$(norm_path "$(sed -n 's/^candidate=//p' "$root/pending" | head -n 1)")" = "$target" ]; then rm -f -- "$root/pending"; fi
+  printf 'ACTIVATE PASS target=%s previous=%s\n' "$target" "$old"
+}
+
+# Pending records are installer-owned state: created, replaced and discarded ONLY under the install owner
+# lock after journal recovery, with normalized direct-child identities, the expected-current comparison and
+# the same integrity recomputation as activation. The updater never writes the record itself.
+run_record_pending() {
+  local root versions target base old_phys recomputed marker_hash existing
+  root="$(dirname "$CURRENT_LINK")"; versions="$root/versions"
+  target="$(mercury_physical_path "$RECORD_PENDING")"
+  [ -d "$target" ] && [ ! -L "$RECORD_PENDING" ] || die "PENDING target is not a real directory: $RECORD_PENDING"
+  [ "$(dirname "$target")" = "$(mercury_physical_path "$versions")" ] || die "PENDING target is not a direct child of $versions: $target"
+  base="$(basename "$target")"
+  [ -f "$target/$MARKER_FILE" ] || die "PENDING target carries no install marker: $target"
+  [ "$(marker_field "$target" version)" = "$base" ] || die "PENDING target is not a managed version (marker version differs from the directory name): $target"
+  mercury_lock_enter "$root/.install.lock" "$BASH" "$SCRIPT_DIR/install.sh" "${ORIGINAL_ARGS[@]}"
+  JOURNAL="$root/.install-transaction"
+  mercury_tx_recover "$JOURNAL" || die "previous install has a recovery conflict: $JOURNAL"
+  old_phys="$(current_identity)"
+  if [ -n "$EXPECTED_CURRENT" ] && [ "$old_phys" != "$(norm_path "$EXPECTED_CURRENT")" ]; then
+    die "PENDING refused: current resolves to $old_phys, the caller expected $EXPECTED_CURRENT"
+  fi
+  [ "$old_phys" != "$target" ] || die "PENDING refused: $target is already current"
+  recomputed="$("$SCRIPT_DIR/bin/mercury-package" inventory --skip-marker "$target" 2>/dev/null | shasum -a 256 | awk '{ print $1 }')"
+  if [ -n "$PENDING_HASH" ]; then
+    [ "$recomputed" = "$PENDING_HASH" ] || die "PENDING refused: the target's inventory ($recomputed) does not match the caller's ($PENDING_HASH)"
+  fi
+  marker_hash="$(marker_field "$target" inventory_hash)"
+  if [ -n "$marker_hash" ] && [ "$recomputed" != "$marker_hash" ]; then
+    die "PENDING refused: the target's inventory ($recomputed) does not match its marker ($marker_hash)"
+  fi
+  if [ -f "$root/pending" ]; then
+    existing="$(norm_path "$(sed -n 's/^candidate=//p' "$root/pending" | head -n 1)")"
+    [ "$existing" = "$target" ] || die "PENDING refused: another candidate is already staged ($existing); activate or discard it first"
+  fi
+  INSTALL_DIR="$target"; PENDING_HASH="${PENDING_HASH:-$recomputed}"
+  RELEASE="$(marker_field "$target" release)"; CHANNEL_COMMIT="$(marker_field "$target" channel_commit)"; STATE_SCHEMA="$(marker_field "$target" state_schema)"
+  mercury_tx_begin "$JOURNAL"
+  trap cleanup_install EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  record_pending
+  mercury_tx_commit "$JOURNAL"
+  trap - EXIT INT TERM
+  printf 'PENDING recorded=%s/pending candidate=%s expected_current=%s\n' "$root" "$target" "$old_phys"
+}
+
+run_discard_pending() {
+  local root cand
+  root="$(dirname "$CURRENT_LINK")"
+  mercury_lock_enter "$root/.install.lock" "$BASH" "$SCRIPT_DIR/install.sh" "${ORIGINAL_ARGS[@]}"
+  JOURNAL="$root/.install-transaction"
+  mercury_tx_recover "$JOURNAL" || die "previous install has a recovery conflict: $JOURNAL"
+  if [ -f "$root/pending" ]; then
+    cand="$(sed -n 's/^candidate=//p' "$root/pending" | head -n 1)"
+    rm -f -- "$root/pending"
+    printf 'PENDING discarded candidate=%s note=the directory is retained; use mercury update --prune\n' "$cand"
+  else
+    printf 'PENDING pending=none\n'
+  fi
 }
 
 link_commands() {
@@ -376,6 +586,7 @@ run_install() {
   mercury_lock_enter "$(dirname "$CURRENT_LINK")/.install.lock" "$BASH" "$SCRIPT_DIR/install.sh" "${ORIGINAL_ARGS[@]}"
   JOURNAL="$(dirname "$CURRENT_LINK")/.install-transaction"
   mercury_tx_recover "$JOURNAL" || die "previous install has a recovery conflict: $JOURNAL"
+  [ "$STAGE_ONLY" -eq 0 ] || pending_conflict_check   # cheap early refusal under the lock; the writer rechecks
   preflight_targets
   verify_source
   mercury_tx_begin "$JOURNAL"
@@ -388,10 +599,20 @@ run_install() {
   init_or_reuse_workspace
   verify_installed_tree
   post_install_verify
+  if [ "$STAGE_ONLY" -eq 1 ]; then
+    record_pending
+    mercury_tx_commit "$JOURNAL"
+    trap - EXIT INT TERM
+    save_channel_once
+    printf 'INSTALL_STAGED install_dir=%s pending=%s/pending expected_current=%s\n' "$INSTALL_DIR" "$(dirname "$CURRENT_LINK")" "$(readlink "$CURRENT_LINK" 2>/dev/null || printf 'none')"
+    return 0
+  fi
+  record_previous
   link_commands
   verify_command_links
   mercury_tx_commit "$JOURNAL"
   trap - EXIT INT TERM
+  save_channel_once
   printf 'INSTALL PASS install_dir=%s bin_dir=%s workspace=%s\n' "$INSTALL_DIR" "$BIN_DIR" "$WORKSPACE_DIR"
 }
 
@@ -480,6 +701,18 @@ while [ $# -gt 0 ]; do
       SOURCE_ROOT="${1#--source=}"
       shift
       ;;
+    --release) [ $# -ge 2 ] || die "--release requires a value"; RELEASE="$2"; shift 2 ;;
+    --channel-commit) [ $# -ge 2 ] || die "--channel-commit requires a value"; CHANNEL_COMMIT="$2"; shift 2 ;;
+    --state-schema) [ $# -ge 2 ] || die "--state-schema requires a value"; STATE_SCHEMA="$2"; shift 2 ;;
+    --channel) [ $# -ge 2 ] || die "--channel requires a value"; CHANNEL="$2"; shift 2 ;;
+    --ref) [ $# -ge 2 ] || die "--ref requires a value"; CHANNEL_REF="$2"; shift 2 ;;
+    --stage-only) STAGE_ONLY=1; shift ;;
+    --activate) [ $# -ge 2 ] || die "--activate requires DIR"; ACTIVATE="$2"; INSTALL=1; CONFIRM=1; shift 2 ;;
+    --expected-current) [ $# -ge 2 ] || die "--expected-current requires a path"; EXPECTED_CURRENT="$2"; shift 2 ;;
+    --pending-hash) [ $# -ge 2 ] || die "--pending-hash requires a hash"; PENDING_HASH="$2"; shift 2 ;;
+    --allow-downgrade) ALLOW_DOWNGRADE=1; shift ;;
+    --record-pending) [ $# -ge 2 ] || die "--record-pending requires DIR"; RECORD_PENDING="$2"; INSTALL=1; CONFIRM=1; shift 2 ;;
+    --discard-pending) DISCARD_PENDING_OP=1; INSTALL=1; CONFIRM=1; shift ;;
     --help|-h)
       usage
       exit 0
@@ -513,4 +746,16 @@ if [ "$CONFIRM" -ne 1 ]; then
   die "real install requires --confirm"
 fi
 
+if [ -n "$ACTIVATE" ]; then
+  run_activate
+  exit 0
+fi
+if [ -n "$RECORD_PENDING" ]; then
+  run_record_pending
+  exit 0
+fi
+if [ "$DISCARD_PENDING_OP" -eq 1 ]; then
+  run_discard_pending
+  exit 0
+fi
 run_install

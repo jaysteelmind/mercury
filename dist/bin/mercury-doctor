@@ -720,6 +720,63 @@ check_registry_bindings() {
   fi
 }
 
+# Slice 3 consumer (claude-code — 2026-09-09 — protocol_version: 1), read-only and offline: the cached
+# result of the last `mercury update --check`, a staged release awaiting activation, and installer residue.
+# Never fetches; names the owner and the next command; never suggests broad deletion.
+check_update_state() {
+  local link root cur cache line result release hash cur_hash pending res d p ts
+  # The doctor reports the installation of the tree it runs from (marker current_link, legacy shape
+  # fallback); MERCURY_CURRENT_LINK overrides; a source tree falls back to the home default.
+  link=""
+  if [ -f "$SOURCE_ROOT/.mercury-install-root" ]; then
+    link="$(sed -n 's/^current_link:[[:space:]]*//p' "$SOURCE_ROOT/.mercury-install-root" | head -n 1)"
+    if [ -z "$link" ] && [ "$(basename "$(dirname "$SOURCE_ROOT")")" = versions ] && [ -L "$(dirname "$(dirname "$SOURCE_ROOT")")/current" ]; then link="$(dirname "$(dirname "$SOURCE_ROOT")")/current"; fi
+  fi
+  link="${MERCURY_CURRENT_LINK:-${link:-$HOME/.local/share/mercury/current}}"
+  root="$(dirname "$link")"
+  if [ ! -L "$link" ]; then
+    emit PASS update.available "no installed Mercury under $root (nothing to check)"
+    emit PASS update.pending "none"
+    emit PASS install.residue "none under $root"
+    return 0
+  fi
+  cur="$(cd "$link" 2>/dev/null && pwd -P)"
+  cache="$root/update-check.tsv"
+  if [ -f "$cache" ] && line="$(tail -n 1 "$cache" 2>/dev/null)" && [ -n "$line" ]; then
+    result="$(printf '%s\n' "$line" | tr '\t' '\n' | sed -n 's/^result=//p' | head -n 1)"
+    release="$(printf '%s\n' "$line" | tr '\t' '\n' | sed -n 's/^release=//p' | head -n 1)"
+    hash="$(printf '%s\n' "$line" | tr '\t' '\n' | sed -n 's/^inventory_hash=//p' | head -n 1)"
+    ts="$(printf '%s\n' "$line" | tr '\t' '\n' | sed -n 's/^ts=//p' | head -n 1)"
+    cur_hash="$(sed -n 's/^inventory_hash:[[:space:]]*//p' "$cur/.mercury-install-root" 2>/dev/null | head -n 1)"
+    if [ "$result" = available ] && [ -n "$hash" ] && [ "$hash" != "$cur_hash" ]; then
+      emit WARN update.available "release=$release installed=$(basename "$cur") checked=$ts next='mercury update' (installs the verified release; a live session defers activation to 'mercury update --activate-pending')"
+    else
+      emit PASS update.available "installed=$(basename "$cur") last_check=$ts result=$result"
+    fi
+  else
+    emit PASS update.available "no cached check yet (run: mercury update --check)"
+  fi
+  pending="$root/pending"
+  if [ -f "$pending" ]; then
+    emit WARN update.pending "candidate=$(sed -n 's/^candidate=//p' "$pending" | head -n 1) next='mercury update --activate-pending' when no session is live (or --activate-now; --discard-pending forgets it)"
+  else
+    emit PASS update.pending "none"
+  fi
+  res=""
+  for d in "$root" "$root/versions"; do
+    [ -d "$d" ] || continue
+    for p in "$d"/.update-build.* "$d"/.mercury-stage.* "$d"/.install-transaction "$d"/.mercury-journal.* "$d"/.mercury-link.* "$d"/.pending.* "$d"/.update-check.* "$d"/.update.conf.*; do
+      [ -e "$p" ] || [ -L "$p" ] || continue
+      res="$res $p"
+    done
+  done
+  if [ -n "$res" ]; then
+    emit WARN install.residue "owner=install/update paths=${res# } action=confirm no 'mercury update' or install is running, then remove only these paths by hand (never deleted automatically; --prune keeps them)"
+  else
+    emit PASS install.residue "none under $root"
+  fi
+}
+
 check_generic_profile() {
   local output status
   if [ ! -x "$VERIFY_BIN" ]; then
@@ -796,6 +853,7 @@ if [ "$DOCTOR_MODE" = "generic" ]; then
   check_generic_profile
   check_environment
   check_registry_bindings
+  check_update_state
   printf 'SUMMARY doctor pass=%s warn=%s fail=%s collab=%s live_dir=%s mode=%s source=%s raw=%s\n' "$passes" "$warnings" "$failures" "$COLLAB" "$LIVE_DIR" "$DOCTOR_MODE" "$PROFILE_SOURCE" "$PROFILE_RAW"
   m_dg=success
   if [ "${warnings:-0}" -gt 0 ]; then m_dg=degraded; fi
