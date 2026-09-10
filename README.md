@@ -27,9 +27,13 @@ cd mercury
 ./install.sh
 ```
 
-That's it. `./install.sh` is a thin wrapper around the bundled installer; a bare run does a real install to a
-user-owned prefix, with the workspace + project defaulting to `${MERCURY_HOME:-$HOME/.mercury}` (a clean,
-project-less Mercury). To preview first (writes nothing): `./install.sh --dry-run`.
+That's it. `./install.sh` is a thin wrapper around the bundled installer. It first verifies the checkout:
+`dist/` must match `RELEASE-MANIFEST.tsv` (the release's canonical inventory) and that file must match
+the `inventory_hash` in `PROVENANCE.txt`, checked with the bundled verifier before any installer runs
+(integrity, not publisher identity — releases are unsigned). A bare run then does a real install to a
+user-owned prefix as version `<release>-<short sha>`, with the workspace + project defaulting to
+`${MERCURY_HOME:-$HOME/.mercury}` (a clean, project-less Mercury). To preview first (writes nothing):
+`./install.sh --dry-run` — any other arguments are forwarded, before or after `--dry-run`.
 
 Ensure `~/.local/bin` is on your `PATH`, then:
 
@@ -51,7 +55,10 @@ new install never clobbers an old one.
 git pull                  # or pin a release: git fetch --tags && git checkout <version-tag>
 ./install.sh
 ```
-Updates install a new versioned tree and repoint `current`; your workspace state is preserved.
+Updates install a NEW immutable versioned tree (`~/.local/share/mercury/versions/<release>-<sha>`) and
+repoint `current`; the previous version stays for rollback and your workspace state is never touched.
+Re-running the same release is refused as already installed, never overwritten. A legacy install that
+still points `current` at `versions/dev` is left in place and simply superseded.
 
 ## Troubleshooting
 
@@ -73,11 +80,21 @@ Updates install a new versioned tree and repoint `current`; your workspace state
 - `dist/` — the verified generic Mercury program tree (`bin/`, `install.sh`, `tests/`, `templates/`,
   `packaging/`, `PROTOCOL_VERSION`, plus generic workspace scaffolding under `locks/` and `tasks/`).
   This is the entire installable payload.
-- `PROVENANCE.txt` — the source commit + content hash this release was built from (reproducible).
+- `RELEASE-MANIFEST.tsv` — the canonical inventory of `dist/` (type, git-style mode 644/755, sha256 or
+  link target, path). Verify a checkout with `dist/bin/mercury package inventory dist | cmp - RELEASE-MANIFEST.tsv`.
+- `PROVENANCE.txt` — format 2: `version`, `inventory_hash` (sha256 of the manifest), `export_hash`,
+  `built_from` (the installed snapshot the source was dogfooded as), `state_schema`, `trust`.
+- `git-hooks/pre-push` — the publisher's secondary control: refuses pushes to any other remote, pushes of
+  commits without an inventory, with a payload that does not match it, or with root entries outside the
+  allowlist (`dist/`, the two metadata files, `install.sh`, `git-hooks/`, `README.md`, `LICENSE`,
+  `.gitignore`). Install once per publishing clone: `ln -s ../../git-hooks/pre-push .git/hooks/pre-push`.
 - `LICENSE` — see the license file.
 
 ## Provenance / reproducibility
 
-Every release records `source_commit` and `export_hash` in `PROVENANCE.txt` and in the commit trailer. The
-`dist/` tree is a deterministic, generic export — it contains no project data, no collaboration state, and
-no host- or account-specific values.
+Every release is produced by `mercury release` on the development host from the source it has already
+installed and run (`built_from`), through the same package gates every install uses. The release commit
+carries `Inventory-Hash` / `Export-Hash` / `Files` / `Built-From` trailers and an annotated tag
+`v<year>.<month>.<day>[.n]`; identical bytes are never re-released and an id is never re-bound to
+different bytes. The `dist/` tree is a deterministic, generic export — it contains no project data, no
+collaboration state, and no host- or account-specific values.
