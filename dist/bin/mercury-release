@@ -1,0 +1,686 @@
+#!/usr/bin/env bash
+# claude-code — 2026-09-09 — protocol_version: 1
+# mercury-release - publish the dogfooded Mercury source as ONE verified distribution commit.
+# Builds the export through the existing package gates, writes a canonical inventory + PROVENANCE, stamps
+# the distribution furniture (wrapper + pre-push hook) and makes one commit + one annotated tag in a
+# local, clean, on-branch distribution checkout. It NEVER pushes: it prints the push command.
+set -euo pipefail
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+ORIGINAL_ARGS=("$@")
+
+resolve_script_path() {
+  local source="$1" dir target
+  while [ -L "$source" ]; do
+    dir="$(cd "$(dirname "$source")" && pwd -P)"
+    target="$(readlink "$source")"
+    case "$target" in
+      /*) source="$target" ;;
+      *) source="$dir/$target" ;;
+    esac
+  done
+  dir="$(cd "$(dirname "$source")" && pwd -P)"
+  printf '%s/%s\n' "$dir" "$(basename "$source")"
+}
+
+SCRIPT_PATH="$(resolve_script_path "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd -P)"
+. "$SCRIPT_DIR/mercury-install-state.sh"
+PACKAGE_BIN="$SCRIPT_DIR/mercury-package"
+
+SOURCE="${MERCURY_RELEASE_SOURCE:-${MERCURY_HOME:-${MERCURY_COLLAB:-}}}"
+DIST="${MERCURY_DIST_DIR:-}"
+CURRENT_LINK="${MERCURY_CURRENT_LINK:-$HOME/.local/share/mercury/current}"
+BRANCH="${MERCURY_DIST_BRANCH:-main}"
+VERSION=""
+NOTE=""
+DRY_RUN=0
+CONFIRM=0
+ALLOW_STALE=0
+WORK=""
+SYNCED=0
+COMMITTED=0
+# Everything a distribution tree may contain at its root. Anything else refuses (nothing unintended is
+# ever published); the pre-push hook enforces the same list on the pushed commits.
+ROOT_ALLOWLIST="dist RELEASE-MANIFEST.tsv PROVENANCE.txt install.sh git-hooks README.md LICENSE .gitignore"
+RELEASE_PATHS="dist RELEASE-MANIFEST.tsv PROVENANCE.txt install.sh git-hooks"
+
+usage() {
+  cat <<'EOF'
+usage: mercury release --dry-run [options]
+       mercury release --confirm [options]
+
+Publish the dogfooded Mercury source as one verified distribution commit (local; never pushes).
+
+Options:
+  --source DIR       Mercury source tree to export (default: MERCURY_HOME, the source home)
+  --dist DIR         distribution git checkout to update (default: MERCURY_DIST_DIR; required)
+  --branch NAME      branch the checkout must be on (default: main)
+  --version vX.Y.Z[.N]
+                     release id (default: v<UTC year>.<month>.<day>[.N]); an id is never re-bound to
+                     different bytes; identical bytes are a no-op whatever the id
+  --allow-stale      release a source that is not the installed snapshot (default: refuse — we
+                     publish what we dogfood)
+  --note TEXT        one line added to the commit message
+
+Steps: package build (all gates) -> canonical inventory (RELEASE-MANIFEST.tsv) + PROVENANCE.txt ->
+sync dist/ -> stamp install.sh + git-hooks/pre-push from packaging/frozen-repo/ -> verify the git
+index against the inventory -> one commit (compare-and-swap on the branch) + one annotated tag.
+Preconditions: the checkout is a clean git work tree on the branch, carries only allowlisted root
+entries, and has the pre-push hook installed (absent -> installed by the first --confirm; foreign ->
+refused). Every --confirm records a transaction journal in .git/mercury-release.journal (recorded
+parent, then the commit OID before the branch is updated): an interruption is recovered by the next
+--confirm by comparing the branch to that OID — published releases are finalized (tag), unpublished
+ones are rolled back on the release-owned paths only, and a branch moved by someone else is preserved
+and reported. Push: git push origin <branch> --follow-tags
+EOF
+}
+
+die() {
+  printf 'mercury-release: %s\n' "$*" >&2
+  exit 1
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY_RUN=1; shift ;;
+    --confirm) CONFIRM=1; shift ;;
+    --allow-stale) ALLOW_STALE=1; shift ;;
+    --source) [ $# -ge 2 ] || die "--source requires DIR"; SOURCE="$2"; shift 2 ;;
+    --source=*) SOURCE="${1#--source=}"; shift ;;
+    --dist) [ $# -ge 2 ] || die "--dist requires DIR"; DIST="$2"; shift 2 ;;
+    --dist=*) DIST="${1#--dist=}"; shift ;;
+    --branch) [ $# -ge 2 ] || die "--branch requires NAME"; BRANCH="$2"; shift 2 ;;
+    --branch=*) BRANCH="${1#--branch=}"; shift ;;
+    --version) [ $# -ge 2 ] || die "--version requires vX.Y.Z[.N]"; VERSION="$2"; shift 2 ;;
+    --version=*) VERSION="${1#--version=}"; shift ;;
+    --note) [ $# -ge 2 ] || die "--note requires TEXT"; NOTE="$2"; shift 2 ;;
+    --note=*) NOTE="${1#--note=}"; shift ;;
+    --help|-h|help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+  esac
+done
+
+[ "$DRY_RUN" -eq 0 ] || [ "$CONFIRM" -eq 0 ] || die "--dry-run and --confirm are mutually exclusive"
+if [ "$DRY_RUN" -eq 0 ] && [ "$CONFIRM" -eq 0 ]; then
+  usage >&2
+  die "a real release requires --confirm; rerun with --dry-run to preview"
+fi
+[ -n "$SOURCE" ] || die "no source tree: pass --source DIR (or run inside a Mercury session where MERCURY_HOME is the source home)"
+[ -d "$SOURCE" ] || die "source directory missing: $SOURCE"
+[ -x "$SOURCE/bin/mercury" ] || die "source mercury missing or not executable: $SOURCE/bin/mercury"
+[ -f "$SOURCE/packaging/manifest.tsv" ] || die "source manifest missing: $SOURCE/packaging/manifest.tsv"
+[ -n "$DIST" ] || die "no distribution checkout: pass --dist DIR or set MERCURY_DIST_DIR"
+[ -d "$DIST" ] || die "distribution directory missing: $DIST"
+[ -x "$PACKAGE_BIN" ] || die "sibling packager missing: $PACKAGE_BIN"
+command -v git >/dev/null 2>&1 || die "git is required to release"
+command -v perl >/dev/null 2>&1 || die "Perl is required to release"
+for f in install.sh pre-push; do
+  [ -f "$SOURCE/packaging/frozen-repo/$f" ] || die "distribution furniture missing in the source: $SOURCE/packaging/frozen-repo/$f"
+done
+case "${NOTE:-}" in *$'\n'*) die "--note must be one line" ;; esac
+if [ -n "$VERSION" ]; then
+  case "$VERSION" in
+    v[0-9]*.[0-9]*.[0-9]*) case "$VERSION" in *[!v0-9.]*|*..*|*.) die "invalid version id: $VERSION" ;; esac ;;
+    *) die "invalid version id (expected vX.Y.Z or vX.Y.Z.N): $VERSION" ;;
+  esac
+fi
+
+SOURCE="$(mercury_physical_path "$SOURCE")"
+DIST="$(mercury_physical_path "$DIST")"
+mercury_paths_overlap "$SOURCE" "$DIST" && die "source and distribution checkout overlap: $SOURCE / $DIST"
+
+git_dist() { mercury_without_lock git -C "$DIST" "$@"; }
+# codex — 2026-09-09T21:40:34-05:00 — protocol_version: 1
+# Allocate only AFTER the lock's same-process exec, which does not run EXIT traps.
+trap '[ -z "$WORK" ] || rm -rf -- "$WORK"' EXIT
+make_scratch() {
+  WORK="$(mktemp -d "${TMPDIR:-/tmp}/mercury-release.XXXXXX")" || die "cannot create scratch space"
+}
+
+# ---- durable transaction journal (B1, RB1) -----------------------------------------------------
+# <dist>/.git/mercury-release.journal records, in order: the recorded parent (phase=plan, before any
+# mutation); the CANDIDATE tree OID built in a temporary index from the export (phase=staged, still
+# before any worktree write); the worktree sync (phase=sync); the commit OID before the branch is
+# updated (phase=publish). Recovery decides by two facts, never by a shell variable: where the branch
+# points (parent / commit / elsewhere) and whether every release-owned path is still in a state this
+# transaction produced (equal to the parent tree or to the candidate tree, in worktree AND index, with
+# any untracked file under it present in the candidate with identical bytes and mode). A path in any
+# other state is an Operator edit: it is reported by exact path, nothing is touched, the journal stays.
+JOURNAL="$DIST/.git/mercury-release.journal"
+journal_write() { # key=value lines from "$@", atomic
+  local tmp
+  tmp="$(mktemp "$DIST/.git/.mercury-release-journal.XXXXXX")" || die "cannot write the release journal"
+  printf '%s\n' "$@" > "$tmp"
+  mercury_atomic_rename "$tmp" "$JOURNAL"
+}
+journal_get() { [ -f "$JOURNAL" ] && sed -n "s/^$1=//p" "$JOURNAL" | head -n 1; }
+branch_oid() { git_dist rev-parse --verify -q "refs/heads/$BRANCH" 2>/dev/null || printf 'none'; }
+tree_has() { git_dist rev-parse --verify -q "$1:$2" >/dev/null 2>&1; }
+
+# Does the worktree state of path $2 equal tree $1 exactly (tracked content + untracked files)?
+worktree_matches() {
+  local tree="$1" path="$2" f blob want mode
+  git_dist diff --quiet "$tree" -- "$path" 2>/dev/null || return 1
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    blob="$(git_dist rev-parse --verify -q "$tree:$f" 2>/dev/null)" || return 1
+    if [ -L "$DIST/$f" ]; then
+      want="$(git_dist ls-tree "$tree" -- "$f" | awk '{ print $1 }')"; [ "$want" = 120000 ] || return 1
+      git_dist cat-file blob "$blob" > "$WORK/.linkcmp" 2>/dev/null || return 1
+      t="$(readlink -- "$DIST/$f" && printf x)"; t="${t%x}"; t="${t%$'\n'}"
+      printf '%s' "$t" | cmp -s - "$WORK/.linkcmp" || return 1
+    else
+      [ "$(git_dist hash-object -- "$DIST/$f")" = "$blob" ] || return 1
+      want="$(git_dist ls-tree "$tree" -- "$f" | awk '{ print $1 }')"
+      if [ -x "$DIST/$f" ]; then mode=100755; else mode=100644; fi
+      [ "$want" = "$mode" ] || return 1
+    fi
+  done < <(git_dist ls-files --others --exclude-standard -- "$path" 2>/dev/null)
+  return 0
+}
+index_matches() { git_dist diff --quiet --cached "$1" -- "$2" 2>/dev/null; }
+
+# Ownership check over the release paths against the known trees. Prints CONFLICT lines; returns 1 on any.
+check_ownership() {
+  local parent="$1" candidate="$2" path ok_w ok_i conflicts=0 t
+  for path in $RELEASE_PATHS; do
+    ok_w=0; ok_i=0
+    for t in "$candidate" "$parent"; do
+      [ -n "$t" ] && [ "$t" != none ] || continue
+      [ "$ok_w" -eq 1 ] || { worktree_matches "$t" "$path" && ok_w=1; }
+      [ "$ok_i" -eq 1 ] || { index_matches "$t" "$path" && ok_i=1; }
+    done
+    if [ "$parent" = none ] && [ -z "$candidate" ]; then
+      # nothing recorded yet: the path is owned only if it does not exist at all
+      [ -e "$DIST/$path" ] || [ -L "$DIST/$path" ] || { ok_w=1; ok_i=1; }
+    fi
+    if [ "$ok_w" -ne 1 ] || [ "$ok_i" -ne 1 ]; then
+      conflicts=1
+      git_dist status --porcelain --untracked-files=all -- "$path" 2>/dev/null | sed 's/^/RELEASE_CONFLICT\t/'
+      [ -n "$(git_dist status --porcelain --untracked-files=all -- "$path" 2>/dev/null)" ] || printf 'RELEASE_CONFLICT\t?? %s (differs from both recorded states)\n' "$path"
+    fi
+  done
+  return "$conflicts"
+}
+
+# Put the release-owned paths into the state of tree $1 (parent or candidate), file by file, verifying
+# ownership was proven first by check_ownership. Files present in the other known tree but not in $1 are
+# removed only after re-verifying their bytes belong to that other tree. Any command failure -> return 1.
+restore_release_paths_to() {
+  local target="$1" other="$2" path f blob
+  for path in $RELEASE_PATHS; do
+    if [ "$target" != none ] && tree_has "$target" "$path"; then
+      git_dist reset -q "$target" -- "$path" || return 1
+      git_dist checkout -q "$target" -- "$path" || return 1
+    else
+      git_dist rm -r -q --cached --ignore-unmatch -- "$path" || return 1
+    fi
+    # leftovers: files under $path that are not in $target (they came from the other known tree)
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      tree_has "$target" "$f" && continue
+      if [ -n "$other" ] && [ "$other" != none ] && blob="$(git_dist rev-parse --verify -q "$other:$f" 2>/dev/null)"; then
+        if [ -L "$DIST/$f" ]; then
+          git_dist cat-file blob "$blob" > "$WORK/.linkcmp" 2>/dev/null || return 1
+          t="$(readlink -- "$DIST/$f" && printf x)"; t="${t%x}"; t="${t%$'\n'}"
+          printf '%s' "$t" | cmp -s - "$WORK/.linkcmp" || return 1
+        else
+          [ "$(git_dist hash-object -- "$DIST/$f")" = "$blob" ] || return 1
+        fi
+        rm -f -- "$DIST/$f" || return 1
+      else
+        return 1
+      fi
+    done < <(cd "$DIST" && find "$path" \( -type f -o -type l \) -print 2>/dev/null)
+    # drop directories emptied by the removals (never a non-empty one)
+    [ -d "$DIST/$path" ] && find "$DIST/$path" -depth -type d -empty -delete 2>/dev/null
+  done
+  return 0
+}
+
+finalize_published() { # tag the recorded commit (idempotent), then drop the journal
+  local commit="$1" version="$2"
+  if [ -z "$(git_dist tag -l "$version")" ]; then
+    git_dist tag -a "$version" -m "mercury release $version" -m "Inventory-Hash: $(journal_get inventory_hash)" "$commit" \
+      || { printf 'RELEASE_INCOMPLETE commit=%s tag=%s state=committed-untagged repair=rerun mercury release --confirm\n' "$commit" "$version"; return 1; }
+  fi
+  rm -f -- "$JOURNAL"
+}
+
+# Recover an interrupted transaction. Called under the lock at the start of --confirm (before the clean
+# check) and by the exit trap. Returns 0 with the checkout ready for a new release; exits with directions
+# (journal retained, files untouched) on any conflict or recovery failure.
+recover_journal() {
+  local parent commit candidate version phase head
+  [ -f "$JOURNAL" ] || return 0
+  parent="$(journal_get parent)"; commit="$(journal_get commit)"; candidate="$(journal_get candidate)"
+  version="$(journal_get version)"; phase="$(journal_get phase)"
+  head="$(branch_oid)"
+  if [ -n "$commit" ] && [ "$head" = "$commit" ]; then
+    # Published. The refs are already right; only align the owned files and finalize the tag.
+    if check_ownership "$parent" "$candidate"; then
+      restore_release_paths_to "$candidate" "$parent" || die "recovery command failed after publication; journal retained at $JOURNAL"
+      finalize_published "$commit" "$version" || exit 1
+      printf 'RELEASE_RECOVERED published=%s tag=%s\n' "$commit" "$version"
+      return 0
+    fi
+    # Files were edited after the crash: the tag is a ref (safe to finalize); files and journal stay.
+    if [ -z "$(git_dist tag -l "$version")" ]; then
+      git_dist tag -a "$version" -m "mercury release $version" "$commit" >/dev/null 2>&1 && printf 'RELEASE_RECOVERED tag=%s published=%s (files still conflicted)\n' "$version" "$commit"
+    fi
+    die "release $version is published (commit $commit) but the checkout carries edits made after the interruption (RELEASE_CONFLICT lines above): reconcile them by hand, then rerun; journal retained at $JOURNAL"
+  fi
+  if [ "$head" = "$parent" ]; then
+    if [ -z "$candidate" ]; then
+      # Interrupted before any worktree write: nothing is owned; the ordinary clean check follows.
+      rm -f -- "$JOURNAL"
+      printf 'RELEASE_RECOVERED pre_mutation_journal=removed parent=%s\n' "$parent"
+      return 0
+    fi
+    check_ownership "$parent" "$candidate" || die "an interrupted release (parent $parent) left the checkout in a state this transaction did not produce (RELEASE_CONFLICT lines above): the edits are preserved; reconcile them by hand (or move them out), then rerun; journal retained at $JOURNAL"
+    restore_release_paths_to "$parent" "$candidate" || die "recovery command failed; journal retained at $JOURNAL, nothing further touched"
+    rm -f -- "$JOURNAL"
+    printf 'RELEASE_RECOVERED rolled_back_to=%s\n' "$parent"
+    return 0
+  fi
+  die "an interrupted release is recorded in $JOURNAL (parent $parent, commit ${commit:-none}) but the branch now points at $head: nothing was touched. Inspect with git; if the branch move is intended, reconcile the release-owned paths by hand ($RELEASE_PATHS) and delete the journal."
+}
+
+cleanup() {
+  local rc=$?
+  trap - EXIT
+  if [ "$SYNCED" -eq 1 ] && [ -f "$JOURNAL" ]; then
+    # Same decision procedure as a retry: branch OID + per-path ownership; conflicts keep the journal.
+    if recover_journal; then
+      [ "$rc" -ne 0 ] || rc=0
+    else
+      rc=1
+    fi
+  fi
+  [ -z "$WORK" ] || rm -rf -- "$WORK"
+  exit "$rc"
+}
+
+# codex — 2026-09-09T21:40:34-05:00 — protocol_version: 1
+# Git clean status omits ignored files and accepts committed symlinks. Neither grants
+# ownership to delete local files or to write through links outside this checkout.
+check_destinations() {
+  local path ignored
+  for path in dist git-hooks; do
+    if [ -L "$DIST/$path" ] || { [ -e "$DIST/$path" ] && [ ! -d "$DIST/$path" ]; }; then
+      die "RELEASE_DESTINATION $path must be a real directory; move it aside before releasing"
+    fi
+  done
+  for path in RELEASE-MANIFEST.tsv PROVENANCE.txt install.sh git-hooks/pre-push; do
+    if [ -L "$DIST/$path" ] || { [ -e "$DIST/$path" ] && [ ! -f "$DIST/$path" ]; }; then
+      die "RELEASE_DESTINATION $path must be a regular file; move it aside before releasing"
+    fi
+  done
+  # shellcheck disable=SC2086
+  ignored="$(git_dist ls-files --others --ignored --exclude-standard -- $RELEASE_PATHS)" || die "cannot inspect ignored destination files"
+  if [ -n "$ignored" ]; then
+    printf '%s\n' "$ignored" | sed 's/^/RELEASE_DESTINATION ignored file: /' >&2
+    die "ignored files under the release paths are preserved; move them aside before releasing"
+  fi
+}
+
+# ---- distribution checkout preconditions (all read-only) --------------------------------------
+top="$(git_dist rev-parse --show-toplevel 2>/dev/null)" || die "not a git work tree: $DIST"
+[ "$(mercury_physical_path "$top")" = "$DIST" ] || die "--dist must be the root of the checkout: $top"
+branch="$(git_dist rev-parse --abbrev-ref HEAD 2>/dev/null || printf '')"
+[ "$branch" = "$BRANCH" ] || die "distribution checkout is on branch '$branch', expected '$BRANCH' (use --branch to override deliberately)"
+if [ -n "$(git_dist status --porcelain --untracked-files=all)" ]; then
+  if [ -f "$DIST/.git/mercury-release.journal" ]; then
+    [ "$CONFIRM" -eq 1 ] || die "an interrupted release is recorded in $DIST/.git/mercury-release.journal; run --confirm to recover it (dry-run writes nothing)"
+    printf 'RELEASE_WARN transaction=interrupted action=recover-under-lock\n'
+  else
+    git_dist status --porcelain --untracked-files=all | sed 's/^/RELEASE_DIRTY\t/'
+    die "distribution checkout is not clean (the release commit must contain only the release): $DIST"
+  fi
+fi
+check_root_allowlist() {
+  local entry
+  for entry in "$@"; do
+    case " $ROOT_ALLOWLIST " in
+      *" $entry "*) ;;
+      *) die "distribution tree carries a non-allowlisted root entry '$entry' (allowed: $ROOT_ALLOWLIST)" ;;
+    esac
+  done
+}
+if git_dist rev-parse --verify -q HEAD >/dev/null 2>&1; then
+  # shellcheck disable=SC2046
+  check_root_allowlist $(git_dist ls-tree --name-only HEAD)
+fi
+if [ "$DRY_RUN" -eq 1 ] && [ -f "$JOURNAL" ]; then
+  printf 'RELEASE_WARN transaction=pending phase=%s parent=%s commit=%s action=recover-on-confirm\n' "$(journal_get phase)" "$(journal_get parent)" "$(journal_get commit)"
+fi
+check_destinations
+HOOK_STATE=ok
+hook_link="$DIST/.git/hooks/pre-push"
+hook_target=""
+if [ -L "$hook_link" ]; then
+  hook_target="$(readlink "$hook_link")"
+  case "$hook_target" in /*) ;; *) hook_target="$(dirname "$hook_link")/$hook_target" ;; esac
+  hook_target="$(mercury_physical_path "$hook_target")"
+fi
+# A symlink that resolves to the bundled location is fine even before the file exists: this release
+# stamps git-hooks/pre-push. A foreign hook is somebody's and is never replaced silently.
+if [ -n "$hook_target" ] && [ "$hook_target" = "$DIST/git-hooks/pre-push" ]; then
+  HOOK_STATE=ok
+elif [ ! -L "$hook_link" ] && [ -f "$hook_link" ] && cmp -s "$hook_link" "$SOURCE/packaging/frozen-repo/pre-push"; then
+  HOOK_STATE=ok
+elif [ -e "$hook_link" ] || [ -L "$hook_link" ]; then
+  HOOK_STATE=foreign
+else
+  HOOK_STATE=absent
+fi
+HOOK_FIX="ln -s ../../git-hooks/pre-push $DIST/.git/hooks/pre-push"
+case "$HOOK_STATE" in
+  foreign) die "the distribution pre-push hook at $hook_link is not the bundled one (the secondary publication control); replace it by hand: rm $hook_link && $HOOK_FIX" ;;
+  absent) [ "$CONFIRM" -eq 1 ] || printf 'RELEASE_WARN hook=pre-push state=absent action=will-install-on-confirm fix=%s\n' "$HOOK_FIX" ;;
+esac
+
+# ---- source precondition: we publish what we dogfood ------------------------------------------
+run_source_env() {
+  mercury_without_lock env -u MERCURY_DEFAULT_PROFILE -u MERCURY_VERIFY_MODE -u MERCURY_DOCTOR_MODE \
+    -u MERCURY_TRUSTED_CLAUDE_BIN -u MERCURY_TRUSTED_CODEX_BIN -u MERCURY_SOURCE_ROOT \
+    MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_HOME="$SOURCE" MERCURY_COLLAB="$SOURCE" \
+    MERCURY_PROJECT="$SOURCE" MERCURY_REPO="$SOURCE" MERCURY_PROFILE=generic "$@"
+}
+set +e
+status_out="$(run_source_env "$SOURCE/bin/mercury" package status --source "$SOURCE" --installed "$CURRENT_LINK" 2>&1)"
+status_rc=$?
+set -e
+status_result="$(printf '%s\n' "$status_out" | sed -n 's/^STATUS .*result=\([a-z-]*\).*/\1/p' | head -n 1)"
+[ "$status_rc" -eq 0 ] || { printf '%s\n' "$status_out" | tail -n 20 >&2; die "package status refused the source (exit $status_rc): fix the UNCLASSIFIED/unverifiable paths first"; }
+case "$status_result" in
+  up-to-date) printf 'RELEASE_SOURCE status=up-to-date installed=%s\n' "$CURRENT_LINK" ;;
+  stale|not-installed)
+    if [ "$ALLOW_STALE" -eq 1 ]; then
+      printf 'RELEASE_SOURCE status=%s allow_stale=1 installed=%s\n' "$status_result" "$CURRENT_LINK"
+    else
+      die "source is '$status_result' relative to the installed snapshot ($CURRENT_LINK): dogfood it first (mercury update --confirm) or pass --allow-stale"
+    fi
+    ;;
+  *) die "package status did not report a usable result" ;;
+esac
+
+# ---- serialize the mutation (kernel lock; only the same-process re-exec re-enters) ------------
+if [ "$CONFIRM" -eq 1 ]; then
+  mercury_lock_enter "$DIST/.git/mercury-release.lock" "$BASH" "$SCRIPT_PATH" "${ORIGINAL_ARGS[@]}"
+  make_scratch
+  recover_journal
+  check_destinations
+  if [ -n "$(git_dist status --porcelain --untracked-files=all)" ]; then
+    git_dist status --porcelain --untracked-files=all | sed 's/^/RELEASE_DIRTY\t/'
+    die "distribution checkout is not clean after recovery (unrelated changes are preserved): $DIST"
+  fi
+  if [ "$HOOK_STATE" = absent ]; then
+    # One-time setup on a fresh clone, under the lock: the bundled hook is stamped by this release.
+    mkdir -p "$DIST/.git/hooks"
+    ln -s ../../git-hooks/pre-push "$hook_link" || die "could not install the pre-push hook: $HOOK_FIX"
+    printf 'RELEASE_HOOK installed=%s\n' "$hook_link"
+  fi
+else
+  make_scratch
+fi
+HEAD0="$(git_dist rev-parse --verify -q HEAD 2>/dev/null || printf 'none')"
+
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# ---- build through the existing gates and describe the payload --------------------------------
+EXPORT="$WORK/export"
+if ! run_source_env "$SOURCE/bin/mercury" package build --source "$SOURCE" --output "$EXPORT"; then
+  die "package build failed; nothing released"
+fi
+[ -d "$EXPORT" ] || die "package build produced no export"
+mercury_without_lock "$PACKAGE_BIN" inventory "$EXPORT" > "$WORK/RELEASE-MANIFEST.tsv" || die "inventory failed (unsupported path or link in the export)"
+hash_out="$(mercury_without_lock "$PACKAGE_BIN" hash "$EXPORT")" || die "hash failed"
+INVENTORY_HASH="$(printf '%s\n' "$hash_out" | sed -n 's/^inventory_hash=//p')"
+TREE_HASH="$(printf '%s\n' "$hash_out" | sed -n 's/^tree_hash=//p')"
+[ -n "$INVENTORY_HASH" ] && [ -n "$TREE_HASH" ] || die "hash output incomplete"
+[ "$(shasum -a 256 "$WORK/RELEASE-MANIFEST.tsv" | awk '{ print $1 }')" = "$INVENTORY_HASH" ] || die "inventory hash mismatch between inventory and hash verbs"
+FILES="$(grep -c -v '^#' "$WORK/RELEASE-MANIFEST.tsv" || true)"
+# Furniture identity (B1): the wrapper and hook are source-only, so a fix there never changes the dist/
+# inventory; they are part of the release identity and of the no-op decision.
+# The furniture is executable by contract (755): the hash never depends on the source file's mode, the
+# stamp sets +x, and the index/hook checks expect 100755 — so a chmod in the source can never churn.
+furniture_hash_of() { # args: install.sh pre-push
+  {
+    printf 'install.sh\t755\t%s\n' "$(shasum -a 256 "$1" | awk '{ print $1 }')"
+    printf 'git-hooks/pre-push\t755\t%s\n' "$(shasum -a 256 "$2" | awk '{ print $1 }')"
+  } | shasum -a 256 | awk '{ print $1 }'
+}
+FURNITURE_HASH="$(furniture_hash_of "$SOURCE/packaging/frozen-repo/install.sh" "$SOURCE/packaging/frozen-repo/pre-push")"
+OLD_FURNITURE_HASH=""
+if [ -f "$DIST/install.sh" ] && [ -f "$DIST/git-hooks/pre-push" ]; then
+  OLD_FURNITURE_HASH="$(furniture_hash_of "$DIST/install.sh" "$DIST/git-hooks/pre-push")"
+fi
+
+# Current release (if any) and the change plan.
+OLD_MANIFEST="$DIST/RELEASE-MANIFEST.tsv"
+OLD_VERSION=""
+[ -f "$DIST/PROVENANCE.txt" ] && OLD_VERSION="$(sed -n 's/^version:[[:space:]]*//p' "$DIST/PROVENANCE.txt" | head -n 1)"
+if [ -f "$OLD_MANIFEST" ] && cmp -s "$OLD_MANIFEST" "$WORK/RELEASE-MANIFEST.tsv"; then
+  mercury_without_lock "$PACKAGE_BIN" inventory "$DIST/dist" 2>/dev/null | cmp -s - "$OLD_MANIFEST" \
+    || die "dist/ in the checkout no longer matches its own RELEASE-MANIFEST.tsv (hand edit?); restore it with git before releasing"
+  if [ "$FURNITURE_HASH" = "$OLD_FURNITURE_HASH" ]; then
+    # N3: a committed release whose tag went missing is repaired here, never re-released.
+    if [ -n "$OLD_VERSION" ] && [ -z "$(git_dist tag -l "$OLD_VERSION")" ] \
+      && git_dist log -1 --format=%s HEAD 2>/dev/null | grep -qx "mercury-release: $OLD_VERSION"; then
+      if [ "$CONFIRM" -eq 1 ]; then
+        git_dist tag -a "$OLD_VERSION" -m "mercury release $OLD_VERSION (tag repaired)" HEAD
+        printf 'RELEASE_REPAIR tag=%s commit=%s\n' "$OLD_VERSION" "$(git_dist rev-parse HEAD)"
+      else
+        printf 'RELEASE_WARN tag=%s state=missing action=will-repair-on-confirm\n' "$OLD_VERSION"
+      fi
+    fi
+    printf 'RELEASE result=no-op already_released=%s inventory_hash=%s furniture_hash=%s\n' "$OLD_VERSION" "$INVENTORY_HASH" "$FURNITURE_HASH"
+    exit 0
+  fi
+  printf 'RELEASE_NOTE dist/ unchanged; the distribution furniture (install.sh / git-hooks/pre-push) changed\n'
+fi
+plan_rows() { # rows of an inventory file as path<TAB>type<TAB>mode<TAB>digest (path first for joining)
+  [ -f "$1" ] || return 0
+  awk -F '\t' '!/^#/ { printf "%s\t%s\t%s\t%s\n", $4, $1, $2, $3 }' "$1" | LC_ALL=C sort
+}
+plan_rows "$OLD_MANIFEST" > "$WORK/old.rows"
+plan_rows "$WORK/RELEASE-MANIFEST.tsv" > "$WORK/new.rows"
+cut -f1 "$WORK/old.rows" > "$WORK/old.paths"; cut -f1 "$WORK/new.rows" > "$WORK/new.paths"
+ADDED="$(LC_ALL=C comm -13 "$WORK/old.paths" "$WORK/new.paths" | wc -l | tr -d ' ')"
+REMOVED="$(LC_ALL=C comm -23 "$WORK/old.paths" "$WORK/new.paths" | wc -l | tr -d ' ')"
+CHANGED="$(LC_ALL=C join -t "$(printf '\t')" "$WORK/old.rows" "$WORK/new.rows" | awk -F '\t' '$2 != $5 || $3 != $6 || $4 != $7' | wc -l | tr -d ' ')"
+[ -f "$OLD_MANIFEST" ] || printf 'RELEASE_NOTE previous release carries no inventory (legacy distribution); every file counts as added\n'
+
+# ---- version id ---------------------------------------------------------------------------------
+if [ -z "$VERSION" ]; then
+  y="$(date -u +%Y)"; m="$(date -u +%m)"; d="$(date -u +%d)"
+  base="v$y.$((10#$m)).$((10#$d))"
+  VERSION="$base"
+  n=0
+  while [ -n "$(git_dist tag -l "$VERSION")" ]; do
+    n=$((n + 1)); VERSION="$base.$n"
+  done
+elif [ -n "$(git_dist tag -l "$VERSION")" ]; then
+  die "version $VERSION is already released with different bytes; an id is never re-bound (pick a new id or omit --version)"
+fi
+
+printf 'RELEASE version=%s inventory_hash=%s furniture_hash=%s tree_hash=%s files=%s previous=%s\n' "$VERSION" "$INVENTORY_HASH" "$FURNITURE_HASH" "$TREE_HASH" "$FILES" "${OLD_VERSION:-none}"
+printf 'RELEASE_PLAN added=%s changed=%s removed=%s\n' "$ADDED" "$CHANGED" "$REMOVED"
+LC_ALL=C comm -13 "$WORK/old.paths" "$WORK/new.paths" | sed 's/^/ADDED\t/'
+LC_ALL=C join -t "$(printf '\t')" "$WORK/old.rows" "$WORK/new.rows" | awk -F '\t' '$2 != $5 || $3 != $6 || $4 != $7 { printf "CHANGED\t%s\n", $1 }'
+LC_ALL=C comm -23 "$WORK/old.paths" "$WORK/new.paths" | sed 's/^/REMOVED\t/'
+
+BUILT_FROM=none
+if [ -r "$CURRENT_LINK/.mercury-install-root" ]; then
+  BUILT_FROM="$(sed -n 's/^version:[[:space:]]*//p' "$CURRENT_LINK/.mercury-install-root" | head -n 1)"
+  [ -n "$BUILT_FROM" ] || BUILT_FROM=installed
+fi
+write_provenance() {
+  local dest="$1"
+  {
+    printf 'protocol_version: 1\n'
+    printf 'provenance_format: 2\n'
+    printf 'version: %s\n' "$VERSION"
+    printf 'inventory_hash: %s\n' "$INVENTORY_HASH"
+    printf 'furniture_hash: %s\n' "$FURNITURE_HASH"
+    printf 'export_hash: %s\n' "$TREE_HASH"
+    printf 'files: %s\n' "$FILES"
+    printf 'built_utc: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    printf 'built_from: %s\n' "$BUILT_FROM"
+    printf 'state_schema: 1\n'
+    printf 'trust: integrity-only (unsigned)\n'
+    printf '\n'
+    printf 'This release'"'"'s dist/ tree is a deterministic, generic export of Mercury. RELEASE-MANIFEST.tsv is its\n'
+    printf 'canonical inventory (type, git-style mode 644/755, sha256 or link target, path); inventory_hash is the\n'
+    printf 'sha256 of that file and export_hash the mode-blind tree hash mercury-update logs. Verify a checkout with\n'
+    printf '`dist/bin/mercury package inventory dist | cmp - RELEASE-MANIFEST.tsv`. built_from names the installed\n'
+    printf 'snapshot the source was dogfooded as. dist/ contains no project data, no collaboration state, and no\n'
+    printf 'host- or account-specific values. Unsigned: this proves integrity, not publisher identity.\n'
+  } > "$dest"
+}
+
+if [ "$DRY_RUN" -eq 1 ]; then
+  printf 'RELEASE_COMMIT would_commit=1 branch=%s tag=%s parent=%s\n' "$BRANCH" "$VERSION" "$HEAD0"
+  printf 'RELEASE_DRY_RUN PASS writes=0\n'
+  exit 0
+fi
+
+# ---- confirm: candidate tree first (no worktree write), then sync, verify, publish, tag ----------
+[ "$(git_dist rev-parse --verify -q HEAD 2>/dev/null || printf 'none')" = "$HEAD0" ] || die "distribution HEAD moved during the release; retry"
+# Recheck clean state immediately before the first mutation (edits made while the build ran).
+[ -z "$(git_dist status --porcelain --untracked-files=all)" ] || die "distribution checkout changed while the release was building; refusing to touch it"
+check_destinations
+journal_write "parent=$HEAD0" "branch=$BRANCH" "version=$VERSION" "inventory_hash=$INVENTORY_HASH" "phase=plan"
+SYNCED=1
+
+# 1. Build the CANDIDATE tree in a temporary index straight from the export and the source furniture:
+#    exact modes and bytes, links from their target bytes, nothing read back from the worktree.
+write_provenance "$WORK/PROVENANCE.txt"
+TMPIDX="$WORK/index"
+idx() { GIT_INDEX_FILE="$TMPIDX" git_dist "$@"; }
+if [ "$HEAD0" = none ]; then idx read-tree --empty; else idx read-tree "$HEAD0"; fi
+# shellcheck disable=SC2086
+idx rm -r -q --cached --ignore-unmatch -- $RELEASE_PATHS
+add_blob() { # mode path file
+  local blob
+  blob="$(git_dist hash-object -w -- "$3")" || die "cannot store $3"
+  idx update-index --add --cacheinfo "$1,$blob,$2" || die "cannot stage $2"
+}
+while IFS=$'\t' read -r type imode digest rel; do
+  case "$type" in \#*) continue ;; esac
+  case "$type:$imode" in
+    f:755) add_blob 100755 "dist/$rel" "$EXPORT/$rel" ;;
+    f:644) add_blob 100644 "dist/$rel" "$EXPORT/$rel" ;;
+    l:-) blob="$(printf '%s' "$digest" | git_dist hash-object -w --stdin)" || die "cannot store link dist/$rel"
+         idx update-index --add --cacheinfo "120000,$blob,dist/$rel" || die "cannot stage dist/$rel" ;;
+    *) die "unsupported inventory row for $rel" ;;
+  esac
+done < "$WORK/RELEASE-MANIFEST.tsv"
+add_blob 100644 RELEASE-MANIFEST.tsv "$WORK/RELEASE-MANIFEST.tsv"
+add_blob 100644 PROVENANCE.txt "$WORK/PROVENANCE.txt"
+add_blob 100755 install.sh "$SOURCE/packaging/frozen-repo/install.sh"
+add_blob 100755 git-hooks/pre-push "$SOURCE/packaging/frozen-repo/pre-push"
+CANDIDATE="$(idx write-tree)" || die "cannot build the candidate tree"
+# shellcheck disable=SC2046
+check_root_allowlist $(git_dist ls-tree --name-only "$CANDIDATE")
+journal_write "parent=$HEAD0" "branch=$BRANCH" "version=$VERSION" "inventory_hash=$INVENTORY_HASH" "candidate=$CANDIDATE" "phase=staged"
+
+# 2. Worktree sync + real index := candidate (release paths only). From here every owned path is in a
+#    recorded state (parent or candidate), which is what recovery verifies.
+rm -rf -- "$DIST/dist"
+cp -pR "$EXPORT" "$DIST/dist"
+cp -p "$WORK/RELEASE-MANIFEST.tsv" "$DIST/RELEASE-MANIFEST.tsv"
+cp -p "$WORK/PROVENANCE.txt" "$DIST/PROVENANCE.txt"
+cp -p "$SOURCE/packaging/frozen-repo/install.sh" "$DIST/install.sh"; chmod +x "$DIST/install.sh"
+mkdir -p "$DIST/git-hooks"
+cp -p "$SOURCE/packaging/frozen-repo/pre-push" "$DIST/git-hooks/pre-push"; chmod +x "$DIST/git-hooks/pre-push"
+# shellcheck disable=SC2086
+git_dist reset -q "$CANDIDATE" -- $RELEASE_PATHS || die "cannot point the index at the candidate"
+journal_write "parent=$HEAD0" "branch=$BRANCH" "version=$VERSION" "inventory_hash=$INVENTORY_HASH" "candidate=$CANDIDATE" "phase=sync"
+
+# 3. The checkout must now equal the candidate exactly: index == candidate tree, worktree == index,
+#    no untracked files under the release paths, and the index rows equal the inventory row for row.
+git_dist diff --quiet --cached "$CANDIDATE" || die "index does not equal the candidate tree"
+git_dist diff --quiet || die "worktree does not equal the index after the sync"
+# shellcheck disable=SC2086
+[ -z "$(git_dist ls-files --others --exclude-standard -- $RELEASE_PATHS)" ] || die "unexpected untracked files under the release paths"
+verify_index() {
+  local mode blob path type imode digest rel actual entry rest
+  git_dist ls-files -s -- dist > "$WORK/index.tsv"
+  while IFS=$'\t' read -r type imode digest rel; do
+    case "$type" in \#*) continue ;; esac
+    entry="$(awk -v p="dist/$rel" -F '\t' '$2 == p { print $1; exit }' "$WORK/index.tsv")"
+    [ -n "$entry" ] || die "index lacks dist/$rel"
+    mode="${entry%% *}"; rest="${entry#* }"; blob="${rest%% *}"
+    case "$type:$imode" in
+      f:755) [ "$mode" = 100755 ] || die "index mode $mode for dist/$rel, inventory says 755" ;;
+      f:644) [ "$mode" = 100644 ] || die "index mode $mode for dist/$rel, inventory says 644" ;;
+      l:-) [ "$mode" = 120000 ] || die "index mode $mode for dist/$rel, inventory says symlink"
+           link_target_inside_tree "dist/$rel" "$digest" || die "link dist/$rel escapes the tree or is absolute: $digest" ;;
+      *) die "unsupported inventory row for $rel" ;;
+    esac
+    if [ "$type" = f ]; then
+      actual="$(git_dist cat-file blob "$blob" | shasum -a 256 | awk '{ print $1 }')"
+      [ "$actual" = "$digest" ] || die "index content differs from the inventory for dist/$rel"
+    else
+      git_dist cat-file blob "$blob" > "$WORK/link.blob"
+      printf '%s' "$digest" | cmp -s - "$WORK/link.blob" || die "index link target differs from the inventory for dist/$rel"
+    fi
+  done < "$DIST/RELEASE-MANIFEST.tsv"
+  local indexed inventoried
+  indexed="$(awk -F '\t' '{ print $2 }' "$WORK/index.tsv" | LC_ALL=C sort | wc -l | tr -d ' ')"
+  inventoried="$(grep -c -v '^#' "$DIST/RELEASE-MANIFEST.tsv" || true)"
+  [ "$indexed" = "$inventoried" ] || die "index carries $indexed payload entries, inventory $inventoried"
+}
+# Canonical link rule on tree paths (textual, the same rule the hook applies to git objects): the target
+# is non-empty, relative, and never climbs above the tree root from the link's directory.
+link_target_inside_tree() {
+  local path="$1" target="$2" depth comp rest
+  case "$target" in ''|/*) return 1 ;; esac
+  depth="$(printf '%s' "$(dirname "$path")" | awk -F / '{ print NF }')"
+  rest="$target"
+  while [ -n "$rest" ]; do
+    comp="${rest%%/*}"
+    case "$rest" in */*) rest="${rest#*/}" ;; *) rest="" ;; esac
+    case "$comp" in
+      ''|.) ;;
+      ..) depth=$((depth - 1)); [ "$depth" -ge 1 ] || return 1 ;;
+      *) depth=$((depth + 1)) ;;
+    esac
+  done
+  return 0
+}
+verify_index
+[ "$(git_dist rev-parse --verify -q HEAD 2>/dev/null || printf 'none')" = "$HEAD0" ] || die "distribution HEAD moved during the release; aborting"
+
+# 4. Publish: commit object from the candidate tree, its OID journaled BEFORE the atomic compare-and-swap.
+COMMIT_MSG="$WORK/commit.msg"
+{
+  printf 'mercury-release: %s\n\n' "$VERSION"
+  printf 'Generic Mercury export published by `mercury release`; see PROVENANCE.txt.\n'
+  [ -z "$NOTE" ] || printf 'Note: %s\n' "$NOTE"
+  printf '\nInventory-Hash: %s\nExport-Hash: %s\nFiles: %s\nBuilt-From: %s\n' "$INVENTORY_HASH" "$TREE_HASH" "$FILES" "$BUILT_FROM"
+} > "$COMMIT_MSG"
+if [ "$HEAD0" = none ]; then
+  COMMIT="$(git_dist commit-tree "$CANDIDATE" -F "$COMMIT_MSG")"
+else
+  COMMIT="$(git_dist commit-tree "$CANDIDATE" -p "$HEAD0" -F "$COMMIT_MSG")"
+fi
+journal_write "parent=$HEAD0" "branch=$BRANCH" "version=$VERSION" "inventory_hash=$INVENTORY_HASH" "candidate=$CANDIDATE" "commit=$COMMIT" "phase=publish"
+if [ "$HEAD0" = none ]; then
+  git_dist update-ref -m "mercury-release: $VERSION" "refs/heads/$BRANCH" "$COMMIT" "" || die "distribution branch appeared during the release; aborting"
+else
+  git_dist update-ref -m "mercury-release: $VERSION" "refs/heads/$BRANCH" "$COMMIT" "$HEAD0" || die "distribution HEAD moved during the release (expected $HEAD0); aborting, nothing published"
+fi
+COMMITTED=1
+if ! git_dist tag -a "$VERSION" -F "$COMMIT_MSG" "$COMMIT"; then
+  printf 'RELEASE_INCOMPLETE commit=%s tag=%s state=committed-untagged repair=%s\n' "$COMMIT" "$VERSION" "rerun mercury release --confirm (it finalizes the recorded release)"
+  exit 1
+fi
+rm -f -- "$JOURNAL"
+printf 'RELEASE PASS version=%s commit=%s tag=%s inventory_hash=%s files=%s\n' "$VERSION" "$COMMIT" "$VERSION" "$INVENTORY_HASH" "$FILES"
+printf 'RELEASE_PUSH not_run=1 command=%s\n' "git -C $DIST push origin $BRANCH --follow-tags"

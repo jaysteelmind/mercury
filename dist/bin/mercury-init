@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-09T18:40:00-05:00 — protocol_version: 1
 # mercury-init - scaffold a generic Mercury workspace from packaged templates.
 set -euo pipefail
 
@@ -9,17 +10,24 @@ SOURCE_ROOT="${MERCURY_SOURCE_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 TEMPLATE_DIR="${MERCURY_INIT_TEMPLATE_DIR:-$SOURCE_ROOT/templates/workspace/generic}"
 MERCURY_HOME_RESOLVED="${MERCURY_HOME:-${MERCURY_COLLAB:-$HOME/collab}}"
 TARGET="$MERCURY_HOME_RESOLVED"
-LIVE_HOME="${MERCURY_LIVE_HOME:-$HOME/collab}"
+LIVE_HOME="${MERCURY_LIVE_HOME:-}"
+. "$SCRIPT_DIR/mercury-workspace.sh"
+. "$SCRIPT_DIR/mercury-install-state.sh"
+INIT_STAGE=""
+cleanup_init() { [ -z "$INIT_STAGE" ] || rm -rf -- "$INIT_STAGE"; }
+trap cleanup_init EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 usage() {
   cat <<'EOF'
-usage: mercury init [--dry-run] [--refresh]
+usage: mercury init [DIR] [--dry-run] [--refresh]
 
-Scaffold a generic, project-agnostic Mercury workspace at MERCURY_HOME.
+Scaffold a Mercury workspace at DIR (default: MERCURY_HOME), committing only a complete scaffold.
 Dry-run prints the files that would be created and writes nothing.
 
---refresh updates Mercury-managed scaffold files in an existing workspace:
-  bin/, packaging/, templates/, root generic docs, locks/README.md, and tasks/README.md.
+--refresh overlays Mercury-managed scaffold files in an existing workspace.
+  Existing README.md, STARTUP.md, PROTOCOL.md and files absent from the new scaffold are preserved.
   It preserves collaboration state such as HANDOFF.md, log/, memory/, notes/, reviews/,
   artifacts/, state/, task boards, lock files, and local-profile/.
 EOF
@@ -30,21 +38,7 @@ die() {
   exit 1
 }
 
-canonical_path() {
-  local path="$1"
-  if [ -d "$path" ]; then
-    ( cd "$path" && pwd -P )
-  else
-    local parent base
-    parent="$(dirname "$path")"
-    base="$(basename "$path")"
-    if [ -d "$parent" ]; then
-      printf '%s/%s\n' "$(cd "$parent" && pwd -P)" "$base"
-    else
-      printf '%s\n' "$path"
-    fi
-  fi
-}
+canonical_path() { mercury_physical_path "$1"; }
 
 is_empty_dir() {
   local dir="$1"
@@ -79,7 +73,7 @@ copy_path() {
 
 workspace_is_mercury() {
   local dir="$1"
-  [ -f "$dir/PROTOCOL_VERSION" ] && [ -f "$dir/STARTUP.md" ] && [ -x "$dir/bin/mercury" ]
+  [ -f "$dir/PROTOCOL_VERSION" ] && { [ -f "$dir/STARTUP.md" ] || [ -f "$dir/PROTOCOL.md" ]; }
 }
 
 copy_bin_scripts() {
@@ -100,12 +94,21 @@ copy_bin_scripts() {
     mercury-ship \
     mercury-forensics \
     mercury-emit.sh \
-    mercury-update
+    mercury-workspace.sh \
+    mercury-install-state.sh \
+    mercury-update \
+    mercury-release
   do
     rel="bin/$script"
     [ -f "$SOURCE_ROOT/$rel" ] || die "source script missing: $SOURCE_ROOT/$rel"
     copy_file "$SOURCE_ROOT/$rel" "$target/$rel" || return 1
     chmod +x "$target/$rel" || return 1
+  done
+  # The required roster above catches incomplete sources; copy new shipped helpers too so an added
+  # executable cannot disappear merely because a second hand-maintained roster was missed.
+  for script in "$SOURCE_ROOT"/bin/*; do
+    [ -f "$script" ] || continue
+    copy_file "$script" "$target/bin/$(basename "$script")" || return 1
   done
 }
 
@@ -172,20 +175,23 @@ restore_managed_scaffold() {
 }
 
 apply_managed_scaffold() {
-  local stage="$1" rel status=0
+  local stage="$1" rel parent probe temp
   while IFS= read -r rel; do
-    if ! rm -rf "$TARGET/$rel"; then
-      status=1
-      continue
+    case "$rel" in README.md|STARTUP.md|PROTOCOL.md) [ ! -e "$TARGET/$rel" ] || continue ;; esac
+    # Never follow an existing local symlink into another tree during an overlay.
+    probe="$TARGET/$rel"
+    while [ "$probe" != "$TARGET" ]; do
+      [ ! -L "$probe" ] || { printf 'mercury-init: refusing symlink in refresh target: %s\n' "$probe" >&2; return 1; }
+      probe="$(dirname "$probe")"
+    done
+    parent="$(dirname "$TARGET/$rel")"
+    mkdir -p "$parent" || return 1
+    temp="$(mktemp "$parent/.mercury-refresh.XXXXXX")" || return 1
+    if ! cp -p "$stage/$rel" "$temp" || \
+      ! perl -e 'rename($ARGV[0],$ARGV[1]) or die "rename: $!\n"' "$temp" "$TARGET/$rel"; then
+      rm -f "$temp"; return 1
     fi
-    if [ ! -e "$stage/$rel" ] && [ ! -L "$stage/$rel" ]; then
-      printf 'mercury-init: staged managed path missing: %s\n' "$rel" >&2
-      status=1
-      continue
-    fi
-    copy_path "$stage/$rel" "$TARGET/$rel" || status=1
-  done < <(managed_refresh_paths)
-  return "$status"
+  done < <(rel_files "$stage")
 }
 
 refresh_managed_scaffold() {
@@ -214,10 +220,7 @@ plan_files() {
   local action="CREATE"
   [ "$refresh" -eq 1 ] && action="REFRESH"
   if [ "$refresh" -eq 1 ]; then
-    printf 'REMOVE managed/bin\n'
-    printf 'REMOVE managed/packaging\n'
-    printf 'REMOVE managed/templates\n'
-    printf 'REMOVE managed/tests\n'
+    printf 'PRESERVE local instructions and files absent from scaffold\n'
   fi
   rel_files "$TEMPLATE_DIR" | sed "s#^#$action template/#"
   for rel in \
@@ -235,7 +238,10 @@ plan_files() {
     bin/mercury-ship \
     bin/mercury-forensics \
     bin/mercury-emit.sh \
+    bin/mercury-workspace.sh \
+    bin/mercury-install-state.sh \
     bin/mercury-update \
+    bin/mercury-release \
     install.sh \
     templates/workspace/generic/.gitignore \
     templates/workspace/generic/PROTOCOL.md \
@@ -253,6 +259,7 @@ plan_files() {
 
 dry_run=0
 refresh=0
+target_explicit=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run)
@@ -267,18 +274,25 @@ while [ $# -gt 0 ]; do
       usage
       exit 0
       ;;
-    *)
+    -*)
       usage >&2
       exit 2
+      ;;
+    *)
+      [ "$target_explicit" -eq 0 ] || die "only one workspace directory is allowed"
+      TARGET="$1"; target_explicit=1; shift
       ;;
   esac
 done
 
 [ -d "$TEMPLATE_DIR" ] || die "template directory missing: $TEMPLATE_DIR"
 
+[ "$refresh" -eq 1 ] || [ ! -L "$TARGET" ] || die "refusing symlink target: $TARGET"
 target_canon="$(canonical_path "$TARGET")"
-live_canon="$(canonical_path "$LIVE_HOME")"
-if [ "$target_canon" = "$live_canon" ]; then
+TARGET="$target_canon"
+live_canon=""
+[ -z "$LIVE_HOME" ] || live_canon="$(canonical_path "$LIVE_HOME")"
+if [ -n "$live_canon" ] && [ "$target_canon" = "$live_canon" ]; then
   die "refusing to initialize live Mercury home: $TARGET"
 fi
 
@@ -296,11 +310,19 @@ if [ "$dry_run" -eq 1 ]; then
   exit 0
 fi
 
-mkdir -p "$TARGET"
 if [ "$refresh" -eq 1 ]; then
   refresh_managed_scaffold || die "refresh failed; restored previous managed scaffold. Rerun mercury init --refresh after fixing the error."
 else
-  build_managed_scaffold "$TARGET"
+  # Staging is a sibling: rename commits the whole workspace on one filesystem. Existing empty
+  # directories may be replaced, but nonempty directories or symlinks are never replaced.
+  [ ! -L "$TARGET" ] || die "refusing symlink target: $TARGET"
+  mkdir -p "$(dirname "$TARGET")"
+  INIT_STAGE="$(mktemp -d "$(dirname "$TARGET")/.mercury-init.XXXXXX")"
+  build_managed_scaffold "$INIT_STAGE"
+  mercury_workspace_baseline "$INIT_STAGE" "${MERCURY_PROJECT:-${MERCURY_REPO:-$TARGET}}" "$TARGET"
+  is_empty_dir "$TARGET" || die "target became nonempty during initialization: $TARGET"
+  perl -e 'rename($ARGV[0],$ARGV[1]) or die "workspace commit: $!\n"' "$INIT_STAGE" "$TARGET"
+  INIT_STAGE=""
 fi
 
 printf 'INIT target=%s source=%s template=%s refresh=%s\n' "$TARGET" "$SOURCE_ROOT" "$TEMPLATE_DIR" "$refresh"

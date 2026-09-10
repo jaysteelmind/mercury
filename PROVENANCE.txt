@@ -1,10 +1,18 @@
 protocol_version: 1
-version: v2026.7.3.2
-source_commit: e9dde5d5690ff42a7f33a60d4a3758aee5d32158
-export_hash: 7d2dfdfec06354947e5b41ac197c59cc05540617214f960e15089ed6ba9f1792
-built_utc: 2026-07-04T05:06:44Z
+provenance_format: 2
+version: v2026.9.10
+inventory_hash: a6aea681ce1c87f3399ee4710ae7ae095e593f5d590f7ee6fe7d9c111317ed55
+furniture_hash: 2903dd6350cd42b5c6d28be56839f01ab6f73a0a9795c7c8d1e0c584c718dba1
+export_hash: 310378c0473b563b615ffed1ed73d5b911c1be0a918c4a67973406a08c96d64d
+files: 62
+built_utc: 2026-09-10T02:55:36Z
+built_from: update-20260909215209-none
+state_schema: 1
+trust: integrity-only (unsigned)
 
-This release's dist/ tree is a deterministic, generic export of Mercury built from the source commit above.
-Reproduce: check out source_commit in a source clone, run `mercury package build`, and recompute the
-content hash over the produced ship set; it equals export_hash. dist/ contains no project data, no
-collaboration state, and no host- or account-specific values.
+This release's dist/ tree is a deterministic, generic export of Mercury. RELEASE-MANIFEST.tsv is its
+canonical inventory (type, git-style mode 644/755, sha256 or link target, path); inventory_hash is the
+sha256 of that file and export_hash the mode-blind tree hash mercury-update logs. Verify a checkout with
+`dist/bin/mercury package inventory dist | cmp - RELEASE-MANIFEST.tsv`. built_from names the installed
+snapshot the source was dogfooded as. dist/ contains no project data, no collaboration state, and no
+host- or account-specific values. Unsigned: this proves integrity, not publisher identity.

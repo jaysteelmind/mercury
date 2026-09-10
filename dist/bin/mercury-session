@@ -15,14 +15,29 @@ set -euo pipefail
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 
+resolve_script_path() {
+  local source="$1" dir target
+  while [ -L "$source" ]; do
+    dir="$(cd "$(dirname "$source")" && pwd -P)"
+    target="$(readlink "$source")"
+    case "$target" in
+      /*) source="$target" ;;
+      *) source="$dir/$target" ;;
+    esac
+  done
+  dir="$(cd "$(dirname "$source")" && pwd -P)"
+  printf '%s/%s\n' "$dir" "$(basename "$source")"
+}
+SCRIPT_DIR="$(cd "$(dirname "$(resolve_script_path "${BASH_SOURCE[0]}")")" && pwd -P)"
 MERCURY_HOME_RESOLVED="${MERCURY_HOME:-${MERCURY_COLLAB:-$HOME/collab}}"
 MERCURY_PROJECT_RESOLVED="${MERCURY_PROJECT:-${MERCURY_REPO:-$(pwd -P)}}"
 COLLAB="$MERCURY_HOME_RESOLVED"
 LIVE_DIR="${MERCURY_LIVE_DIR:-${TMPDIR:-/tmp}/mercury-live-${USER:-user}}"
 REPO="$MERCURY_PROJECT_RESOLVED"
 PROJECTS_DIR="$COLLAB/projects"
-DOCTOR_BIN="${MERCURY_DOCTOR_BIN:-$COLLAB/bin/mercury-doctor}"
-MEMORY_BIN="${MERCURY_MEMORY_BIN:-$COLLAB/bin/mercury-memory}"
+# Sibling tools next to this script (the tree it runs from), never a collab copy.
+DOCTOR_BIN="${MERCURY_DOCTOR_BIN:-$SCRIPT_DIR/mercury-doctor}"
+MEMORY_BIN="${MERCURY_MEMORY_BIN:-$SCRIPT_DIR/mercury-memory}"
 PANES_TAIL_LINES="${MERCURY_SESSION_PANES_TAIL_LINES:-2000}"
 
 DRY_RUN=0
@@ -57,34 +72,9 @@ collab_commit()  { git -C "$COLLAB" rev-parse --short HEAD 2>/dev/null || printf
 repo_commit()    { git -C "$REPO" rev-parse --short HEAD 2>/dev/null || printf 'none'; }
 
 # ---------- clean (non-actionable, verifier-compatible) HANDOFF ----------
-write_clean_handoff() {
-  local dest="$1" branch ts
-  branch="$(current_branch)"; ts="$(now_iso)"
-  cat > "$dest" <<EOF
-## Current baton
-protocol_version: 1
-task_id: none
-from: mercurynew
-to: none
-repo: $REPO
-working_tree: $COLLAB
-branch: $branch
-task: NO ACTIVE BATON. Fresh project session started via mercurynew. Prior session was archived
-  (see projects/). If no baton is assigned to you, follow STARTUP "If no baton is assigned" and
-  propose the next high-value improvement or await Operator direction.
-status: done
-claimed_files:
-acceptance_criteria:
-artifacts:
-verification:
-baseline: Mercury workspace local-only; never-push in force. Fresh session; prior Tier-A work archived, durable
-  memory persists.
-blocked_reason:
-next: Await new project direction from the Operator.
-updated: $ts
-updated_by: mercurynew
-EOF
-}
+# codex — 2026-09-09T18:40:00-05:00 — protocol_version: 1
+. "$SCRIPT_DIR/mercury-workspace.sh"
+write_clean_handoff() { mercury_write_clean_handoff "$1" "$REPO" "$COLLAB" mercurynew; }
 
 # ---------- ARCHIVE (Tier A snapshot) ----------
 cmd_archive() {

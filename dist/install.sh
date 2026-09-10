@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
+# codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1
+# Revised by codex at 2026-09-09T19:30:55-05:00; protocol_version: 1
 # Mercury installer. Dry-run prints the plan; real install requires --install --confirm.
 set -euo pipefail
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ORIGINAL_ARGS=("$@")
+. "$SCRIPT_DIR/bin/mercury-install-state.sh"
 SOURCE_ROOT="${MERCURY_INSTALL_SOURCE:-$SCRIPT_DIR}"
-VERSION="${MERCURY_VERSION:-dev}"
+VERSION="${MERCURY_VERSION:-install-$(date -u +%Y%m%dT%H%M%SZ)-$$}"
 INSTALL_DIR="${MERCURY_INSTALL_DIR:-$HOME/.local/share/mercury/versions/$VERSION}"
 INSTALL_DIR_EXPLICIT=0
 [ "${MERCURY_INSTALL_DIR+x}" = "x" ] && INSTALL_DIR_EXPLICIT=1
@@ -29,7 +33,7 @@ Dry-run prints the Mercury install plan and dependency status without writing fi
 Real install is gated behind --install --confirm and defaults to a user-owned prefix.
 
 Options:
-  --version VERSION       planned Mercury version (default: MERCURY_VERSION or dev)
+  --version VERSION       fresh version label (default: timestamp and process id)
   --install-dir DIR      versioned program dir
   --current-link PATH    current symlink
   --bin-dir DIR          user binary dir
@@ -69,7 +73,7 @@ print_env_command() {
 run_mercury_env() {
   local home="$1" project="$2" profile="$3"
   shift 3
-  env -u MERCURY_DEFAULT_PROFILE -u MERCURY_VERIFY_MODE -u MERCURY_DOCTOR_MODE \
+  mercury_without_lock env -u MERCURY_DEFAULT_PROFILE -u MERCURY_VERIFY_MODE -u MERCURY_DOCTOR_MODE \
     -u MERCURY_TRUSTED_CLAUDE_BIN -u MERCURY_TRUSTED_CODEX_BIN -u MERCURY_SOURCE_ROOT \
     MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_HOME="$home" MERCURY_COLLAB="$home" \
     MERCURY_PROJECT="$project" MERCURY_REPO="$project" MERCURY_PROFILE="$profile" "$@"
@@ -149,7 +153,7 @@ is_empty_dir() {
 
 workspace_is_mercury() {
   local dir="$1"
-  [ -f "$dir/PROTOCOL_VERSION" ] && [ -f "$dir/STARTUP.md" ] && [ -x "$dir/bin/mercury" ]
+  [ -f "$dir/PROTOCOL_VERSION" ] && { [ -f "$dir/STARTUP.md" ] || [ -f "$dir/PROTOCOL.md" ]; }
 }
 
 sha256_file() {
@@ -165,11 +169,13 @@ replaceable_symlink_path() {
 
 install_dir_is_replaceable() {
   if [ -e "$INSTALL_DIR" ] || [ -L "$INSTALL_DIR" ]; then
-    [ -f "$INSTALL_DIR/$MARKER_FILE" ] || die "install dir exists and is not Mercury-owned: $INSTALL_DIR"
+    die "version directory already exists; installed versions are immutable: $INSTALL_DIR"
   fi
 }
 
 workspace_is_reusable() {
+  [ ! -L "$WORKSPACE_DIR" ] || [ -d "$WORKSPACE_DIR" ] || die "invalid workspace symlink"
+  [ ! -e "$WORKSPACE_DIR" ] || [ -d "$WORKSPACE_DIR" ] || die "workspace is not a directory"
   if [ -d "$WORKSPACE_DIR" ] && ! is_empty_dir "$WORKSPACE_DIR"; then
     workspace_is_mercury "$WORKSPACE_DIR" || die "workspace exists and is not a Mercury workspace: $WORKSPACE_DIR"
   fi
@@ -215,46 +221,52 @@ verify_source() {
 }
 
 prepare_install_dir() {
-  local parent staging
-  parent="$(dirname "$INSTALL_DIR")"
-  mkdir -p "$parent"
-
+  local stage
+  mkdir -p "$(dirname "$INSTALL_DIR")"
+  stage="$(mercury_tx_stage "$JOURNAL" "$(dirname "$INSTALL_DIR")")"
+  cp -pR "$SOURCE_ROOT/." "$stage/"
+  printf 'protocol_version: 1\nversion: %s\nsource: %s\n' "$VERSION" "$SOURCE_ROOT" > "$stage/$MARKER_FILE"
   install_dir_is_replaceable
-  if [ -e "$INSTALL_DIR" ] || [ -L "$INSTALL_DIR" ]; then
-    rm -rf "$INSTALL_DIR"
-  fi
-
-  staging="$INSTALL_DIR.tmp.$$"
-  [ ! -e "$staging" ] || die "temporary install dir already exists: $staging"
-  mkdir -p "$staging"
-  cp -pR "$SOURCE_ROOT/." "$staging/"
-  printf 'protocol_version: 1\nversion: %s\nsource: %s\n' "$VERSION" "$SOURCE_ROOT" > "$staging/$MARKER_FILE"
-  mv "$staging" "$INSTALL_DIR"
+  mercury_tx_publish "$JOURNAL" "$stage" "$INSTALL_DIR"
 }
 
 link_commands() {
-  mkdir -p "$(dirname "$CURRENT_LINK")" "$BIN_DIR"
+  local stage name
+  mkdir -p "$BIN_DIR"
+  for name in mercury mercurynew; do
+    replaceable_symlink_path "$BIN_DIR/$name" "bin_$name"
+    stage="$(mercury_tx_stage "$JOURNAL" "$BIN_DIR")"
+    ln -s "$CURRENT_LINK/bin/$name" "$stage/link"
+    mercury_tx_publish "$JOURNAL" "$stage/link" "$BIN_DIR/$name"
+  done
   replaceable_symlink_path "$CURRENT_LINK" current_link
-  replaceable_symlink_path "$BIN_DIR/mercury" bin_mercury
-  replaceable_symlink_path "$BIN_DIR/mercurynew" bin_mercurynew
-
-  ln -sfn "$INSTALL_DIR" "$CURRENT_LINK"
-  ln -sfn "$CURRENT_LINK/bin/mercury" "$BIN_DIR/mercury"
-  ln -sfn "$CURRENT_LINK/bin/mercurynew" "$BIN_DIR/mercurynew"
+  stage="$(mercury_tx_stage "$JOURNAL" "$(dirname "$CURRENT_LINK")")"
+  ln -s "$INSTALL_DIR" "$stage/link"
+  # The verified candidate becomes committed at this final pointer publication.
+  mercury_tx_publish "$JOURNAL" "$stage/link" "$CURRENT_LINK" commit
 }
 
 init_or_reuse_workspace() {
   if [ -d "$WORKSPACE_DIR" ] && ! is_empty_dir "$WORKSPACE_DIR"; then
     if workspace_is_mercury "$WORKSPACE_DIR"; then
       printf 'WORKSPACE reuse=%s\n' "$WORKSPACE_DIR"
-      run_mercury_env "$WORKSPACE_DIR" "$PROJECT_DIR" "$INSTALL_PROFILE" "$INSTALL_DIR/bin/mercury" init --refresh
+      printf 'WORKSPACE preserved=1\n'
       return 0
     fi
     die "workspace exists and is not a Mercury workspace: $WORKSPACE_DIR"
   fi
 
   printf 'WORKSPACE init=%s\n' "$WORKSPACE_DIR"
-  run_mercury_env "$WORKSPACE_DIR" "$PROJECT_DIR" "$INSTALL_PROFILE" "$INSTALL_DIR/bin/mercury" init
+  local stage
+  mkdir -p "$(dirname "$WORKSPACE_DIR")"
+  stage="$(mercury_tx_stage "$JOURNAL" "$(dirname "$WORKSPACE_DIR")")"
+  run_mercury_env "$stage/workspace" "$PROJECT_DIR" "$INSTALL_PROFILE" "$INSTALL_DIR/bin/mercury" init
+  workspace_is_mercury "$stage/workspace" || die "initializer did not produce a workspace"
+  # The neutral handoff must name the final collaboration, never its staging path.
+  . "$INSTALL_DIR/bin/mercury-workspace.sh"
+  mercury_write_clean_handoff "$stage/workspace/HANDOFF.md" "$PROJECT_DIR" "$WORKSPACE_DIR" mercury-init
+  if [ -d "$WORKSPACE_DIR" ]; then rmdir "$WORKSPACE_DIR"; fi
+  mercury_tx_publish "$JOURNAL" "$stage/workspace" "$WORKSPACE_DIR"
 }
 
 verify_installed_tree() {
@@ -310,13 +322,11 @@ print_plan() {
   print_env_command "$SOURCE_ROOT" "$PROJECT_DIR" "$INSTALL_PROFILE" "$SOURCE_ROOT/bin/mercury" --check --profile "$INSTALL_PROFILE"
   print_env_command "$SOURCE_ROOT" "$PROJECT_DIR" "$INSTALL_PROFILE" "$SOURCE_ROOT/bin/mercury" package classify --source "$SOURCE_ROOT" --manifest "$SOURCE_ROOT/packaging/manifest.tsv"
   print_command mkdir -p -- "$(dirname "$INSTALL_DIR")" "$(dirname "$CURRENT_LINK")" "$BIN_DIR"
-  print_command cp -pR -- "$SOURCE_ROOT/." "$INSTALL_DIR.tmp.\$\$/"
-  print_command mv -- "$INSTALL_DIR.tmp.\$\$" "$INSTALL_DIR"
-  print_command ln -sfn -- "$INSTALL_DIR" "$CURRENT_LINK"
-  print_command ln -sfn -- "$CURRENT_LINK/bin/mercury" "$BIN_DIR/mercury"
-  print_command ln -sfn -- "$CURRENT_LINK/bin/mercurynew" "$BIN_DIR/mercurynew"
+  printf 'PLAN lock=kernel-flock journal=%s/.install-transaction\n' "$(dirname "$CURRENT_LINK")"
+  printf 'PLAN copy_to=fresh-sibling-stage publish=atomic-rename version_action=create-only\n'
+  printf 'PLAN verify_candidate=before-activation command_links=atomic-rename current=last\n'
   if [ -d "$WORKSPACE_DIR" ] && ! is_empty_dir "$WORKSPACE_DIR"; then
-    print_env_command "$WORKSPACE_DIR" "$PROJECT_DIR" "$INSTALL_PROFILE" "$CURRENT_LINK/bin/mercury" init --refresh
+    printf 'PLAN workspace_action=preserve\n'
   else
     print_env_command "$WORKSPACE_DIR" "$PROJECT_DIR" "$INSTALL_PROFILE" "$CURRENT_LINK/bin/mercury" init
   fi
@@ -327,9 +337,51 @@ print_plan() {
   printf 'INSTALL_DRY_RUN PASS\n'
 }
 
+normalize_targets() {
+  local writable readonly
+  SOURCE_ROOT="$(mercury_physical_path "$SOURCE_ROOT")"
+  INSTALL_DIR="$(mercury_physical_path "$INSTALL_DIR")"
+  # Resolve the link's parent, never follow the current symlink itself.
+  CURRENT_LINK="$(mercury_physical_path "$(dirname "$CURRENT_LINK")")/$(basename "$CURRENT_LINK")"
+  BIN_DIR="$(mercury_physical_path "$BIN_DIR")"
+  WORKSPACE_DIR="$(mercury_physical_path "$WORKSPACE_DIR")"
+  for writable in "$INSTALL_DIR" "$CURRENT_LINK" "$BIN_DIR" "$(dirname "$CURRENT_LINK")/.install-transaction"; do
+    for readonly in "$SOURCE_ROOT" "$WORKSPACE_DIR"; do
+      mercury_paths_overlap "$writable" "$readonly" && die "writable target overlaps source/workspace: $writable"
+    done
+  done
+  mercury_paths_overlap "$INSTALL_DIR" "$BIN_DIR" && die "install and command directories overlap"
+  mercury_paths_overlap "$INSTALL_DIR" "$CURRENT_LINK" && die "install directory overlaps current link"
+  mercury_paths_overlap "$INSTALL_DIR" "$(dirname "$CURRENT_LINK")/.install-transaction" && die "install directory overlaps transaction journal"
+  mercury_paths_overlap "$BIN_DIR" "$(dirname "$CURRENT_LINK")/.install-transaction" && die "command directory overlaps transaction journal"
+  [ "$CURRENT_LINK" != "$BIN_DIR/mercury" ] && [ "$CURRENT_LINK" != "$BIN_DIR/mercurynew" ] || die "current link overlaps a command link"
+  case "$CURRENT_LINK" in */.|*/..) die "invalid current link" ;; esac
+  return 0
+}
+
+cleanup_install() {
+  local rc=$?
+  trap - EXIT
+  if ! mercury_tx_recover "$JOURNAL"; then
+    printf 'install.sh: recovery requires attention; journal retained: %s\n' "$JOURNAL" >&2
+    rc=1
+  fi
+  exit "$rc"
+}
+
 run_install() {
-  verify_source
+  command -v perl >/dev/null 2>&1 || die "Perl is required for installation and recovery"
+  require_source_tree
+  mkdir -p "$(dirname "$CURRENT_LINK")"
+  mercury_lock_enter "$(dirname "$CURRENT_LINK")/.install.lock" "$BASH" "$SCRIPT_DIR/install.sh" "${ORIGINAL_ARGS[@]}"
+  JOURNAL="$(dirname "$CURRENT_LINK")/.install-transaction"
+  mercury_tx_recover "$JOURNAL" || die "previous install has a recovery conflict: $JOURNAL"
   preflight_targets
+  verify_source
+  mercury_tx_begin "$JOURNAL"
+  trap cleanup_install EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   printf 'INSTALL_START version=%s source=%s install_dir=%s current_link=%s bin_dir=%s workspace=%s project=%s\n' \
     "$VERSION" "$SOURCE_ROOT" "$INSTALL_DIR" "$CURRENT_LINK" "$BIN_DIR" "$WORKSPACE_DIR" "$PROJECT_DIR"
   prepare_install_dir
@@ -338,8 +390,8 @@ run_install() {
   post_install_verify
   link_commands
   verify_command_links
-  printf 'AUTH claude=run claude and complete its login before launching Mercury if it is not already authenticated\n'
-  printf 'AUTH codex=run codex and complete its login before launching Mercury if it is not already authenticated\n'
+  mercury_tx_commit "$JOURNAL"
+  trap - EXIT INT TERM
   printf 'INSTALL PASS install_dir=%s bin_dir=%s workspace=%s\n' "$INSTALL_DIR" "$BIN_DIR" "$WORKSPACE_DIR"
 }
 
@@ -438,6 +490,11 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+
+case "$VERSION" in
+  ''|.|..|*[!A-Za-z0-9._-]*) die "invalid version label: $VERSION" ;;
+esac
+normalize_targets
 
 if [ "$DRY_RUN" -eq 1 ] && [ "$INSTALL" -eq 1 ]; then
   die "--dry-run and --install are mutually exclusive"

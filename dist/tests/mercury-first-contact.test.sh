@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1
 # Falsification battery for the Mercury first-contact / bootstrap flow (task 20260628-mercury-first-contact).
 # Hermetic: temp registry + temp brief dir + local profile disabled (simulates a generic install). Run from
 # anywhere; targets the canonical source launcher at $MERCURY_SOURCE_ROOT (default: repo root of this file).
@@ -17,16 +18,19 @@ ok() { printf 'PASS %s\n' "$1"; pass=$((pass+1)); }
 no() { printf 'FAIL %s\n  %s\n' "$1" "${2:-}"; fail=$((fail+1)); }
 skip() { printf 'SKIP %s\n  %s\n' "$1" "${2:-}"; skipn=$((skipn+1)); }
 
-# Run the launcher as a clean generic install: drop any inherited MERCURY_* binding + local profile, stub init.
+# Run the launcher as a clean generic install: drop any inherited MERCURY_* binding + local profile, use the real initializer.
 # Per-test vars are passed as a `VAR=val run ...` prefix; they flow through env into the launcher.
 run() {
   env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME \
-    MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" MERCURY_INIT_BIN="$TRUE" \
+    MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" MERCURY_INIT_BIN="$ROOT/bin/mercury-init" \
     MERCURY_LIVE_BIN="$ROOT/bin/mercury-live" \
     "$MERC" "$@"
 }
 
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
+# Copied launcher shims retain their real sibling-library dependencies.
+ln -s "$ROOT/bin/mercury-install-state.sh" "$WORK/mercury-install-state.sh"
+ln -s "$ROOT/bin/mercury-workspace.sh" "$WORK/mercury-workspace.sh"
 REG="$WORK/projects.tsv"
 BRIEFS="$WORK/briefs"
 # Hermetic HOME: the launcher's default workspace resolution ($HOME/collab, or $HOME/.mercury when
@@ -39,11 +43,11 @@ export HOME="$WORK/home"
 mkdir -p "$HOME/collab" "$HOME/.mercury"
 printf 'startup\n' > "$HOME/collab/STARTUP.md"
 printf 'startup\n' > "$HOME/.mercury/STARTUP.md"
-mkdir -p "$WORK/cA" "$WORK/cB" "$WORK/rA" "$WORK/rB"
+mkdir -p "$WORK/cA" "$WORK/cB" "$WORK/rA" "$WORK/rB" "$WORK/rZ"
 # Self-contained: check_prereqs only needs a STARTUP.md to EXIST in each collab dir, so synthesize one
 # rather than copying the source's root STARTUP.md (local-profile; absent from an installed/shipped tree).
-printf 'startup\n' > "$WORK/cA/STARTUP.md"
-printf 'startup\n' > "$WORK/cB/STARTUP.md"
+MERCURY_SOURCE_ROOT="$ROOT" MERCURY_HOME="$WORK/cA" "$ROOT/bin/mercury-init" >/dev/null
+MERCURY_SOURCE_ROOT="$ROOT" MERCURY_HOME="$WORK/cB" "$ROOT/bin/mercury-init" >/dev/null
 
 # T1: empty registry -> first-contact, not pwd-default, no row written.
 : > "$REG"
@@ -93,7 +97,7 @@ mkdir -p "$SELF_HOME"
 MERCURY_HOME="$SELF_HOME/collab" MERCURY_COLLAB="$SELF_HOME/collab" "$ROOT/bin/mercury-init" >/dev/null 2>&1
 MERCURY_HOME="$SELF_HOME/.mercury" MERCURY_COLLAB="$SELF_HOME/.mercury" "$ROOT/bin/mercury-init" >/dev/null 2>&1
 out="$(HOME="$SELF_HOME" MERCURY_PROJECTS_FILE="$REG" MERCURY_PROJECT_SELECT=1 run --dry-run 2>/dev/null)"
-self_dir="$(printf '%s\n' "$out" | sed -n 's/^startup=//p')"; self_dir="${self_dir%/STARTUP.md}"
+self_dir="$(printf '%s\n' "$out" | sed -n 's/^collab=//p')"
 echo "$out" | grep -q '^project=Mercury$' \
   && echo "$out" | grep -q '^first_contact=0$' \
   && echo "$out" | grep -q '^mercury_self=1$' \
@@ -165,13 +169,13 @@ out="$(MERCURY_PROJECTS_FILE="$LEG" MERCURY_PROJECT_SELECT=2 run --dry-run 2>/de
 echo "$out" | grep -q '^project_name=Gamma$' && echo "$out" | grep -q '^project_brief=$' && ok T11-legacy-3col-loads || no T11-legacy-3col-loads "$out"
 
 # T-explicit: an explicit MERCURY_PROJECT binding still skips the menu (no regression).
-out="$(env -u MERCURY_COLLAB -u MERCURY_HOME -u MERCURY_REPO MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" MERCURY_INIT_BIN="$TRUE" MERCURY_LIVE_BIN="$ROOT/bin/mercury-live" MERCURY_PROJECTS_FILE="$REG" MERCURY_PROJECT="$WORK/rA" "$MERC" --dry-run 2>/dev/null)"
+out="$(env -u MERCURY_COLLAB -u MERCURY_HOME -u MERCURY_REPO MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" MERCURY_INIT_BIN="$ROOT/bin/mercury-init" MERCURY_LIVE_BIN="$ROOT/bin/mercury-live" MERCURY_PROJECTS_FILE="$REG" MERCURY_PROJECT="$WORK/rA" "$MERC" --dry-run 2>/dev/null)"
 echo "$out" | grep -q '^first_contact=0$' && echo "$out" | grep -q '^project=<pwd-default>$' && ok T-explicit-binding-skips-menu || no T-explicit-binding-skips-menu "$out"
 
 # T12: a valid display name that starts with # must not be written as an unselectable comment row.
 HASH_REG="$WORK/hash-projects.tsv"; HASH_BRIEFS="$WORK/hash-briefs"
 mkdir -p "$WORK/cHash" "$WORK/rHash"
-printf 'startup\n' > "$WORK/cHash/STARTUP.md"
+MERCURY_SOURCE_ROOT="$ROOT" MERCURY_HOME="$WORK/cHash" "$ROOT/bin/mercury-init" >/dev/null
 MERCURY_PROJECTS_FILE="$HASH_REG" MERCURY_PROJECT_BRIEF_DIR="$HASH_BRIEFS" run add-project "#1 App" "$WORK/cHash" "$WORK/rHash" >/dev/null 2>&1
 out="$(MERCURY_PROJECTS_FILE="$HASH_REG" MERCURY_PROJECT_SELECT=2 run --dry-run 2>/dev/null)"
 echo "$out" | grep -q '^project_name=#1 App$' && echo "$out" | grep -q '^first_contact=0$' \
@@ -206,7 +210,7 @@ elif command -v tmux >/dev/null 2>&1; then
   chmod +x "$AGENT_STUB"
   tmux kill-session -t "$SESSION" >/dev/null 2>&1 || true
   env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME \
-    MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" MERCURY_INIT_BIN="$TRUE" \
+    MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" MERCURY_INIT_BIN="$ROOT/bin/mercury-init" \
     MERCURY_PROJECTS_FILE="$REG" MERCURY_PROJECT_SELECT=2 MERCURY_SESSION="$SESSION" MERCURY_ATTACH=0 \
     MERCURY_CLAUDE_BIN="$AGENT_STUB" MERCURY_CODEX_BIN="$AGENT_STUB" MERCURY_LIVE_BIN="$TRUE_EXEC" \
     "$MERC" >/dev/null 2>&1
@@ -236,7 +240,7 @@ MCOPY="$WORK/mercury-fnshim"
 # silently proving only one agent. The if/fi form captures all pane commands (claude, codex, live).
 awk 'NR==3{print; print "tmux(){ case \"$1\" in has-session) return 1;; new-session|split-window) echo \"%1\";; send-keys) if [ \"${4:-}\" = \"-l\" ]; then printf \"%s\\n\" \"$5\" >> \"$MERCURY_TEST_SK\"; fi;; *) return 0;; esac; }"; next} {print}' "$MERC" > "$MCOPY"
 env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME \
-  MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" MERCURY_INIT_BIN="$TRUE" \
+  MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" MERCURY_INIT_BIN="$ROOT/bin/mercury-init" \
   MERCURY_PROJECTS_FILE="$REG" MERCURY_PROJECT_SELECT=2 MERCURY_SESSION="t14b" MERCURY_ATTACH=0 \
   MERCURY_CLAUDE_BIN="$TRUE_EXEC" MERCURY_CODEX_BIN="$TRUE_EXEC" MERCURY_LIVE_BIN="$TRUE_EXEC" \
   MERCURY_TEST_SK="$SK" bash "$MCOPY" >/dev/null 2>&1
@@ -262,7 +266,7 @@ fi
 # hermetic HOME.
 SKS="$WORK/sendkeys-self.txt"; : > "$SKS"
 env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME \
-  HOME="$SELF_HOME" MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" MERCURY_INIT_BIN="$TRUE" \
+  HOME="$SELF_HOME" MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" MERCURY_INIT_BIN="$ROOT/bin/mercury-init" \
   MERCURY_PROJECTS_FILE="$REG" MERCURY_PROJECT_SELECT=1 MERCURY_ATTACH=0 \
   MERCURY_CLAUDE_BIN="$TRUE_EXEC" MERCURY_CODEX_BIN="$TRUE_EXEC" MERCURY_LIVE_BIN="$TRUE_EXEC" \
   MERCURY_TEST_SK="$SKS" bash "$MCOPY" >/dev/null 2>&1
@@ -291,7 +295,7 @@ fi
 shim_copy() { awk -v shim="$2" 'NR==3{print; print shim; next} {print}' "$MERC" > "$1"; }
 t20_run() { # t20_run VAR=val... file -> launcher copy under the standard selected-project env
   env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME \
-    MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" MERCURY_INIT_BIN="$TRUE" \
+    MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" MERCURY_INIT_BIN="$ROOT/bin/mercury-init" \
     MERCURY_PROJECTS_FILE="$REG" MERCURY_PROJECT_SELECT=2 MERCURY_ATTACH=0 \
     MERCURY_CLAUDE_BIN="$TRUE_EXEC" MERCURY_CODEX_BIN="$TRUE_EXEC" MERCURY_LIVE_BIN="$TRUE_EXEC" \
     "$@"
@@ -357,7 +361,7 @@ fi
 OLDBASH="${MERCURY_TEST_OLDBASH:-}"
 run_oldbash() { # like run(), but executes the launcher under $OLDBASH instead of its shebang bash
   env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME \
-    MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" MERCURY_INIT_BIN="$TRUE" \
+    MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" MERCURY_INIT_BIN="$ROOT/bin/mercury-init" \
     MERCURY_LIVE_BIN="$ROOT/bin/mercury-live" \
     "$OLDBASH" "$MERC" "$@"
 }
@@ -414,10 +418,11 @@ fi
 # (installed launcher), $HOME/collab otherwise.
 INSTALLROOT="$WORK/installroot"
 mkdir -p "$INSTALLROOT"
+for rel in bin templates tests packaging install.sh; do ln -s "$ROOT/$rel" "$INSTALLROOT/$rel"; done
 touch "$INSTALLROOT/.mercury-install-root"
 run_installed() { # like run(), but SOURCE_ROOT carries the install marker (installed-launcher context)
   env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME \
-    MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$INSTALLROOT" MERCURY_INIT_BIN="$TRUE" \
+    MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$INSTALLROOT" MERCURY_INIT_BIN="$ROOT/bin/mercury-init" \
     MERCURY_LIVE_BIN="$ROOT/bin/mercury-live" \
     "$MERC" "$@"
 }
@@ -447,7 +452,7 @@ done
 SOURCE_LIKE_ROOT="$WORK/source-like-root"
 mkdir -p "$SOURCE_LIKE_ROOT"
 env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME \
-  MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$SOURCE_LIKE_ROOT" MERCURY_INIT_BIN="$TRUE" \
+  MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$SOURCE_LIKE_ROOT" MERCURY_INIT_BIN="$ROOT/bin/mercury-init" \
   MERCURY_LIVE_BIN="$ROOT/bin/mercury-live" \
   MERCURY_PROJECTS_FILE="$G_REG" MERCURY_PROJECT_BRIEF_DIR="$G_BRIEFS" \
   "$MERC" add-project "Collabish" "$HOME/collab" "$WORK/rA" >/dev/null 2>&1
@@ -513,7 +518,7 @@ rc=$?
 # baton: agent wrote HANDOFF into the new collab while the coordinator watched the bound home). No
 # note when there is no explicit session binding.
 : > "$G_REG"; rm -rf "$G_BRIEFS"
-err="$(env MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$INSTALLROOT" MERCURY_INIT_BIN="$TRUE" \
+err="$(env MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$INSTALLROOT" MERCURY_INIT_BIN="$ROOT/bin/mercury-init" \
   MERCURY_HOME="$HOME/.mercury" MERCURY_PROJECTS_FILE="$G_REG" MERCURY_PROJECT_BRIEF_DIR="$G_BRIEFS" \
   "$MERC" add-project "NoteProj" "$HOME/.mercury-note" "$WORK/rA" 2>&1 >/dev/null)"
 rc=$?
@@ -583,6 +588,120 @@ dout="$(env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME
   MERCURY_HOME="$ROOT" MERCURY_PROJECTS_FILE="$GOOD_REG" "$ROOT/bin/mercury-doctor" --profile generic 2>&1)"
 echo "$dout" | grep -q 'PASS registry.collab-binding' \
   && ok T22e-doctor-passes-clean-registry || no T22e-doctor-passes-clean-registry "$(echo "$dout" | grep -i 'registry' || echo "$dout" | tail -3)"
+echo "$dout" | grep -q '^PASS generic.verify' \
+  && ok T22e-doctor-generic-verify-passes-under-bare-install-root || no T22e-doctor-generic-verify-passes-under-bare-install-root "$(echo "$dout" | grep 'generic.verify' || echo "$dout" | tail -3)"
+
+
+# ---- T30 family (task 20260827-project-home-layout, slice S0: app-tree execution + whoami) ----
+# The launcher, every subcommand and the live coordinator must execute from the launcher's OWN tree
+# ($SOURCE_ROOT/bin), never from a copy inside the collab; a collab holding only project state (no bin/,
+# codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1
+rm -rf "$WORK/cA/bin" # Exercise routing against a state-only legacy workspace.
+# even no STARTUP.md) must launch, an arbitrary directory must still be refused, and `mercury whoami`
+# must recover the binding fail-closed. `run_app` deliberately omits the MERCURY_LIVE_BIN override that
+# `run` sets, so the launcher's DEFAULT live path is under test.
+run_app() {
+  env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME -u MERCURY_LIVE_BIN \
+    MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" MERCURY_INIT_BIN="$ROOT/bin/mercury-init" \
+    "$MERC" "$@"
+}
+# A "state-only" collab: scaffolded by the REAL mercury-init (so it carries PROTOCOL.md etc.), then its
+# STARTUP.md removed — the shape a project collab takes once docs live only in the app tree.
+mkdir -p "$WORK/cState" "$WORK/rG" "$WORK/cEmpty" "$WORK/rH" "$WORK/rM"
+MERCURY_HOME="$WORK/cState" MERCURY_COLLAB="$WORK/cState" "$ROOT/bin/mercury-init" >/dev/null 2>&1
+rm -f "$WORK/cState/STARTUP.md"; rm -rf "$WORK/cState/bin"
+REG30="$WORK/projects-30.tsv"
+printf 'Alpha\t%s\t%s\t-\nGamma\t%s\t%s\t-\nEmpty\t%s\t%s\t-\nMissing\t%s\t%s\t-\n' \
+  "$WORK/cA" "$WORK/rA" "$WORK/cState" "$WORK/rG" "$WORK/cEmpty" "$WORK/rH" "$WORK/cMissing" "$WORK/rM" > "$REG30"
+# T30a: a registered collab WITHOUT bin/ dry-runs with the live coordinator under the launcher's own tree.
+out="$(MERCURY_PROJECTS_FILE="$REG30" MERCURY_PROJECT_SELECT=2 run_app --dry-run 2>&1)"; rc=$?
+[ "$rc" = "0" ] && echo "$out" | grep -q "^live=$ROOT/bin/mercury-live$" \
+  && echo "$out" | grep -q "^collab=$WORK/cA$" && echo "$out" | grep -q "^app=$ROOT$" \
+  && ok T30a-binless-collab-runs-live-from-app-tree || no T30a-binless-collab-runs-live-from-app-tree "rc=$rc $out"
+[ ! -e "$WORK/cA/bin" ] && ok T30a-collab-still-has-no-bin || no T30a-collab-still-has-no-bin "$(ls "$WORK/cA")"
+# T30b: `mercury doctor` bound to that bin-less collab finds its sibling verifier and PASSes generic.verify.
+dout="$(env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_MEMORY_BIN -u MERCURY_VERIFY_BIN -u MERCURY_SOURCE_ROOT \
+  MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_HOME="$WORK/cA" MERCURY_COLLAB="$WORK/cA" \
+  MERCURY_PROJECTS_FILE="$REG30" "$ROOT/bin/mercury-doctor" --profile generic 2>&1)"
+echo "$dout" | grep -q '^PASS generic.verify' \
+  && ok T30b-doctor-binless-collab-verify-passes || no T30b-doctor-binless-collab-verify-passes "$(echo "$dout" | grep 'generic.verify' || echo "$dout" | tail -3)"
+# T30b2: the verifier checks the tree it physically lives in even when MERCURY_SOURCE_ROOT names a bare
+# install root (the T22 fixture shape) — doctor and verifier must agree on one notion of "own tree".
+mkdir -p "$WORK/bareroot"; : > "$WORK/bareroot/.mercury-install-root"
+dout="$(env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_MEMORY_BIN -u MERCURY_VERIFY_BIN \
+  MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$WORK/bareroot" MERCURY_HOME="$WORK/cA" MERCURY_COLLAB="$WORK/cA" \
+  MERCURY_PROJECTS_FILE="$REG30" "$ROOT/bin/mercury-doctor" --profile generic 2>&1)"
+echo "$dout" | grep -q '^PASS generic.verify' \
+  && ok T30b2-verify-checks-own-tree-not-source-root-hint || no T30b2-verify-checks-own-tree-not-source-root-hint "$(echo "$dout" | grep 'generic.verify' || echo "$dout" | tail -3)"
+# T30c: whoami is fail-closed outside an agent pane and prints the binding inside one. The gate is the
+# launcher-only MERCURY_AGENT marker: MERCURY_HOME alone (an Operator export, a profile, a tmux window
+# that inherited the server env) must NOT count as bound. Every probe scrubs inherited pane env first.
+WHO="env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME -u MERCURY_AGENT -u MERCURY_APP -u MERCURY_SELF -u MERCURY_FIRST_CONTACT -u MERCURY_IMPORT_MODE -u MERCURY_PROJECT_BRIEF -u MERCURY_PROJECT_NAME -u MERCURY_LAUNCH_ID MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT=$ROOT"
+werr="$($WHO "$MERC" whoami 2>&1 >/dev/null)"; wrc=$?
+[ "$wrc" = "2" ] && echo "$werr" | grep -qi 'no project bound' \
+  && ok T30c-whoami-unbound-exits-2 || no T30c-whoami-unbound-exits-2 "rc=$wrc $werr"
+werr="$($WHO MERCURY_HOME="$WORK/cA" MERCURY_COLLAB="$WORK/cA" "$MERC" whoami 2>&1 >/dev/null)"; wrc=$?
+[ "$wrc" = "2" ] && ok T30c-whoami-home-without-agent-marker-exits-2 || no T30c-whoami-home-without-agent-marker-exits-2 "rc=$wrc $werr"
+wout="$($WHO MERCURY_AGENT=claude-code MERCURY_HOME="$WORK/cA" MERCURY_COLLAB="$WORK/cA" MERCURY_APP="$ROOT" MERCURY_LAUNCH_ID=l-test \
+  MERCURY_PROJECT="$WORK/rA" MERCURY_REPO="$WORK/rA" MERCURY_PROJECT_NAME=Alpha "$MERC" whoami 2>&1)"; wrc=$?
+[ "$wrc" = "0" ] && echo "$wout" | grep -q '^agent=claude-code$' && echo "$wout" | grep -q "^collab=$WORK/cA$" \
+  && echo "$wout" | grep -q "^repo=$WORK/rA$" && echo "$wout" | grep -q '^project_name=Alpha$' \
+  && echo "$wout" | grep -q "^app=$ROOT$" && echo "$wout" | grep -q '^app_version=' \
+  && echo "$wout" | grep -q "^startup=$WORK/cA/STARTUP.md$" && echo "$wout" | grep -q '^launch_id=l-test$' \
+  && echo "$wout" | grep -q '^mode=project$' && echo "$wout" | grep -q '^source=launcher$' \
+  && ok T30c-whoami-bound-prints-binding || no T30c-whoami-bound-prints-binding "rc=$wrc $wout"
+# T30c2: whoami never derives the repo from cwd (first contact has none), reports the mode, and resolves
+# docs the collab lacks from the session's app tree.
+wout="$(cd "$WORK/rA" && $WHO MERCURY_AGENT=codex MERCURY_HOME="$WORK/cState" MERCURY_COLLAB="$WORK/cState" MERCURY_APP="$ROOT" \
+  MERCURY_FIRST_CONTACT=1 "$MERC" whoami 2>&1)"
+echo "$wout" | grep -q '^repo=$' && echo "$wout" | grep -q '^mode=first-contact$' \
+  && echo "$wout" | grep -q "^startup=$ROOT/templates/workspace/generic/STARTUP.md$" \
+  && echo "$wout" | grep -q "^protocol=$WORK/cState/PROTOCOL.md$" \
+  && ok T30c2-whoami-no-cwd-repo-inference || no T30c2-whoami-no-cwd-repo-inference "$wout"
+# T30c3: whoami takes no arguments (a stray --help must not print a binding) and refuses a relative collab.
+$WHO MERCURY_AGENT=codex MERCURY_HOME="$WORK/cA" "$MERC" whoami --help >/dev/null 2>&1; [ $? = 2 ] \
+  && ok T30c3-whoami-rejects-arguments || no T30c3-whoami-rejects-arguments
+(cd "$WORK" && $WHO MERCURY_AGENT=codex MERCURY_HOME=cA "$MERC" whoami >/dev/null 2>&1); [ $? = 2 ] \
+  && ok T30c3-whoami-refuses-relative-collab || no T30c3-whoami-refuses-relative-collab
+# T30d: a state-only collab (no STARTUP.md, has PROTOCOL.md) is pointed at the app's copy; a collab WITH
+# STARTUP.md keeps its own; an EMPTY directory and a MISSING directory are still refused (pre-S0 parity).
+out="$(MERCURY_PROJECTS_FILE="$REG30" MERCURY_PROJECT_SELECT=3 run_app --dry-run 2>&1)"; rc=$?
+[ "$rc" = "0" ] && echo "$out" | grep -q "^startup=$ROOT/templates/workspace/generic/STARTUP.md$" \
+  && ok T30d-startup-falls-back-to-app-copy || no T30d-startup-falls-back-to-app-copy "rc=$rc $out"
+[ ! -e "$WORK/cState/STARTUP.md" ] && ok T30d-dry-run-writes-no-startup || no T30d-dry-run-writes-no-startup "$(ls "$WORK/cState")"
+out="$(MERCURY_PROJECTS_FILE="$REG30" MERCURY_PROJECT_SELECT=2 run_app --dry-run 2>&1)"
+echo "$out" | grep -q "^startup=$WORK/cA/STARTUP.md$" \
+  && ok T30d-collab-startup-kept-when-present || no T30d-collab-startup-kept-when-present "$out"
+out="$(MERCURY_PROJECTS_FILE="$REG30" MERCURY_PROJECT_SELECT=4 run_app --dry-run 2>&1)"; rc=$?
+[ "$rc" != "0" ] && echo "$out" | grep -q 'not a Mercury workspace' \
+  && ok T30d-empty-dir-still-refused || no T30d-empty-dir-still-refused "rc=$rc $out"
+out="$(MERCURY_PROJECTS_FILE="$REG30" MERCURY_PROJECT_SELECT=5 run_app --dry-run 2>&1)"; rc=$?
+[ "$rc" != "0" ] && echo "$out" | grep -q 'workspace missing' \
+  && ok T30d-missing-dir-still-refused || no T30d-missing-dir-still-refused "rc=$rc $out"
+[ -z "$(ls -A "$WORK/cEmpty")" ] && [ ! -e "$WORK/cMissing" ] \
+  && ok T30d-refusals-write-nothing || no T30d-refusals-write-nothing "$(ls -A "$WORK/cEmpty" 2>&1; ls "$WORK/cMissing" 2>&1)"
+# T30e: every routed subcommand arm executes the tool from the launcher's OWN tree. A fake app tree whose
+# tools only echo proves the routing; the bound collab stays bin-less throughout.
+FAKEAPP="$WORK/fakeapp"; mkdir -p "$FAKEAPP/bin"
+for t in mercury-doctor mercury-verify mercury-session mercurynew mercury-plan mercury-forensics; do
+  printf '#!/usr/bin/env bash\nprintf "ARM_ROUTED %s %%s\\n" "$*"\n' "$t" > "$FAKEAPP/bin/$t"; chmod +x "$FAKEAPP/bin/$t"
+done
+arms_ok=1; arms_out=""
+for spec in "doctor|mercury-doctor" "--check|mercury-verify" "sessions|mercury-session list" "plan list|mercury-plan list" \
+            "forensics status|mercury-forensics status" "new --dry-run|mercurynew --dry-run" "resume x|mercury-session restore x"; do
+  cmd="${spec%%|*}"; want="${spec#*|}"
+  # shellcheck disable=SC2086
+  aout="$(env -u MERCURY_PROJECT -u MERCURY_REPO MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$FAKEAPP" \
+    MERCURY_HOME="$WORK/cA" MERCURY_COLLAB="$WORK/cA" "$MERC" $cmd 2>&1)"
+  echo "$aout" | grep -q "^ARM_ROUTED $want" || { arms_ok=0; arms_out="$arms_out [$cmd -> $(echo "$aout" | head -1)]"; }
+done
+[ "$arms_ok" = "1" ] && [ ! -e "$WORK/cA/bin" ] && ok T30e-subcommand-arms-route-to-app-tree || no T30e-subcommand-arms-route-to-app-tree "$arms_out"
+# T30f: mercurynew resolves mercury-session as its own sibling (a copy of the script beside a stub).
+SIB="$WORK/sib"; mkdir -p "$SIB"; cp "$ROOT/bin/mercurynew" "$SIB/mercurynew"
+printf '#!/usr/bin/env bash\nprintf "SESSION_STUB %%s\\n" "$*"\n' > "$SIB/mercury-session"; chmod +x "$SIB/mercury-session" "$SIB/mercurynew"
+nout="$(env -u MERCURY_SESSION_BIN -u MERCURY_BIN MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_HOME="$WORK/cA" MERCURY_COLLAB="$WORK/cA" "$SIB/mercurynew" --dry-run 2>&1)"
+echo "$nout" | grep -q '^SESSION_STUB --dry-run archive' \
+  && ok T30f-mercurynew-uses-sibling-session-tool || no T30f-mercurynew-uses-sibling-session-tool "$nout"
 
 printf '\n== %d passed, %d failed ==\n' "$pass" "$fail"
 [ "$fail" = "0" ]

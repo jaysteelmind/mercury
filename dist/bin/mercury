@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
+# codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1
+# Revised by codex at 2026-09-09T19:30:55-05:00; protocol_version: 1
 # mercury - bootstrap the claude-code + codex collaboration in tmux.
 set -euo pipefail
+ORIGINAL_ARGS=("$@")
 
 # Record the PATH we were invoked with, before we prepend our own dirs, so `mercury doctor` can honestly
 # report whether the mercury command is on the user's PATH. Idempotent: the outermost caller wins.
@@ -24,11 +27,16 @@ resolve_script_path() {
 SCRIPT_PATH="$(resolve_script_path "${BASH_SOURCE[0]}")"
 SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd -P)"
 SOURCE_ROOT="${MERCURY_SOURCE_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+. "$SCRIPT_DIR/mercury-install-state.sh"
+. "$SCRIPT_DIR/mercury-workspace.sh"
 # Inline forensic emit lib (slice 3): stub-guarded source; missing/broken lib -> silent no-op. Mint a
 # launch_id and export it so the coordinator's session correlates to this launch. The emit lib is
 # structurally fail-safe (cannot abort this set -euo pipefail launcher).
 [ -f "$SCRIPT_DIR/mercury-emit.sh" ] && . "$SCRIPT_DIR/mercury-emit.sh" 2>/dev/null || true
 type m_emit >/dev/null 2>&1 || m_emit() { :; }
+# The launch id this process INHERITED (empty in a plain shell); `whoami` reports this, never the id
+# minted below for the launcher's own forensic events.
+INBOUND_LAUNCH_ID="${MERCURY_LAUNCH_ID:-}"
 MERCURY_LAUNCH_ID="${MERCURY_LAUNCH_ID:-l-$(date -u '+%Y%m%dT%H%M%SZ' 2>/dev/null || printf 'now')-$$}"
 export MERCURY_LAUNCH_ID
 m_emit launcher L01 "launch.started" success argv="$*"
@@ -41,9 +49,12 @@ fi
 DEFAULT_MERCURY_HOME="$HOME/collab"
 [ -f "$SOURCE_ROOT/.mercury-install-root" ] && DEFAULT_MERCURY_HOME="$HOME/.mercury"
 MERCURY_HOME_RESOLVED="${MERCURY_HOME:-${MERCURY_COLLAB:-$DEFAULT_MERCURY_HOME}}"
-MERCURY_PROJECT_RESOLVED="${MERCURY_PROJECT:-${MERCURY_REPO:-$(pwd -P)}}"
+MERCURY_PROJECT_RESOLVED="${MERCURY_PROJECT:-${MERCURY_REPO:-$(pwd -P 2>/dev/null || printf '%s' "${PWD:-}")}}"
 COLLAB="$MERCURY_HOME_RESOLVED"
 STARTUP="$COLLAB/STARTUP.md"
+# The engagement doc the agents are told to read: the collab's own copy when it has one, else the app's
+# shipped copy (a collab holds only project state once it no longer carries a clone of the app).
+STARTUP_DOC=""
 SESSION="${MERCURY_SESSION:-mercury}"
 CLAUDE_DIR="${MERCURY_CLAUDE_DIR:-$MERCURY_PROJECT_RESOLVED}"
 CODEX_DIR="${MERCURY_CODEX_DIR:-$MERCURY_PROJECT_RESOLVED}"
@@ -59,7 +70,10 @@ GENERIC_CLAUDE_BIN="${MERCURY_CLAUDE_BIN:-claude}"
 GENERIC_CODEX_BIN="${MERCURY_CODEX_BIN:-codex}"
 TRUSTED_CLAUDE_BIN="${MERCURY_TRUSTED_CLAUDE_BIN:-}"
 TRUSTED_CODEX_BIN="${MERCURY_TRUSTED_CODEX_BIN:-}"
-LIVE_BIN="${MERCURY_LIVE_BIN:-$COLLAB/bin/mercury-live}"
+# Every subcommand and the live coordinator run from the launcher's OWN tree (the installed snapshot when
+# invoked from PATH; the source tree in tests/dev) — never from a copy inside the collab, so one host runs
+# exactly one version of Mercury regardless of which project is selected.
+LIVE_BIN="${MERCURY_LIVE_BIN:-$SOURCE_ROOT/bin/mercury-live}"
 PACKAGE_BIN="${MERCURY_PACKAGE_BIN:-$SOURCE_ROOT/bin/mercury-package}"
 UPDATE_BIN="${MERCURY_UPDATE_BIN:-$SOURCE_ROOT/bin/mercury-update}"
 INIT_BIN="${MERCURY_INIT_BIN:-$SOURCE_ROOT/bin/mercury-init}"
@@ -262,14 +276,14 @@ mercury_apply_pick() {
   STARTUP="$COLLAB/STARTUP.md"
   CLAUDE_DIR="${MERCURY_CLAUDE_DIR:-$MERCURY_PROJECT}"
   CODEX_DIR="${MERCURY_CODEX_DIR:-$MERCURY_PROJECT}"
-  LIVE_BIN="${MERCURY_LIVE_BIN:-$COLLAB/bin/mercury-live}"
-  PACKAGE_BIN="${MERCURY_PACKAGE_BIN:-$COLLAB/bin/mercury-package}"
+  LIVE_BIN="${MERCURY_LIVE_BIN:-$SOURCE_ROOT/bin/mercury-live}"
+  PACKAGE_BIN="${MERCURY_PACKAGE_BIN:-$SOURCE_ROOT/bin/mercury-package}"
   SESSION="${MERCURY_SESSION:-$PICKED_SESSION}"
 }
 
 usage() {
   cat <<'EOF'
-usage: mercury [--profile generic|trusted] [add-project <name> <collab> <repo>|import <dossier.md> [--dry-run]|init [--dry-run]|new [label]|sessions|resume <id> [--full]|plan <command>|doctor [--profile live|generic]|package ...|update ...|--check [--profile live|generic]|--dry-run|--help]
+usage: mercury [--profile generic|trusted] [add-project <name> <collab> <repo>|import <dossier.md> [--dry-run]|init [DIR] [--dry-run]|new [label]|sessions|resume <id> [--full]|plan <command>|doctor [--profile live|generic]|whoami|forensics <command>|package ...|update ...|release ...|--check [--profile live|generic]|--dry-run|--help]
 
 With no arguments, shows the PROJECT MENU: option 0 creates a new project (agent-driven onboarding), option
 0.a "New Project Import" is STATIC and launches the agents to receive a completed Mercury Transfer Dossier
@@ -295,18 +309,27 @@ uses the current directory and never prompts for project details in the shell.
                        Fail-closed: a strict parse + the full add-project guard set run before any
                        write; --dry-run prints the import plan and writes nothing. The project brief
                        carries the imported First Job + context marked UNVERIFIED; the dossier is
-                       copied to <collab>/imports/ for provenance. Never writes HANDOFF/memory.
-  init [--dry-run]    scaffold a generic Mercury workspace at MERCURY_HOME
+                       copied to <collab>/imports/ for provenance. Fresh state is neutral; imported claims
+                       never become active batons or memory facts.
+  init [DIR] [--dry-run]    create a complete workspace at DIR (default: MERCURY_HOME)
   new [label]          archive the in-flight session, reset state, start a FRESH project (= mercurynew)
   sessions             list archived sessions
   resume <id> [--full] archive current, then restore a parked session over current memory
   plan <command>       plan instances + the autonomous phase walker (init/list/show/validate/status/
                        start/pause/resume/advance/abort — run `mercury plan` for per-verb usage)
-  doctor [--profile]   read-only health checks; live is default, generic validates an export root
+  doctor [--profile]   read-only health checks; generic validates the Mercury tree the command runs
+                       from (installed snapshot / export / source), never the workspace's files
+  whoami               print the binding of the Mercury session this shell belongs to (agent, collab,
+                       repo, app, app_version, startup, mode); exits 2 outside an agent pane — the
+                       launcher-only MERCURY_AGENT marker is the gate, never cwd or a profile default
   package export --dry-run
                        build a temp generic package export and run fail-safe gates
   update --dry-run|--confirm
                        manually update an installed Mercury snapshot through verified export/install
+  release --dry-run|--confirm
+                       publish the dogfooded source as ONE verified distribution commit + tag in a local
+                       clean git checkout (--dist DIR or MERCURY_DIST_DIR); canonical inventory +
+                       PROVENANCE; never pushes (prints the push command)
 
 Launches a tmux session with claude-code, codex, and a live coordination pane.
 Use MERCURY_CLAUDE_DIR and MERCURY_CODEX_DIR to point at Operator-provisioned worktrees.
@@ -359,8 +382,8 @@ die_usage() {
 }
 
 # --- Shared registration core (add-project + import) -----------------------------------------------
-# validate: every guard with ZERO writes; commit: move a caller-STAGED brief into place + append the
-# registry + scaffold. The split exists so `mercury import` can stage a transferred brief through the
+# validate: every guard with ZERO writes; commit: verify scaffold, record and brief, then publish
+# the registry last. The split exists so `mercury import` can stage a transferred brief through the
 # SAME guards without the shell-out-then-patch shape that would leave partial registration behind if
 # later staging failed. Validation results are exported via V_* globals for the caller/commit step.
 V_SLUG=""; V_REG=""; V_BRIEF_DIR=""; V_BRIEF=""
@@ -371,6 +394,7 @@ mercury_validate_project_registration() {
   case "$repo" in *[$'\t\n']*) die_usage "repo path must not contain tabs/newlines" ;; esac
   case "$collab" in /*) ;; *) die_usage "collab path must be absolute: $collab" ;; esac
   case "$repo" in /*) ;; *) die_usage "repo path must be absolute: $repo" ;; esac
+  [ -d "$repo" ] || die_usage "repo directory does not exist: $repo; create it before registering"
   local slug; slug="$(mercury_slug "$name")"
   [ -n "$slug" ] || die_usage "project name '$name' has no usable slug characters"
   # "Mercury" is reserved: menu option 1 is always the Mercury application itself (static, never a
@@ -413,26 +437,133 @@ mercury_validate_project_registration() {
       echo "mercury: collab dir '$collab' already bound to another project in $reg (one collab = one project)" >&2; exit 2
     fi
   fi
-  if [ -e "$brief" ]; then
+  local existing_name existing_collab ignored
+  if [ -f "$reg" ]; then
+    while IFS=$'\t' read -r existing_name existing_collab ignored; do
+      [ -n "$existing_collab" ] || continue
+      [ "$(mercury_norm_path "$existing_collab")" != "$norm_collab" ] || die_usage "collab already bound: $collab"
+    done < "$reg"
+  fi
+  [ ! -L "$reg" ] || die_usage "registry must be a regular file"
+  [ ! -e "$reg" ] || [ -f "$reg" ] || die_usage "registry must be a regular file"
+  for ignored in "$reg" "$brief_dir"; do
+    mercury_paths_overlap "$norm_collab" "$(mercury_physical_path "$ignored")" && die_usage "registration metadata overlaps collab: $ignored"
+  done
+  if [ -e "$collab" ] || [ -L "$collab" ]; then
+    [ -d "$collab" ] && [ ! -L "$collab" ] || die_usage "collab must be a directory, not a symlink"
+    if [ -n "$(find "$collab" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+      [ -f "$collab/PROTOCOL_VERSION" ] && { [ -f "$collab/STARTUP.md" ] || [ -f "$collab/PROTOCOL.md" ]; } || die_usage "target is not a Mercury workspace: $collab"
+    fi
+  fi
+  [ ! -e "$collab/project.md" ] && [ ! -L "$collab/project.md" ] || die_usage "collab already has a project record: $collab/project.md"
+  if [ -e "$brief" ] || [ -L "$brief" ]; then
     echo "mercury: refusing to overwrite existing brief: $brief" >&2; exit 2
   fi
   V_SLUG="$slug"; V_REG="$reg"; V_BRIEF_DIR="$brief_dir"; V_BRIEF="$brief"
 }
 
-# Commit a validated registration: move the caller-STAGED brief into place (atomic rename), then append
-# the registry row, then scaffold the collab workspace ONLY when it has no STARTUP.md yet (never refresh
-# existing collaboration state). Callers run mercury_validate_project_registration first.
-mercury_commit_project_registration() {
-  local name="$1" collab="$2" repo="$3" staged_brief="$4"
-  mv "$staged_brief" "$V_BRIEF"
+# codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1
+# Registration shares the install journal primitives. The registry is the final commit point.
+mercury_registration_cleanup() {
+  local rc=$?
+  trap - EXIT
+  mercury_tx_recover "$REG_JOURNAL" || { printf 'mercury: registration recovery conflict: %s\n' "$REG_JOURNAL" >&2; rc=1; }
+  exit "$rc"
+}
+
+mercury_registration_recover_pending() {
+  local reg
+  reg="$(mercury_registry_file)"
+  [ -e "$reg.transaction" ] || [ -L "$reg.transaction" ] || return 0
+  mercury_lock_enter "$reg.lock" "$BASH" "$SCRIPT_PATH" "${ORIGINAL_ARGS[@]}"
+  mercury_tx_recover "$reg.transaction" || die_usage "registration recovery conflict: $reg.transaction"
+}
+
+mercury_registration_begin() {
+  command -v perl >/dev/null 2>&1 || die_usage "Perl is required for project registration"
   mkdir -p "$(dirname "$V_REG")"
-  [ -f "$V_REG" ] || printf '# Mercury projects: name<TAB>collab_dir<TAB>repo_dir<TAB>brief_path\n' > "$V_REG"
-  printf '%s\t%s\t%s\t%s\n' "$name" "$collab" "$repo" "$V_BRIEF" >> "$V_REG"
-  if [ ! -f "$collab/STARTUP.md" ] && [ -x "$INIT_BIN" ]; then
-    MERCURY_HOME="$collab" MERCURY_COLLAB="$collab" "$INIT_BIN" >/dev/null 2>&1 \
-      && printf 'mercury: initialized Mercury workspace at %s\n' "$collab" >&2 \
-      || printf 'mercury: note: run "mercury init" in %s if needed\n' "$collab" >&2
+  mercury_lock_enter "$V_REG.lock" "$BASH" "$SCRIPT_PATH" "${ORIGINAL_ARGS[@]}"
+  REG_JOURNAL="$V_REG.transaction"
+  mercury_tx_recover "$REG_JOURNAL" || die_usage "registration recovery conflict: $REG_JOURNAL"
+  # Recheck inside the lock. A racing registration may have finished before acquisition.
+  mercury_validate_project_registration "$1" "$2" "$3"
+  mercury_tx_begin "$REG_JOURNAL"
+  trap mercury_registration_cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+}
+
+mercury_commit_project_registration() {
+  local name="$1" collab="$2" repo="$3" staged_brief="$4" dossier="${5:-}"
+  local stage target fresh=0 now locator reg_stage brief_stage
+  target="$collab"
+  if [ ! -d "$collab" ] || [ -z "$(find "$collab" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+    fresh=1
+    mkdir -p "$(dirname "$collab")"
+    stage="$(mercury_tx_stage "$REG_JOURNAL" "$(dirname "$collab")")"
+    target="$stage/workspace"
+    MERCURY_HOME="$target" MERCURY_COLLAB="$target" MERCURY_PROJECT="$repo" MERCURY_REPO="$repo" mercury_without_lock "$INIT_BIN" >/dev/null
+    [ -f "$target/PROTOCOL_VERSION" ] && [ -f "$target/STARTUP.md" ] && [ -f "$target/HANDOFF.md" ] \
+      && [ -f "$target/memory/INDEX.codex.md" ] && [ -f "$target/memory/INDEX.claude-code.md" ] \
+      && [ -f "$target/log/handoff.codex.md" ] && [ -f "$target/log/handoff.claude-code.md" ] \
+      || die_usage "initializer did not produce a complete Mercury workspace"
+    MERCURY_HOME="$target" mercury_without_lock "$SOURCE_ROOT/bin/mercury-memory" verify >/dev/null
+    mercury_write_clean_handoff "$target/HANDOFF.md" "$repo" "$collab" mercury-init
   fi
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  locator="$repo"
+  case "$repo" in "$HOME"/*) locator='$HOME/'"${repo#"$HOME"/}" ;; esac
+  # D1/D3: a self-describing state record and a portable repo locator under HOME.
+  cat > "$REG_JOURNAL/record" <<RECORD
+protocol_version: 1
+record: project
+project_id: $V_SLUG
+project_name: $name
+state: ready
+repo_dir: $locator
+collab_dir: $collab
+created: $now
+created_by: mercury
+finalized: $now
+RECORD
+  if [ "$fresh" -eq 1 ]; then
+    cp -p "$REG_JOURNAL/record" "$target/project.md"
+  else
+    stage="$(mercury_tx_stage "$REG_JOURNAL" "$target")"
+    cp -p "$REG_JOURNAL/record" "$stage/project.md"
+    mercury_tx_publish "$REG_JOURNAL" "$stage/project.md" "$target/project.md"
+  fi
+  if [ -n "$dossier" ]; then
+    [ ! -e "$target/imports/$V_SLUG-dossier.md" ] && [ ! -L "$target/imports" ] || die_usage "dossier destination already exists or is unsafe"
+    if [ "$fresh" -eq 1 ]; then
+      mkdir -p "$target/imports"
+      cp -p "$dossier" "$target/imports/$V_SLUG-dossier.md"
+    else
+      if [ ! -d "$target/imports" ]; then
+        stage="$(mercury_tx_stage "$REG_JOURNAL" "$target")"
+        mkdir "$stage/imports"
+        mercury_tx_publish "$REG_JOURNAL" "$stage/imports" "$target/imports"
+      fi
+      stage="$(mercury_tx_stage "$REG_JOURNAL" "$target/imports")"
+      cp -p "$dossier" "$stage/dossier"
+      mercury_tx_publish "$REG_JOURNAL" "$stage/dossier" "$target/imports/$V_SLUG-dossier.md"
+    fi
+  fi
+  if [ "$fresh" -eq 1 ]; then
+    [ ! -d "$collab" ] || rmdir "$collab"
+    mercury_tx_publish "$REG_JOURNAL" "$target" "$collab"
+  fi
+  mkdir -p "$V_BRIEF_DIR"
+  brief_stage="$(mercury_tx_stage "$REG_JOURNAL" "$V_BRIEF_DIR")"
+  cp -p "$staged_brief" "$brief_stage/brief"
+  mercury_tx_publish "$REG_JOURNAL" "$brief_stage/brief" "$V_BRIEF"
+  reg_stage="$(mercury_tx_stage "$REG_JOURNAL" "$(dirname "$V_REG")")"
+  if [ -f "$V_REG" ]; then cp -p "$V_REG" "$reg_stage/registry";
+  else printf '# Mercury projects: name<TAB>collab_dir<TAB>repo_dir<TAB>brief_path\n' > "$reg_stage/registry"; fi
+  printf '%s\t%s\t%s\t%s\n' "$name" "$collab" "$repo" "$V_BRIEF" >> "$reg_stage/registry"
+  mercury_tx_publish "$REG_JOURNAL" "$reg_stage/registry" "$V_REG" commit
+  mercury_tx_commit "$REG_JOURNAL"
+  trap - EXIT INT TERM
 }
 
 # Registration never rebinds a RUNNING session: the coordinator and both agents keep the collab dir
@@ -456,10 +587,11 @@ mercury_registration_note() {
 # first so a refusal mutates neither the registry nor any brief.
 mercury_add_project() {
   local name="$1" collab="$2" repo="$3"
+  mercury_registration_recover_pending
   mercury_validate_project_registration "$name" "$collab" "$repo"
-  mkdir -p "$V_BRIEF_DIR"
+  mercury_registration_begin "$name" "$collab" "$repo"
   local now; now="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf 'unknown')"
-  local tmp; tmp="$(mktemp "$V_BRIEF_DIR/.$V_SLUG.XXXXXX")" || die_usage "could not create temp brief"
+  local tmp="$REG_JOURNAL/brief"
   cat > "$tmp" <<BRIEF
 protocol_version: 1
 project_id: $V_SLUG
@@ -495,7 +627,7 @@ BRIEF
 # (bin/mercury-intake) and the FULL add-project guard set run before any write; --dry-run stops there
 # and prints the plan. The staged brief carries the imported First Job + context marked UNVERIFIED —
 # imported content is external CLAIMS the agents verify against the repo before trusting. Import never
-# writes live coordination state (HANDOFF/logs/inbox/locks) and never seeds memory/facts.
+# creates active coordination state or memory facts; init supplies only the neutral startup baseline.
 mercury_import() {
   local dry=0 dossier=""
   while [ $# -gt 0 ]; do
@@ -510,11 +642,12 @@ mercury_import() {
   [ -f "$dossier" ] || { printf 'mercury: dossier not found: %s\n' "$dossier" >&2; exit 2; }
   local intake="${MERCURY_INTAKE_BIN:-$SOURCE_ROOT/bin/mercury-intake}"
   [ -x "$intake" ] || { echo "mercury: intake helper missing: $intake" >&2; exit 1; }
-  local fields; fields="$("$intake" parse "$dossier")" || exit 2
+  local fields; fields="$(mercury_without_lock "$intake" parse "$dossier")" || exit 2
   local name repo collab
   name="$(printf '%s\n' "$fields" | awk -F '\t' '$1=="project_name"{print $2; exit}')"
   repo="$(printf '%s\n' "$fields" | awk -F '\t' '$1=="repo_dir"{print $2; exit}')"
   collab="$(printf '%s\n' "$fields" | awk -F '\t' '$1=="collab_dir"{print $2; exit}')"
+  [ "$dry" = 1 ] || mercury_registration_recover_pending
   mercury_validate_project_registration "$name" "$collab" "$repo"
   # Import exists to launch agents INTO the repo with context — a dossier pointing at a repo that is
   # not there is a broken transfer, caught before any write.
@@ -526,20 +659,15 @@ mercury_import() {
       "$name" "$V_SLUG" "$repo" "$collab" "$V_BRIEF" "$V_REG" "$copy"
     exit 0
   fi
-  local now; now="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf 'unknown')"
-  mkdir -p "$V_BRIEF_DIR"
-  local tmp; tmp="$(mktemp "$V_BRIEF_DIR/.$V_SLUG.XXXXXX")" || die_usage "could not create temp brief"
-  if ! "$intake" brief "$dossier" "$V_SLUG" "$now" "$copy" > "$tmp"; then
+  mercury_registration_begin "$name" "$collab" "$repo"
+  local now; now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  local tmp="$REG_JOURNAL/brief"
+  if ! mercury_without_lock "$intake" brief "$dossier" "$V_SLUG" "$now" "$copy" > "$tmp"; then
     rm -f "$tmp"
     echo "mercury: staging the imported brief failed - nothing was registered" >&2
     exit 2
   fi
-  mercury_commit_project_registration "$name" "$collab" "$repo" "$tmp"
-  # Keep a durable provenance copy in the new collab: launch context must not depend on the Operator's
-  # original dossier file surviving. A copy failure is reported, not rolled back (registration stands).
-  if mkdir -p "$collab/imports" && cp "$dossier" "$copy"; then :; else
-    printf 'mercury: note: could not copy the dossier to %s - copy it manually for provenance\n' "$copy" >&2
-  fi
+  mercury_commit_project_registration "$name" "$collab" "$repo" "$tmp" "$dossier"
   echo "mercury: imported project '$name' -> collab=$collab repo=$repo brief=$V_BRIEF"
   mercury_registration_note "$name" "$collab" "$repo"
   exit 0
@@ -613,12 +741,74 @@ require_command_or_executable() {
   esac
 }
 
+# Pick a doc the agents read: the collab's own copy if present, else the shipped copy under APP TREE
+# $2 (empty when no app tree is known). Only the collab copy is ever scaffolded (first contact keys on
+# $STARTUP, not on this choice).
+doc_for() {
+  local name="$1" app="$2"
+  if [ -f "$COLLAB/$name" ]; then
+    printf '%s\n' "$COLLAB/$name"
+  elif [ -n "$app" ] && [ -f "$app/templates/workspace/generic/$name" ]; then
+    printf '%s\n' "$app/templates/workspace/generic/$name"
+  elif [ -n "$app" ]; then
+    printf '%s\n' "$COLLAB/$name"
+  fi
+}
+resolve_startup_doc() { STARTUP_DOC="$(doc_for STARTUP.md "$SOURCE_ROOT")"; }
+
+# Read the version stamp of an app tree (the installed snapshot's marker); never fatal.
+app_version_of() {
+  local app="$1" v=""
+  [ -n "$app" ] || { printf '\n'; return 0; }
+  if [ -r "$app/.mercury-install-root" ]; then
+    v="$( { sed -n 's/^version:[[:space:]]*//p' "$app/.mercury-install-root" 2>/dev/null || true; } | head -n 1)"
+    [ -n "$v" ] || v=installed
+  else
+    v=source
+  fi
+  printf '%s\n' "$v"
+}
+
+# `mercury whoami` — print the binding of the session this shell belongs to, or fail closed. The ONLY
+# accepted source is the environment the launcher gives each agent pane: MERCURY_AGENT is set there and
+# nowhere else (never exported, never in a profile), so a plain shell, an Operator-opened tmux window, or
+# a profile-provided MERCURY_HOME can never be mistaken for a bound session. Never consults cwd.
+mercury_whoami() {
+  [ $# -eq 0 ] || die_usage "whoami takes no arguments"
+  if [ -z "${MERCURY_AGENT:-}" ] || [ -z "${MERCURY_HOME:-}${MERCURY_COLLAB:-}" ]; then
+    echo "mercury: no project bound — run whoami inside a Mercury session (an agent pane), not a plain shell" >&2
+    exit 2
+  fi
+  case "$COLLAB" in
+    /*) ;;
+    *) echo "mercury: refusing a relative collab path in the session binding: $COLLAB" >&2; exit 2 ;;
+  esac
+  local mode=project app="${MERCURY_APP:-}"
+  [ "${MERCURY_SELF:-0}" = "1" ] && mode=self
+  [ "${MERCURY_FIRST_CONTACT:-0}" = "1" ] && mode=first-contact
+  [ "${MERCURY_IMPORT_MODE:-0}" = "1" ] && mode=import
+  printf 'bound=yes\nsource=launcher\nagent=%s\nmode=%s\nproject_name=%s\ncollab=%s\nrepo=%s\nbrief=%s\napp=%s\napp_version=%s\nstartup=%s\nprotocol=%s\nlaunch_id=%s\n' \
+    "$MERCURY_AGENT" "$mode" "${MERCURY_PROJECT_NAME:-}" "$COLLAB" "${MERCURY_PROJECT:-${MERCURY_REPO:-}}" \
+    "${MERCURY_PROJECT_BRIEF:-}" "$app" "$(app_version_of "$app")" "$(doc_for STARTUP.md "$app")" \
+    "$(doc_for PROTOCOL.md "$app")" "$INBOUND_LAUNCH_ID"
+  if [ -f "$COLLAB/project.md" ]; then printf 'record=%s\n' "$COLLAB/project.md"; else printf 'record=\n'; fi
+  exit 0
+}
+
 check_prereqs() {
   command -v tmux >/dev/null 2>&1 || { echo "mercury: tmux not found on PATH." >&2; exit 1; }
   require_command_or_executable "claude" "$CLAUDE_BIN"
   require_command_or_executable "codex" "$CODEX_BIN"
   [ -x "$LIVE_BIN" ] || { echo "mercury: live coordinator missing: $LIVE_BIN" >&2; exit 1; }
-  [ -f "$STARTUP" ] || { echo "mercury: engagement file missing: $STARTUP" >&2; exit 1; }
+  [ -d "$COLLAB" ] || { echo "mercury: collaboration workspace missing: $COLLAB" >&2; exit 1; }
+  if [ "$STARTUP_DOC" != "$STARTUP" ]; then
+    # The collab has no STARTUP.md: it may hold project state only (fine) or be an arbitrary directory
+    # (refuse — pre-existing fail-closed behaviour). PROTOCOL.md is the workspace signature until a
+    # project record exists.
+    [ -f "$COLLAB/PROTOCOL.md" ] || { echo "mercury: $COLLAB is not a Mercury workspace (no STARTUP.md or PROTOCOL.md); run 'mercury init' there or re-register the project" >&2; exit 1; }
+    printf 'mercury: note: %s has no STARTUP.md; agents read the app copy %s\n' "$COLLAB" "$STARTUP_DOC" >&2
+  fi
+  [ -f "$STARTUP_DOC" ] || { echo "mercury: engagement file missing: $STARTUP_DOC" >&2; exit 1; }
   [ -d "$CLAUDE_DIR" ] || { echo "mercury: claude working dir missing: $CLAUDE_DIR" >&2; exit 1; }
   [ -d "$CODEX_DIR" ] || { echo "mercury: codex working dir missing: $CODEX_DIR" >&2; exit 1; }
 }
@@ -653,9 +843,9 @@ case "${1:-}" in
     shift
     warn_unused_launch_profile
     if has_command_profile_arg "$@"; then
-      exec_resolved_env "$COLLAB/bin/mercury-verify" "$@"
+      exec_resolved_env "$SOURCE_ROOT/bin/mercury-verify" "$@"
     else
-      exec_resolved_env_scrub_launch_profile "$COLLAB/bin/mercury-verify" "$@"
+      exec_resolved_env_scrub_launch_profile "$SOURCE_ROOT/bin/mercury-verify" "$@"
     fi
     ;;
   init)
@@ -666,25 +856,25 @@ case "${1:-}" in
   new)
     shift
     warn_unused_launch_profile
-    exec_resolved_env "$COLLAB/bin/mercurynew" "$@"
+    exec_resolved_env "$SOURCE_ROOT/bin/mercurynew" "$@"
     ;;
   sessions)
     warn_unused_launch_profile
-    exec_resolved_env "$COLLAB/bin/mercury-session" list
+    exec_resolved_env "$SOURCE_ROOT/bin/mercury-session" list
     ;;
   resume|restore)
     shift
     warn_unused_launch_profile
-    run_resolved_env "$COLLAB/bin/mercury-session" restore "$@"
+    run_resolved_env "$SOURCE_ROOT/bin/mercury-session" restore "$@"
     exit $?
     ;;
   doctor)
     shift
     warn_unused_launch_profile
     if has_command_profile_arg "$@"; then
-      exec_resolved_env "$COLLAB/bin/mercury-doctor" "$@"
+      exec_resolved_env "$SOURCE_ROOT/bin/mercury-doctor" "$@"
     else
-      exec_resolved_env_scrub_launch_profile "$COLLAB/bin/mercury-doctor" "$@"
+      exec_resolved_env_scrub_launch_profile "$SOURCE_ROOT/bin/mercury-doctor" "$@"
     fi
     ;;
   package)
@@ -695,18 +885,23 @@ case "${1:-}" in
   plan)
     shift
     warn_unused_launch_profile
-    exec_resolved_env "$COLLAB/bin/mercury-plan" "$@"
+    exec_resolved_env "$SOURCE_ROOT/bin/mercury-plan" "$@"
     ;;
   forensics)
     # Forensic-capture module (removable): status/enroll/enable/disable/tick/remove-help.
     shift
     warn_unused_launch_profile
-    exec_resolved_env "$COLLAB/bin/mercury-forensics" "$@"
+    exec_resolved_env "$SOURCE_ROOT/bin/mercury-forensics" "$@"
     ;;
   update)
     shift
     warn_unused_launch_profile
     exec_resolved_env "$UPDATE_BIN" "$@"
+    ;;
+  release)
+    shift
+    warn_unused_launch_profile
+    exec_resolved_env "$SOURCE_ROOT/bin/mercury-release" "$@"
     ;;
   add-project)
     shift
@@ -742,16 +937,22 @@ case "${1:-}" in
     done
     MERCURY_DRY=1 mercury_select_project
     mercury_apply_pick
+    resolve_startup_doc
     resolve_launch_profile
     check_prereqs
     DRY_PROJECT="${PICKED_NAME:-<pwd-default>}"
     [ "$FIRST_CONTACT" = "1" ] && DRY_PROJECT='<first-contact>'
     [ "$IMPORT_MODE" = "1" ] && DRY_PROJECT='<import>'
-    printf 'project=%s\nfirst_contact=%s\nimport_mode=%s\nmercury_self=%s\nproject_name=%s\nproject_brief=%s\nsession=%s\nlaunch_profile=%s\nlaunch_profile_source=%s\nlaunch_profile_raw=%s\nlaunch_profile_kind=%s\nclaude_dir=%s\ncodex_dir=%s\nclaude_launcher=%s\ncodex_launcher=%s\nlive=%s\nstartup=%s\nlive_percent=%s\nattach=%s\n' \
+    printf 'project=%s\nfirst_contact=%s\nimport_mode=%s\nmercury_self=%s\nproject_name=%s\nproject_brief=%s\nsession=%s\nlaunch_profile=%s\nlaunch_profile_source=%s\nlaunch_profile_raw=%s\nlaunch_profile_kind=%s\nclaude_dir=%s\ncodex_dir=%s\nclaude_launcher=%s\ncodex_launcher=%s\nlive=%s\nstartup=%s\ncollab=%s\napp=%s\nlive_percent=%s\nattach=%s\n' \
       "$DRY_PROJECT" \
       "$FIRST_CONTACT" "$IMPORT_MODE" "${MERCURY_SELF_SELECTED:-0}" "${PICKED_NAME:-}" "${PICKED_BRIEF:-}" \
-      "$SESSION" "$LAUNCH_PROFILE" "$LAUNCH_PROFILE_SOURCE" "$LAUNCH_PROFILE_RAW" "$LAUNCH_PROFILE_KIND" "$CLAUDE_DIR" "$CODEX_DIR" "$CLAUDE_BIN" "$CODEX_BIN" "$LIVE_BIN" "$STARTUP" "$LIVE_PERCENT" "$ATTACH"
+      "$SESSION" "$LAUNCH_PROFILE" "$LAUNCH_PROFILE_SOURCE" "$LAUNCH_PROFILE_RAW" "$LAUNCH_PROFILE_KIND" "$CLAUDE_DIR" "$CODEX_DIR" "$CLAUDE_BIN" "$CODEX_BIN" "$LIVE_BIN" "$STARTUP_DOC" "$COLLAB" "$SOURCE_ROOT" "$LIVE_PERCENT" "$ATTACH"
     exit 0
+    ;;
+  whoami)
+    shift
+    warn_unused_launch_profile
+    mercury_whoami "$@"
     ;;
   "")
     mercury_select_project
@@ -772,6 +973,7 @@ if { [ "$FIRST_CONTACT" = "1" ] || [ "$IMPORT_MODE" = "1" ]; } && [ ! -f "$START
     || printf 'mercury: note: run "mercury init" in %s if needed\n' "$COLLAB" >&2
 fi
 
+resolve_startup_doc
 resolve_launch_profile
 check_prereqs
 
@@ -797,12 +999,14 @@ elif [ -n "$PICKED_NAME" ]; then
 else
   SUFFIX=""
 fi
-P_CLAUDE="You are claude-code in the Mercury collaboration. Read $STARTUP in full and follow it before doing anything else.${SUFFIX}"
-P_CODEX="You are codex in the Mercury collaboration. Read $STARTUP in full and follow it before doing anything else.${SUFFIX}"
+P_CLAUDE="You are claude-code in the Mercury collaboration. Read $STARTUP_DOC in full and follow it before doing anything else.${SUFFIX}"
+P_CODEX="You are codex in the Mercury collaboration. Read $STARTUP_DOC in full and follow it before doing anything else.${SUFFIX}"
 
 # Project context exported into BOTH agent processes (not just named in the prompt), so the agents can read
 # the active selection from their environment. First contact carries no project — only the bootstrap flag.
-AGENT_ENV="MERCURY_HOME=$(quote "$COLLAB") MERCURY_COLLAB=$(quote "$COLLAB")"
+# MERCURY_APP names the tree this session runs (for `mercury whoami`); MERCURY_LAUNCH_ID is passed
+# explicitly so a pane never depends on what the tmux server happened to inherit.
+AGENT_ENV="MERCURY_HOME=$(quote "$COLLAB") MERCURY_COLLAB=$(quote "$COLLAB") MERCURY_APP=$(quote "$SOURCE_ROOT") MERCURY_LAUNCH_ID=$(quote "$MERCURY_LAUNCH_ID")"
 if [ "$IMPORT_MODE" = "1" ]; then
   # Import mode carries no project either — the dossier defines it. MERCURY_IMPORT_MODE=1 makes the
   # mode detectable without parsing prompt text (codex consensus pin, 20260805-claude-transfer-intake);
@@ -847,8 +1051,9 @@ CODEX_PANE="$(tmux split-window -h -t "$CLAUDE_PANE" -c "$CODEX_DIR" -P -F '#{pa
 tmux select-pane -t "$CLAUDE_PANE" -T claude-code 2>/dev/null || true
 tmux select-pane -t "$CODEX_PANE" -T codex 2>/dev/null || true
 tmux select-pane -t "$LIVE_PANE" -T mercury-live 2>/dev/null || true
-submit_pane_command "$CLAUDE_PANE" "cd $(quote "$CLAUDE_DIR") && $AGENT_ENV $(quote "$CLAUDE_BIN")${CLAUDE_FLAGS:+ $CLAUDE_FLAGS} $(quote "$P_CLAUDE")"
-submit_pane_command "$CODEX_PANE" "cd $(quote "$CODEX_DIR") && $AGENT_ENV $(quote "$CODEX_BIN")${CODEX_FLAGS:+ $CODEX_FLAGS} $(quote "$P_CODEX")"
+# MERCURY_AGENT is the launcher-only pane marker `mercury whoami` fails closed without.
+submit_pane_command "$CLAUDE_PANE" "cd $(quote "$CLAUDE_DIR") && MERCURY_AGENT=claude-code $AGENT_ENV $(quote "$CLAUDE_BIN")${CLAUDE_FLAGS:+ $CLAUDE_FLAGS} $(quote "$P_CLAUDE")"
+submit_pane_command "$CODEX_PANE" "cd $(quote "$CODEX_DIR") && MERCURY_AGENT=codex $AGENT_ENV $(quote "$CODEX_BIN")${CODEX_FLAGS:+ $CODEX_FLAGS} $(quote "$P_CODEX")"
 # MERCURY_PEER_AUTO_INPUT=1: each agent's log output wakes the other (bidirectional real-time awareness).
 # The local profile may opt into peer-log auto-input; generic installs keep explicit defaults.
 LIVE_CMD="MERCURY_PEER_AUTO_INPUT=${MERCURY_PEER_AUTO_INPUT:-1} MERCURY_HOME=$(quote "$COLLAB") MERCURY_COLLAB=$(quote "$COLLAB") MERCURY_CLAUDE_PANE=$(quote "$CLAUDE_PANE") MERCURY_CODEX_PANE=$(quote "$CODEX_PANE") $(quote "$LIVE_BIN") run"

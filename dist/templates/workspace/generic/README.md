@@ -1,6 +1,12 @@
+<!-- codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1 -->
+<!-- Revised by codex at 2026-09-09T19:30:55-05:00; protocol_version: 1 -->
 # Mercury Workspace
 
 Generic local workspace for Mercury collaboration tooling.
+
+Perl is required for installation and project registration (locking and atomic filesystem operations).
+Fresh workspaces created by `mercury init` begin with owner-only directory permissions (0700); app
+updates preserve existing workspace permissions.
 
 Start with:
 
@@ -39,7 +45,9 @@ static option. Every project needs its OWN dedicated collab dir (one collab = on
 `add-project` also refuses a collab dir that resolves to, nests inside, or would contain the
 shared self workspace (`~/.mercury` on an installed host, `$HOME/collab` otherwise), because that
 directory carries Mercury's own coordination state and a project overlapping it would mix batons
-across projects. `mercury doctor` warns about registry rows that predate these guards. Registering
+across projects. Create the repository directory before registering. Registration creates and verifies
+the workspace, writes its `project.md` identity and brief, then publishes the menu entry last. A failed
+registration rolls back its own files and can be retried. `mercury doctor` warns about registry rows that predate these guards. Registering
 a project never rebinds a running session — the agents continue the new project's work in the
 current session (repo via its absolute path) while coordination stays in the session's current
 workspace; the new collab dir is used by future `mercury` launches when the project is selected
@@ -76,18 +84,54 @@ into Mercury with its context intact:
   a strict parse plus the full `add-project` guard set run before any write; `--dry-run` prints the
   plan and writes nothing. The generated brief carries the imported First Job and context marked
   UNVERIFIED (agents verify against the repo before trusting it), and the dossier is copied to
-  `<collab_dir>/imports/` for provenance. Never writes HANDOFF, logs, or memory facts.
-- `mercury init [--dry-run]` — scaffold a generic Mercury workspace at `MERCURY_HOME`.
+  `<collab_dir>/imports/` for provenance. Fresh workspaces get a neutral startup baseline; imported
+  claims never become active batons or memory facts.
+- `mercury init [DIR] [--dry-run]` — create a complete workspace at DIR (default: `MERCURY_HOME`).
+  `init --refresh` overlays managed files while retaining local instructions and unknown files.
 - `mercury plan <command>` — plan instances + the autonomous phase walker (`init`/`list`/`show`/
   `validate`/`status`/`start`/`pause`/`resume`/`advance`/`abort`; run `mercury plan` for usage).
 - `mercury --check [--profile generic]` / `mercury doctor` — verify the install / run health checks.
+- `mercury whoami` — inside a Mercury session (an agent pane), print the binding: collab, repo, app,
+  app version, the STARTUP the agents were pointed at, and the mode; exits 2 in a plain shell (it
+  never guesses from the current directory or a default workspace).
 - `mercury update --dry-run|--confirm` — Operator-approved update of the installed snapshot from a
   source tree (builds a verified export, then installs it as a new version and repoints `current`).
+  Existing workspaces and development source files are preserved. Version directories are immutable;
+  failed or interrupted installs recover through the installer journal on the next attempt.
+- `mercury release --dry-run|--confirm [--dist DIR]` — publish the dogfooded source as ONE verified
+  distribution commit + annotated tag in a local, clean git checkout of the distribution repo
+  (`--dist` or `MERCURY_DIST_DIR`). Runs the package build gates, writes the canonical inventory
+  `RELEASE-MANIFEST.tsv` (type, git-style mode 644/755, sha256 or link target, path) and
+  `PROVENANCE.txt` (format 2: version, `inventory_hash`, `export_hash`, `built_from`, `state_schema`,
+  `trust`), syncs `dist/`, stamps the wrapper `install.sh` and `git-hooks/pre-push` from the source-only
+  `packaging/frozen-repo/`, verifies the git index against the inventory, then commits and tags.
+  Identical bytes are a no-op whatever the version; a version id is never re-bound to different bytes;
+  the source must be up-to-date with the installed snapshot unless `--allow-stale`. It never pushes:
+  it prints `git push origin main --follow-tags` for the Operator.
+- `mercury package inventory DIR` / `mercury package hash DIR` — the canonical inventory of a tree and
+  its `inventory_hash` (mode-aware) plus the legacy `tree_hash`; `package status` treats a differing
+  exec bit as CHANGED.
 - `mercury package export|build|classify|status` — packaging, export verification, and drift tooling.
 - `mercury forensics <status|enroll|enable|disable|tick|remove-help>` — the removable forensic-capture
   module (always-on local capture; uploads once enrolled). See "Forensic capture" below.
 - `bash tests/<suite>.test.sh` — behavior suites (first-contact, handoff, import, plan, plan-control,
-  walker, emit, recorder, ship, forensics, ingest-server).
+  walker, emit, recorder, ship, forensics, ingest-server, workspace, install-update, update-chain,
+  release). The update-chain and release suites are battery-only because they run the package build
+  gates themselves.
+
+## Distribution (frozen repo) and consumer installs
+
+The distribution repo holds `dist/` (the exact export), `RELEASE-MANIFEST.tsv`, `PROVENANCE.txt`, the
+wrapper `install.sh`, `git-hooks/pre-push`, `README.md`, `LICENSE` and `.gitignore` — nothing else is
+allowed at its root, and the pre-push hook refuses any pushed commit that carries other entries, has no
+inventory, or whose `dist/` does not match its inventory (it reads the pushed commits' exact git tree
+objects — a tracked file hidden from `git archive` by export-ignore is still refused — never the working
+tree and never code from the commit; `mercury release` links it into `.git/hooks` on the first confirm).
+Consumers run `git pull && ./install.sh`: the wrapper checks `dist/` against the inventory with the
+bundled verifier BEFORE any installer runs (integrity, not publisher identity — releases are unsigned),
+then delegates to the transactional `dist/install.sh` with `--version <release>-<short sha>` so every
+install lands in a fresh immutable version directory (a legacy `versions/dev` is never touched). All
+wrapper arguments are forwarded, including after `--dry-run`.
 
 ## Forensic capture (removable module)
 

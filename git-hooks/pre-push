@@ -1,27 +1,138 @@
 #!/usr/bin/env bash
-# Mercury frozen-repo pre-push guard (SECONDARY control — mercury-publish's own gates are primary; this
-# hook is a loud last line and is bypassable with `git push --no-verify`, so it is never the sole control).
-# Installed into .git/hooks/pre-push in the frozen distribution clone. It refuses a push whose effective
-# remote URL is not the one allowlisted distribution repo, defeating an accidental push to the wrong remote.
+# claude-code — 2026-09-09 — protocol_version: 1
+# Mercury distribution pre-push guard. SOURCE-OWNED furniture (packaging/frozen-repo/pre-push); `mercury
+# release` stamps it into <dist>/git-hooks/pre-push. Install once per clone:
+#   ln -s ../../git-hooks/pre-push .git/hooks/pre-push
+# SECONDARY control (bypassable with --no-verify; `mercury release` is the primary gate). It refuses:
+#   - a push to a remote that is not allowlisted (accidental wrong-remote publication);
+#   - any pushed commit whose root entries are not allowlisted (nothing unintended leaves the machine);
+#   - any pushed commit whose dist/ payload does not match its own RELEASE-MANIFEST.tsv, or whose
+#     PROVENANCE inventory_hash does not match that manifest, or that carries no inventory at all.
+# It verifies the PUSHED OBJECT IDS read from stdin (annotated tags peeled), never the working tree, by
+# reading the proposed commit's EXACT tree objects (modes, blob bytes, link targets) with git plumbing —
+# never an archive view (export-ignore cannot hide a tracked file) and never code from the commit.
 set -euo pipefail
-
-ALLOWED_SSH="git@github.com:jaysteelmind/mercury.git"
-ALLOWED_HTTPS="https://github.com/jaysteelmind/mercury.git"
-
+remote_name="${1:-}"
 remote_url="${2:-}"
-# Normalize a trailing .git and any embedded credentials in an https URL for the comparison.
-norm="$remote_url"
-norm="${norm%.git}.git"
-case "$norm" in
-  https://*@github.com/*) norm="https://github.com/${norm#https://*@github.com/}" ;;
-esac
+ALLOWLIST="${MERCURY_DIST_REMOTE_ALLOWLIST:-git@github.com:jaysteelmind/mercury.git https://github.com/jaysteelmind/mercury.git}"
+ROOT_ALLOWLIST="dist RELEASE-MANIFEST.tsv PROVENANCE.txt install.sh git-hooks README.md LICENSE .gitignore"
+export PATH="$HOME/.local/bin:$PATH"
 
-case "$norm" in
-  "$ALLOWED_SSH"|"$ALLOWED_HTTPS") : ;;
-  *)
-    printf 'pre-push BLOCKED: refusing to push to non-allowlisted remote: %s\n' "$remote_url" >&2
-    printf 'This frozen distribution clone may only push to jaysteelmind/mercury.\n' >&2
-    exit 1
-    ;;
-esac
+# The verifier is this hook itself, reading git objects with git plumbing and shasum: trusted local code,
+# the same inventory format `mercury package inventory` produces (row for row), no proposed code run.
+command -v shasum >/dev/null 2>&1 || refuse "shasum is required to verify a release"
+
+refuse() { printf 'pre-push BLOCKED: %s\n' "$*" >&2; exit 1; }
+normalize_url() {
+  local u="$1"
+  u="${u%/}"; u="${u%.git}.git"
+  case "$u" in https://*@github.com/*) u="https://github.com/${u#https://*@github.com/}" ;; esac
+  printf '%s\n' "$u"
+}
+norm="$(normalize_url "$remote_url")"
+allowed=0
+for candidate in $ALLOWLIST; do
+  [ "$(normalize_url "$candidate")" = "$norm" ] && allowed=1
+done
+[ "$allowed" -eq 1 ] || refuse "refusing to push to non-allowlisted remote: $remote_url (remote $remote_name)"
+
+# ---- exact tree verification (B3/B5): the proposed commit is inspected as GIT OBJECTS ---------------
+# `git ls-tree -r` lists every entry with its mode and blob OID; `git cat-file blob` yields exact bytes.
+# No archive view (attributes such as export-ignore cannot hide a tracked file), no checkout, and nothing
+# from the commit is executed. Root entries are typed and allowlisted; git-hooks/ holds exactly pre-push;
+# dist/ must equal the committed RELEASE-MANIFEST.tsv row for row; the furniture must hash to
+# PROVENANCE furniture_hash with the contract mode 755.
+blob_sha256() { git cat-file blob "$1" | shasum -a 256 | awk '{ print $1 }'; }
+# Canonical link rule on tree paths, the same rule `mercury package inventory` enforces on a filesystem:
+# the target is non-empty, relative, carries no tab/newline, and never climbs above the payload root
+# from the link's own directory (textual normalization over the git path; a tree has no symlinked
+# parents to resolve). Applied to the link BLOB bytes, so a crafted manifest cannot launder a link.
+link_target_inside_tree() {
+  local path="$1" target="$2" depth comp rest
+  case "$target" in ''|/*) return 1 ;; esac
+  case "$target" in *$'\t'*|*$'\n'*) return 1 ;; esac
+  depth="$(printf '%s' "$(dirname "$path")" | awk -F / '{ print NF }')"
+  rest="$target"
+  while [ -n "$rest" ]; do
+    comp="${rest%%/*}"
+    case "$rest" in */*) rest="${rest#*/}" ;; *) rest="" ;; esac
+    case "$comp" in
+      ''|.) ;;
+      ..) depth=$((depth - 1)); [ "$depth" -ge 1 ] || return 1 ;;
+      *) depth=$((depth + 1)) ;;
+    esac
+  done
+  return 0
+}
+verify_commit() {
+  local commit="$1" tmp mode type oid path declared actual n_rows n_tree furniture
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/mercury-prepush.XXXXXX")"
+  git -c core.quotePath=false ls-tree --full-tree "$commit" > "$tmp/root" || { rm -rf -- "$tmp"; refuse "cannot read tree of $commit"; }
+  # Typed root allowlist.
+  while IFS=$'\t' read -r meta path; do
+    mode="${meta%% *}"; type="$(printf '%s' "$meta" | awk '{ print $2 }')"
+    case "$path" in
+      dist|git-hooks) [ "$type" = tree ] || { rm -rf -- "$tmp"; refuse "commit $commit: $path is not a directory"; } ;;
+      RELEASE-MANIFEST.tsv|PROVENANCE.txt|README.md|LICENSE|.gitignore)
+        [ "$type" = blob ] && [ "$mode" = 100644 ] || { rm -rf -- "$tmp"; refuse "commit $commit: $path must be a plain 644 file"; } ;;
+      install.sh) [ "$type" = blob ] && [ "$mode" = 100755 ] || { rm -rf -- "$tmp"; refuse "commit $commit: install.sh must be an executable file"; } ;;
+      *) rm -rf -- "$tmp"; refuse "commit $commit carries a non-allowlisted root entry '$path'" ;;
+    esac
+  done < "$tmp/root"
+  for path in dist RELEASE-MANIFEST.tsv PROVENANCE.txt install.sh git-hooks; do
+    grep -q "	$path\$" "$tmp/root" || { rm -rf -- "$tmp"; refuse "commit $commit carries no verifiable release ($path missing; pre-release history is never pushed)"; }
+  done
+  # git-hooks/ holds exactly the executable pre-push.
+  git -c core.quotePath=false ls-tree --full-tree -r "$commit" -- git-hooks > "$tmp/hooks"
+  [ "$(wc -l < "$tmp/hooks" | tr -d ' ')" = 1 ] && grep -q "^100755 blob [0-9a-f]*	git-hooks/pre-push\$" "$tmp/hooks" \
+    || { rm -rf -- "$tmp"; refuse "commit $commit: git-hooks/ must contain exactly the executable pre-push"; }
+  # Metadata blobs.
+  git cat-file blob "$(awk -F '\t' '$2 == "RELEASE-MANIFEST.tsv" { print $1 }' "$tmp/root" | awk '{ print $3 }')" > "$tmp/manifest"
+  git cat-file blob "$(awk -F '\t' '$2 == "PROVENANCE.txt" { print $1 }' "$tmp/root" | awk '{ print $3 }')" > "$tmp/provenance"
+  declared="$(sed -n 's/^inventory_hash:[[:space:]]*//p' "$tmp/provenance" | head -n 1)"
+  actual="$(shasum -a 256 "$tmp/manifest" | awk '{ print $1 }')"
+  [ -n "$declared" ] && [ "$declared" = "$actual" ] || { rm -rf -- "$tmp"; refuse "commit $commit: PROVENANCE inventory_hash does not match RELEASE-MANIFEST.tsv"; }
+  head -n 1 "$tmp/manifest" | grep -q '^# mercury-release-inventory-v1$' || { rm -rf -- "$tmp"; refuse "commit $commit: unknown inventory format"; }
+  # Furniture: contract mode 755 + exact bytes -> furniture_hash.
+  declared="$(sed -n 's/^furniture_hash:[[:space:]]*//p' "$tmp/provenance" | head -n 1)"
+  furniture="$( {
+    printf 'install.sh\t755\t%s\n' "$(blob_sha256 "$(awk -F '\t' '$2 == "install.sh" { print $1 }' "$tmp/root" | awk '{ print $3 }')")"
+    printf 'git-hooks/pre-push\t755\t%s\n' "$(blob_sha256 "$(awk '{ print $3 }' "$tmp/hooks")")"
+  } | shasum -a 256 | awk '{ print $1 }')"
+  [ -n "$declared" ] && [ "$declared" = "$furniture" ] || { rm -rf -- "$tmp"; refuse "commit $commit: install.sh/git-hooks/pre-push do not match PROVENANCE furniture_hash"; }
+  # dist/: every tree entry must match its manifest row exactly, and the counts must agree.
+  git -c core.quotePath=false ls-tree --full-tree -r "$commit" -- dist > "$tmp/tree"
+  n_tree="$(wc -l < "$tmp/tree" | tr -d ' ')"
+  n_rows="$(grep -c -v '^#' "$tmp/manifest" || true)"
+  [ "$n_tree" = "$n_rows" ] || { rm -rf -- "$tmp"; refuse "commit $commit: dist/ has $n_tree tracked entries, inventory lists $n_rows (an uninventoried file cannot be pushed)"; }
+  while IFS=$'\t' read -r meta path; do
+    mode="${meta%% *}"; oid="$(printf '%s' "$meta" | awk '{ print $3 }')"
+    path="${path#dist/}"
+    row="$(awk -F '\t' -v p="$path" '!/^#/ && $4 == p { print; exit }' "$tmp/manifest")"
+    [ -n "$row" ] || { rm -rf -- "$tmp"; refuse "commit $commit: dist/$path is not in the inventory"; }
+    type="$(printf '%s' "$row" | cut -f1)"; declared="$(printf '%s' "$row" | cut -f3)"
+    case "$mode:$type" in
+      100755:f) [ "$(printf '%s' "$row" | cut -f2)" = 755 ] || { rm -rf -- "$tmp"; refuse "commit $commit: dist/$path mode differs from the inventory"; }
+                [ "$(blob_sha256 "$oid")" = "$declared" ] || { rm -rf -- "$tmp"; refuse "commit $commit: dist/$path bytes differ from the inventory"; } ;;
+      100644:f) [ "$(printf '%s' "$row" | cut -f2)" = 644 ] || { rm -rf -- "$tmp"; refuse "commit $commit: dist/$path mode differs from the inventory"; }
+                [ "$(blob_sha256 "$oid")" = "$declared" ] || { rm -rf -- "$tmp"; refuse "commit $commit: dist/$path bytes differ from the inventory"; } ;;
+      120000:l) [ "$(printf '%s' "$row" | cut -f2)" = - ] || { rm -rf -- "$tmp"; refuse "commit $commit: dist/$path link row must carry mode '-'"; }
+                git cat-file blob "$oid" > "$tmp/link"
+                printf '%s' "$declared" | cmp -s - "$tmp/link" || { rm -rf -- "$tmp"; refuse "commit $commit: dist/$path link target differs from the inventory"; }
+                [ -s "$tmp/link" ] || { rm -rf -- "$tmp"; refuse "commit $commit: dist/$path has an empty link target"; }
+                link_target_inside_tree "dist/$path" "$declared" || { rm -rf -- "$tmp"; refuse "commit $commit: dist/$path link target is absolute or escapes the payload: $declared"; } ;;
+      *) rm -rf -- "$tmp"; refuse "commit $commit: dist/$path has an unsupported mode/type ($mode/$type)" ;;
+    esac
+  done < "$tmp/tree"
+  rm -rf -- "$tmp"
+}
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ -n "${local_ref:-}" ] || continue
+  case "$local_sha" in
+    0000000000000000000000000000000000000000) continue ;;   # deletion: nothing new to verify
+  esac
+  commit="$(git rev-parse --verify -q "$local_sha^{commit}" 2>/dev/null)" || refuse "cannot resolve pushed object $local_sha to a commit"
+  verify_commit "$commit"
+done
 exit 0

@@ -1,3 +1,4 @@
+<!-- codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1 -->
 # Mercury — Engagement Brief (read this first, in full)
 
 You are one of TWO frontier coding agents working together on the project at `$MERCURY_PROJECT`.
@@ -27,6 +28,7 @@ it survived attempts to break it, never because of who proposed it or how ambiti
    - Otherwise: it is not your turn — prepare, review, or do a blind pass if one is owed.
 4. **Load context:** read `$MERCURY_HOME/memory/INDEX.<you>.md` and the other agent's index, plus the
    tail of BOTH handoff log shards (`log/handoff.<each-agent>.md`).
+   A fresh workspace has a neutral HANDOFF and empty log/index shards; that is normal, so await project direction.
 5. **Know where things live:** project repo = `$MERCURY_PROJECT`; coordination workspace = `$MERCURY_HOME`.
 
 ## How the agents coordinate (Mercury mechanics)
@@ -64,7 +66,8 @@ option `0`, or `mercury new`), do ONLY this, in order, and nothing else:
    project repo, do not pick up a baton, do not propose work.
 2. **Ask the Operator to define the first project:** display name, repo path (existing or to be created),
    and the first job. Ask in your pane and wait for the answer.
-3. **Register it (one command):** `mercury add-project "<name>" "<collab_dir>" "<repo_dir>"`. Give each
+3. **Register it (one command):** Create the agreed repository directory first if it does not exist.
+   `mercury add-project "<name>" "<collab_dir>" "<repo_dir>"`. Give each
    project its OWN dedicated collaboration dir — one collab dir = one project, and it must live OUTSIDE
    the shared self workspace (never the current `$MERCURY_HOME` itself or anything nested inside it;
    `add-project` refuses those). This writes the project brief and adds the menu entry. Then report the

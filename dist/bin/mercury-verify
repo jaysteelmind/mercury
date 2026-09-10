@@ -42,10 +42,11 @@ usage() {
 usage: mercury-verify [--profile generic] [--help]
 
 Profiles:
-  generic  Verify generic Mercury workspace/tooling.
+  generic  Verify the Mercury tooling tree this verifier runs from (installed snapshot, export, or
+           source). Workspace/collab files are never inspected.
 
-Set MERCURY_VERIFY_STRICT_EXPORT=1 to also require absence of live/project state. Package export
-smoke tests use this strict mode; upgraded user workspaces may legitimately preserve state.
+Set MERCURY_VERIFY_STRICT_EXPORT=1 to also require absence of live/profile state in that tree (the
+package export smoke uses it to prove an export is clean).
 
 Local source check extensions are loaded only from the resolved install/source root when present.
 EOF
@@ -124,13 +125,17 @@ validate_handoff_status() {
   esac
 }
 
+# Both generic groups check the APP TREE this verifier physically lives in (the installed snapshot, an
+# export under test, or the source tree) — never a collab (project state, not tooling) and never an
+# env-supplied MERCURY_SOURCE_ROOT (an install-root hint for markers/profiles, not a tree to verify).
+APP_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 verify_generic_tooling_group() {
-  require_file "$COLLAB/.gitignore"
-  require_file "$COLLAB/PROTOCOL_VERSION"
-  require_file "$COLLAB/packaging/manifest.tsv"
-  require_file "$COLLAB/packaging/installed-command-contract.md"
+  require_file "$APP_ROOT/.gitignore"
+  require_file "$APP_ROOT/PROTOCOL_VERSION"
+  require_file "$APP_ROOT/packaging/manifest.tsv"
+  require_file "$APP_ROOT/packaging/installed-command-contract.md"
 
-  for script in "$COLLAB/bin/mercury" "$COLLAB/bin/mercury-init" "$COLLAB/bin/mercury-intake" "$COLLAB/bin/mercury-live" "$COLLAB/bin/mercury-memory" "$COLLAB/bin/mercury-doctor" "$COLLAB/bin/mercury-verify" "$COLLAB/bin/mercury-session" "$COLLAB/bin/mercurynew" "$COLLAB/bin/mercury-package" "$COLLAB/bin/mercury-recorder" "$COLLAB/bin/mercury-ship" "$COLLAB/bin/mercury-forensics" "$COLLAB/bin/mercury-update"; do
+  for script in "$APP_ROOT/bin/mercury-workspace.sh" "$APP_ROOT/bin/mercury-install-state.sh" "$APP_ROOT/bin/mercury" "$APP_ROOT/bin/mercury-init" "$APP_ROOT/bin/mercury-intake" "$APP_ROOT/bin/mercury-live" "$APP_ROOT/bin/mercury-memory" "$APP_ROOT/bin/mercury-doctor" "$APP_ROOT/bin/mercury-verify" "$APP_ROOT/bin/mercury-session" "$APP_ROOT/bin/mercurynew" "$APP_ROOT/bin/mercury-package" "$APP_ROOT/bin/mercury-recorder" "$APP_ROOT/bin/mercury-ship" "$APP_ROOT/bin/mercury-forensics" "$APP_ROOT/bin/mercury-update" "$APP_ROOT/bin/mercury-release"; do
     if [ -x "$script" ]; then
       bash -n "$script" && ok "generic script syntax ok: $script" || fail "generic script syntax bad: $script"
     else
@@ -140,7 +145,7 @@ verify_generic_tooling_group() {
 }
 
 verify_generic_absence_group() {
-  for path in "$COLLAB/HANDOFF.md" "$COLLAB/log" "$COLLAB/memory" "$COLLAB/notes" "$COLLAB/reviews" "$COLLAB/artifacts" "$COLLAB/state" "$COLLAB/projects" "$COLLAB/verification/BASELINE.md" "$COLLAB/tasks/BOARD.claude-code.md" "$COLLAB/tasks/BOARD.codex.md" "$COLLAB/local-profile"; do
+  for path in "$APP_ROOT/HANDOFF.md" "$APP_ROOT/log" "$APP_ROOT/memory" "$APP_ROOT/notes" "$APP_ROOT/reviews" "$APP_ROOT/artifacts" "$APP_ROOT/state" "$APP_ROOT/projects" "$APP_ROOT/verification/BASELINE.md" "$APP_ROOT/tasks/BOARD.claude-code.md" "$APP_ROOT/tasks/BOARD.codex.md" "$APP_ROOT/local-profile"; do
     if [ -e "$path" ]; then
       fail "generic export contains live/profile path: $path"
     else

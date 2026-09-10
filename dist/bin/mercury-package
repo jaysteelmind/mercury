@@ -1,8 +1,26 @@
 #!/usr/bin/env bash
+# codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1
 # mercury-package - classify and dry-run a generic Mercury package export.
 set -euo pipefail
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+
+# claude-code — 2026-09-09 — protocol_version: 1: sibling library for physical-path resolution (inventory).
+resolve_script_path() {
+  local source="$1" dir target
+  while [ -L "$source" ]; do
+    dir="$(cd "$(dirname "$source")" && pwd -P)"
+    target="$(readlink "$source")"
+    case "$target" in
+      /*) source="$target" ;;
+      *) source="$dir/$target" ;;
+    esac
+  done
+  dir="$(cd "$(dirname "$source")" && pwd -P)"
+  printf '%s/%s\n' "$dir" "$(basename "$source")"
+}
+SCRIPT_DIR="$(cd "$(dirname "$(resolve_script_path "${BASH_SOURCE[0]}")")" && pwd -P)"
+. "$SCRIPT_DIR/mercury-install-state.sh"
 
 MERCURY_HOME_RESOLVED="${MERCURY_HOME:-${MERCURY_COLLAB:-$HOME/collab}}"
 MERCURY_PROJECT_RESOLVED="${MERCURY_PROJECT:-${MERCURY_REPO:-$(pwd -P)}}"
@@ -15,6 +33,8 @@ usage: mercury-package export --dry-run [--source DIR] [--manifest FILE] [--keep
        mercury-package build --output DIR [--source DIR] [--manifest FILE]
        mercury-package classify [--source DIR] [--manifest FILE]
        mercury-package status [--source DIR] [--installed DIR] [--manifest FILE] [--diff]
+       mercury-package inventory DIR
+       mercury-package hash DIR
 
 export --dry-run
   Build a fresh temporary export from manifest class=ship paths, print include/exclude decisions, and
@@ -34,7 +54,20 @@ status
   CHANGED/ADDED/REMOVED ship paths, then STATUS result=up-to-date|stale|not-installed|unverifiable. If the
   source has any UNCLASSIFIED paths the ship-set is untrustworthy: status FAILS CLOSED -- it lists the
   UNCLASSIFIED paths and reports result=unverifiable with a nonzero exit (3) instead of up-to-date/stale.
-  --diff shows the content diff of changed files. Writes nothing.
+  --diff shows the content diff of changed files. A file whose canonical exec bit differs (755 vs 644)
+  counts as CHANGED, so a mode-only release is never mistaken for up-to-date. Writes nothing.
+
+inventory DIR
+  Print the canonical release inventory of a tree (the content identity a release is bound to):
+  a header line `# mercury-release-inventory-v1`, then one row per file or symlink,
+  type<TAB>mode<TAB>digest-or-target<TAB>path — type f/l, mode canonical like git (755 when the owner
+  exec bit is set, else 644; `-` for links), sha256 of the bytes or the link target, path relative to
+  DIR, LC_ALL=C sorted. Refuses paths containing tab/newline, non-regular non-link entries, absolute
+  link targets and links that resolve outside DIR (fail-closed for publication).
+
+hash DIR
+  Print `inventory_hash=<sha256 of the inventory bytes>` (mode-aware, authoritative for releases) and
+  `tree_hash=<mode-blind tree hash>` (the scheme mercury-update logs, kept for continuity).
 EOF
 }
 
@@ -92,7 +125,50 @@ classify_path() {
 copy_rel() {
   local source="$1" dest="$2" path="$3"
   mkdir -p "$dest/$(dirname "$path")"
-  cp -p "$source/$path" "$dest/$path"
+  # -P: a symlink stays a symlink (never dereferenced into foreign bytes); validate_ship_links has
+  # already proven every shipped link stays inside the shipped set.
+  cp -pP "$source/$path" "$dest/$path"
+}
+
+# claude-code — 2026-09-09 — protocol_version: 1 (B2): before any byte is copied into an export, every
+# shipped symlink must be relative, must resolve inside the source tree, and must point at a path that
+# is itself shipped (so it cannot dangle or pull external bytes into the export). Absolute or escaping
+# links refuse the whole build. Reads the classification file: class<TAB>path<TAB>reason.
+# Exact bytes of a link target, emitted with a trailing "x" sentinel so the CALLER's command substitution
+# cannot strip a newline that belongs to the target: target="$(read_link_target_raw p)"; target="${target%x}".
+read_link_target_raw() {
+  local t; t="$(readlink -- "$1" && printf x)" || return 1
+  t="${t%x}"; t="${t%$'\n'}"
+  printf '%sx' "$t"
+}
+validate_ship_links() {
+  local source="$1" class_file="$2" phys rel target tphys trel status=0
+  phys="$(cd "$source" && pwd -P)" || return 1
+  while IFS=$'\t' read -r class rel _reason; do
+    [ "$class" = ship ] || continue
+    [ -L "$source/$rel" ] || continue
+    target="$(read_link_target_raw "$source/$rel")" || { printf 'LINK_REJECT\t%s\tunreadable\n' "$rel"; status=1; continue; }
+    target="${target%x}"
+    case "$target" in
+      /*) printf 'LINK_REJECT\t%s\tabsolute target\n' "$rel"; status=1; continue ;;
+      *$'\n'*|*$'\t'*|'') printf 'LINK_REJECT\t%s\tunrepresentable target\n' "$rel"; status=1; continue ;;
+    esac
+    tphys="$(cd "$phys/$(dirname "$rel")" 2>/dev/null && mercury_physical_path "$target")" || { printf 'LINK_REJECT\t%s\tunresolvable target\n' "$rel"; status=1; continue; }
+    case "$tphys" in
+      "$phys"/*) ;;
+      *) printf 'LINK_REJECT\t%s\tescapes the source tree -> %s\n' "$rel" "$target"; status=1; continue ;;
+    esac
+    trel="${tphys#"$phys"/}"
+    if ! awk -F '\t' -v p="$trel" '$1 == "ship" && $2 == p { found = 1 } END { exit found ? 0 : 1 }' "$class_file"; then
+      printf 'LINK_REJECT\t%s\ttarget is not shipped -> %s\n' "$rel" "$trel"; status=1; continue
+    fi
+    printf 'LINK_OK\t%s\t%s\n' "$rel" "$target"
+  done < "$class_file"
+  if [ "$status" -ne 0 ]; then
+    printf 'LINK_CHECK FAIL\n'
+    return 1
+  fi
+  printf 'LINK_CHECK PASS\n'
 }
 
 write_classification() {
@@ -248,13 +324,20 @@ run_generic_smoke() {
   for fx_test in mercury-emit mercury-recorder mercury-ship mercury-forensics; do
     local fx_path="$export_dir/tests/$fx_test.test.sh"
     if [ -f "$fx_path" ]; then
-      MERCURY_RECORDER_BIN="$export_dir/bin/mercury-recorder" MERCURY_SHIP_BIN="$export_dir/bin/mercury-ship" \
+      env -u MERCURY_TELEMETRY_DISABLE -u MERCURY_FORENSICS MERCURY_RECORDER_BIN="$export_dir/bin/mercury-recorder" MERCURY_SHIP_BIN="$export_dir/bin/mercury-ship" \
       MERCURY_FORENSICS_BIN="$export_dir/bin/mercury-forensics" MERCURY_LIVE_SRC="$export_dir/bin/mercury-live" \
         bash "$fx_path" > "$smoke_dir/$fx_test.test.txt" 2>&1 || test_status=1
     else
       printf 'shipped forensics test missing: %s\n' "$fx_path" > "$smoke_dir/$fx_test.test.txt"
       test_status=1
     fi
+  done
+  # Installation/registration gates include the complete empty-startup proof (W9).
+  # mercury-update-chain is intentionally battery-only: it itself invokes this build gate.
+  local setup_test
+  for setup_test in mercury-workspace mercury-install-update mercury-first-contact mercury-import; do
+    env -u MERCURY_INIT_BIN -u MERCURY_INTAKE_BIN MERCURY_SOURCE_ROOT="$export_dir" MERCURY_TELEMETRY_DISABLE=1 \
+      bash "$export_dir/tests/$setup_test.test.sh" > "$smoke_dir/$setup_test.test.txt" 2>&1 || test_status=1
   done
   set -e
   if [ "$check_status" -eq 0 ] && [ "$doctor_status" -eq 0 ] && [ "$test_status" -eq 0 ]; then
@@ -264,6 +347,9 @@ run_generic_smoke() {
   fi
   printf 'GENERIC_SMOKE FAIL empty_project=%s check_status=%s doctor_status=%s test_status=%s check=%s doctor=%s handoff_test=%s plan_test=%s\n' \
     "$empty_project" "$check_status" "$doctor_status" "$test_status" "$smoke_dir/mercury-check.generic.txt" "$smoke_dir/mercury-doctor.generic.txt" "$smoke_dir/mercury-handoff.test.txt" "$smoke_dir/mercury-plan.test.txt"
+  for setup_test in mercury-workspace mercury-install-update mercury-first-contact mercury-import; do
+    [ ! -f "$smoke_dir/$setup_test.test.txt" ] || tail -60 "$smoke_dir/$setup_test.test.txt"
+  done
   sed -n '1,120p' "$smoke_dir/mercury-check.generic.txt"
   sed -n '1,120p' "$smoke_dir/mercury-doctor.generic.txt"
   sed -n '1,120p' "$smoke_dir/mercury-handoff.test.txt"
@@ -314,7 +400,12 @@ run_verified_export() {
     status=1
   fi
 
+  # No export copy (and no smoke/tool execution on it) before the shipped links are proven safe.
+  if [ "$status" -eq 0 ] && ! validate_ship_links "$source" "$class_file"; then
+    status=1
+  fi
   : > "$report_file"
+  [ "$status" -eq 0 ] || return "$status"
   while IFS=$'\t' read -r class path reason; do
     case "$class" in
       ship)
@@ -496,7 +587,11 @@ cmd_status() {
     fi
     s_sha="$(sha256_of "$SOURCE/$rel")"
     i_sha="$(sha256_of "$installed_real/$rel")"
-    if [ "$s_sha" = "$i_sha" ]; then
+    # claude-code — 2026-09-09: canonical exec bit is part of identity (mode-only releases must not
+    # read as up-to-date; git preserves exactly this bit and nothing else).
+    s_mode="$(canonical_mode "$SOURCE/$rel")"
+    i_mode="$(canonical_mode "$installed_real/$rel")"
+    if [ "$s_sha" = "$i_sha" ] && [ "$s_mode" = "$i_mode" ]; then
       same=$((same + 1))
     else
       printf 'CHANGED\t%s\n' "$rel"; changed=$((changed + 1))
@@ -529,10 +624,88 @@ cmd_status() {
   return 0
 }
 
+# ---- release inventory + hashes (claude-code — 2026-09-09 — protocol_version: 1) --------------------
+canonical_mode() {
+  if [ -x "$1" ]; then printf '755\n'; else printf '644\n'; fi
+}
+
+# Mode-blind tree hash: the scheme mercury-update logs as export_hash (kept for continuity).
+tree_hash_of() {
+  local dir="$1"
+  (
+    cd "$dir"
+    while IFS= read -r rel; do
+      if [ -L "$rel" ]; then
+        printf 'L\t%s\t%s\n' "$rel" "$(readlink "$rel")"
+      else
+        shasum -a 256 "$rel" | awk -v rel="$rel" '{ printf "F\t%s\t%s\n", rel, $1 }'
+      fi
+    done < <(find . \( -type f -o -type l \) -print | sed 's#^\./##' | LC_ALL=C sort)
+  ) | shasum -a 256 | awk '{ print $1 }'
+}
+
+# Canonical inventory: the content identity a release is bound to. Fail-closed on anything git or a
+# consumer could not represent or that would pull bytes from outside the tree.
+inventory_of() {
+  local dir="$1" phys rel target tphys mode digest bad
+  phys="$(cd "$dir" 2>/dev/null && pwd -P)" || die "inventory: not a directory: $dir"
+  bad="$(cd "$phys" && find . -mindepth 1 ! -type d ! -type f ! -type l -print | head -n 1)"
+  [ -z "$bad" ] || die "inventory: unsupported entry type: ${bad#./}"
+  printf '# mercury-release-inventory-v1\n'
+  while IFS= read -r -d '' rel; do
+    rel="${rel#./}"
+    case "$rel" in
+      *$'\t'*) die "inventory: path contains a tab: $rel" ;;
+      *$'\n'*) die "inventory: path contains a newline" ;;
+    esac
+    if [ -L "$phys/$rel" ]; then
+      # Raw bytes (a sentinel keeps a trailing newline alive) so distinct targets never collapse.
+      target="$(read_link_target_raw "$phys/$rel")" || die "inventory: unreadable symlink: $rel"
+      target="${target%x}"
+      case "$target" in
+        '') die "inventory: empty symlink target: $rel" ;;
+        /*) die "inventory: absolute symlink target: $rel -> $target" ;;
+        *$'\t'*|*$'\n'*) die "inventory: unrepresentable symlink target (tab/newline): $rel" ;;
+      esac
+      tphys="$(cd "$phys/$(dirname "$rel")" 2>/dev/null && mercury_physical_path "$target")" || die "inventory: unresolvable symlink: $rel"
+      case "$tphys" in
+        "$phys"/*) ;;
+        *) die "inventory: symlink escapes the tree: $rel -> $target" ;;
+      esac
+      printf 'l\t-\t%s\t%s\n' "$target" "$rel"
+    else
+      mode="$(canonical_mode "$phys/$rel")"
+      digest="$(shasum -a 256 "$phys/$rel" | awk '{ print $1 }')"
+      printf 'f\t%s\t%s\t%s\n' "$mode" "$digest" "$rel"
+    fi
+  done < <(cd "$phys" && find . -mindepth 1 \( -type f -o -type l \) -print0 | LC_ALL=C sort -z)
+}
+
+cmd_inventory() {
+  [ $# -eq 1 ] || { usage >&2; exit 2; }
+  inventory_of "$1"
+}
+
+cmd_hash() {
+  [ $# -eq 1 ] || { usage >&2; exit 2; }
+  local inv
+  inv="$(inventory_of "$1")" || exit 1
+  printf 'inventory_hash=%s\n' "$(printf '%s\n' "$inv" | shasum -a 256 | awk '{ print $1 }')"
+  printf 'tree_hash=%s\n' "$(tree_hash_of "$1")"
+}
+
 case "${1:-}" in
   export)
     shift
     cmd_export "$@"
+    ;;
+  inventory)
+    shift
+    cmd_inventory "$@"
+    ;;
+  hash)
+    shift
+    cmd_hash "$@"
     ;;
   build)
     shift

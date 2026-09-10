@@ -175,9 +175,11 @@ grep -q 'UNVERIFIED IMPORTED CONTEXT' "$BRIEF" \
 cmp -s "$DOSS" "$WORK/cBeta/imports/beta-dossier.md" \
   && ok TI2-dossier-copied-to-imports || no TI2-dossier-copied-to-imports "$(ls "$WORK/cBeta/imports" 2>/dev/null)"
 
-# TI3: import writes NO live coordination state and leaves memory untouched (verify green / no facts).
-[ ! -e "$WORK/cBeta/HANDOFF.md" ] && [ ! -d "$WORK/cBeta/memory" ] && [ ! -d "$WORK/cBeta/state" ] \
-  && ok TI3-no-coordination-writes || no TI3-no-coordination-writes "$(ls -a "$WORK/cBeta")"
+# codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1
+# TI3: imported claims never become active work or memory facts. Bootstrap owns the neutral baseline.
+grep -qx 'task_id: none' "$WORK/cBeta/HANDOFF.md" && grep -qx 'to: none' "$WORK/cBeta/HANDOFF.md" \
+  && [ ! -d "$WORK/cBeta/state" ] && [ ! -d "$WORK/cBeta/memory/facts" ] \
+  && ok TI3-neutral-coordination-only || no TI3-neutral-coordination-only "$(ls -a "$WORK/cBeta")"
 MERCURY_HOME="$WORK/cBeta" "$ROOT/bin/mercury-memory" verify >/dev/null 2>&1
 rc=$?
 [ "$rc" = "0" ] && ok TI3-memory-verify-green || no TI3-memory-verify-green "rc=$rc"

@@ -44,8 +44,9 @@ DEFAULT_MERCURY_HOME="$HOME/collab"
 PROFILE="${MERCURY_PROFILE:-generic}"
 DOCTOR_MODE="${MERCURY_DOCTOR_MODE:-generic}"
 LIVE_DIR="${MERCURY_LIVE_DIR:-${TMPDIR:-/tmp}/mercury-live-${USER:-user}}"
-MEMORY_BIN="${MERCURY_MEMORY_BIN:-$COLLAB/bin/mercury-memory}"
-VERIFY_BIN="${MERCURY_VERIFY_BIN:-$COLLAB/bin/mercury-verify}"
+# Sibling tools next to this script (the tree the doctor itself runs from), never a collab copy.
+MEMORY_BIN="${MERCURY_MEMORY_BIN:-$SCRIPT_DIR/mercury-memory}"
+VERIFY_BIN="${MERCURY_VERIFY_BIN:-$SCRIPT_DIR/mercury-verify}"
 CURRENT_TASK_FILE="${MERCURY_CURRENT_TASK_FILE:-$COLLAB/state/current-task.md}"
 
 PANE_LOG_WARN_BYTES="${MERCURY_DOCTOR_PANE_LOG_WARN_BYTES:-33554432}"

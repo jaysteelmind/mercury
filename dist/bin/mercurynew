@@ -30,8 +30,9 @@ DEFAULT_MERCURY_HOME="$HOME/collab"
 MERCURY_HOME_RESOLVED="${MERCURY_HOME:-${MERCURY_COLLAB:-$DEFAULT_MERCURY_HOME}}"
 COLLAB="$MERCURY_HOME_RESOLVED"
 LIVE_DIR="${MERCURY_LIVE_DIR:-${TMPDIR:-/tmp}/mercury-live-${USER:-user}}"
-SESSION_BIN="${MERCURY_SESSION_BIN:-$COLLAB/bin/mercury-session}"
-MERCURY_BIN="${MERCURY_BIN:-$COLLAB/bin/mercury}"
+# Sibling tools next to this script (the tree it runs from), never a collab copy.
+SESSION_BIN="${MERCURY_SESSION_BIN:-$SCRIPT_DIR/mercury-session}"
+MERCURY_BIN="${MERCURY_BIN:-$SCRIPT_DIR/mercury}"
 
 DRY_RUN=0
 LABEL=""
