@@ -81,3 +81,8 @@ Updates install a new versioned tree and repoint `current`; your workspace state
 Every release records `source_commit` and `export_hash` in `PROVENANCE.txt` and in the commit trailer. The
 `dist/` tree is a deterministic, generic export — it contains no project data, no collaboration state, and
 no host- or account-specific values.
+
+## Model combinations and concurrent development
+
+<!-- author: codex; updated: 2026-09-17T16:42:37+00:00; protocol_version: 1 -->
+See [the integration plan](docs/model-combinations.md) for coordinating updates from another server, separating the Git checkout from live and installed workspaces, and planning foundation/foundation, foundation/local, and local/local participants with jAiHarness. These combinations are planned; the existing runtime still targets Claude Code and Codex.
