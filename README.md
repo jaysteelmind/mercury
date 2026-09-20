@@ -51,14 +51,32 @@ new install never clobbers an old one.
 
 ## Update
 
+<!-- codex — 2026-09-20 — protocol_version: 1: portable manual update and layout transition -->
+Close Mercury's agents and tmux sessions. In a separate terminal, use this distribution checkout:
+
 ```bash
-git pull                  # or pin a release: git fetch --tags && git checkout <version-tag>
-./install.sh
+git pull --ff-only
+./install.sh --upgrade
 ```
-Updates install a NEW immutable versioned tree (`~/.local/share/mercury/versions/<release>-<sha>`) and
-repoint `current`; the previous version stays for rollback and your workspace state is never touched.
-Re-running the same release is refused as already installed, never overwritten. A legacy install that
-still points `current` at `versions/dev` is left in place and simply superseded.
+
+This verifies the downloaded release, checks the existing home, installs the app, migrates legacy
+projects when needed, and runs the health checks. Preview without writes with
+`./install.sh --upgrade --dry-run`. Existing project contents and handoffs are preserved; repeating
+the command skips an already matching app and completed migration. Source checkouts are preserved,
+so update those separately before using a source-based updater.
+
+Keep independent backups before a layout migration. The command prints a recovery directory with
+logs, the previous application path and `RECOVERY.txt`; keep it and all `.migrated-*` originals.
+An interrupted migration must be recovered before rolling back the app. Reopen with fresh
+conversations, check the selected project and saved checkpoint, and exercise a real handoff/reply.
+Custom installations pass `--home DIR --current-link PATH --bin-dir DIR` consistently.
+
+The shipped helper is `dist/bin/mercury-upgrade`; it has no machine-specific recovery bundle or pins.
+Do not copy a different machine's local `update.sh`.
+
+Application versions remain under `~/.local/share/mercury/versions/<release>-<sha>`; the previous
+version stays available for rollback. Layout migration is journaled separately and retains the
+original external collaboration folders. Repository checkouts are preserved.
 
 ## Troubleshooting
 
