@@ -4,18 +4,27 @@ set -euo pipefail
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
 
-MERCURY_HOME_RESOLVED="${MERCURY_HOME:-${MERCURY_COLLAB:-$HOME/collab}}"
-COLLAB="$MERCURY_HOME_RESOLVED"
+# S3a: the shared resolver; located by BASH_SOURCE (symlinks resolved), with the extraction-harness minimum.
+MERCURY_LIB_DIR="$(cd "$(dirname "$(perl -e 'use Cwd "realpath"; print realpath($ARGV[0])' -- "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")")" 2>/dev/null && pwd -P)"
+if [ -r "$MERCURY_LIB_DIR/mercury-resolve.sh" ]; then
+  . "$MERCURY_LIB_DIR/mercury-resolve.sh"
+  mercury_resolve
+else
+  # extraction-harness minimum (the function region sourced from a temp file): the explicit binding only
+  MERCURY_HOME_RESOLVED="${MERCURY_HOME:-}"; [ -n "$MERCURY_HOME_RESOLVED" ] || MERCURY_HOME_RESOLVED="${MERCURY_COLLAB:-}"
+  COLLAB="${MERCURY_COLLAB:-}"; [ -n "$COLLAB" ] || COLLAB="$MERCURY_HOME_RESOLVED"
+  if [ -z "$COLLAB" ]; then echo "mercury: no MERCURY_COLLAB/MERCURY_HOME binding and no sibling mercury-resolve.sh next to ${BASH_SOURCE[0]}: refusing to guess a workspace" >&2; return 1 2>/dev/null || exit 1; fi
+fi
 SESSION="${MERCURY_SESSION:-mercury}"
 WINDOW="${MERCURY_WINDOW:-agents}"
-LIVE_DIR="${MERCURY_LIVE_DIR:-${TMPDIR:-/tmp}/mercury-live-${USER:-user}}"
+LIVE_DIR="${MERCURY_LIVE_DIR:-$COLLAB/state/live}"
 POLL_SECONDS="${MERCURY_LIVE_POLL_SECONDS:-2}"
 # ---- forensic-capture module (REMOVABLE; bin/mercury-forensics + mercury-recorder + mercury-ship).
 #      Core Mercury never depends on it: if the master switch is off OR the module binary is absent,
 #      nothing below registers and the coordinator behaves exactly as without the feature. To remove
 #      the feature for a product build, delete those bins and this ~6-line block. Switch: default ON;
 #      MERCURY_FORENSICS=0 (or `mercury-forensics disable`) turns it off. (task 20260816-forensic-capture)
-LIVE_SELF_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd -P || printf '')"
+LIVE_SELF_DIR="$MERCURY_LIB_DIR"   # the tree this coordinator runs from (BASH_SOURCE, symlinks resolved)
 MERCURY_FORENSICS="${MERCURY_FORENSICS:-1}"
 FORENSICS_BIN="${MERCURY_FORENSICS_BIN:-${LIVE_SELF_DIR:+$LIVE_SELF_DIR/}mercury-forensics}"
 # Inline forensic emit lib (slice 3): stub-guarded source so a missing/broken lib is a silent no-op.
@@ -192,7 +201,7 @@ write_task_recall_packet() {
   if [ "$summary" = "summary pending" ] || [ ! -x "$MEMORY_BIN" ]; then
     return 0
   fi
-  MERCURY_HOME="$COLLAB" MERCURY_COLLAB="$COLLAB" "$MEMORY_BIN" recall --packet --limit 8 "$summary" 2>/dev/null | tail -n 1 || true
+  MERCURY_HOME="$MERCURY_HOME_RESOLVED" MERCURY_COLLAB="$COLLAB" "$MEMORY_BIN" recall --packet --limit 8 "$summary" 2>/dev/null | tail -n 1 || true
 }
 
 file_hash() {
@@ -405,6 +414,7 @@ write_inbox_prompt_file() {
     printf 'expected_handoff_fingerprint: %s\n' "${expected_fp:--}"
     printf 'cap_key: %s\n' "${cap_key:-handoff}"
     printf 'operator_action_required: no\n'
+    [ -z "${MERCURY_IDENTITY_LINE:-}" ] || printf 'identity: %s\n' "$MERCURY_IDENTITY_LINE"
     printf '\n'
     printf '## Instruction\n'
     printf '%s\n' "$prompt"
@@ -565,7 +575,20 @@ claim_single_instance() {
     stop_previous_instance "$old_pid"
   fi
   printf '%s\n' "$$" > "$pid_file"
+  write_instance_metadata
   release_instance_lock
+}
+
+# S1 (R3): best-effort instance metadata beside the pid file; every failure path returns 0 and leaves NO
+# instance.md (a stale file can never be mistaken for this run). Consumers validate pid + start.
+write_instance_metadata() {
+  local f="$LIVE_DIR/instance.md" tmp="" start=""
+  start="$(ps -o lstart= -p "$$" 2>/dev/null | sed 's/^ *//')" || start=""
+  { tmp="$(mktemp "$LIVE_DIR/.instance.XXXXXX")" \
+    && printf 'pid: %s\ncollab: %s\nsession: %s\nlaunch_id: %s\nstart: %s\napp: %s\n' \
+         "$$" "$COLLAB" "$SESSION" "${MERCURY_LAUNCH_ID:-}" "$start" "$LIVE_SELF_DIR" > "$tmp" \
+    && mv -f "$tmp" "$f"; } 2>/dev/null || { rm -f "$f" "${tmp:-/nonexistent}" 2>/dev/null || true; }
+  return 0
 }
 
 release_single_instance() {
@@ -575,6 +598,7 @@ release_single_instance() {
     IFS= read -r current_pid < "$pid_file" || current_pid=""
     if [ "$current_pid" = "$$" ]; then
       rm -f "$pid_file"
+      rm -f "$LIVE_DIR/instance.md" 2>/dev/null || true
     fi
   fi
   release_instance_lock
@@ -1511,6 +1535,7 @@ write_task_brief() {
     printf 'summary: %s\n' "$summary"
     printf 'archive: %s\n' "$archive"
     printf 'recall_packet: %s\n' "${recall_packet:-}"
+    [ -z "${MERCURY_IDENTITY_LINE:-}" ] || printf 'identity: %s\n' "$MERCURY_IDENTITY_LINE"
     printf 'ownership: context only; HANDOFF.md controls baton ownership and file claims.\n'
     printf '\n'
     printf '## Shared Objective\n'
@@ -2349,7 +2374,7 @@ write_phase_baton() {
     # flow through here. The done boundary independently fails closed on the unsafe declaration.
     case "$artifact" in
       ''|/*|*..*) : ;;  # undeclared, or malformed -> emit no artifact line (redacted)
-      *) printf '  Required validation artifact (must exist before `done` is honored): %s\n' "$artifact" ;;
+      *) printf '  Required validation artifact (must exist before `done` is honored): %s\n' "$COLLAB/$artifact" ;;
     esac
     printf '  When done, write your completion transition to %s/HANDOFF.md: from: %s, to: coordinator,\n' "$COLLAB" "$actor"
     printf '  status: %s, and echo plan_id: %s / phase_id: %s / phase_generation: %s VERBATIM. Also log a\n' "$want" "$id" "$phase" "$gen"

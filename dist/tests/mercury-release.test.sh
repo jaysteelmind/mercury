@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-19 — protocol_version: 1: fixture state READMEs come from canonical templates.
 # claude-code — 2026-09-09 — protocol_version: 1
 # Publisher slice: `mercury release`, canonical inventory, PROVENANCE format 2, distribution furniture
 # (wrapper + pre-push hook). Hermetic: temp HOME, a local bare "origin" and a clone as the dist repo.
@@ -38,7 +39,7 @@ case "\$1" in
 esac
 STUB
 chmod +x "$SRC/bin/mercury"
-cp -p "$ROOT/bin/mercury-package" "$ROOT/bin/mercury-install-state.sh" "$ROOT/bin/mercury-workspace.sh" "$SRC/bin/"
+cp -p "$ROOT/bin/mercury-package" "$ROOT/bin/mercury-install-state.sh" "$ROOT/bin/mercury-workspace.sh" "$ROOT/bin/mercury-resolve.sh" "$SRC/bin/"
 cp -p "$ROOT/install.sh" "$SRC/install.sh"
 printf 'local-profile\tprefix\tpackaging/frozen-repo/\tsource-only\nship\tprefix\tbin/\tfixture\nship\tprefix\ttests/\tfixture\nship\tprefix\ttemplates/\tfixture\nship\tprefix\tpackaging/\tfixture\nship\texact\tinstall.sh\tfixture\nship\texact\tPROTOCOL_VERSION\tfixture\ncollaboration-history\tprefix\tnotes/\tfixture\n' > "$SRC/packaging/manifest.tsv"
 printf '1\n' > "$SRC/PROTOCOL_VERSION"; printf 'plain test\n' > "$SRC/tests/plain.test.sh"; : > "$SRC/tests/empty file"
@@ -77,10 +78,23 @@ run "$ROOT/bin/mercury-package" inventory "$WORK/nl" >/dev/null 2>&1; [ $? -ne 0
 rm "$WORK/nl/link"; ln -s file "$WORK/nl/link"
 run "$ROOT/bin/mercury-package" inventory "$WORK/nl" 2>/dev/null | grep -q $'^l\t-\tfile\tlink$' && ok R24-plain-link-target-accepted || no R24-plain-link-target-accepted
 mkdir -p "$WORK/bad2"; printf 'x\n' > "$WORK/bad2/tab	name"; run "$ROOT/bin/mercury-package" inventory "$WORK/bad2" >/dev/null 2>&1; [ $? -ne 0 ] && ok R9-tab-path-refused || no R9-tab-path-refused
+# R29 (S3b r3): source classification is path-exact. A path with a newline under a local-state/history prefix is ONE
+# path, classified by its prefix (never two half paths, never a coverage failure - a peer's retained evidence carried
+# such a directory and broke every real build); a control byte in a SHIP path stays refused, with its reason.
+{ cat "$SRC/packaging/manifest.tsv"; printf 'collaboration-history\tprefix\tartifacts/\tprobe evidence\n'; } > "$WORK/r29.manifest"
+mkdir -p "$SRC/artifacts/probe/new
+home/tests"; printf 'x\n' > "$SRC/artifacts/probe/new
+home/tests/q.sh"
+out="$(run "$ROOT/bin/mercury-package" classify --source "$SRC" --manifest "$WORK/r29.manifest" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && ! printf '%s' "$out" | grep -q 'UNCLASSIFIED' && ok R29-newline-path-under-history-prefix-is-one-classified-path || no R29-newline-path-under-history-prefix-is-one-classified-path "rc=$rc $(printf '%s' "$out" | grep -i 'UNCLASSIFIED\|FAIL' | head -n 2 | tr '\n' '|')"
+printf 'x\n' > "$SRC/tests/bad	name.sh"
+out="$(run "$ROOT/bin/mercury-package" classify --source "$SRC" --manifest "$WORK/r29.manifest" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qi 'control' && ok R29-control-byte-in-ship-path-refused-with-reason || no R29-control-byte-in-ship-path-refused-with-reason "rc=$rc $(printf '%s' "$out" | tail -n 2 | tr '\n' '|' | cut -c1-160)"
+rm -f "$SRC/tests/bad	name.sh"; rm -rf "$SRC/artifacts"
 
 # R21 (B2): the REAL package build refuses a shipped symlink that points outside the source (or at a
 # non-shipped path) BEFORE copying anything; an internal shipped link is exported as a link.
-LSRC="$WORK/link src"; mkdir -p "$LSRC"; cp -pR "$ROOT/bin" "$ROOT/templates" "$ROOT/tests" "$ROOT/packaging" "$LSRC/"; cp -p "$ROOT/install.sh" "$ROOT/.gitignore" "$ROOT/PROTOCOL_VERSION" "$LSRC/"; mkdir -p "$LSRC/locks" "$LSRC/tasks"; cp -p "$ROOT/locks/README.md" "$LSRC/locks/"; cp -p "$ROOT/tasks/README.md" "$LSRC/tasks/"
+LSRC="$WORK/link src"; mkdir -p "$LSRC"; cp -pR "$ROOT/bin" "$ROOT/templates" "$ROOT/tests" "$ROOT/packaging" "$LSRC/"; cp -p "$ROOT/install.sh" "$ROOT/.gitignore" "$ROOT/PROTOCOL_VERSION" "$LSRC/"; mkdir -p "$LSRC/locks" "$LSRC/tasks"; cp -p "$ROOT/templates/workspace/generic/locks/README.md" "$LSRC/locks/"; cp -p "$ROOT/templates/workspace/generic/tasks/README.md" "$LSRC/tasks/"
 printf 'SYNTHETIC_OUTSIDE_PAYLOAD\n' > "$WORK/outside-bytes"; ln -s "$WORK/outside-bytes" "$LSRC/bin/foreign-payload"
 out="$(run "$ROOT/bin/mercury-package" build --source "$LSRC" --output "$WORK/link-export" 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && echo "$out" | grep -q 'LINK_REJECT.*foreign-payload' && [ ! -e "$WORK/link-export/bin/foreign-payload" ] && ! echo "$out" | grep -q 'GENERIC_SMOKE' \

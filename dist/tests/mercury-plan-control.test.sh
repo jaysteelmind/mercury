@@ -12,8 +12,16 @@ LIVE_BIN="${MERCURY_LIVE_BIN:-$SELF_DIR/../bin/mercury-live}"
 PLAN_BIN="${MERCURY_PLAN_BIN:-$SELF_DIR/../bin/mercury-plan}"
 DOCTOR_SRC="${MERCURY_DOCTOR_SRC:-$SELF_DIR/../bin/mercury-doctor}"
 [ -f "$LIVE_SRC" ] || { printf 'FAIL cannot find mercury-live at %s\n' "$LIVE_SRC"; exit 2; }
-REAL_GUARD="$HOME/.config/mercury/projects.tsv"
-REAL_BEFORE=""; [ -f "$REAL_GUARD" ] && REAL_BEFORE="$(cksum "$REAL_GUARD" 2>/dev/null | awk '{print $1":"$2}')"
+REAL_GUARD="$HOME/.config/mercury/projects.tsv"; REAL_TREE="$HOME/.mercury/projects"   # S3b: records tree too
+real_state() { # legacy registry + the FULL owned record tree: every path (dirs, files, links), file modes/sizes and contents; absence explicit
+  if [ -f "$REAL_GUARD" ]; then cksum "$REAL_GUARD" 2>/dev/null | awk '{print $1":"$2}'; else printf 'registry-absent\n'; fi
+  if [ -d "$REAL_TREE" ]; then
+    (cd "$REAL_TREE" && find . -print0 2>/dev/null | LC_ALL=C sort -z | tr '\0' '\n'
+     find . -type f -print0 2>/dev/null | LC_ALL=C sort -z | xargs -0 cksum 2>/dev/null | awk '{print $1":"$2":"$3}'
+     find . -print0 2>/dev/null | LC_ALL=C sort -z | xargs -0 ls -ld 2>/dev/null | awk '{print $1" "$5" "$NF}')
+  else printf 'tree-absent\n'; fi
+}
+REAL_BEFORE="$(real_state)"
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); printf 'PASS %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf 'FAIL %s\n' "$1"; }
@@ -86,7 +94,7 @@ reset; rm -rf "$COLLAB/state"
 has "$(pl status)" "PLAN_STATUS none" && ok "I-fresh-status-degrades" || bad "I-fresh-status"
 for v in pause resume advance abort; do ctl "$v" >/dev/null 2>&1 && bad "I-fresh-$v-should-fail" || true; done
 [ ! -e "$COLLAB/state" ] && ok "I-fresh-no-state-written" || bad "I-fresh-wrote-state"
-[ "$REAL_BEFORE" = "$([ -f "$REAL_GUARD" ] && cksum "$REAL_GUARD" | awk '{print $1":"$2}')" ] && ok "I-fresh-real-registry-immutable" || bad "I-fresh-real-mutated"
+[ "$REAL_BEFORE" = "$(real_state)" ] && ok "I-fresh-real-registry-immutable" || bad "I-fresh-real-mutated"
 
 # ================= A. start / status / pause / resume / advance / abort integration ==================
 reset; writeplan demo 2
@@ -294,7 +302,7 @@ has "$sout" "state=awaiting-validation" && ok "H-schema-cli-reads-engine-state" 
   && ok "H-schema-column-order-parity" || bad "H-schema-columns ($sout)"
 
 # ================= real-state immutability =====
-REAL_AFTER=""; [ -f "$REAL_GUARD" ] && REAL_AFTER="$(cksum "$REAL_GUARD" 2>/dev/null | awk '{print $1":"$2}')"
+REAL_AFTER="$(real_state)"
 [ "$REAL_BEFORE" = "$REAL_AFTER" ] && ok "real-state-immutable" || bad "REAL REGISTRY MUTATED"
 
 rm -rf "$TMPC" "$TMPL"

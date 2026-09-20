@@ -1,3 +1,37 @@
+<!-- codex — 2026-09-18 — protocol_version: 1: default-v2 initialization and home targeting -->
+# Current initializer boundary — S6b, 2026-09-18
+
+Plain init creates a v2 home. An explicit DIR wins; otherwise MERCURY_HOME or HOME/.mercury selects
+its home root. A COLLAB-only binding does not select the home (direct or launcher invocation). Other
+helpers retain their existing binding resolver. Plain init never repairs or migrates an existing home;
+explicit --layout v2 repairs only a missing self record, --refresh remains read-only, and --final-home
+still supports installer staging. The initializer refuses file/link/live/nonempty targets before writes.
+Internal `--state-only DIR` reuses atomic staging to create only the prior project state baseline:
+.gitignore, PROTOCOL_VERSION, tasks/README.md, locks/README.md and neutral HANDOFF/memory/log plus state
+directories. Explicit DIR required; --layout/--refresh/--final-home incompatible. Registration/new/import
+invoke this mode instead of copying an application and removing it. The root application scaffold stays.
+Legacy recovery tests use the provenance-pinned older initializer in an isolated test app; current init
+has no legacy-creation mode. Historical initialization descriptions below are superseded by this section.
+
+<!-- codex — 2026-09-18T21:22:00-05:00 — protocol_version: 1: operational v2 home requirement -->
+# Current operational boundary — S6b, 2026-09-18
+
+Launch (including dry-run/new/import onboarding), registration and import require a supported complete
+v2 default home. Missing homes name explicit `mercury init <home> --layout v2`; legacy homes name
+`mercury migrate layout --dry-run`; incomplete homes name repair. File/broken-link home paths require
+path repair. Admission is read-only and precedes activation, intake parsing or child-tool dispatch.
+Registry selection, three-argument registration, implicit workspace scaffolding and bootstrap binding
+are removed. Records and state remain at `<home>/projects/<id>`; first-contact/import finalize that
+record in place. Import uses the dossier's First Job without prepending a conflicting pending job.
+`doctor --project` requires v2 records; legacy diagnostics without selection, migrate/rollback,
+session archives/restore, update and package remain available. An existing installation is never
+migrated by this change. Legacy recovery fixtures use the shipped historical initializer.
+
+The dated sections below record earlier implementation stages. Any description of operational legacy
+registry/bootstrap support is historical and superseded by this boundary.
+
+<!-- codex — 2026-09-18T20:02:14-05:00 — protocol_version: 1: scope alias emission contract -->
+<!-- codex — 2026-09-18T18:20:56-05:00 — protocol_version: 1: F1 export-compatible wording -->
 # Installed Command Drift Contract
 
 protocol_version: 1
@@ -148,3 +182,670 @@ under the install owner lock, for BOTH writers (a stage-only install and `--reco
 naming a different candidate is preserved byte-for-byte and the writing transaction fails; a stage-only
 install then rolls back only the candidate directory and stages it owns (existing versions, current and
 previous are untouched), so a rollback staged while a new version was being built still activates.
+
+## Runtime scoping and session identity (S1, 2026-09-10)
+updated: 2026-09-10T01:30:00-0500 by claude-code; protocol_version: 1
+
+The coordinator runtime of a collab is `<collab>/state/live` (mercury-live, doctor, session, mercurynew,
+recorder resolve it identically; `MERCURY_LIVE_DIR` overrides; the launcher passes it explicitly on the
+coordinator command and the panes; the updater's live check uses its workspace's runtime plus the
+host-wide process scan). Sessions are `mercury-<id>` and the launcher addresses tmux with exact `=`
+targets. Before creating anything the launcher inspects the runtime: an alive coordinator under the same
+session name is attached; under another name (self vs bootstrap) it is named and the launch refused; a
+coordinator alive in the pre-S1 per-user /tmp runtime is refused the same way. The launcher writes
+`<runtime>/session` at launch; the coordinator writes best-effort `instance.md` (pid, collab, session,
+launch_id, start, app) that consumers accept only when pid and start match the live process. Menu 0 /
+0.a / `mercury new` bind the reserved id `bootstrap` to the self collab's runtime until S4 mints ids.
+Inherited MERCURY_* paths never select a launch; the launcher un-exports every MERCURY_* name before
+spawning tmux and binds the session with `-e` (set-environment fallback). The doctor's duplicate
+predicate is scoped per collab (attribution by the coordinator's working directory; unattributable
+extra coordinators warn, never fail). `state/live/` is ignored by git and stays local-state.
+
+### Revision after independent validation (codex B1-B3, 2026-09-10)
+updated: 2026-09-10T12:30:00-0500 by claude-code; protocol_version: 1
+
+A session name is never proof of ownership. Launch ids are unique per registry: the slug of the name,
+with the reserved ids (`mercury`, `bootstrap`) and any earlier row's id disambiguated deterministically in
+registry order (`alpha-beta`, `alpha-beta-2`, `bootstrap-2`); existing projects keep their context. An
+inherited `MERCURY_SESSION` is ignored for selection like the other bindings; `--session NAME` is the
+explicit escape hatch. Before ANY attach — a live coordinator under the same name, or a tmux session
+without a coordinator — the session's own binding (its session env `MERCURY_COLLAB` + `MERCURY_PROJECT_ID`)
+must equal the selected one; a session bound elsewhere, or carrying no binding (pre-S1, foreign), is named
+and the launch refused. The runtime is reserved atomically (`<runtime>/launch.claim`, mkdir) after the pid
+preflight and held until the coordinator owns the pid file (bounded wait, `MERCURY_LAUNCH_CLAIM_WAIT_SECONDS`);
+a competing launch on the same runtime is refused while the reservation's launcher is alive, a stale
+reservation (dead launcher, no coordinator) is reclaimed, a failed setup removes only its own tmux session,
+reservation and session file, and two different collabs launch concurrently. The session/pane context is
+COMPLETE: the session env carries the selected binding (home, collab, runtime, session, launch id, project
+id, app, and project/repo/name/brief/self or first-contact/import) and overrides every other binding name a
+pre-existing tmux server may hold with an empty value; every pane/coordinator command scrubs those names
+with `env -u` before its explicit assignments; exported non-binding `MERCURY_*` settings (e.g.
+`MERCURY_FORENSICS`, `MERCURY_LIVE_POLL_SECONDS`) are captured before un-exporting and forwarded
+explicitly to the coordinator and the panes; the server's globals and other sessions are never mutated.
+
+### Revision round 3 (codex revalidation RB3a/RB3b, 2026-09-10)
+updated: 2026-09-10T13:40:00-0500 by claude-code; protocol_version: 1
+
+The reservation records its holder the instant it is acquired and then RE-READS the runtime while holding
+it: a coordinator that became live in between owns the runtime, the attempt releases only its own claim
+and takes the ordinary gate (attach when the live session is ours, otherwise refuse) — the winner's pid,
+session file, instance and panes are untouched; the same rule applies after reclaiming a stale claim.
+Partial-setup cleanup kills only a tmux session this launch actually created, addressed by tmux's own
+session id (never a bare name another owner may hold, e.g. two collabs launched with the same explicit
+`--session`); a failed creation removes nothing; an owned session whose later split/send step failed is
+still removed, together with only this launch's reservation and session file.
+
+### Revision round 4 (codex round-3 validation: stale-reclaimer race, 2026-09-10)
+updated: 2026-09-10T14:40:00-0500 by claude-code; protocol_version: 1
+
+Every decision about the runtime reservation (is the claim live, reclaim it, create mine, release mine)
+runs under a kernel lock on `<runtime>/launch.lock` — a regular file that is never unlinked — inside a
+short-lived helper process, so the lock is never inherited by the launcher, the tmux server or the agents
+and no descriptor or owner credential leaks. A dead holder's claim is never removed in place: under the
+lock it is renamed to a unique parked path (identity preserved), and only that parked path is deleted
+afterwards, outside the lock; acquisition creates the claim directory and its record under the same lock.
+An old observation therefore cannot delete a replacement live claim: the late reclaimer finds the runtime
+held by a live launcher and refuses, and the winner's claim, session file and coordinator are untouched.
+Dead-holder recovery, the runtime recheck under reservation and the exact created-session cleanup are
+unchanged; uncontended acquisition leaves no parked residue.
+
+### Source-role live-session policy (S1 transition preparation, 2026-09-10)
+updated: 2026-09-10T15:20:00-0500 by claude-code; protocol_version: 1
+
+A source-role host (`update.conf` role=source) follows the same live-session policy as a channel consumer:
+while a session is live, `mercury update` installs the new version and records it as pending (current is
+never swapped under a running session); `mercury update --activate-pending` publishes it when idle, the
+installed launcher does the same at an idle launch, and `--activate-now` overrides deliberately. A staged
+version makes a repeated `mercury update` a no-op that names the pending candidate.
+
+### Live/defer decided at activation (transition R1, 2026-09-10)
+updated: 2026-09-10T16:40:00-0500 by claude-code; protocol_version: 1
+
+The stage-vs-publish decision is taken by the installer AFTER the candidate's own checks, under the install
+owner lock (`install.sh --defer-if-live`, passed by the updater on the channel path, the source-role path
+and every activation unless `--activate-now`): a session that is live at that instant — the workspace's
+runtime pid, a launch that has reserved that runtime, or any process outside the installer's own ancestry
+bound to this root's trees (unknown liveness counts as live) — gets a pending record through the shared
+guarded writer and current is preserved; a session that appears during the build or during verification
+therefore never sees current swap. The updater reports `result=staged` only when the installer recorded
+that very version as pending. The transition verifier exits non-zero on any failed required check and
+compares against a retention baseline recorded immediately before the update.
+
+### Installer liveness scan (transition round 3, 2026-09-10)
+updated: 2026-09-10T17:55:00-0500 by claude-code; protocol_version: 1
+
+The installer's process-table scan records a match explicitly (a variable set inside a loop that runs in the
+installer's own shell), never through the exit status of a pipeline; a process outside the installer's own
+ancestry — maintenance tools excluded — whose arguments reference this root's `versions/` or `current/`
+trees counts as live even without a runtime pid or reservation in this workspace; no `ps`, or an empty
+table, still counts as live.
+
+### S2 persistent project identity (2026-09-11; revision 2 2026-09-11T15:35:16-0500)
+updated: 2026-09-11T15:35:16-0500 by claude-code; protocol_version: 1
+
+Identity channel. Every launch composes ONE ASCII identity line from its binding —
+`MERCURY identity: project_id=<id> mode=<self|project|first-contact|import> collab=<COLLAB> app=<APP>
+session=<session> launch_id=<id> record=<COLLAB>/project.md|(none) launch_name=<name|(not yet registered)>
+launch_repo=<REPO|(none)> - project name and repo come from the record at use time (mercury whoami); read
+<COLLAB>/HANDOFF.md before acting; write only your own shards.` — and delivers it every turn AFTER the
+Operator's own instructions: Claude Code as the LAST `--append-system-prompt` (an Operator `--append-system-
+prompt` in the pane flags becomes the first part, then a newline, then the line); Codex as the LAST
+`-c developer_instructions="<TOML basic string>"` whose body is the EFFECTIVE developer_instructions + `\n` +
+the line. The effective value is resolved through codex's own renderer, invoked exactly as the pane will
+be: `<codex launcher> <pane flags parsed as the pane shell parses them> [-c developer_instructions="<sentinel>"]
+debug prompt-input`, run from the pane's working directory (CODEX_DIR: global, profile, project-local
+`.codex/config.toml` and the pane's own `-c` overrides all apply), twice (sentinel + plain; the developer
+element carrying the sentinel is the effective slot; absent slot = nothing configured; an empty value
+composes to the line alone), each render bounded by an alarm of MERCURY_IDENTITY_RENDER_TIMEOUT seconds
+(default 15); scratch files are always removed. Unavailable/failed/timed-out renderer => the codex flag is
+OMITTED with a notice; the launcher never replaces the Operator's configuration silently. Identity and
+provenance are computed before any runtime reservation or tmux work. `MERCURY_IDENTITY_FLAGS=0` removes the
+two instruction flags; `MERCURY_CLAUDE_FLAGS` / `MERCURY_CODEX_FLAGS` replace only the autonomy flags; the
+trusted profile carries no bind flags. The typed launch prompt keeps its exact phrase and stays the last
+argument. `MERCURY_IDENTITY_LINE` is a binding name (scrubbed when inherited; exported explicitly into both
+panes and onto LIVE_CMD).
+
+Record at use time. `mercury whoami` reads `project_name` and `repo_dir` (a `$HOME/` locator expanded) from
+`<COLLAB>/project.md` and prints `record=`, `record_source=record|record-legacy|launch-env|bootstrap` and
+`record_project_id=`; a record whose `project_id` or `collab_dir` differs from the session binding is a
+conflict (exit 2, never relabelled); a pre-S2 record without an id is read and labelled `record-legacy`; a
+missing record leaves the launch-time values labelled `launch-env`; bootstrap sessions read no record.
+Launch-time selection still comes from the registry (S3/S4 unchanged).
+
+Headers (coordinator, additive within Q1): when `MERCURY_IDENTITY_LINE` is non-empty, wake inbox files and
+`state/current-task.md` carry `identity: <line>` in their front matter, and `mercury-memory recall --packet`
+writes it after `current_baton:` in the packet FILE (stdout's last line remains the packet path). Without the
+variable the files are byte-identical to the pre-S2 shape. R1 (the one output-format change Q1 allows): the
+plan baton names the required validation artifact as `<COLLAB>/<declaration>` inside the safe case arm; the
+redaction predicate and the done gate are unchanged (walker B1 absolute, B1c/B1d redacted, B1e
+counterfactual). The trace-parity fixture changed on exactly its two artifact lines (codex-applied).
+
+`mercury memory <verb>` runs `<app>/bin/mercury-memory` against the bound collab.
+
+Native conversation provenance + resume guard (D-6). Every generic launch mints Claude's conversation id
+(`--session-id <uuid v4>`, or the Operator's own `--session-id`, validated) and appends
+`native_id agent project_id collab launch_id created` to `<COLLAB>/state/conversations.tsv`. A native Claude
+`--resume <id>`/`--resume=<id>`/`-r <id>` in the pane flags is allowed only when that id is recorded for the
+selected project in that collab (then nothing is minted and the flag is forwarded); an id recorded for
+another project, an unknown or pre-S2 id, the interactive picker (`--resume`/`-r` without an id),
+`--continue`/`-c`, and a codex native `resume` are refused (exit 2) before any tmux work. This guard is
+independent of the identity kill switch. Mercury archive restore is a different boundary: a parked
+session's manifest records `project_id` and `collab`; `mercury resume <archive-id>` refuses another project
+id or collab (exit 2 before any side effect, dry-run included) unless `--rebind`; archives without the fields
+restore as before; the launcher's resume arm forwards the pane's `MERCURY_PROJECT_ID`.
+
+Native trust dialogs (supersedes the withdrawn preflight of the first S2 round). The codex CLI (observed
+0.153.4) asks once per repository and persists its own answer; Claude Code asks once per working directory.
+Mercury never reads or writes either configuration for this purpose and never refuses a launch on it. The
+coordinator's readiness gate (`pane_ready_for_auto_input` / `pane_looks_busy`) does not type into the dialog:
+with the captured 0.153.4 dialog screen (tests/fixtures/codex-trust-dialog-0.153.4.ansi) the pane is
+not-ready and busy, and every dispatch transport (handoff, presence, presence-trigger, peer, default)
+returns 2 with zero sends; a ready prompt control returns 0 with two sends (identity suite S2-11, codex's
+measured evidence artifacts/codex/20260911-s2-validation/native-gate.log). Detection of other CLI
+versions' dialogs is not guaranteed by the fixture; the gate's contract is "the prompt glyph is the last
+content line".
+
+Launch-flag interpretation (revision 3, 2026-09-11T16:19:47-0500). `MERCURY_CLAUDE_FLAGS` / `MERCURY_CODEX_FLAGS` are parsed ONCE by
+the launcher under POSIX quoting (single quotes literal; double quotes and backslashes honoured; whitespace
+separates; a quoted word may contain newlines) into argument vectors that the pane command (each word
+%q-quoted, never the raw string), the codex renderer and the native-resume guard share; no expansion is
+performed, and a `$` or backtick outside single quotes, a leading unquoted `~`, or an unbalanced quote is
+refused (exit 2, the variable named) before any side effect. The renderer, the guard and the identity line
+run before the runtime reservation and before any tmux call. The native guard walks the argument vector with
+the CLIs' option shapes (one-value, variadic, optional-value, attached short values; codex's first positional
+word is its subcommand): Claude `--from-pr`, `--teleport`, `--continue`/`-c` and the picker are refused;
+`--resume`/`--resume=`/`-r`/`-r<id>` are checked against the ledger, which must hold exactly one binding for
+the id and it must equal the selected project id AND the physical collab (conflicting rows are refused);
+`--fork-session` is allowed only with a recorded resume; codex `resume` and `fork` are refused.
+
+Supported option contract and fork provenance (revision 4, 2026-09-11T16:50:57-0500). Tokenizer boundaries: a backslash-newline
+outside single quotes is a removed line continuation; a trailing unquoted backslash is kept (bash parity on
+fixed literals, identity S2-18). The Claude walk uses a finite contract: mandatory-value options always
+consume the next word as data (even `--continue`); optional-value options consume the next word only when
+it does not start with `-`; variadic options take words until the next `-`; short clusters are read like
+commander (`-pr<id>` = `-p` + `-r<id>`; supported letters c p v h boolean, r d w optional value, n mandatory
+value; any other short letter is refused as unsupported); unknown long options are valueless. `--cloud` joins
+`--from-pr`, `--teleport`, `--continue` and the picker as refused existing-history routes. A verified
+same-binding fork (`--resume <recorded> --fork-session`) mints (or honours an Operator `--session-id`) a NEW
+conversation id, records it in the ledger and passes `--session-id`, so the fork is resumable under this
+binding later; `--session-id` with `--resume` and no `--fork-session` is refused (Claude's own rule).
+
+Docs anchoring. STARTUP/PROTOCOL/README (root + workspace template, byte-identical pairs) open with the
+legend REPO = `$MERCURY_REPO`, COLLAB = `$MERCURY_COLLAB`, APP = `$MERCURY_APP`; every path is anchored on
+those names; `MERCURY_HOME` appears only as a declared legacy alias. tests/mercury-docs-lint.test.sh
+enforces it (array-based paths; supported prefixes may contain spaces). Suites: tests/mercury-identity.test.sh
+(battery; hermetic HOME, tmux shim, codex stub + real-codex round trips when the CLI is present),
+tests/mercury-docs-lint.test.sh, tests/mercury-walker.test.sh (B1/B1e).
+
+### S3a shared resolver (2026-09-11)
+updated: 2026-09-11T18:00:29-0500 by claude-code; protocol_version: 1
+
+`bin/mercury-resolve.sh` is the ONE resolution of APP / ROOT / COLLAB for every shipped tool (launcher,
+coordinator, doctor, init, mercurynew, memory, session, package, verify, plan, release, update, recorder,
+installer): APP = the library's own tree (BASH_SOURCE with symlinks resolved; `MERCURY_SOURCE_ROOT` overrides),
+ROOT = `MERCURY_HOME` else `MERCURY_COLLAB` else the default, COLLAB = `MERCURY_COLLAB` else `MERCURY_HOME` else
+the default; the default is `$HOME/.mercury` for both source and installed apps (S6b).
+Sourcing has no effects; resolving writes nothing. Emitted launches keep HOME=COLLAB in this slice; every internal
+delegation passes `MERCURY_HOME=<root> MERCURY_COLLAB=<collab>` explicitly. Named transitional exceptions keep
+their historical root semantics and are flagged `transitional-exception` in source: the installer's and updater's
+workspace (= home root, install default `~/.mercury` / own marker) and the release source (explicit home only).
+Extracted function regions (coordinator, plan) sourced without the sibling accept only an explicit binding and
+refuse to guess. The recorder stays unbound without an explicit binding. Gate: tests/mercury-resolve.test.sh
+(resolver matrix incl. spaces + symlinked entry points, poisoned HOME with explicit COLLAB, HOME != COLLAB != APP
+from an unrelated cwd, bound vs new selection, direct + transitive delegations, harness fallback, no-write, one
+default; grep gate: no private default outside the library, no bare HOME prefix without its COLLAB partner).
+
+### S3a revision 2 (2026-09-11T19:17:57-0500) — after codex.s3a.validation.md R1-R3
+The release SOURCE is the explicit HOME root (`MERCURY_RELEASE_SOURCE`/`--source`, else `MERCURY_HOME`, else the
+legacy alias `MERCURY_COLLAB` only when HOME is absent; never the default; unbound refuses) —
+`mercury_resolve_explicit_home` in the library; a collab is never a release source. `mercury doctor --project`
+changes the SELECTED collab and its runtime while the supplied ROOT stays (delegated verifier/memory receive
+`MERCURY_HOME=<root> MERCURY_COLLAB=<selected>`). `mercury-plan`, `mercury-init` and `install.sh` locate their
+real siblings/templates/engine through their physical path (symlinked entry points work; the plan drift-guard
+harness keeps its extracted-region contract). The registration continuity note names THIS session's COLLAB.
+Gate additions: tests/mercury-resolve.test.sh R10 (release source with distinct roots, bin-less collab, explicit
+override, legacy fallback, unbound refusal, launcher arm), R11 (doctor --project), R12 (symlinked plan/init/
+installer), R13 (registration note).
+
+### S3b project records, directory-backed menu, 2-argument registration, layout boundary (2026-09-11T20:08:18-0500)
+updated: 2026-09-11T20:08:18-0500 by claude-code; protocol_version: 1
+
+Layout boundary: `<home>/.mercury-home` (content `protocol_version: 1`, `layout: 2`) marks a v2 home. Without it a
+home is legacy: registry (`~/.config/mercury/projects.tsv`), briefs and the three-argument `add-project` behave
+exactly as before; no implicit migration. Records: `projects/<id>/project.md`; ONE parser reads the header only
+(`key: value` lines before the first blank line; body preserved and never parsed); ONE validator
+(`mercury_project_validate`, bin/mercury-resolve.sh) requires each key once, `protocol_version` 1, `record`
+project|mercury-project, `project_id` == the physical directory name (^[a-z0-9][a-z0-9-]{0,39}$), `project_name`
+(unless provisional), `state` in {provisional, active, ready, needs-repo, archived}, `created`, and for
+active/ready/archived a `repo_dir` that is absolute after expanding the literal `$HOME/` or `~/` prefix (never
+eval), not under `<home>/projects/`, and equal to the home only for id mercury. Enumeration
+(`mercury_record_rows`): valid active/ready non-self records sorted by created then id; hidden entries,
+record-less directories (claims, legacy session archives) are skipped; invalid records are reported
+(`mercury_record_invalid`). Menu (v2): 0 / 0.a / 1 (self record projects/mercury) / 2..N records in created
+order; unselectable rows rendered unnumbered (`-  <id> (record invalid: ...)`, `-  <name> (needs upgrade: legacy
+registry row ...)`); selecting one exits 2 with zero writes. First contact / import bind the self collab of the
+layout (bootstrap compatibility until S4). Registration (v2): `mercury add-project "<name>" "<repo>"` — a third
+argument is refused; guards: slug, reserved ids (mercury, bootstrap, new-*), absolute existing repo, repo not
+under projects/ and not the home; then under `<home>/.mercury-home.lock` (kernel-guarded) the canonical-repo
+uniqueness recheck across valid records, the atomic id claim `mkdir projects/<slug>` (EEXIST = duplicate id or an
+interrupted claim, named), a HIDDEN stage `projects/.stage-<slug>.XXXXXX` filled with the initializer's state
+baseline minus app/doc clones (bin/, templates/, tests/, packaging/, install.sh, README/STARTUP/PROTOCOL
+removed; a project record is a workspace signature) plus the record, and ONE rename onto the empty claim; zero
+writes on refusal; the published record is re-validated. `mercury import` (v2) registers the same way from the
+dossier's name/repo, prints that `collab_dir` is ignored, appends the dossier body as UNVERIFIED context and
+copies the dossier to `<collab>/imports/`; `--dry-run` prints the record path. Continuity note unchanged
+(session COLLAB). Session archives: new archives under `<collab>/sessions/<id>`; `sessions`/`resume` also read
+the legacy `<collab>/projects/<id>` namespace (identified by manifest.md); the v2 record tree is never treated
+as archives. `mercury init <dir> --layout v2` creates a v2 home (complete scaffold + marker + projects/ + the
+self record with its own baseline); `mercury init --refresh` on a v2 home is validate-only (`INIT_REFRESH ...
+validate-only ... writes=0`). Doctor: on a v2 home every record is a PASS/FAIL line (`record.<id>`), a legacy
+registry with rows is `WARN registry.legacy`; `--project <name|id>` resolves records. Manifest rows:
+`.mercury-home` (local-state), `.migrate/` (local-state), `sessions/` (local-state), `projects/` re-described.
+The three FSM suites' real-state canary now guards the record tree too (absence recorded; creation = mutation).
+Gate: tests/mercury-records.test.sh (V1 validator, V2 boundary/menu, V3 registration incl. concurrency, V4 import,
+V5 sessions namespace, V6 init --layout v2, V7 doctor).
+
+### S3b revision 2 — records/registration hardening after codex R1-R6 (2026-09-11T21:12:20-05:00)
+updated: 2026-09-11T21:12:20-05:00 by claude-code; protocol_version: 1
+
+R1 Publish only validated state: `mercury_v2_registration_preflight HOME NAME REPO` (bin/mercury-resolve.sh; read-only)
+validates every input before any write — no control bytes in name or repo (shell pattern, so an embedded newline is
+caught), absolute existing repo, slug (`mercury_record_slug`: lower-case, [a-z0-9] runs joined by `-`, at most 40
+characters), reserved ids, repo outside `<home>/projects/` and not the home, canonical-repo uniqueness across valid
+records, id claim existence (registered vs interrupted claim, named). Registration runs it before the home lock and
+again under it; the staged record is validated for its INTENDED id (`mercury_project_validate DIR [EXPECTED_ID]`)
+and only then renamed onto the claim; a validation failure publishes nothing and the cleanup removes only the
+registration's own stage and its still-empty claim. `.mercury-home.lock` is `local-state exact` in the manifest pair
+(never unlinked; a registered home classifies and builds). R2 One lexical interpretation: `mercury_record_header`
+(lines before the first blank or whitespace-only line) feeds both the reader (`mercury_project_field`, which expands
+`$HOME/`, `~/` and — from the record's own home, never the environment — `$MERCURY_HOME`/`$MERCURY_HOME/`) and the
+validator; the validator rejects control bytes in the header, requires `created_by` in {init, add-project, import,
+migrate}, ISO-8601 UTC `created` (and `finalized` for active/ready/archived), an existing directory for
+active/ready `repo_dir`; `mercury whoami` in a v2 home refuses an invalid record (exit 2; a legacy brief is read,
+never validated against the v2 contract); doctor validates records exactly once in generic and in local mode;
+import writes `created_by: import`; every record body carries `## Rules`. R3 A v2 launch exports
+`MERCURY_HOME=<root>` and `MERCURY_COLLAB=<project collab>` (panes, session environment, coordinator); legacy keeps
+HOME=COLLAB; both carry `MERCURY_STARTUP_DOC`/`MERCURY_PROTOCOL_DOC` (resolved: collab copy else the app template);
+STARTUP reads `$MERCURY_PROTOCOL_DOC`; the first-contact prompt and STARTUP teach the two-argument form in a v2 home
+and the three-argument form in a legacy home. R4 `needs-repo`/`provisional`/`archived` records are listed unnumbered
+with state and repair guidance; `mercury init --refresh` on a v2 home validates the boundary (marker content,
+projects/, required self record) and FAILS naming `mercury init <home> --layout v2`, which on an existing v2 home
+writes only the missing self record (dry-run plan supported; a complete home is refused); doctor emits
+`records.home`; `doctor --project mercury` resolves from the explicit root when it is v2. R5 `import --dry-run` is
+exactly the preflight (refuses duplicate repo, repo inside the tree, reserved/long ids, zero writes; the plan's id
+is the registered id). R6 The FSM canaries hash the full owned tree (paths, contents, modes; absence explicit); the
+records suite's retention snapshots include contents and modes; direct library calls use `$TEST_SHELL`.
+Gate: tests/mercury-records.test.sh V8-V13 (+ V1 helper) on bash 5 and 3.2.57; canaries in walker/plan-control/handoff.
+
+### S3b revision 3 — after codex RC1-RC3 (+ N2) (2026-09-11T22:04:45-05:00)
+updated: 2026-09-11T22:04:45-05:00 by claude-code; protocol_version: 1
+
+RC1 `MERCURY_STARTUP_DOC` and `MERCURY_PROTOCOL_DOC` are BINDING names (MERCURY_BINDING_NAMES): set explicitly per
+launch in panes, session environment and coordinator, excluded from settings forwarding, un-exported and scrubbed
+(`env -u`) like every other binding, so inherited or stale-server values never become effective; ordinary optional
+settings (e.g. `MERCURY_FORENSICS`) are still forwarded. RC2 `mercury init <new> --layout v2` refuses a target path
+containing control bytes before any write and validates the staged self record for its intended id AND home
+(`mercury_project_validate DIR mercury <home>`: the only existence waiver is a repo_dir equal to the home being
+published) before the rename; the post-publication boundary check stays as an assertion. The self-record repair
+(`mercury init <existing v2 home> --layout v2`) refuses any existing destination type (`-e` or `-L`) and an
+unsupported marker with zero writes, runs under `<home>/.mercury-home.lock` (the same kernel-lock primitive as
+registration; a held lock refuses), re-checks the destination under the lock, stages and validates the record,
+claims an absent self collab with `mkdir` (EEXIST refuses), creates only absent baseline files (each recorded),
+commits with `link(2)` (a destination created meanwhile - file, directory or dangling link - is refused
+atomically and left untouched) and on failure removes exactly its own additions (files, then its empty
+directories, then the self collab it created), never anything else. RC3 `mercury_home_marker_supported`
+(bin/mercury-resolve.sh): a `.mercury-home` whose content is not `protocol_version: 1` + `layout: 2` makes the
+layout `unsupported` - the menu/selection, `add-project`, `import` and `mercury whoami` refuse (exit 2, zero
+writes); registration and import additionally require the complete boundary (marker, projects/, valid self
+record) before the preflight and again under the lock, naming the repair otherwise; `mercury whoami` in a v2 home
+requires a PRESENT record that passes the validator for project/self bindings (a missing record is a refusal, never
+a fall-back to launch-time values); bootstrap bindings and legacy homes keep their behaviour. N2 STARTUP now says
+`MERCURY_HOME` is the legacy alias of COLLAB in a legacy home and of the home ROOT in a v2 home; agent state paths
+stay anchored to COLLAB. Gate: tests/mercury-records.test.sh V14-V16 (both shells; red 86/14 on the frozen revision-2
+copy with the final suite bytes).
+Packager (found by the revision-3 battery, fixed tests-first): source classification (`mercury package classify`,
+the coverage gate of export/build) is NUL-delimited (`rel_files`: `find -print0` / `git ls-files -z`, readers
+`read -r -d ''`), so a path carrying a newline is ONE path classified by its prefix - codex's retained RC2 evidence
+(a directory literally named `new<newline>home` under artifacts/codex/) had split into two half paths and failed
+every real build and the export dry-run of this source tree. A control byte in a SHIP path is refused with its
+reason (the existing inventory policy, now also at classification); reports render control bytes as `?`. Gate:
+tests/mercury-release.test.sh R29 (both shells) + R13's real build of this tree.
+
+### S3b revision 4 — after codex RD1-RD2 (2026-09-11T23:11:19-05:00)
+updated: 2026-09-11T23:11:19-05:00 by claude-code; protocol_version: 1
+
+RD1 The self-record repair scaffolds its baseline with lstat semantics (bin/mercury-init `repair_self_record`): every
+baseline component (memory/ log/ notes/ reviews/ artifacts/ tasks/ locks/, HANDOFF.md, memory/INDEX.<agent>.md,
+log/handoff.<agent>.md) that exists in ANY form - regular file, directory, link (dangling or not) - is left alone with
+its target; a component under a linked or non-directory parent is never written; only an absent destination is
+created, late-arrival-safe (`mkdir`; a staged file committed with `link(2)`, EEXIST = someone else's, not recorded).
+Each creation is recorded with its identity (inode, size, checksum for files; creation order for directories) and the
+rollback of a failed repair removes only a file that is still that unchanged object and only an empty directory it
+created (then the self collab it created, if empty); anything changed by another writer - contents, a same-inode
+edit, a replacement, a link - is retained and reported on stderr (`rollback removed N of M ... retained: ...`). The
+success line reports `baseline_created=[...] baseline_left_alone=[...]`. `mercury_workspace_baseline` (staged callers:
+init create, registration stage) is unchanged. RD2 `.mercury-home` has ONE interpretation (`mercury_home_marker_reason`
+/ `mercury_home_marker_supported`, bin/mercury-resolve.sh): exactly two lines, `protocol_version: 1` once and
+`layout: 2` once, no other line, no control byte; a duplicate, conflicting (`layout: 2` + `layout: 999`), unknown or
+malformed line is unsupported at every boundary consumer - launcher layout gate (menu/selection, add-project, import),
+whoami, doctor (`records.home` and `--project`), init `--refresh` and the repair - with the reason in the refusal and
+zero writes. Controls kept: correct marker registers, legacy home without a marker, explicit repair of a supported
+home. Gate: tests/mercury-records.test.sh V17-V18 (both shells; red on the frozen revision-3 copy: 105/17 bash 5,
+107/15 bash 3.2.57 - two rollback cases behave differently under the OLD cleanup code by shell).
+
+### S3c — journaled reversible layout migration, installer/init/doctor legacy gates, fresh-install v2 default (2026-09-15T18:13:42-05:00)
+updated: 2026-09-15T18:13:42-05:00 by claude-code; protocol_version: 1
+
+Tool: `bin/mercury-migrate` (launcher verb `mercury migrate layout|status`, delegated with the resolved ROOT). `layout
+--dry-run` is read-only (no lock, journal, scratch or log; refusals before any write); `layout --confirm` re-derives the
+plan under `<home>/.mercury-home.lock` (re-exec through mercury_lock_enter), holds every existing runtime lock
+(`<collab>/state/live/launch.lock`; a held lock or a live coordinator/reservation refuses), then performs one
+transaction journaled at `<home>/.migrate/<ts>/` (`state`: staging -> publishing -> committed; `steps.tsv`: rename/mkdir/
+copy steps in order; `plan.txt`; manifests). Per registry row (header/comment lines skipped): id = brief project_id else
+`mercury_record_slug(name)` (reserved/malformed/over-long ids refuse); `created` = the brief's ISO stamp when monotonic in
+row order else synthesized (previous + 1 s; first = now - rows); state `ready` when the repo directory exists else
+`needs-repo`; `created_by: migrate`; body = the brief body + `## Migrated` + `## Rules`, or a generated brief when the
+row has no brief; the collab is copied (`cp -pPR`, objects: hidden files, symlinks, empty directories, unknown content)
+into the journal stage, old clone entries (bin templates tests packaging install.sh README.md STARTUP.md PROTOCOL.md
+PROTOCOL_VERSION .gitignore) removed from the COPY and reported per file as `DRIFT` when they differ from the app,
+`projects/<sid>` archives moved to `sessions/`, the copy verified against a source manifest (type, mode, size, sha256,
+link target), the baseline completed, the record validated (`mercury_project_validate DIR id HOME`), then published by
+rename onto `projects/<id>`; an absent collab yields a baseline-only record. Root (legacy mode): state entries (HANDOFF.md
+log memory notes reviews artifacts tasks locks state sessions plans imports) renamed into the staged self collab,
+root `projects/<archive>` entries (manifest.md) into its `sessions/` (a non-archive entry refuses), app/source entries
+stay, unknown entries stay and are reported, a neutral root baseline is staged and published, the self record
+(`created_by: migrate`) validated for the home; then originals renamed `*.migrated-<ts>` (collabs, registry, brief
+directory) and the marker committed LAST, followed by a boundary check. Rows-only mode (v2 home + registry rows): the
+rows only; self/marker untouched. `layout --rollback` reverses the latest journal in reverse step order under the lock
+(rename back when the original name is free, rmdir created directories when empty, remove copied trees only when
+their manifest still matches - a changed one is retained in the stage and reported `(changed since migration;
+recovery copy kept there)`, state `rolled-back-retained`); a clean rollback removes the stage. An interrupted
+transaction leaves a partial journal that refuses ordinary reruns (`--rollback` first). Refusals: not a Mercury
+workspace, unsupported marker, partial journal, control bytes/relative paths in rows, symlinked collab, collab == home
+or nested either way, two rows to one id or one collab, existing `projects/<id>`, stray root `projects/` entries, live
+coordinator/reservation in any collab, held home lock, held runtime lock. Duplicate repositories: WARN, both migrated.
+Native ledger: moved byte-for-byte; the S2 guard refuses ids recorded at the old collab path ("refusing native Claude
+--resume ... recorded for project ... in collab ..."); new launches append rows with the new collab.
+Installer: fresh home = `mercury init <stage> --layout v2 --final-home <workspace>` (self record names the final path;
+validated for it before publication) -> `WORKSPACE init=<ws> layout=v2` (an initializer without v2 support - an older release's launcher - yields a legacy
+workspace, reported `WORKSPACE init-layout=legacy note=...`, never a refusal of the app install); legacy home -> `WORKSPACE reuse=<ws>
+layout=legacy` + `legacy-preserved=1` (zero writes); v2 home -> `v2-validated=1` or `v2-incomplete=1 reason=...
+repair=mercury init <ws> --layout v2` (zero writes). `mercury init` without `--layout` still creates a legacy-shaped
+workspace (project collabs); `--final-home` applies to `--layout v2` only. Doctor: legacy home = `WARN records.layout`.
+Launcher/doctor: registry header/comment lines (`#...`) are never rows (the real header carries tabs and was listed as a
+menu row before). Gate: tests/mercury-migrate.test.sh (M1 plan/zero-write, M2 records/order/menu, M3 objects/clones/
+ledgers, M4 root/registry/marker/journal/check/doctor, M5 rerun no-op, M6 rollback byte-exact + re-confirm, M7
+interruption at publish boundaries + partial-journal refusal + rollback, M8 refusals zero-write incl. held locks, M9
+rows-only, M10 rollback with a changed record, M11 identity history, M12 installer gates + first-run menu, M13 doctor)
+on bash 5 and 3.2.57; red on the S3b-accepted bytes.
+
+### S3c revision 2 — after codex R1-R8 (2026-09-17T11:36:16-05:00)
+updated: 2026-09-17T11:36:16-05:00 by claude-code; protocol_version: 1
+
+R1 Journal rows: `PREP<TAB>n<TAB>op<TAB>src<TAB>dst<TAB>label` BEFORE every mutation (op in rename|mkdir|copy|write), `DONE<TAB>n<TAB>extra`
+after it (copy -> its staged manifest file; write -> sha256), `UNDONE<TAB>n<TAB>result` appended by a rollback; `format`
+= `mercury-migration-v1`, `roots.tsv` (stamp, root, registry, briefs, every collab), `plan.txt`, manifests. Generated
+files are written by `jwrite` in the transaction shell (never in a pipeline). Recovery reconciles a PREP without DONE from
+the filesystem (rename: dst present & src absent = applied; copy without DONE removed only while the source still
+matches its pre-copy manifest; write without DONE retained). Rollback is restartable (rows already UNDONE are skipped;
+state `rolling-back` -> `rolled-back` / `rolled-back-retained`). R2 Every created object is ownership-checked on rollback:
+renames restore only when the original name is free, created directories vanish only while empty, copies only while
+their manifest matches, generated files (records, baseline files, the marker) only while their sha256 matches; the
+journal stage loses only its empty directories and is otherwise retained as a recovery location. R3 The launcher's
+claim step (bin/mercury `mercury_claim_step`) probes `<home>/.mercury-home.lock` with LOCK_SH|LOCK_NB while holding the
+runtime lock (and diagnoses runtime-lock contention against it first): an exclusive holder (migration, rollback,
+registration, repair) refuses the launch with "a home transaction is in progress"; the migration/rollback hold every
+EXISTING runtime lock of the plan (their holder closes the inherited home-lock descriptor and exits with its parent),
+re-check liveness under ownership, and never create anything in an original before commit. R4 Staged baselines use
+lstat semantics (`staged_baseline`; shared helper `mercury_baseline_nofollow` in bin/mercury-workspace.sh): a component
+of ANY type is left alone, a file under a linked/non-directory parent is skipped, links and dangling links are copied
+as objects. R5 `validate_journal` refuses a symlinked/foreign/malformed journal root or directory, unknown format,
+missing state/steps/roots, malformed stamps, unknown row kinds/operations, and any path that is not absolute,
+normalized, control-free and inside a recorded root (home incl. its journal, a collab or its `.migrated-<stamp>`,
+registry, briefs); copy destinations must lie in the journal stage. R6 `derive_plan` (dry-run and again under the
+lock) refuses: root `projects/<a>` vs `sessions/<a>` collisions, non-archive entries and collisions inside external
+collabs, `project.md` present in a collab, existing `*.migrated-<stamp>` backup destinations, unsupported object types
+(sockets/fifos/devices) in collabs and root state entries, a symlinked `.migrate`; a source that changes while it is
+copied fails verification (source manifest re-read) with nothing published. R7 `mercury init <legacy> --refresh`:
+`INIT_REFRESH ... layout=legacy preserved=1 writes=0 migrate=mercury migrate layout --dry-run`, zero writes. R8 install.sh
+reads `mercury init --help` (probe collab inside the installer journal): `--final-home` -> staged v2 home; `--layout
+v2` only -> the initializer creates the v2 home directly at the final path (`via=direct-initializer`; retained if the
+app install fails later); neither -> staged legacy workspace reported `layout=legacy`; an initializer that produces
+nothing or fails after a partial write fails the install with the stage removed. Gate: tests/mercury-migrate.test.sh
+R1-R8 cases (both shells; red on the frozen S3c copy artifacts/codex/20260915-s3c-validation/source).
+
+### S3c revision 3 — after codex RC1-RC6 (2026-09-17T12:51:33-05:00)
+updated: 2026-09-17T12:51:33-05:00 by claude-code; protocol_version: 1
+
+RC1 An incomplete copy (PREP without DONE) is recovered per object from its durable inventory - the source manifest
+written before the copy (relpaths `projects/<a>` looked up as `sessions/<a>` after the archive move): objects that match
+(type, mode, size, sha256, link target) are removed, every other object (a later file, an edit, a replacement) is
+retained; a completed copy is reconciled the same way against its staged manifest. RC2 Cleanup parks the candidate
+under a private journal name (`<journal>/.park.<n>`, an atomic rename) and verifies THAT object (sha256 for generated
+files; per-object reconciliation for trees); changed or unknown content goes back to its known name when that name is
+free, else stays parked and is reported; a write through the known name after the check creates a new object that is
+never touched; object identity matters: a generated file's DONE row records `sha256:inode` (a rename keeps the inode)
+and a same-content replacement (new inode) is retained; objects of copied trees are identified by their inventory
+row (type, mode, size, sha256, link target). RC3 `nofollow_ok`: every component
+between the recorded base (home, collab, backup, registry/briefs parent) and the object is checked with lstat at use
+time; a replaced record directory, baseline parent or archive parent is a retained object, never traversed; a replaced
+journal component (stage, steps.tsv, roots.tsv, format, state) refuses the whole rollback. RC4 `validate_journal`:
+every row has its exact field count; PREP numbers are a 1-based sequence; DONE/UNDONE reference an existing PREP,
+once, with an operation-specific extra (rename/mkdir none, write a sha256, copy a bare `manifest.*` name that is a
+regular non-link file inside the journal); every path is normalized (`path_ok`) and role-checked: copy src == a recorded
+collab and dst an immediate child of the stage, write dst inside the stage, mkdir dst inside the stage or `<home>/
+projects`, rename between stage and home (either direction) or an exact `<collab|registry|briefs>` ->
+`.migrated-<stamp>` pair; symlinked journal files refuse. RC5 Rollback owns every CURRENT runtime location before any
+check - `<home>/state/live`, every `<home>/projects/*/state/live` (migrated records and the self record), every
+`<stage>/*/state/live`, every recorded collab's and backup's `state/live` - holding each existing `launch.lock`
+non-blocking (a held lock = a launch in progress -> refusal), then checks liveness under that ownership; ordering is
+home lock first, then runtime locks, everywhere. RC6 The installer compatibility cases use shipped fixtures
+`tests/fixtures/older-initializers/{s3a,s3b}/mercury-init` (byte-exact accepted initializers; PROVENANCE.md carries
+their sha256) overlaid on a ship-only copy of the current tree; the suite verifies the fixtures against their
+provenance. Gate: tests/mercury-migrate.test.sh RC1-RC6 cases (both shells; red on the frozen revision-2 copy
+artifacts/codex/20260917-s3c-r2-validation/source).
+
+### S3c revision 4 — after codex D1/D2/V1 (2026-09-17T19:52:31-05:00)
+updated: 2026-09-17T19:52:31-05:00 by claude-code; protocol_version: 1
+
+D1 `restore_object SRC DST` is the only way an object returns to a name during recovery (unpark of parked files and
+trees; reverse renames of original state): a regular file is `link(2)`ed then its source unlinked, a symlink is
+re-created with `symlink(2)` then its source unlinked, a directory is claimed with `mkdir(2)` and the source renamed
+onto that empty claim of ours - each refuses atomically (EEXIST / ENOTEMPTY) when an object exists or appears at the
+destination; the rollback then keeps BOTH objects and reports "the original name ... was taken meanwhile; both objects
+kept" (the parked candidate stays at its reported park path). No free-name check precedes a replacing rename any more.
+D2 `reconcile_tree` removes a directory only when the inventory knows it (a `d` row with the same mode) and it is empty;
+every other directory, including a later empty folder, is retained and reported; the final stage cleanup removes
+only the stage root itself when empty (inner directories are journaled mkdir steps or inventory directories). V1 The
+shipped suite's retention oracle reads retained STATE only (the app/doc clone that a legacy workspace carries - tests/,
+bin/, templates/, packaging/, root docs - and harness gate scripts are excluded), every sentinel is runtime-unique
+(`_$U`), gate hits are required, and a negative control proves the oracle reports absence once the retained payload is
+removed. Gate: tests/mercury-migrate.test.sh D1/D2/V1 cases (both shells; red on the frozen revision-3 copy
+artifacts/codex/20260917-s3c-r3-validation/source).
+
+### S4 — permanent project binding before launch (finalize in place) (2026-09-17T21:34:31-05:00)
+updated: 2026-09-17T21:34:31-05:00 by claude-code; protocol_version: 1
+
+In a v2 home a new project is bound to its permanent location before any agent starts. Menu `0`, `0.a` and
+`mercury new [label]` allocate the immutable id, the record and the state-only collab `<home>/projects/<id>` before
+the tmux session, the panes and the coordinator exist: a label reserves `slug(label)` (refused before launch when
+that id is registered, claimed or reserved); a bare `0` / `0.a` mints `p-<YYYYMMDD-HHMMSS>` (`-2` .. `-9` on a
+same-second collision). The allocation is `mercury add-project --provisional [label]`, run by the launcher in a child
+under `<home>/.mercury-home.lock` (a short critical section; the launcher itself never holds the home lock), after the
+flag parse and the native-resume guard and before the conversation ledger row, the identity line and any tmux call;
+it publishes a `state: provisional` record (name optional, no repo, `created_by: add-project`) plus the state-only
+baseline through the registration's staged claim-and-rename path, and the launcher prints `mercury: new project
+id=<id> record=<collab>/project.md (state: provisional ...)`. Binding: both panes, the tmux session environment, the
+runtime `<collab>/state/live`, the coordinator (unchanged Q1 inventory - it receives MERCURY_COLLAB/LIVE_DIR as before),
+the ledger and the identity line name `<home>/projects/<id>`, `MERCURY_PROJECT_ID=<id>`, session `mercury-<id>`;
+`MERCURY_FIRST_CONTACT=1` / `MERCURY_IMPORT_MODE=1` still mark the mode; the panes' cwd is the collab (no repo yet);
+the opening prompt names the record and the in-place finalization. `--dry-run` prints the plan (`project_id`, `collab`,
+`session`, `live_dir` of the planned id and a new `binding=provisional|bootstrap|self|project` line) and writes
+nothing. `mercury whoami` in such a session reads the record (present, valid, same id; `record_source=record`) and
+prints a new `record_state=` line (`provisional` while being configured, `ready` afterwards; name and repo come from
+the record); a `bootstrap` binding (legacy home, or an older launcher) stays exempt. Finalize in place: inside the
+bound session (recognised only by the pane marker `MERCURY_AGENT` + the mode flag + a project id that is a record +
+`MERCURY_COLLAB` equal to `projects/<id>`), `mercury add-project "<name>" "<repo>"` and `mercury import <dossier>`
+complete THAT record - the shared preflight in finalize mode (4th argument: the target must be a valid provisional
+record, else "not provisional (state X): already finalized as '<name>'"; canonical-repo uniqueness rechecked; the
+name's slug is only a display name) before and again under the home lock; the new record (same `project_id`, same
+`created`; `project_name`, `repo_dir`, `state: ready`, `finalized`; `created_by: import` and the UNVERIFIED context
+plus `imports/<id>-dossier.md` for an import) is staged in a hidden `projects/.finalize-<id>.XXXXXX`, validated for its
+id and home, and replaces the provisional record with ONE rename; the dossier copy is placed with link(2) (never
+overwriting); everything else in the collab (HANDOFF, logs, memory, notes, state, runtime, ledger) is untouched, no
+continuity note is printed (the session IS the project's session), and the record becomes a selectable row at its
+`created` position. Two competing finalizers see one result (the loser is refused "already finalized as ..."); a
+duplicate repository, an invalid dossier and `import --dry-run` (which names the bound record and "finalized in
+place") leave the record byte-for-byte unchanged. Stale or inherited exports without the pane marker, an unbound
+`add-project`, a session bound to a ready project and a `bootstrap` binding all register an ordinary NEW project as
+before. Explicit routes from any shell: `mercury add-project --finalize <id> "<name>" "<repo>"` and `mercury import
+--finalize <id> <dossier>` (a ready record is refused; the menu's unnumbered provisional row names this route);
+`--provisional`/`--finalize` are refused in a legacy home. Reserved ids: `mercury`, `bootstrap` and the
+`p-<8 digits>-<6 digits>` form (`mercury_record_id_reserved`, shared with the migration; the earlier unused `new-*`
+reservation is withdrawn). Admission: registration, allocation, finalization and the launch's claim-step home-lock
+probe wait a bounded time for a SHORT home transaction (`MERCURY_LOCK_WAIT_SECONDS`, default 15, 0 = refuse at
+once; the shared `mercury_lock_enter` honours `MERCURY_TRANSACTION_WAIT_SECONDS`, default 0 = unchanged for every
+other transaction, and `mercury_without_lock` strips it), so two simultaneous new-project launches both succeed and
+a migration/rollback still refuses launches once the wait expires. A launch that fails after the allocation leaves
+the provisional record in place (listed unnumbered with its route) and releases only its own reservation; a
+refused allocation (held lock, taken slug) writes nothing and touches no tmux. The launcher never scaffolds a legacy
+workspace into a v2 record collab. `mercurynew` in a v2 home archives and resets nothing (each project has its own
+collab; the label reserves the id) and launches `--select 0`; legacy homes keep archive+reset. `mercury doctor
+--project <id>` resolves a valid record the menu cannot launch (provisional, needs-repo, archived) by its id, so the
+runtime of a project being configured can be checked; unknown ids are still refused. Ids are immutable
+(no rename verb; `project_name` is the display name). Legacy homes keep the bootstrap binding and three-argument
+registration. Gate: tests/mercury-binding.test.sh (68 cases, both shells; red on the accepted S3c bytes
+artifacts/codex/20260917-s3c-r4-validation/source), records V2 retargeted to the plan, docs pair (STARTUP first
+contact / import steps rewritten for the bound record; README S4 section).
+
+### S4 revision 2 — after codex R1/R2 (2026-09-17T22:50:42-05:00)
+updated: 2026-09-17T22:50:42-05:00 by claude-code; protocol_version: 1
+
+R1 A NEW project (a provisional record this launch allocates: menu `0`, `0.a`, `mercury new`) has no prior native
+conversation of its own; the binding that will actually launch does not exist yet and the planned generated id may
+collide with an existing record whose ledger must never approve a resume into the new project. The native conversation
+guard therefore refuses every `--resume <id>` / `--fork-session` in `MERCURY_CLAUDE_FLAGS` for such a launch BEFORE the
+allocation and before any tmux call ("refusing a native Claude --resume/--fork-session ... for a NEW project"); the
+picker/`--continue`/entry-point refusals are unchanged; a returning project's same-record resume/fork is still
+validated against its own ledger and proceeds; the bare same-stamp collision still allocates `p-<stamp>-2`.
+R2 The import's provenance copy is part of the transaction: `mercury_import_copy_preflight COLLAB ID DOSSIER` is read-only
+and shared by `import --dry-run` and the confirm (before and again under the home lock) - absent -> placed,
+byte-identical -> reused (the plan says so; an interrupted attempt's own leftover or an Operator's identical copy),
+anything else (a different file, a link, a non-directory `imports/`) -> refused with the path, never overwritten. A
+copy this attempt placed is remembered (`V2_PLACED`, its staged source, the dossier, whether `imports/` was created);
+when the record publication fails, the cleanup withdraws the copy only while it is provably the attempt's own and
+unchanged (same inode as the staged file and same bytes as the dossier) and removes an `imports/` it created while
+empty - the collab returns byte-for-byte to its prior state and a retry (plan and confirm) succeeds; a changed or
+foreign copy is retained and reported. Pre-existing provenance is never touched. Help: the `new` row and `mercurynew
+--help` describe the v2 behaviour (nothing archived or reset; the label reserves the id) and qualify archive+reset as
+legacy. Gate: tests/mercury-binding.test.sh B21 (resume/fork into a new project, import session and named creation
+refused before allocation with zero writes and no tmux; the bare collision allocates `-2`; a returning project's resume
+proceeds) and B22-B26 (failed publication restores byte-for-byte and retry succeeds; identical leftover reused by plan
+and confirm; different copy is a conflict for both; pre-existing provenance kept on failure; bound-session retry from
+the peer pane) - red on codex's frozen S4 source artifacts/codex/20260917-s4-validation/source; codex's probes.py
+replayed against the corrected source (both shells) under artifacts/claude-code/20260918-s4/r2/codex-probes-replay/.
+
+### S4 revision 3 — after codex RC1 (2026-09-18T12:24:21-05:00)
+updated: 2026-09-18T12:24:21-05:00 by claude-code; protocol_version: 1
+
+RC1 The revision-2 cleanup compared the placed dossier copy and then removed that PUBLIC name (`rm -f`), so an edit or a
+replacement arriving after the comparison was lost. Revision 3 takes the recovery option the R2 acceptance allowed:
+a copy placed by a finalization whose record publication then fails is RETAINED at `imports/<id>-dossier.md`
+(the cleanup removes only the hidden stage and an empty claim; no public name is ever checked-then-deleted, and the
+`V2_PLACED` bookkeeping is gone), the failure message says so, and the retry's read-only copy preflight (shared by
+plan and confirm) reuses the copy while it is byte-identical to the dossier and refuses with the path once it differs
+(a late edit, a replacement, a foreign or pre-existing copy); moving the changed copy away lets the retry proceed.
+Invalid-input and dry-run refusals still write nothing. Gate: tests/mercury-binding.test.sh B22 (retained copy,
+everything else untouched, retry plan says identical and confirm succeeds), B27/B28 (an edit / a replacement at the
+failure instant is retained; the retry reports the conflict for plan and confirm; a moved-away copy lets it proceed;
+the launcher carries no compare-then-remove of the public name), B25/B26 unchanged - red on codex's frozen revision-2
+source artifacts/codex/20260917-s4-r2-validation/source; codex's probes.py and cleanup-retention.py replayed against
+the corrected source under artifacts/claude-code/20260918-s4/r3/.
+
+### S3b rollback publication window — 2026-09-12T00:10:29-05:00
+updated: 2026-09-12T00:10:29-05:00 by codex; protocol_version: 1
+
+A rollback fingerprint of a published path is only a preliminary check. Before deleting an unchanged
+file addition, repair atomically parks that name in its private stage and rechecks the parked object.
+A changed object is restored with link(2), which cannot overwrite a newer object at the original path.
+If restoration is refused or cannot complete, the parked object and the newer destination are both
+preserved, and the error report names the recovery path inside the retained .repair-mercury.* stage.
+Such a recovery stage must not be automatically removed: it can contain Operator content. Ordinary
+rollback without a restoration conflict removes its stage. Directory cleanup remains empty-only.
+Tests V20 cover an edit after the complete public fingerprint, a conflicting restoration and park
+refusal; V19 still checks ownership before publication and reporting before stage cleanup.
+
+
+### S5 portable context — 2026-09-18T14:40:50-05:00, codex; protocol_version: 1
+
+Explicit workflow: copy a quiescent v2 source home to a fresh destination with rsync -a and excludes
+projects/*/state/live/, .migrate/, local-profile/; install.sh --from-home DIR --dry-run, then
+--from-home DIR --install --confirm; mercury doctor --all; mercury project set ID repo PATH.
+The installer accepts an already-copied home at the installed launcher default ($HOME/.mercury),
+not a source-to-destination merge; other destinations refuse read-only. It exports the app
+through the verified package builder and uses the ordinary immutable installation transaction. An
+explicit --source may supply an already-built generic export. Destination validation is read-only before
+writes. Preparation runs after candidate verification, before installation health checks/publication.
+Self uses its destination home; missing active/ready repos become needs-repo. Each record publication is
+atomic; completed preparation survives later app failure, is reported and is idempotent on retry.
+
+The new mercury-project helper shares the existing parser, validator and home lock. The validator's
+explicit fourth argument allow-missing-repo waives only repository existence during preparation/repair;
+normal consumers remain strict. Staged home-relative locators use the intended home. Repair checks repo
+existence, canonical uniqueness and location; changes only repo_dir and needs-repo -> ready; rejects
+provisional/self targets, preserves archived state and all body/creation fields. Runtime publication
+locks/pid checks plus an exact tmux-session check prevent live rebind. No public provenance deletion.
+Doctor --all is an explicit generic record inventory, mutually exclusive with --project; it does not
+mutate records or require source-host runtime. Needs-repo warns with a repair command.
+
+Tests: tests/mercury-portability.test.sh, hermetic HOME_A/HOME_B with spaces, exact rsync exclusions,
+source retention, locator resolution, context/native-ledger retention, failed publication/retry,
+no-live-rebind, invalid destination and actual from-home build/install. Existing record/identity/
+installer/migration tests remain regression gates. No native transcript/credential transport, no real
+host activation or migration in this slice. Independent reviewer: Claude; final disposition: Codex.
+
+### S6a source-home update and refresh — 2026-09-18, codex; protocol_version: 1
+
+Only an otherwise unconfigured host with no explicit channel defaults update to its home. Positive
+source evidence requires bin/mercury, packaging/manifest.tsv and the source-only frozen-repo installer
+and pre-push files. SOURCE_DEFAULT prints the home and evidence. Existing explicit-source, configured
+source-role and channel behavior is retained, including source-role no-op/check and live deferral.
+An existing config object (even empty, invalid or dangling) never triggers fallback. Generic consumer
+clones lack the source-only pair. No configuration is automatically written.
+
+Package compare --source DIR --reference DIR classifies both source operands with the invoking app's
+manifest, compares shipped paths only, and reports manifest differences, changed/added/removed files
+including type, link target and canonical exec bit. Same/different/unverifiable returns 0/1/3; no
+chronological ordering is inferred. Unknown paths or byte-reader failures cannot claim equivalence.
+Comparison creates no scratch files and mutates neither tree; ordinary installed package status is unchanged.
+
+V2 init --refresh validates records, then compares any application payload with its invoking source.
+Different or unverifiable source refuses without changes (potential unshipped/divergent work). A state-only
+home skips source comparison; legacy refresh remains preserved with migration guidance. The unreachable
+refresh overlay/backup/restore implementation is removed. The home root may retain editable application
+files; project collabs remain state-only. S6b legacy launch/default/alias retirement is still pending.
+Tests: mercury-source-home.test.sh on both shells, relevant installer/record/package/consumer gates.
+
+<!-- codex — 2026-09-18 — protocol_version: 1 -->
+S6b default-home step: app provenance no longer selects a different default home. Explicit ROOT/COLLAB
+bindings remain supported, including old locations used by migration/recovery. Resolving does not move
+an older legacy `collab` workspace under the home directory. Source-launch testing requires a disposable HOME just like installed-launch testing.
+
+<!-- codex — 2026-09-18T19:13:35-05:00 — protocol_version: 1 -->
+S6b binding exports: agent commands and coordinator commands carry canonical MERCURY_REPO; new
+launches do not forward MERCURY_PROJECT or MERCURY_PROJECT_BRIEF values. Both names remain in the
+stale-binding scrub set. Session environments use empty overrides to mask old server globals, and
+agent/coordinator commands remove the variables with env -u. Project id/name, ROOT/COLLAB and doc
+bindings stay unchanged. whoami brief is derived from the authoritative project record. Explicit
+legacy input compatibility for older bound commands is retained until separately retired; no old
+input alias becomes an emitted agent/coordinator binding or nonempty session value. Internal child-tool
+plumbing still passes compatible older names; its retirement belongs with input-alias retirement.
+Historical contracts above describe prior release behavior.
+
+<!-- codex — 2026-09-18T20:26:51-05:00 — protocol_version: 1 -->
+S6b new-project entry: `mercury new` / `mercurynew` checks the default home before launch, dry-run or
+no-launch. Inherited HOME/COLLAB cannot approve another home. Missing homes name explicit init;
+legacy homes name migration; unsupported markers refuse; incomplete supported homes name repair.
+No archive/reset calls remain in this entry point. Help remains available. Existing archive list and
+restore commands retain their explicit recovery behavior. General legacy launch/registration retirement
+is a remaining step; historical archive/reset clauses above describe the previous implementation.

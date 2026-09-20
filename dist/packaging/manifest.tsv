@@ -1,3 +1,5 @@
+# codex — 2026-09-19 — protocol_version: 1: state READMEs ship only through canonical templates.
+# codex — 2026-09-19T01:28:13-05:00 — protocol_version: 1: one-command update entry
 # protocol_version: 1
 # codex — 2026-09-09T19:03:27-05:00
 # Mercury package export manifest.
@@ -19,19 +21,22 @@ local-state	exact	HANDOFF.md	active baton for the live collaboration instance
 local-profile	exact	verification/BASELINE.md	local repository baseline, not generic Mercury
 local-profile	exact	MERCURY-SYSTEM.md	local Mercury two-tree/install system notes (machine-specific paths)
 local-state	exact	SESSION-HANDOFF.md	live session cold-resume brief
+local-state	exact	update.sh	one-time local host transition helper; never exported
 local-profile	prefix	local-profile/	trusted local profile overlay
 local-profile	prefix	packaging/frozen-repo/	SOURCE-ONLY frozen-repo publish tooling + operator policy + furniture; MUST NOT ship (rule precedes the broad packaging/ ship prefix; still classified so COVERAGE stays fail-closed)
 ship	prefix	bin/	generic Mercury executable tooling
 ship	prefix	packaging/	package manifest and export tooling
 ship	prefix	templates/	generic workspace templates
 ship	prefix	tests/	generic Mercury tooling tests
-ship	exact	tasks/README.md	generic task-board ownership note
 collaboration-history	prefix	tasks/	live per-agent task boards
-ship	exact	locks/README.md	generic lock protocol note
 local-state	prefix	locks/	active edit locks
 local-state	prefix	state/	generated live coordinator state
 local-state	prefix	plans/	live plan instances (coordinator/Operator; never shipped)
-local-state	prefix	projects/	archived local sessions
+local-state	prefix	projects/	project records (v2 home layout) and, in legacy collabs, archived local sessions
+local-state	prefix	sessions/	archived local sessions (S3b namespace)
+local-state	exact	.mercury-home	v2 home layout marker; never exported
+local-state	exact	.mercury-home.lock	registration lock of a v2 home (kernel-guarded, never unlinked); never exported
+local-state	prefix	.migrate/	layout migration journal (S3c); never exported
 collaboration-history	prefix	log/	live agent handoff logs
 collaboration-history	prefix	memory/	local durable collaboration memory
 collaboration-history	prefix	notes/	private/proposal notes

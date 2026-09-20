@@ -42,7 +42,9 @@ fi
 CURRENT_LINK="${MERCURY_UPDATE_INSTALLED:-${MERCURY_CURRENT_LINK:-${OWN_CURRENT_LINK:-$HOME/.local/share/mercury/current}}}"
 BIN_DIR="${MERCURY_UPDATE_BIN_DIR:-${MERCURY_BIN_DIR:-${OWN_BIN_DIR:-$HOME/.local/bin}}}"
 WORKSPACE_DEFAULT="${OWN_WORKSPACE:-$HOME/.mercury}"
-WORKSPACE_DIR="${MERCURY_UPDATE_WORKSPACE:-${MERCURY_INSTALL_WORKSPACE:-${MERCURY_HOME:-$WORKSPACE_DEFAULT}}}"
+. "$SCRIPT_DIR/mercury-resolve.sh"   # S3a: one resolver (the updater's workspace = the home ROOT, own-marker default)
+mercury_resolve
+WORKSPACE_DIR="${MERCURY_UPDATE_WORKSPACE:-${MERCURY_INSTALL_WORKSPACE:-${MERCURY_HOME:-$WORKSPACE_DEFAULT}}}"   # transitional-exception: installer/updater workspace = home root
 PROJECT_DIR="${MERCURY_PROJECT:-${MERCURY_REPO:-$(pwd -P)}}"
 PROFILE="${MERCURY_UPDATE_PROFILE:-${MERCURY_INSTALL_PROFILE:-generic}}"
 VERSION="${MERCURY_UPDATE_VERSION:-}"
@@ -55,7 +57,7 @@ WORKSPACE_EXPLICIT=0; { [ -n "${MERCURY_UPDATE_WORKSPACE:-}" ] || [ -n "${MERCUR
 CHECK=0; FROM=""; REF=""; SAVE=0; ROLE=""; QUIET=0
 ACTIVATE_NOW=0; ACTIVATE_PENDING=0; DISCARD_PENDING=0; ROLLBACK=0; TO=""; ALLOW_DOWNGRADE=0; ALLOW_REWIND=0
 PRUNE=0; KEEP=3; INCLUDE_LEGACY=0
-EXTRA_INSTALL_ARGS=(); STAGE=0; CONSUMER=0
+EXTRA_INSTALL_ARGS=(); STAGE=0; CONSUMER=0; SOURCE_ROLE=0
 CANDIDATE_COMMIT=""; CANDIDATE_RELEASE=""; CANDIDATE_HASH=""; CANDIDATE_SCHEMA=""
 WORK=""
 UPDATE_LOG=""
@@ -88,7 +90,7 @@ Consumer verbs (channel = --from, or <install root>/update.conf saved once by th
   --allow-rewind     accept a channel that no longer descends from the installed commit
 
 Options:
-  --source DIR       source Mercury tree to export (default: current resolved source root)
+  --source DIR       explicit source Mercury tree (unconfigured publisher default: its home)
   --installed PATH   current symlink for the installed app (default: ~/.local/share/mercury/current)
   --bin-dir DIR      user bin directory for command symlinks (default: ~/.local/bin)
   --workspace DIR    Mercury workspace to preserve (initialize if missing) (default: ~/.mercury)
@@ -303,7 +305,6 @@ VERSIONS_DIR="$INSTALL_ROOT/versions"
 UPDATE_LOG="$INSTALL_ROOT/update.log"
 CONF="$INSTALL_ROOT/update.conf"; CACHE="$INSTALL_ROOT/dist"; CACHE_LOCK="$INSTALL_ROOT/dist.lock"
 CHECK_CACHE="$INSTALL_ROOT/update-check.tsv"; PENDING="$INSTALL_ROOT/pending"; PREVIOUS="$INSTALL_ROOT/previous"
-LIVE_DIR="${MERCURY_LIVE_DIR:-${TMPDIR:-/tmp}/mercury-live-${USER:-user}}"
 INSTALLED_SCRIPT="$(cd "$SCRIPT_DIR/.." && pwd -P)/install.sh"
 PKG="$SCRIPT_DIR/mercury-package"
 usage_die() { printf 'mercury-update: %s\n' "$*" >&2; usage >&2; exit 2; }
@@ -336,6 +337,8 @@ foreign_processes() { # args of processes outside our chain that are not mainten
 session_live() {
   local pid procs
   if [ -f "$LIVE_DIR/mercury-live.pid" ] && pid="$(cat "$LIVE_DIR/mercury-live.pid" 2>/dev/null)" && [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then return 0; fi
+  pid="$(sed -n 's/^pid: //p' "$LIVE_DIR/launch.claim/claim" 2>/dev/null | head -n 1)"   # a launch that reserved the runtime
+  case "$pid" in ''|*[!0-9]*) ;; *) kill -0 "$pid" 2>/dev/null && return 0 ;; esac
   procs="$(foreign_processes)" || return 0   # liveness unknown -> treat as live (defer; never publish blind)
   printf '%s\n' "$procs" | grep -qF -e "$INSTALL_ROOT/versions/" -e "$INSTALL_ROOT/current/" && return 0
   return 1
@@ -363,6 +366,9 @@ if [ "$WORKSPACE_EXPLICIT" -eq 0 ] && ! workspace_usable "$WORKSPACE_DIR"; then
     die "no usable workspace for the post-install checks: $WORKSPACE_DIR (inherited) and $WORKSPACE_DEFAULT are not Mercury workspaces; pass --workspace DIR"
   fi
 fi
+
+# S1: the live-session runtime of this installation's workspace (the host-wide process scan covers the rest).
+LIVE_DIR="${MERCURY_LIVE_DIR:-$WORKSPACE_DIR/state/live}"
 
 # Exclusive modes.
 verbs=$((CHECK + ACTIVATE_PENDING + DISCARD_PENDING + ROLLBACK + PRUNE))
@@ -400,6 +406,7 @@ fi
 activate_dir() { # target expected_current pending_hash logresult [extra install args...]
   local target="$1" expected="$2" phash="$3" logresult="$4"; shift 4
   local args=(--activate "$target" --current-link "$CURRENT_LINK" --bin-dir "$BIN_DIR" --workspace "$WORKSPACE_DIR" --project "$PROJECT_DIR")
+  [ "$ACTIVATE_NOW" -eq 1 ] || args+=(--defer-if-live)   # a session arriving during the target's checks defers
   [ -z "$expected" ] || args+=(--expected-current "$expected")
   [ -z "$phash" ] || args+=(--pending-hash "$phash")
   [ "$ALLOW_DOWNGRADE" -eq 0 ] || args+=(--allow-downgrade)
@@ -409,6 +416,13 @@ activate_dir() { # target expected_current pending_hash logresult [extra install
   if ! MERCURY_INSTALL_PROFILE="$PROFILE" scrub "$INSTALLED_SCRIPT" "${args[@]}" "$@"; then
     append_update_log "failed" "$logresult refused; current remained at $OLD_TARGET"
     die "$logresult refused; current remained at $OLD_TARGET"
+  fi
+  if [ "$(readlink "$CURRENT_LINK" 2>/dev/null || printf none)" != "$target" ]; then
+    # the installer deferred (a session became live before publication): the intent is pending
+    [ -f "$PENDING" ] && [ "$(phys_or "$(sed -n 's/^candidate=//p' "$PENDING" | head -n 1)")" = "$(phys_or "$target")" ] || die "$logresult did not publish and recorded no pending intent; current remained at $OLD_TARGET"
+    append_update_log "staged" ""
+    printf 'UPDATE result=staged candidate=%s pending=%s next=mercury update --activate-pending\n' "$target" "$PENDING"
+    exit 0
   fi
   [ "$noop" -eq 1 ] || append_update_log "$logresult" ""
   write_cache_line up-to-date "$(marker_of "$target" release)" "$(marker_of "$target" channel_commit)" "$(marker_of "$target" inventory_hash)"
@@ -511,15 +525,25 @@ if [ "$SOURCE_EXPLICIT" -eq 1 ]; then
   :
 else
   role="$(conf_get role)"
+  # codex — 2026-09-18 — protocol_version: 1: only an unconfigured publishing source home defaults locally.
+  # Generic exports/consumer clones lack this source-only release-tool pair. Never fall back from a config/channel.
+  HOME_SOURCE_DEFAULT=""
+  if [ ! -e "$CONF" ] && [ ! -L "$CONF" ] && [ -z "$FROM" ] &&
+     [ -x "$WORKSPACE_DIR/bin/mercury" ] && [ -f "$WORKSPACE_DIR/packaging/manifest.tsv" ] &&
+     [ -f "$WORKSPACE_DIR/packaging/frozen-repo/install.sh" ] && [ -f "$WORKSPACE_DIR/packaging/frozen-repo/pre-push" ]; then
+    HOME_SOURCE_DEFAULT="$(mercury_physical_path "$WORKSPACE_DIR")"; role=source
+    printf 'SOURCE_DEFAULT home=%s evidence=packaging/frozen-repo/install.sh,packaging/frozen-repo/pre-push\n' "$HOME_SOURCE_DEFAULT"
+  fi
   if [ "$role" = source ]; then
     [ -z "$FROM" ] || die "this host publishes (role=source in $CONF); update it from its source home, not a channel"
-    SOURCE="$(conf_get source)"; [ -n "$SOURCE" ] || die "role=source but no source= in $CONF"
+    SOURCE="${HOME_SOURCE_DEFAULT:-$(conf_get source)}"; [ -n "$SOURCE" ] || die "role=source but no source= in $CONF"
     if [ "$CHECK" -eq 1 ]; then
       st="$(run_mercury_env "$SOURCE" "$PROJECT_DIR" "$PROFILE" "$SOURCE/bin/mercury" package status --source "$SOURCE" --installed "$CURRENT_LINK" 2>&1 | sed -n 's/^STATUS .*result=\([a-z-]*\).*/\1/p' | head -n 1)"
       printf 'UPDATE_CHECK channel=source source=%s result=%s writes=none\n' "$SOURCE" "${st:-unverifiable}"
       case "$st" in up-to-date) exit 0 ;; stale) exit 10 ;; not-installed) exit 12 ;; *) exit 3 ;; esac
     fi
     [ "$DRY_RUN" -eq 1 ] || CONFIRM=1
+    SOURCE_ROLE=1
   else
     CHANNEL="${FROM:-$(conf_get channel)}"; REF="${REF:-$(conf_get ref)}"; REF="${REF:-main}"
     [ -n "$CHANNEL" ] || usage_die "no update channel configured for $INSTALL_ROOT: run  mercury update --check --from <git-url-or-path> --save  once (a distribution clone's ./install.sh saves it automatically)"
@@ -625,12 +649,29 @@ if [ "$CONSUMER" -eq 1 ]; then
   fi
   if [ "$DRY_RUN" -eq 0 ]; then
     CONFIRM=1
-    if [ "$ACTIVATE_NOW" -eq 0 ] && session_live; then
-      STAGE=1; EXTRA_INSTALL_ARGS+=(--stage-only --pending-hash "$CANDIDATE_HASH")
-      printf 'UPDATE live_session=1 action=stage note=the release is installed and recorded as pending; activate when idle (mercury update --activate-pending) or now (--activate-now)\n'
-    elif [ "$ACTIVATE_NOW" -eq 1 ] && session_live; then
+    # The stage-vs-publish decision belongs to the installer, AFTER the candidate's checks (R1); the
+    # observation here only announces the expected outcome.
+    EXTRA_INSTALL_ARGS+=(--pending-hash "$CANDIDATE_HASH")
+    if [ "$ACTIVATE_NOW" -eq 0 ]; then
+      EXTRA_INSTALL_ARGS+=(--defer-if-live)
+      ! session_live || printf 'UPDATE live_session=1 expected=stage note=a live session gets a pending record (activate when idle: mercury update --activate-pending; or now: --activate-now)\n'
+    elif session_live; then
       printf 'UPDATE live_session=1 action=activate-now note=sessions keep their current app; new shells use the new version after publication\n'
     fi
+  fi
+fi
+
+# A source-role host (the publishing host) follows the same live-session policy as a channel consumer:
+# a live session gets a staged version + pending record, never a swapped current; --activate-now overrides.
+if [ "$SOURCE_ROLE" -eq 1 ] && [ "$DRY_RUN" -eq 0 ]; then
+  if [ -f "$PENDING" ]; then
+    printf 'UPDATE result=pending-exists candidate=%s note=already staged; run mercury update --activate-pending (or --activate-now), or --discard-pending\n' "$(sed -n 's/^candidate=//p' "$PENDING" | head -n 1)"; exit 0
+  fi
+  if [ "$ACTIVATE_NOW" -eq 0 ]; then
+    EXTRA_INSTALL_ARGS+=(--defer-if-live)
+    ! session_live || printf 'UPDATE live_session=1 expected=stage note=a live session gets a pending record (activate when idle: mercury update --activate-pending; or now: --activate-now)\n'
+  elif session_live; then
+    printf 'UPDATE live_session=1 action=activate-now note=sessions keep their current app; new shells use the new version after publication\n'
   fi
 fi
 
@@ -732,16 +773,17 @@ if ! MERCURY_INSTALL_PROFILE="$PROFILE" scrub "$EXPORT_DIR/install.sh" --install
   fail_update "install failed; current remained at $OLD_TARGET"
 fi
 
-if [ "$STAGE" -eq 1 ]; then
-  [ -f "$PENDING" ] || fail_update "staging finished but no pending record was published"
-  append_update_log "staged" ""
-  rm -rf "$BUILD_WORK"
-  trap - EXIT INT TERM
-  [ -z "$WORK" ] || rm -rf -- "$WORK"
-  printf 'UPDATE result=staged candidate=%s pending=%s release=%s next=mercury update --activate-pending\n' "$INSTALL_DIR" "$PENDING" "${CANDIDATE_RELEASE:-none}"
-  exit 0
-fi
 if [ "$(readlink "$CURRENT_LINK")" != "$INSTALL_DIR" ]; then
+  # Not published: the installer must have recorded this very version as pending (a session was live at
+  # its activation decision); anything else is a failed update.
+  if [ -f "$PENDING" ] && [ "$(phys_or "$(sed -n 's/^candidate=//p' "$PENDING" | head -n 1)")" = "$(phys_or "$INSTALL_DIR")" ]; then
+    append_update_log "staged" ""
+    rm -rf "$BUILD_WORK"
+    trap - EXIT INT TERM
+    [ -z "$WORK" ] || rm -rf -- "$WORK"
+    printf 'UPDATE result=staged candidate=%s pending=%s release=%s next=mercury update --activate-pending\n' "$INSTALL_DIR" "$PENDING" "${CANDIDATE_RELEASE:-none}"
+    exit 0
+  fi
   fail_update "current link did not point at new install after install"
 fi
 append_update_log "success" ""

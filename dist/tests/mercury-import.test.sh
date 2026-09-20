@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# codex — 2026-09-18 — protocol_version: 1: record import; parser/retention/continuity checks retained
+# codex — 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
 # Falsification battery for the Claude → Mercury transfer intake (task 20260805-claude-transfer-intake):
 # `mercury import <dossier.md> [--dry-run]`, the static "0.a New Project Import" menu sub-option, and the
 # shipped transfer sheet / docs. Hermetic: temp registry + temp brief dir + temp HOME + local profile
@@ -17,9 +19,9 @@ WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 REG="$WORK/projects.tsv"
 BRIEFS="$WORK/briefs"
 export HOME="$WORK/home"
-mkdir -p "$HOME/collab" "$HOME/.mercury"
-printf 'startup\n' > "$HOME/collab/STARTUP.md"
-printf 'startup\n' > "$HOME/.mercury/STARTUP.md"
+mkdir -p "$HOME"
+env -u MERCURY_HOME -u MERCURY_COLLAB "$ROOT/bin/mercury-init" --layout v2 >/dev/null 2>&1
+CB="$HOME/.mercury/projects/beta"
 
 # Clean generic-install launcher run: drop inherited MERCURY_* bindings + local profile. Unlike the
 # first-contact suite, the REAL mercury-init is used so valid imports scaffold a real collab workspace.
@@ -82,8 +84,8 @@ EOF
 }
 
 # Zero-write assertion helper: registry content, brief-dir listing, and collab existence must be unchanged.
-snap_reg() { cat "$REG" 2>/dev/null || printf '<absent>'; }
-snap_briefs() { ls "$BRIEFS" 2>/dev/null | LC_ALL=C sort | tr '\n' ' '; }
+snap_reg() { (cd "$HOME/.mercury/projects" && find . -type f -exec cksum {} \; | LC_ALL=C sort) | cksum; }
+snap_briefs() { find "$HOME/.mercury/projects" -type d | LC_ALL=C sort; }
 
 : > "$REG"
 mkdir -p "$WORK/repoA" "$WORK/repoB" "$WORK/repoC"
@@ -130,7 +132,7 @@ done
 
 # TM6: numeric semantics byte-stable — with one registered project: 1 = Mercury self, 2 = the project,
 # default = 2, and 3 is out of range (no renumbering).
-run add-project "Alpha" "$WORK/cAlpha" "$WORK/repoA" >/dev/null 2>&1
+run add-project "Alpha" "$WORK/repoA" >/dev/null 2>&1
 out="$(MERCURY_PROJECT_SELECT=2 run --dry-run 2>/dev/null)"
 echo "$out" | grep -q '^project_name=Alpha$' && ok TM6-select-2-first-project || no TM6-select-2-first-project "$out"
 out="$(MERCURY_PROJECT_SELECT=1 run --dry-run 2>/dev/null)"
@@ -148,39 +150,47 @@ rc=$?
 
 # TI1: valid dossier + --dry-run prints the plan and writes NOTHING.
 DOSS="$WORK/dossier-beta.md"
-mkdossier "Beta" "$WORK/repoB" "$WORK/cBeta" "$DOSS"
+mkdossier "Beta" "$WORK/repoB" "$CB" "$DOSS"
 before_reg="$(snap_reg)"; before_briefs="$(snap_briefs)"
 out="$(run import --dry-run "$DOSS" 2>&1)"
 rc=$?
 [ "$rc" = "0" ] && echo "$out" | grep -qi 'dry-run' && echo "$out" | grep -q 'Beta' \
-  && echo "$out" | grep -q "$WORK/repoB" && echo "$out" | grep -q "$WORK/cBeta" \
+  && echo "$out" | grep -q "$WORK/repoB" && echo "$out" | grep -q "$CB" \
   && ok TI1-dry-run-prints-plan || no TI1-dry-run-prints-plan "rc=$rc $out"
-[ "$(snap_reg)" = "$before_reg" ] && [ "$(snap_briefs)" = "$before_briefs" ] && [ ! -e "$WORK/cBeta" ] \
+[ "$(snap_reg)" = "$before_reg" ] && [ "$(snap_briefs)" = "$before_briefs" ] && [ ! -e "$CB" ] \
   && ok TI1-dry-run-zero-writes || no TI1-dry-run-zero-writes "reg=$(snap_reg) briefs=$(snap_briefs)"
 
 # TI2: valid real import — registry row, transferred brief, scaffolded collab, imports/ dossier copy.
 out="$(run import "$DOSS" 2>&1)"
 rc=$?
-rows="$(grep -cv '^#' "$REG" | tr -d ' ')"
-[ "$rc" = "0" ] && [ "$rows" = "2" ] && grep -q "^Beta	" "$REG" \
-  && ok TI2-import-appends-row || no TI2-import-appends-row "rc=$rc rows=$rows $out"
-BRIEF="$BRIEFS/beta.md"
+rows="$(find "$HOME/.mercury/projects" -name project.md | wc -l | tr -d ' ')"
+[ "$rc" = "0" ] && [ "$rows" = "3" ] && [ -f "$CB/project.md" ] \
+  && ok TI2-import-publishes-record || no TI2-import-publishes-record "rc=$rc rows=$rows $out"
+BRIEF="$CB/project.md"
 [ -f "$BRIEF" ] && grep -q 'Fix the flaky startup race' "$BRIEF" && ! grep -q '^pending$' "$BRIEF" \
   && ok TI2-brief-carries-first-job || no TI2-brief-carries-first-job "$(cat "$BRIEF" 2>/dev/null)"
-grep -q 'UNVERIFIED IMPORTED CONTEXT' "$BRIEF" \
+grep -q 'Imported Context - UNVERIFIED' "$BRIEF" \
   && grep -q 'chose sqlite over postgres' "$BRIEF" \
-  && grep -q "$DOSS" "$BRIEF" \
+  && grep -q '^created_by: import$' "$BRIEF" \
   && ok TI2-brief-marks-unverified-with-provenance || no TI2-brief-marks-unverified-with-provenance "$(cat "$BRIEF" 2>/dev/null)"
-[ -f "$WORK/cBeta/STARTUP.md" ] && ok TI2-collab-scaffolded || no TI2-collab-scaffolded "$(ls "$WORK/cBeta" 2>/dev/null)"
-cmp -s "$DOSS" "$WORK/cBeta/imports/beta-dossier.md" \
-  && ok TI2-dossier-copied-to-imports || no TI2-dossier-copied-to-imports "$(ls "$WORK/cBeta/imports" 2>/dev/null)"
+[ -f "$CB/HANDOFF.md" ] && [ ! -e "$CB/bin" ] && [ ! -e "$CB/STARTUP.md" ] && ok TI2-collab-scaffolded || no TI2-collab-scaffolded "$(ls "$CB" 2>/dev/null)"
+cmp -s "$DOSS" "$CB/imports/beta-dossier.md" \
+  && ok TI2-dossier-copied-to-imports || no TI2-dossier-copied-to-imports "$(ls "$CB/imports" 2>/dev/null)"
 
 # codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1
+# Both record publication paths must use the dossier's job, never prepend a conflicting pending job.
+run add-project --provisional imported-job >/dev/null 2>&1
+mkdir -p "$WORK/job-finalize-repo"
+sed "s|$WORK/repoB|$WORK/job-finalize-repo|g; s/^project_name: Beta$/project_name: Imported Job/" "$DOSS" > "$WORK/job-finalize.md"
+out="$(run import --finalize imported-job "$WORK/job-finalize.md" 2>&1)"; rc=$?
+job_record="$HOME/.mercury/projects/imported-job/project.md"
+[ "$rc" -eq 0 ] && grep -q 'Fix the flaky startup race' "$job_record" && ! grep -q '^pending$' "$job_record" && [ "$(grep -c '^## First Job' "$job_record")" -eq 1 ] && ok TI2-finalized-record-carries-only-imported-job || no TI2-finalized-record-carries-only-imported-job "rc=$rc $out $(cat "$job_record" 2>/dev/null)"
+
 # TI3: imported claims never become active work or memory facts. Bootstrap owns the neutral baseline.
-grep -qx 'task_id: none' "$WORK/cBeta/HANDOFF.md" && grep -qx 'to: none' "$WORK/cBeta/HANDOFF.md" \
-  && [ ! -d "$WORK/cBeta/state" ] && [ ! -d "$WORK/cBeta/memory/facts" ] \
-  && ok TI3-neutral-coordination-only || no TI3-neutral-coordination-only "$(ls -a "$WORK/cBeta")"
-MERCURY_HOME="$WORK/cBeta" "$ROOT/bin/mercury-memory" verify >/dev/null 2>&1
+grep -qx 'task_id: none' "$CB/HANDOFF.md" && grep -qx 'to: none' "$CB/HANDOFF.md" \
+  && [ ! -d "$CB/state" ] && [ ! -d "$CB/memory/facts" ] \
+  && ok TI3-neutral-coordination-only || no TI3-neutral-coordination-only "$(ls -a "$CB")"
+MERCURY_HOME="$CB" "$ROOT/bin/mercury-memory" verify >/dev/null 2>&1
 rc=$?
 [ "$rc" = "0" ] && ok TI3-memory-verify-green || no TI3-memory-verify-green "rc=$rc"
 
@@ -221,17 +231,19 @@ mkdossier "Neg" "$WORK/repoC" "$WORK/cNeg" "$D"
 neg oversize "$D"
 
 # TI6: guard parity through import — reserved name, self-home, nesting (both directions). The
-# effective self workspace depends on the install marker ($HOME/.mercury on an installed tree,
-# $HOME/collab otherwise) — derive it so the suite is valid from source, exported, and installed
-# trees. Distinct project names per probe so an accidental success cannot mask the next probe as a
+# effective self workspace is $HOME/.mercury for source, exported, and installed trees. Distinct project names per probe so an accidental success cannot mask the next probe as a
 # duplicate-name refusal.
-SELF_DEFAULT="$HOME/collab"
-[ -f "$ROOT/.mercury-install-root" ] && SELF_DEFAULT="$HOME/.mercury"
+SELF_DEFAULT="$HOME/.mercury"
 D="$WORK/neg2.md"
 mkdossier "Mercury" "$WORK/repoC" "$WORK/cNeg" "$D";                                          neg reserved-name "$D"
-mkdossier "NegSelf" "$WORK/repoC" "$SELF_DEFAULT" "$D";                                       neg selfhome-collab "$D"
-mkdossier "NegNested" "$WORK/repoC" "$SELF_DEFAULT/nested" "$D";                              neg nested-in-selfhome "$D"
-mkdossier "NegContains" "$WORK/repoC" "$HOME" "$D";                                           neg contains-selfhome "$D"
+# Older dossier collab hints are ignored, including old self/nesting/containing paths.
+for kind in Self Nested Contains; do
+ repo="$WORK/import-$kind"; mkdir -p "$repo"
+ case "$kind" in Self) hint="$SELF_DEFAULT";; Nested) hint="$SELF_DEFAULT/nested";; Contains) hint="$HOME";; esac
+ mkdossier "Hint$kind" "$repo" "$hint" "$D"
+ out="$(run import "$D" 2>&1)"; rc=$?; id="$(printf '%s' "hint$kind" | tr '[:upper:]' '[:lower:]')"
+ [ "$rc" -eq 0 ] && [ -f "$HOME/.mercury/projects/$id/project.md" ] && [ ! -e "$SELF_DEFAULT/nested" ] && printf '%s' "$out" | grep -q 'ignored in this home' && ok "TI6-collab-hint-$kind-ignored" || no "TI6-collab-hint-$kind-ignored" "$out"
+done
 
 # TI7: bound-session import prints the continuity-first note (T22h class): continue NOW in this session,
 # repo anchored, coordination stays put, future-launch framing, and NO restart/relaunch instruction.
@@ -309,7 +321,7 @@ grep -q 'mercury import' "$DOC_README" && grep -qF '0.a' "$DOC_README" \
   && ok TD4-readme-documents-import || no TD4-readme-documents-import ""
 
 # TD5: mercury-init carries the intake helper through scaffold AND refresh. Regression pin for the
-# hardcoded copy_bin_scripts list: install.sh runs `mercury init --refresh` after every update, and a
+# hardcoded copy_bin_scripts list: a fresh initialization must copy the intake tool, and a
 # refresh whose bin list omits mercury-intake DELETES it from the workspace (found live 2026-08-05:
 # the first post-implementation update silently dropped bin/mercury-intake and the next export shipped
 # without it). Fresh scaffold + refresh of that scaffold must both leave an executable intake helper.

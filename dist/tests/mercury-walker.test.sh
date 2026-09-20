@@ -9,8 +9,16 @@ SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
 LIVE_SRC="${MERCURY_LIVE_SRC:-$SELF_DIR/../bin/mercury-live}"
 PLAN_BIN="${MERCURY_PLAN_BIN:-$SELF_DIR/../bin/mercury-plan}"
 [ -f "$LIVE_SRC" ] || { printf 'FAIL cannot find mercury-live at %s\n' "$LIVE_SRC"; exit 2; }
-REAL_GUARD="$HOME/.config/mercury/projects.tsv"
-REAL_BEFORE=""; [ -f "$REAL_GUARD" ] && REAL_BEFORE="$(cksum "$REAL_GUARD" 2>/dev/null | awk '{print $1":"$2}')"
+REAL_GUARD="$HOME/.config/mercury/projects.tsv"; REAL_TREE="$HOME/.mercury/projects"   # S3b: records tree too
+real_state() { # legacy registry + the FULL owned record tree: every path (dirs, files, links), file modes/sizes and contents; absence explicit
+  if [ -f "$REAL_GUARD" ]; then cksum "$REAL_GUARD" 2>/dev/null | awk '{print $1":"$2}'; else printf 'registry-absent\n'; fi
+  if [ -d "$REAL_TREE" ]; then
+    (cd "$REAL_TREE" && find . -print0 2>/dev/null | LC_ALL=C sort -z | tr '\0' '\n'
+     find . -type f -print0 2>/dev/null | LC_ALL=C sort -z | xargs -0 cksum 2>/dev/null | awk '{print $1":"$2":"$3}'
+     find . -print0 2>/dev/null | LC_ALL=C sort -z | xargs -0 ls -ld 2>/dev/null | awk '{print $1" "$5" "$NF}')
+  else printf 'tree-absent\n'; fi
+}
+REAL_BEFORE="$(real_state)"
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); printf 'PASS %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf 'FAIL %s\n' "$1"; }
@@ -219,7 +227,9 @@ printf 'artplan\n' > "$MERCURY_COLLAB/state/active-plan"
 rm -f "$MERCURY_COLLAB/state/plans/artplan.state.tsv" "$MERCURY_COLLAB/state/plans/artplan.events.log" "$MERCURY_COLLAB/HANDOFF.md"
 : > "$MERCURY_COLLAB/log/handoff.claude-code.md"; : > "$MERCURY_COLLAB/log/handoff.codex.md"
 tick  # bootstrap: phase1 impl-dispatched, and the baton must name the required artifact
-grep -Fq "reviews/artplan-p1.md" "$MERCURY_COLLAB/HANDOFF.md" && ok "B1-baton-names-required-artifact" || bad "B1-baton-artifact-note-missing"
+# S2 R1 (20260827 consensus r3): the baton names the artifact ABSOLUTELY under the collab, so the instruction
+# resolves under any cwd; the redaction predicate stays keyed on the RAW relative declaration (B1c/B1d).
+grep -Fq "artifact (must exist before \`done\` is honored): $MERCURY_COLLAB/reviews/artplan-p1.md" "$MERCURY_COLLAB/HANDOFF.md" && ok "B1-baton-names-required-artifact-absolute" || bad "B1-baton-artifact-note-missing-or-relative"
 agent_txn claude-code coordinator needs-validation artplan 1 1; mark claude-code "artplan:1:1"; tick  # -> awaiting-validation gen2
 agent_txn codex coordinator done artplan 1 2; mark codex "artplan:1:2"; tick  # done, but artifact ABSENT
 { [ "$(astate 1)" = "awaiting-validation" ] && [ "$(astatus)" != "complete" ]; } && ok "B1-done-without-artifact-does-not-advance" || bad "B1-blocked (state=$(astate 1) status=$(astatus))"
@@ -301,6 +311,44 @@ agent_txn codex coordinator done adv2plan 1 2; mark codex "adv2plan:1:2"; tick  
 grep -Fq "/etc/evil.md" "$MERCURY_COLLAB/HANDOFF.md" && bad "B1d-nextphase-unsafe-path-leaked" || ok "B1d-nextphase-unsafe-path-redacted"
 { [ "$(hfield phase_id)" = "2" ] && [ "$(hfield to)" = "claude-code" ] && [ "$(hfield status)" = "ready" ]; } && ok "B1d-nextphase-dispatched" || bad "B1d-nextphase-dispatched (phase=$(hfield phase_id) to=$(hfield to))"
 
+# ===== B1e (S2 R1 counterfactual): the WRONG implementation — composing the prefix BEFORE the redaction case
+# and testing the COMPOSED path (`"$COLLAB"/*`) — would leak `/etc/evil.md` into the baton as
+# `$COLLAB//etc/evil.md`. Built on a scratch copy of the sourced region and run in a subshell; the suite's B1c
+# assertion is load-bearing only if that implementation is observed to leak here.
+WRONG="$TMPL/wrong-funcs.sh"
+awk '
+  index($0, "case \"$artifact\" in") { print "    artifact=\"$COLLAB/$artifact\""; print; next }
+  index($0, "'"'"''"'"'|/*|*..*) : ;;") { print "      \"$COLLAB\"/*) printf \x27  Required validation artifact (must exist before `done` is honored): %s\\n\x27 \"$artifact\" ;;"; next }
+  index($0, "*) printf \x27  Required validation artifact") { print "      *) : ;;"; next }
+  { print }' "$FUNCS" > "$WRONG"
+if grep -q 'artifact="\$COLLAB/\$artifact"' "$WRONG" && grep -q '"\$COLLAB"/\*) printf' "$WRONG"; then
+  b1e="$( (
+    source "$WRONG" >/dev/null 2>&1
+    cat > "$MERCURY_COLLAB/plans/evilplan.md" <<EOF
+plan_id: evilplan
+title: Evil Plan
+autonomy: on
+## Phase 1
+phase_id: 1
+title: Only phase
+implementer: claude-code
+validator: codex
+acceptance: produce the review
+max_revision_rounds: 2
+validation_artifact: /etc/evil.md
+EOF
+    printf 'evilplan\n' > "$MERCURY_COLLAB/state/active-plan"
+    rm -f "$MERCURY_COLLAB/state/plans/evilplan.state.tsv" "$MERCURY_COLLAB/state/plans/evilplan.events.log" "$MERCURY_COLLAB/HANDOFF.md"
+    : > "$MERCURY_COLLAB/log/handoff.claude-code.md"; : > "$MERCURY_COLLAB/log/handoff.codex.md"
+    AUTO_HANDOFF=1 phase_walker_tick >/dev/null 2>&1
+    grep -Fq "$MERCURY_COLLAB//etc/evil.md" "$MERCURY_COLLAB/HANDOFF.md" && echo LEAKED || echo NOLEAK
+  ) 2>/dev/null )"
+  [ "$b1e" = "LEAKED" ] && ok "B1e-wrong-prefix-first-implementation-would-leak" || bad "B1e-counterfactual-did-not-leak ($b1e)"
+  rm -f "$MERCURY_COLLAB/plans/evilplan.md" "$MERCURY_COLLAB/state/plans/evilplan.state.tsv" "$MERCURY_COLLAB/state/plans/evilplan.events.log"
+else
+  bad "B1e-counterfactual-copy-not-built"
+fi
+
 # restore the active plan pointer for the drift-guard section below
 printf 'testplan\n' > "$MERCURY_COLLAB/state/active-plan"
 
@@ -337,7 +385,7 @@ else
 fi
 
 # ===== real-state immutability =====
-REAL_AFTER=""; [ -f "$REAL_GUARD" ] && REAL_AFTER="$(cksum "$REAL_GUARD" 2>/dev/null | awk '{print $1":"$2}')"
+REAL_AFTER="$(real_state)"
 [ "$REAL_BEFORE" = "$REAL_AFTER" ] && ok "real-state-immutable" || bad "REAL REGISTRY MUTATED"
 
 rm -rf "$TMPC" "$TMPL"

@@ -42,6 +42,12 @@ if ! "$PKG" inventory "$HERE/dist" 2>/dev/null | cmp -s - "$MAN"; then
 fi
 printf 'WRAPPER integrity=verified version=%s inventory_hash=%s trust=integrity-only verifier=bundled\n' "$version" "$declared"
 
+# codex — 2026-09-20 — protocol_version: 1: explicit portable transition, after integrity verification.
+if [ "${1:-}" = --upgrade ]; then
+  shift
+  exec "$HERE/dist/bin/mercury-upgrade" --distribution "$HERE" "$@"
+fi
+
 sha="$(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || true)"
 full_sha="$(git -C "$HERE" rev-parse HEAD 2>/dev/null || printf 'none')"
 label="$version-${sha:-nogit}"

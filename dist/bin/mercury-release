@@ -28,7 +28,9 @@ SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd -P)"
 . "$SCRIPT_DIR/mercury-install-state.sh"
 PACKAGE_BIN="$SCRIPT_DIR/mercury-package"
 
-SOURCE="${MERCURY_RELEASE_SOURCE:-${MERCURY_HOME:-${MERCURY_COLLAB:-}}}"
+. "$SCRIPT_DIR/mercury-resolve.sh"   # S3a: one resolver; the release SOURCE is the home ROOT (explicit only)
+mercury_resolve
+SOURCE="${MERCURY_RELEASE_SOURCE:-$(mercury_resolve_explicit_home)}"   # the source HOME root (explicit only, never the default); transitional-exception: a source-home operation
 DIST="${MERCURY_DIST_DIR:-}"
 CURRENT_LINK="${MERCURY_CURRENT_LINK:-$HOME/.local/share/mercury/current}"
 BRANCH="${MERCURY_DIST_BRANCH:-main}"
@@ -42,7 +44,8 @@ SYNCED=0
 COMMITTED=0
 # Everything a distribution tree may contain at its root. Anything else refuses (nothing unintended is
 # ever published); the pre-push hook enforces the same list on the pushed commits.
-ROOT_ALLOWLIST="dist RELEASE-MANIFEST.tsv PROVENANCE.txt install.sh git-hooks README.md LICENSE .gitignore"
+# codex — 2026-09-20 — protocol_version: 1: preserve the repository's existing owner-review policy.
+ROOT_ALLOWLIST="dist RELEASE-MANIFEST.tsv PROVENANCE.txt install.sh git-hooks README.md LICENSE .gitignore .github"
 RELEASE_PATHS="dist RELEASE-MANIFEST.tsv PROVENANCE.txt install.sh git-hooks"
 
 usage() {
@@ -351,6 +354,10 @@ check_root_allowlist() {
 if git_dist rev-parse --verify -q HEAD >/dev/null 2>&1; then
   # shellcheck disable=SC2046
   check_root_allowlist $(git_dist ls-tree --name-only HEAD)
+  if git_dist cat-file -e HEAD:.github 2>/dev/null; then
+    policy="$(git_dist ls-tree -r HEAD -- .github)"
+    [ "$(printf '%s\n' "$policy" | wc -l | tr -d ' ')" = 1 ] && printf '%s\n' "$policy" | grep -q $'^100644 blob [0-9a-f]*\t.github/CODEOWNERS$' || die '.github must contain exactly a regular, non-executable CODEOWNERS file'
+  fi
 fi
 if [ "$DRY_RUN" -eq 1 ] && [ -f "$JOURNAL" ]; then
   printf 'RELEASE_WARN transaction=pending phase=%s parent=%s commit=%s action=recover-on-confirm\n' "$(journal_get phase)" "$(journal_get parent)" "$(journal_get commit)"

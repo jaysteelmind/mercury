@@ -1,57 +1,455 @@
+<!-- codex — 2026-09-19 — protocol_version: 1: canonical state docs and portable upgrade checks -->
+<!-- codex — 2026-09-19 — protocol_version: 1: update alias -->
+<!-- codex — 2026-09-18 — protocol_version: 1: migration size accounting -->
+<!-- codex — 2026-09-18 — protocol_version: 1: default-v2 initialization and home targeting -->
+<!-- codex — 2026-09-18T21:22:00-05:00 — protocol_version: 1: operational v2 home requirement -->
+<!-- codex — 2026-09-18T20:26:51-05:00 — protocol_version: 1: new-project legacy retirement -->
+<!-- codex — 2026-09-18T19:13:35-05:00 — protocol_version: 1: canonical repository binding -->
+<!-- codex — 2026-09-18T18:20:56-05:00 — protocol_version: 1: F1 export-compatible wording -->
+<!-- codex — 2026-09-18 — protocol_version: 1: one default home -->
+<!-- codex — 2026-09-18 — protocol_version: 1: S6a source-home update and refresh -->
+<!-- codex — 2026-09-18 — protocol_version: 1: S5 review F-A/F-B and N1/N2/N3/N6 -->
+<!-- codex — 2026-09-18T14:40:50-05:00 — protocol_version: 1: S5 portability workflow -->
+<!-- codex — 2026-09-18T14:26:56-05:00 — protocol_version: 1: Operator-directed Mercury engineering roles -->
 <!-- codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1 -->
 <!-- Revised by codex at 2026-09-09T19:30:55-05:00; protocol_version: 1 -->
+<!-- claude-code — 2026-09-11T14:14:18-0500 — protocol_version: 1: S2 project identity + location legend -->
 # Mercury Workspace
 
 Generic local workspace for Mercury collaboration tooling.
 
-Perl is required for installation and project registration (locking and atomic filesystem operations).
-Fresh workspaces created by `mercury init` begin with owner-only directory permissions (0700); app
-updates preserve existing workspace permissions.
+Locations (the binding every launch exports into the agent panes and the coordinator): REPO = `$MERCURY_REPO`
+(the project repository), COLLAB = `$MERCURY_COLLAB` (the collaboration
+workspace: HANDOFF.md, logs, notes, memory, locks, state), APP = `$MERCURY_APP` (the Mercury application tree
+the session runs from). `MERCURY_HOME` is a legacy alias — of COLLAB in a legacy home, of the home ROOT in a v2
+home; docs and tools anchor paths on the three names above, never on it.
 
-Start with:
+## Development ownership of the Mercury application
+As directed by the Operator on 2026-09-18, **Codex is Mercury's main engineer** and owns development,
+improvements, fixes and technical delivery. **Claude Code is the independent reviewer.** Codex has the
+final decision on review findings and technical acceptance, records the rationale and verification,
+and implements the resulting changes. Claude reviews rather than taking the implementation baton
+unless explicitly assigned a bounded change. The Operator retains scope and permission decisions.
+These roles govern development of Mercury itself; other projects using Mercury retain their own roles.
+See the Mercury application role section in the resolved `$MERCURY_PROTOCOL_DOC` for the review workflow.
 
-```sh
-mercury --check
-mercury doctor
+## Where things resolve (S3a: one shared resolver)
+Every Mercury tool sources the sibling library `bin/mercury-resolve.sh` (located through its own path, symlinks
+resolved) and gets the same three anchors: APP = the tree the tool runs from (`MERCURY_SOURCE_ROOT` overrides
+it; never the cwd or the collab), ROOT = the Mercury home (`MERCURY_HOME` — the legacy alias — else `MERCURY_COLLAB`, else the
+default), COLLAB = the selected collaboration workspace (`MERCURY_COLLAB`, else the legacy alias `MERCURY_HOME`, else the default). The one default is `$HOME/.mercury` for source and installed apps — the same rule for the launcher, the coordinator, doctor, memory, session,
+plan, package, verify, init and `mercurynew`. Resolving never writes. An older legacy `collab` workspace under the home directory is left untouched; use explicit bindings to inspect or migrate it.
+Running a source command uses the same home as the installed command. Engineering tests must use a disposable `HOME`. An explicit COLLAB routes a bound command
+even when an inherited HOME is stale; inherited values never choose a NEW launch's project (the menu does). Every
+internal delegation passes both names explicitly (the legacy alias `MERCURY_HOME=<root>` beside `MERCURY_COLLAB=<collab>`); a
+launch exports HOME=<root> and COLLAB=<project collab>. The flight recorder stays unbound without an explicit
+binding. Source-home operations (`mercury release`, the installer's and updater's workspace) use the explicit
+HOME root, never the collab; `mercury doctor --project <name>` selects that project's collab and runtime while
+the supplied root stays. Where a coordinator or plan function region is extracted and sourced without the library (the FSM
+test harnesses), only an explicit binding is accepted — nothing guesses a workspace.
+
+`mercury package compare` enumerates both trees before filtering their package payloads, so a home
+with extensive retained history can take time to compare. It uses the same file selection as export:
+a Git checkout includes tracked and unignored files, while a plain directory includes its present files.
+For example, an ignored untracked `bin/helper` is absent from a checkout's package but present in an
+ordinary filesystem copy, so comparing those trees reports a difference. This does not establish which
+version is newer and never authorizes overwriting either tree.
+
+New agent commands export `MERCURY_REPO` for the repository and `MERCURY_COLLAB` for coordination.
+The former `MERCURY_PROJECT` and `MERCURY_PROJECT_BRIEF` values are no longer forwarded. Use
+`mercury whoami` for the current repository and brief; the brief is the project record at
+`$MERCURY_COLLAB/project.md`. Stale values inherited from a shell or tmux server are cleared.
+
+## Projects and homes at a glance
+A Mercury **home** is the root that holds Mercury's own state and every project's coordination workspace (its
+collab). A fresh install creates a **v2 home** (`~/.mercury` for source and installed apps): it carries the `.mercury-home` marker, a `projects/` record tree with one directory per project
+(`projects/<id>/` holds the record `project.md` plus HANDOFF.md, logs, memory, notes, state — never an app or
+doc clone) and the self record `projects/mercury`. A home without the marker is a **legacy home** (the registry
+file `~/.config/mercury/projects.tsv`, brief files, one collab directory per project that you name); its files are retained, but launch, registration and import require migration. Convert it only with
+the explicit, journaled, reversible `mercury migrate layout`
+(`--dry-run` first). Every project has an immutable **id** (a name slug for direct registration/import or named creation;
+`p-<YYYYMMDD-HHMMSS>` for an unnamed creation or menu 0.a import, with a collision suffix when needed).
+Registration/import within a preallocated session keeps that id unchanged. Each project has its collab
+`<home>/projects/<id>`, a tmux session `mercury-<id>` and a runtime `<collab>/state/live`; the display name
+(`project_name`) and the repository (`repo_dir`) live in the record and are read at use time.
+
+What a launch does in a v2 home:
+- `mercury` shows the menu: `0. Create a new project`, `0.a New Project Import`, `1. Mercury` (the application
+  itself), then the ready projects in creation order; records the menu cannot launch (provisional, needs-repo,
+  archived, invalid) are listed unnumbered with the way forward.
+- `0`, `0.a` and `mercury new [label]` allocate the new project's permanent id, record (`state: provisional`)
+  and collab BEFORE the agents start (a label reserves `slug(label)`), then launch both agents and the
+  coordinator bound to that collab. In that session `mercury add-project "<name>" "<repo_dir>"` (first contact)
+  or `mercury import <dossier.md>` (import) finalizes THAT record in place — name, repo and state are written
+  into it; nothing moves, no restart, the coordination files stay where they are. Either agent may run it; a
+  second attempt is refused as already finalized. A native `--resume`/`--fork-session` is refused for such a
+  launch (a new project has no prior conversation).
+- `2..N+1` launch an existing project; inside a pane `mercury whoami` prints the binding, the record and its
+  `record_state`.
+- From any shell: `mercury add-project "<name>" "<repo_dir>"` registers a new project; `mercury add-project
+  --finalize <id> "<name>" "<repo_dir>"` and `mercury import --finalize <id> <dossier.md>` complete a provisional
+  record; `mercury import --dry-run <dossier.md>` prints the plan and writes nothing; `mercury doctor
+  [--project <id>|mercury]` checks the home, every record and a project's runtime.
+Launch, registration and import require a complete v2 home. Missing homes name the explicit
+`mercury init <home>` command; legacy homes name `mercury migrate layout --dry-run`;
+incomplete v2 homes name repair. These refusals write nothing and never launch child tools.
+Nothing happens implicitly: no migration, id rename, install or push. `mercury new` never archives or
+resets session state. Diagnostics, update/package and explicit migration/archive recovery remain available.
+
+## Project records and the layout boundary (S3b)
+A home that carries the `.mercury-home` marker is a **v2 home**: its projects are directories `projects/<id>/`
+each holding ONE record, `project.md` — a strict header (`protocol_version`, `record`, `project_id` = the
+directory name, `project_name`, `state`, `repo_dir`, `created`, ...) read by one parser that never looks past
+the first blank line, followed by the editable brief. The menu lists the valid active records in `created`
+order (2..N; ties by id); directories without a record (session archives, interrupted claims) are skipped,
+invalid records and legacy registry rows are shown unnumbered and are never selectable; menu 1 (Mercury)
+binds the self record `projects/mercury`; first contact and import bind a permanent provisional record (S4, below). Registration is
+`mercury add-project "<name>" "<repo>"` (two arguments; the collab is Mercury's decision): under the home lock
+the repository is checked for uniqueness across records (physical paths), the id is claimed atomically
+(`mkdir projects/<slug>`), a hidden staging directory receives the project-collab baseline (HANDOFF, logs,
+memory, state — never an app or doc clone) and is renamed onto the claim, so a record is visible only when
+complete. `mercury import` behaves the same and reports that the dossier's `collab_dir` is ignored. Create a
+v2 home with `mercury init <dir>` (complete source-home scaffold + marker + self record);
+`mercury init --refresh` on a v2 home validates the whole boundary (marker content, `projects/`, the required self
+record, every record) and writes nothing — an incomplete home FAILS and names the repair, `mercury init <dir>
+--layout v2` on the existing home, which writes only the missing self record.
+If the home carries application files, refresh also compares their shipped content with the invoking app
+and refuses different or unverifiable source. This conservatively protects potentially unshipped work;
+it does not claim which copy is newer. State-only homes skip that comparison. No home files are changed.
+The shared record validator requires no control bytes in the header, every key once, `created`/`finalized` ISO-8601 UTC stamps, `created_by` in
+{init, add-project, import, migrate}, an existing repository for active/ready records; `repo_dir` locators
+`$HOME/`, `~/` (the user's home) and, spelled after the legacy alias, `$MERCURY_HOME/` (the home the record lives in, never the environment) are
+literal prefixes. `mercury whoami` and `mercury doctor` (both modes, once) use the same validator: an invalid
+record fails closed. Registration and `mercury import --dry-run` share one read-only preflight (control bytes,
+absolute existing repo, slug truncated to 40, reserved ids, repo outside the record tree, canonical-repo
+uniqueness, id claim), so a dry-run plan and the registration agree; only a staged record that passes the
+validator for its intended id is published. Valid records the menu cannot launch (`needs-repo`, `provisional`,
+`archived`) are listed unnumbered with their state and the way forward. Every pane and the tmux session carry
+`MERCURY_STARTUP_DOC` / `MERCURY_PROTOCOL_DOC`, the resolved operating documents (a project collab holds state
+only); both are binding names — set per launch, scrubbed like every other binding, never inherited or forwarded as
+settings. The marker has ONE interpretation: exactly the two lines `protocol_version: 1` and `layout: 2`, each once and nothing
+else; a duplicate, conflicting or unknown line makes the home unsupported, never current v2:
+the menu, registration, import and `mercury whoami` refuse it, and only the explicit self-record repair of a
+supported home writes. Registration and import require the complete boundary first (an incomplete home names the
+repair; nothing is written). In a v2 home `mercury whoami` needs a present, valid record, including first-contact/import sessions; diagnostics for an older
+bound project session can still read its legacy brief or launch-time values. The repair runs under the home lock, preserves any
+existing path at the record location (file, directory or link), claims an absent self collab with `mkdir`, commits
+the validated record with `link(2)` (a destination created meanwhile is refused atomically) and scaffolds the
+baseline with lstat semantics: an existing baseline path of any type, links and their targets included, is left
+alone and never written through, only absent files are created (staged, then `link(2)`, so a late arrival is never
+overwritten), and a failed repair removes only the objects it created that are still unchanged, reporting anything
+it retained. Rollback rechecks a file after moving it into private staging; if changed content cannot be restored
+because another writer claimed the original name, both versions are kept and the recovery path is reported.
+A fresh `mercury init <dir> --layout v2` refuses a path that cannot be recorded and
+validates the staged self record for its intended home before publishing anything. A home without the marker
+is **legacy** and requires explicit migration before launch, registration or import. Its files are retained;
+nothing is migrated implicitly. Session archives now live under
+`<collab>/sessions/`; archives parked under the old `projects/` namespace stay listed and restorable.
+
+## Layout migration and the fresh-install default (S3c)
+A fresh install creates a **v2 home** (`WORKSPACE init=... layout=v2`: marker, `projects/`, self record named by the
+home's final path). An existing home is never converted implicitly: the installer preserves a legacy home
+byte-for-byte (`WORKSPACE legacy-preserved=1`), validates a v2 home read-only (`v2-validated=1`, or
+`v2-incomplete=1` with the repair route), and `mercury doctor` reports a legacy home as `WARN records.layout`.
+The explicit route is `mercury migrate layout`: `--dry-run` is read-only (no lock, no journal, no scratch) and prints
+the whole plan — one `PROJECT` line per registry row (id preserved from the brief, else the slug; `created`
+preserved when monotonic in registry order, else synthesized; `ready` or `needs-repo`), `RETAIN` lines for every
+original that is kept as `<path>.migrated-<ts>`, `SELF`/`ARCHIVE`/`UNKNOWN`/`LEDGER`/`MARKER` lines for the root, and
+`WARN` lines (duplicate repositories migrate with a warning). `SIZE` lines separately count full external copy
+inputs (including temporarily copied app clones), the retained subset, and self state moved by rename. Counts are
+logical regular-file bytes and objects, with symlinks counted but never followed. They are not allocated disk space
+or a reservation: allow additional space for generated baselines, records, metadata and the journal. The plan refuses
+unreadable size inputs and cross-filesystem self/staging/publication renames before writing. Check free space on the
+actual destination filesystem; self artifacts moved within it do not require another full artifact copy.
+`--confirm` re-derives the plan under the home lock
+(`<home>/.mercury-home.lock`), holds every collab's runtime lock (a launch starting meanwhile is refused by its own
+claim step), refuses live coordinators and reservations, then runs ONE journaled transaction under
+`<home>/.migrate/<ts>/`: each collab is COPIED as objects (hidden files, symlinks, empty directories, unknown content;
+old app/doc clones excluded and reported as `DRIFT` when they differ from the app) and VERIFIED against a manifest
+before publication, its legacy `projects/` archives move to `sessions/`, the record is validated for its intended id
+and home, the root's collaboration state moves into `projects/mercury/` (root archives into its `sessions/`, unknown
+root entries stay in place, the root keeps a neutral baseline), the native ledger moves byte-for-byte (ids recorded at
+the old path are refused by the resume guard at the new location; launch fresh), the originals are renamed
+`*.migrated-<ts>` (collabs, the registry, the brief directory), and the marker is committed LAST. A v2 home with
+leftover registry rows migrates only the rows. Ambiguity refuses before any write: duplicate ids, a collab that is
+the home, nested or symlinked collabs, stray entries under the root's `projects/`, an unsupported marker, a partial
+journal. Every mutation is preceded by a durable
+intent row in the journal and followed by a completion row, so a crash between a filesystem move and its record is
+reconciled from the filesystem; the journal is validated data (format, roots, operation kinds, path roles) and never
+a command list. `--rollback` reverses the latest journal (committed or interrupted; restartable): originals renamed
+back without overwriting a newer arrival, directories the migration created removed only while empty, copied trees
+and generated files removed only while they still match their recorded manifest or checksum — anything changed since
+(a self record edit, a note added to the neutral root baseline, an edited marker, a type replacement, a later file
+in an interrupted copy) is retained and reported at its recovery path - each candidate is first parked under a private
+journal name and verified as that object, per object for copied trees, no path component is ever followed through a
+link, every restoration is atomic and never replaces an object that appeared at the destination (both are kept and
+reported), and a directory is removed only when the transaction or the copy inventory owns it and it is empty, so a
+later empty folder survives too; the marker is removed; `migrate status` prints the layout and journal state.
+Launches share the transaction boundary: a launch's claim step probes the home lock and refuses while a migration,
+rollback, registration or repair holds it. `mercury init --refresh` on a legacy workspace is zero-write (the route
+is the migration); the installer invokes the initializer by its actual capability (staged v2 with `--final-home`,
+direct v2 for an S3b-era initializer, a reported legacy workspace for older ones). Not a host operation: the real
+home migrates in S6's no-live window.
+
+## Upgrading existing installations
+<!-- codex — 2026-09-20 — protocol_version: 1: portable manual upgrade entry -->
+For the first upgrade to the new project layout, close Mercury's agents and tmux sessions, then
+run these commands in your distribution checkout from a separate terminal:
+
+```bash
+git pull --ff-only
+./install.sh --upgrade
 ```
 
-This template is intentionally non-project-specific. Point agents at a project with `MERCURY_PROJECT`,
-or use `MERCURY_CLAUDE_DIR` and `MERCURY_CODEX_DIR` for per-agent working directories.
+The downloaded wrapper verifies the release before running the shipped `bin/mercury-upgrade`
+script. It checks the migration plan, installs the application, migrates legacy project state
+when needed, and runs doctor. Repeating it skips an already matching application and a completed
+layout migration. Preview with `./install.sh --upgrade --dry-run` (no writes). Custom installations
+use `--home DIR --current-link PATH --bin-dir DIR`; keep the same values on every run. Run from a
+distribution checkout outside the Mercury home; a source checkout is not overwritten by this flow.
+
+The script prints a recovery directory under the installation prefix. Keep it, the previous app,
+all `.migrated-*` originals and migration journals until fresh-project checks pass. Its `RECOVERY.txt`
+contains commands using this machine's actual paths. On interruption, rerun the same command;
+a partial migration refuses further updates until the reported layout rollback is resolved. No
+agents are killed and no project handoff is rewritten. Keep independent backups before migration.
+After success, reopen Mercury with fresh conversations and verify each project's identity, saved
+checkpoint and handoff/reply. Native conversations bound to the old collaboration path stay historical.
+
+Normal `mercury --update` replaces the installed application and preserves existing project workspaces.
+The number of registered projects does not change that boundary. Layout migration is a separate,
+explicit operation for legacy homes; it must run after every Mercury session on that home has closed.
+
+For each machine, keep an independent backup of its Mercury home, legacy project collaboration
+folders, project registry/briefs and repository checkouts before its first layout migration. Keep
+that machine's previous installed version and migration journal until restart checks pass. Do not
+copy another machine's recovery bundle or run a host-specific one-time upgrade script there.
+
+1. Close all Mercury agents and sessions. In a separate terminal, record the physical path of the
+   current installed application (`cd "$HOME/.local/share/mercury/current" && pwd -P`) for recovery.
+2. Obtain the corrected release from your configured distribution channel, then run `mercury --update`.
+   A source installation instead uses `mercury update --confirm --source /absolute/path/to/source`.
+   Do not proceed if updating fails or leaves a pending version; inspect the result first.
+3. Run `mercury migrate status`. For a legacy home, run `mercury migrate layout --dry-run`, verify
+   that every registered project appears and that the reported copy input fits on the destination,
+   then run `mercury migrate layout --confirm`. A v2 home without leftover registry rows needs no
+   migration. The dry-run and confirm must use the same home and registry bindings.
+4. Run `mercury doctor --all`. Check every project record and repository path, then reopen Mercury
+   with fresh conversations. In both agent panes check `mercury whoami`: project, repository,
+   collaboration directory, application and STARTUP/PROTOCOL paths must agree. Confirm that each
+   project's saved checkpoint is available and that a real review handoff reaches the other agent.
+   A generic doctor pass alone does not prove live handoff delivery.
+
+If migration fails, keep the reported journal and originals; do not prune or rerun initialization.
+With all sessions closed, use the new application's `mercury migrate layout --rollback`. Only after
+layout recovery succeeds should you roll the application back with `mercury update --rollback --to`
+and the physical old-version path saved in step 1. Stop on a rollback error; `PASS-RETAINED` means
+newer work was preserved at the reported recovery paths and needs inspection. A failed ordinary
+application update does not require layout rollback when no migration was attempted.
+
+Application copies of the task/lock instructions live in `templates/workspace/generic/`. Workspace
+`$MERCURY_COLLAB/tasks/README.md` and `$MERCURY_COLLAB/locks/README.md` belong to collaboration state and may move during migration
+or contain local edits; packaging excludes them. Their canonical templates remain shipped and are
+used to initialize new projects. Do not restore duplicate source-root copies to silence an update
+comparison. Local restart receipts and validation notes stay in the collaboration workspace.
+
+## Move Mercury context to another computer (S5)
+Finish the source computer's Mercury sessions before copying, and use a fresh destination directory.
+Keep repository checkouts outside the Mercury home and copy/clone them separately. On the destination:
+
+```bash
+test ! -e "$HOME/.mercury" &&
+rsync -a --exclude 'projects/*/state/live/' --exclude '.migrate/' --exclude 'local-profile/' \
+  old-host:.mercury/ "$HOME/.mercury/"
+bash "$HOME/.mercury/install.sh" --from-home "$HOME/.mercury" --dry-run
+bash "$HOME/.mercury/install.sh" --from-home "$HOME/.mercury" --install --confirm
+mercury doctor --all
+mercury project set <id> repo /path/to/the/repository
+```
+Replace `old-host` and the final command's project id/path. Do not merge into an existing home with rsync:
+the destination must be the installed launcher's `$HOME/.mercury`. `--from-home` refuses a different
+location before writes. Inspect or move an existing destination yourself before transferring; the installer
+does not merge homes. The commands above require Mercury's application files in the copied home.
+For a state-only home, use a current generic export's installer and explicitly select that export.
+Create one from a chosen source with `mercury package build --source /path/to/source --output /path/to/export`
+(the output must be new or empty), then run:
+
+```bash
+bash /path/to/export/install.sh --from-home "$HOME/.mercury" --source /path/to/export --dry-run
+bash /path/to/export/install.sh --from-home "$HOME/.mercury" --source /path/to/export --install --confirm
+```
+
+`--source` names a generic application export, not another home to merge. Without it, the copied home's
+application clone is installed. That clone may lag the source computer's installed version: `init --refresh`
+does not refresh a v2 home's application files. Confirmation selects this application even when the
+destination already has an installation; there is no release/version comparison in this installer path,
+so an older clone can replace a newer installed application. The plan names the application source and
+reports any existing installation. Select a known current export with `--source` when appropriate.
+
+`--from-home` validates the copied v2 home and builds a verified generic application package through the
+normal immutable installer. Dry-run validates the records and application-file prerequisites, lists each
+project's destination state, and writes nothing; it does not build or verify a package. Confirmation builds
+the copied application's package in temporary scratch (removed on exit), then verifies it before install.
+With an explicit `--source`, confirmation verifies that export directly. Confirmation
+keeps all project context in the copied home, normalizes the self record's repository locator, and parks
+active/ready projects whose repositories are missing as `needs-repo`. Literal home-relative locators
+continue resolving on the new computer without rewriting briefs or history. Preparation is atomic per
+record and restartable: completed record changes are retained if a later preparation or app-install step
+fails. Fix the reported issue and retry; an existing version label is never overwritten.
+
+`mercury doctor --all` inventories all records read-only, reports canonical duplicate repositories, and
+continues past missing repositories. Missing paths and `needs-repo` produce warnings naming
+`mercury project set <id> repo <path>`. That command updates the existing record and changes `needs-repo`
+to `ready`, preserving its id, collab, creation metadata and brief. Archived projects remain archived;
+provisional projects use `add-project` or `import` to finish setup. Missing paths, duplicate repositories,
+collab-nested repositories and changes to a live project are refused. Repair checks repository ownership
+against every record with an existing repository, including archived records; registration checks active/
+ready owners. A `needs-repo` record stays parked even if its path exists on the new computer; use the same
+`project set` command with that path to make it ready explicitly. Supported literal locator prefixes
+can be quoted in place of an absolute path. A repeated repair to the same path changes nothing.
+
+The copy excludes project runtime, migration journals and local profiles; the installer refuses these
+excluded paths if they are present. V1 transfers Mercury context. Repository checkouts, provider credentials
+and native conversation transcripts need their own transfer; files deliberately stored inside the copied
+home are copied by rsync, so keep those outside it. Historical native ledger/archive bindings are preserved,
+not rebound to the new computer: launch fresh native conversations after a move.
+
+## Permanent project binding before launch (S4)
+In a v2 home a new project is bound to its permanent location from the first moment. Menu `0`, `0.a` and
+`mercury new [label]` allocate the project's immutable id, its record and its state-only collab
+`<home>/projects/<id>` BEFORE the tmux session, the agents or the coordinator exist: a named creation
+(`mercury new "<label>"`) reserves `slug(label)` as the id (refused before launch when that id is registered,
+claimed or reserved), a bare `0` / `0.a` mints `p-<YYYYMMDD-HHMMSS>` (a same-second collision takes `-2` ..
+`-9`). The allocation is `mercury add-project --provisional [label]` in a child under the home lock (a short
+critical section; the launcher never holds the home lock across tmux work), after every side-effect-free
+refusal (flag parse, native-resume guard) and before the conversation ledger row, the identity line and any
+tmux call; it publishes a record with `state: provisional` (no name needed, no repo) plus the state-only
+baseline through the same staged claim-and-rename path as registration. Both panes, the tmux session
+environment, the runtime (`<collab>/state/live`), the coordinator, the ledger and the identity line bind to
+that collab and id (`MERCURY_PROJECT_ID=<id>`, `MERCURY_COLLAB=<home>/projects/<id>`, session
+`mercury-<id>`, `MERCURY_FIRST_CONTACT=1` / `MERCURY_IMPORT_MODE=1` still mark the mode); `--dry-run`
+reports the plan (`binding=provisional`, the planned id) and writes nothing. Inside that session `mercury
+add-project "<name>" "<repo>"` and `mercury import <dossier>` FINALIZE the same record in place: under the
+home lock, after the shared preflight in finalize mode (the target must be a valid provisional record;
+canonical-repo uniqueness is rechecked), the new record - same id, same `created`, name, repo, `state:
+ready`, `finalized`, the dossier's UNVERIFIED context and its provenance copy under `imports/` for an import -
+is staged hidden, validated for its id and home, and replaces the provisional record with one rename; the
+directory, runtime, logs, memory, notes and ledger are untouched, nothing is moved or re-pointed, and the
+session continues without a restart (`mercury whoami` prints `record_state` and resolves the name and repo
+from the record). Two competing finalizers (one per agent) see one consistent result: the second is refused
+"already finalized as '<name>'"; a duplicate repository, an invalid dossier and `import --dry-run` leave the
+record byte-for-byte unchanged. The bound session is recognised only through the launcher's pane binding
+(`MERCURY_AGENT` + the mode flag + a project id that is a record + the collab equal to `projects/<id>`);
+stale or inherited exports never finalize anything - they register an ordinary new project, as does an
+unbound `add-project`. From any shell `mercury add-project --finalize <id> "<name>" "<repo>"` and `mercury
+import --finalize <id> <dossier>` complete a provisional record (an abandoned one is listed unnumbered in the
+menu with that route); a ready record is never re-finalized. Two simultaneous new-project launches get
+independent ids, collabs, sessions and runtimes: registration, allocation, finalization and the launch's
+own admission probe wait a bounded time (`MERCURY_LOCK_WAIT_SECONDS`, default 15; 0 = refuse at once)
+for a SHORT home transaction instead of refusing immediately; a long one (migration, rollback) still
+refuses. A launch that fails after the allocation (tmux) leaves the provisional record in place and
+understandable. A new project has no prior native conversation: a native `--resume`/`--fork-session` in
+`MERCURY_CLAUDE_FLAGS` is refused for menu `0` / `0.a` / `mercury new` before the allocation and before any tmux call (a
+returning project's same-record resume is unchanged). An import's provenance copy `imports/<id>-dossier.md` is
+checked read-only by the plan and the confirm alike (absent: placed; identical: reused; different: a conflict, never
+overwritten); a record publication that fails after the copy was placed leaves that copy in place (the cleanup never
+touches a public name, so a late edit or replacement is never lost) and the retry reuses it while it is identical
+or reports it as a conflict once it differs. Ids are
+immutable: no rename verb, `project_name` is the display name. The reserved ids are
+`mercury`, `bootstrap` and the `p-<stamp>` form. Legacy bootstrap launch and three-argument registration
+are retired; migrate the home explicitly before starting another session.
+
+## Project identity (S2)
+Every launch composes ONE identity line from its binding — `MERCURY identity: project_id=<id>
+mode=<self|project|first-contact|import> collab=<COLLAB> app=<APP> session=<session> launch_id=<id>
+record=<COLLAB>/project.md|(none) launch_name=<name> launch_repo=<repo> - project name and repo come from the
+record at use time (mercury whoami); ...` — immutable anchors plus the record locator; the launch-time name and
+repo are labelled as such because the project RECORD is the source of truth for those mutable fields.
+Both agents receive it every turn, after the Operator's own instructions: Claude Code as the LAST
+`--append-system-prompt` (an `--append-system-prompt` of your own in `MERCURY_CLAUDE_FLAGS` is kept as the
+first part), Codex as the LAST `-c developer_instructions=` whose TOML string is
+`<effective developer_instructions>\n<identity line>`. The effective value is what codex itself renders for
+the pane: `codex <the pane's exact argument vector> debug prompt-input`, run from the pane's working
+directory (so global, profile, project-local `.codex/config.toml` and your own `-c` overrides all count),
+bounded by `MERCURY_IDENTITY_RENDER_TIMEOUT` seconds (default 15), and run before the launcher reserves the
+runtime or touches tmux. If the renderer is unavailable, fails or times out, the codex flag is omitted with a
+notice — your configuration is never replaced silently. `MERCURY_IDENTITY_FLAGS=0` removes the two
+instruction flags (kill switch); `MERCURY_CLAUDE_FLAGS` / `MERCURY_CODEX_FLAGS` replace only the autonomy
+flags.
+
+Launch flags have ONE interpretation. `MERCURY_CLAUDE_FLAGS` / `MERCURY_CODEX_FLAGS` are split once by the
+launcher under POSIX quoting rules (single quotes literal; double quotes and backslashes honoured, a backslash-newline outside single
+quotes is a removed line continuation and a trailing backslash is kept, as bash does; a quoted value may
+contain newlines) and the resulting words are what the pane command, the codex renderer and the
+native-resume guard all see — the panes receive the words quoted, never the raw string, so no shell
+re-interprets them. Nothing is expanded: a `$`, a backtick or a leading `~` outside single quotes is REFUSED
+before any side effect (expand it in your own shell before exporting, or single-quote it to keep it
+literal); an unbalanced quote is refused too. The line is exported as `MERCURY_IDENTITY_LINE` into the panes and the coordinator,
+printed by `mercury whoami` (which reads `project_name`/`repo_dir` from the record and fails closed on a record
+of another project id or collab; `record_source` says whether the record, a legacy record or the launch
+environment answered), and written as an `identity:` header into wake files, `state/current-task.md` and
+recall packet files.
+
+Native conversations (provenance + resume guard). A Claude conversation reuses its ORIGINAL system prompt on
+a native resume, so every generic launch mints Claude's conversation id (`--session-id <uuid>`) and records
+`native_id agent project_id collab launch_id created` in `<COLLAB>/state/conversations.tsv`. The guard walks
+the parsed flags with a finite supported option contract that mirrors Claude Code 2.1.x: a mandatory value
+is always the next word even when it looks like a flag (`--append-system-prompt "--continue"` is data), an
+optional value is taken only when it does not start with `-`, a short cluster is read like the native
+parser (`-pr<id>` is `-p` then `-r<id>`; the supported short letters are c p v h r d w n, any other short
+letter is refused — use the long form), and a verb that is merely an option value is not an entry. A native
+`--resume <id>` / `--resume=<id>` / `-r <id>` / `-r<id>` in `MERCURY_CLAUDE_FLAGS` is allowed only when the
+ledger records that id for the selected project AND this collab; a same-binding fork (`--resume <recorded>
+--fork-session`) mints a NEW conversation id (or honours your `--session-id`), records it, and passes it
+so the fork can be resumed later; `--session-id` with `--resume` but without `--fork-session` is refused
+(Claude's own rule). An id recorded for another project or collab, conflicting ledger rows, an unknown or
+pre-S2 id, the interactive picker (`--resume`/`-r` without an id), `--continue`/`-c`, `--from-pr`,
+`--teleport`, `--cloud`, and codex's native `resume` or `fork` subcommands are refused before any tmux
+work. An Operator-supplied `--session-id` on a fresh launch is honoured and recorded. This is distinct from `mercury resume <archive-id>`, which restores a
+parked Mercury archive (Tier A) and refuses an archive parked under another project id or collab unless
+`--rebind` is given.
+
+Native trust dialogs. The codex CLI asks once per repository ("Do you trust the contents of this directory?",
+observed on codex-cli 0.153.4) and Claude Code asks once per working directory; the Operator answers in the
+pane and the CLI persists its own decision — Mercury never writes either configuration. The coordinator's
+readiness gate does not type into those dialogs: with the captured 0.153.4 dialog screen every dispatch
+transport returns without sending (regression fixture tests/fixtures/codex-trust-dialog-0.153.4.ansi), and a
+ready prompt dispatches normally. Dialog detection for other CLI versions is not guaranteed by that fixture.
 
 ## Launcher project menu
 
-Running `mercury` with no arguments (and no explicit `MERCURY_PROJECT`/`MERCURY_COLLAB` binding)
-shows the project menu:
+Running `mercury` with no arguments shows the project menu (inherited `MERCURY_PROJECT`/`MERCURY_COLLAB`
+values never pick a project; `--select <n>` and `MERCURY_PROJECT_SELECT=<n>` are the explicit selectors):
 
-- `0. Create a new project` — FIRST CONTACT: the agents align, then help you define and register
-  the first project. Default on a fresh install.
+- `0. Create a new project` — FIRST CONTACT: the agents align, then help you define and register the
+  project (name, repo path, first job). Default on a fresh install. v2 home: the project's permanent id,
+  record and collab are allocated before the agents start (`mercury new "<label>"` reserves the id
+  `slug(label)`; a bare `0` gets `p-<stamp>`), the session is bound to that collab, and the registration the
+  agents run finalizes the same record in place.
 - `0.a New Project Import` — STATIC sub-option of 0 (deliberately lettered so existing numbers
   never shift): transfer a project from an external Claude session. The agents launch with
   `MERCURY_IMPORT_MODE=1`, offer you the transfer sheet (`templates/transfer/TRANSFER-SHEET.md`)
   if you still need to produce the dossier, then wait — drag-and-drop your completed
   `MERCURY-DOSSIER.md` into either agent pane and that agent validates and runs `mercury import`,
-  then continues the work in-session. Never the default — always an explicit choice.
-- `1. Mercury` — STATIC self mode, always listed and never stored in the registry: work on the
-  Mercury application itself. Both agents launch knowing the Operator intends to modify or learn
-  about Mercury, with `MERCURY_SELF=1` exported. Never the default — always an explicit choice.
-- `2..N+1` — your registered projects, in registry order. With any registered project, the
-  default selection is `2` (the first project).
+  then continues the work in-session (v2 home: the import finalizes the session's own record in place).
+  Never the default — always an explicit choice.
+- `1. Mercury` — STATIC self mode, backed by `projects/mercury/project.md` in a v2 home and
+  never an ordinary project menu row or legacy registry entry: work on the Mercury application
+  itself. Both agents launch knowing the Operator intends to modify or learn about Mercury, with
+  `MERCURY_SELF=1` exported. Never the default — always an explicit choice.
+- `2..N+1` — your projects: the valid ready records in creation order. With any project registered, the default selection is `2` (the first).
 
-`MERCURY_PROJECT_SELECT=<n>` pre-answers the menu with the same numbering for scripting and
-`--dry-run` (note: `1` selects Mercury self mode, not the first registered project; the exact
-tokens `0a` / `0.a` select New Project Import). The name
-"Mercury" is reserved: `mercury add-project` refuses it so a registry row can never shadow the
-static option. Every project needs its OWN dedicated collab dir (one collab = one project):
-`add-project` also refuses a collab dir that resolves to, nests inside, or would contain the
-shared self workspace (`~/.mercury` on an installed host, `$HOME/collab` otherwise), because that
-directory carries Mercury's own coordination state and a project overlapping it would mix batons
-across projects. Create the repository directory before registering. Registration creates and verifies
-the workspace, writes its `project.md` identity and brief, then publishes the menu entry last. A failed
-registration rolls back its own files and can be retried. `mercury doctor` warns about registry rows that predate these guards. Registering
-a project never rebinds a running session — the agents continue the new project's work in the
-current session (repo via its absolute path) while coordination stays in the session's current
-workspace; the new collab dir is used by future `mercury` launches when the project is selected
-from the menu (`add-project` prints a reminder when run inside a bound session).
+`MERCURY_PROJECT_SELECT=<n>` pre-answers the menu with the same numbering for scripting and `--dry-run`
+(note: `1` selects Mercury self mode, not the first project; the exact tokens `0a` / `0.a` select New
+Project Import; `--dry-run` also prints `binding=provisional|self|project`). The ids `mercury`,
+`bootstrap` and the `p-<stamp>` form are reserved: `mercury add-project` refuses a name whose slug is one of
+them, so a project can never shadow a static option. Create the repository directory before registering.
+v2 home: `mercury add-project "<name>" "<repo_dir>"` — the collab is Mercury's decision
+(`<home>/projects/<slug>`), one active project per repository, a refusal writes nothing, and the record becomes
+visible only when complete. Repository paths equal to the home or inside its record tree are refused,
+including aliases. A first-contact or import session already IS the project's own session, so its
+coordination stays in place after registration. `mercury doctor` still reports problematic legacy registry
+rows to support explicit migration.
 
 ## Transferring a project from another Claude session
 
@@ -60,41 +458,76 @@ into Mercury with its context intact:
 
 1. Give that session the transfer sheet (`templates/transfer/TRANSFER-SHEET.md` — one file holding
    the instructions and the dossier skeleton). It produces a single `MERCURY-DOSSIER.md`: project
-   name, repo path, a dedicated collab dir, mission, a concrete First Job, repo state, completed and
+   name, repo path, a legacy collab-dir field (retained in dossier format 1 but ignored; Mercury keeps the
+   record at `<home>/projects/<id>`), mission, a concrete First Job, repo state, completed and
    in-flight work, decisions with rejected alternatives, risks, verification commands, references.
    No secrets — the sheet forbids them.
 2. Run `mercury`, choose `0.a New Project Import`, and drag-and-drop the dossier into either agent
    pane (the agents offer to copy the sheet out for you first if you still need it, then wait).
    The receiving agent runs `mercury import --dry-run` to show the plan, then `mercury import`, and
-   continues the work in the same session. Alternatively, run
-   `mercury import <dossier.md> [--dry-run]` yourself and select the project from the menu.
-3. Everything imported is treated as UNVERIFIED external claims: the brief labels it, the agents
+   continues the work in the same session (v2 home: the import finalizes the session's own record in
+   place). Alternatively, run `mercury import <dossier.md> [--dry-run]` yourself and select the project
+   from the menu.
+3. Everything imported is treated as UNVERIFIED external claims: the record's brief labels it, the agents
    verify against the repository before acting on it, and the original dossier is kept at
-   `<collab_dir>/imports/` for provenance. A dossier that fails validation writes nothing.
+   `<collab>/imports/<id>-dossier.md` for provenance (an identical existing copy is reused, a different one
+   is a conflict and is never overwritten). A dossier that fails validation writes nothing.
 
 ## Commands
 
 - `mercury` — launch the two-agent session (shows the project menu when no binding is set).
-- `mercury new [label]` — archive the current session state and start fresh (first contact).
+- `mercury new [label]` — start a new project in the default v2 home (first contact). The label reserves
+  its id (see S4). Missing/legacy/incomplete homes require explicit init/migration/repair first; no archive or reset.
 - `mercury sessions` / `mercury resume <id> [--full]` — list archived sessions / archive current and
   restore a parked one.
-- `mercury add-project "<name>" "<collab_dir>" "<repo_dir>"` — register a project and write its brief.
-- `mercury import <dossier.md> [--dry-run]` — register a project from a completed Mercury Transfer
-  Dossier (an external Claude session fills in `templates/transfer/TRANSFER-SHEET.md`). Fail-closed:
-  a strict parse plus the full `add-project` guard set run before any write; `--dry-run` prints the
-  plan and writes nothing. The generated brief carries the imported First Job and context marked
-  UNVERIFIED (agents verify against the repo before trusting it), and the dossier is copied to
-  `<collab_dir>/imports/` for provenance. Fresh workspaces get a neutral startup baseline; imported
-  claims never become active batons or memory facts.
-- `mercury init [DIR] [--dry-run]` — create a complete workspace at DIR (default: `MERCURY_HOME`).
-  `init --refresh` overlays managed files while retaining local instructions and unknown files.
+- `mercury add-project "<name>" "<repo_dir>"` (v2 home) — register a project: its record and state-only
+  collab at `<home>/projects/<slug>`. Inside a first-contact/import session it finalizes the session's own
+  provisional record in place instead. `add-project --provisional [label]` allocates a provisional record
+  (the launcher's own route for menu 0 / 0.a / `mercury new`); `add-project --finalize <id> "<name>"
+  "<repo_dir>"` completes one from any shell. Legacy homes require explicit migration first.
+- `mercury import <dossier.md> [--dry-run] [--finalize <id>]` — register (or, inside a first-contact/import
+  session, finalize in place) a project from a completed Mercury Transfer Dossier (an external Claude
+  session fills in `templates/transfer/TRANSFER-SHEET.md`). Fail-closed: a strict parse plus the full
+  `add-project` guard set run before any write; `--dry-run` prints the plan and writes nothing, and it
+  agrees with the confirm about every conflict known beforehand. The record's brief carries the imported
+  First Job and context marked UNVERIFIED (agents verify against the repo before trusting it), and the
+  dossier is copied to `<collab>/imports/<id>-dossier.md` for provenance. Fresh collabs get a neutral
+  startup baseline; imported claims never become active batons or memory facts.
+- `mercury init [DIR] [--layout v2] [--dry-run]` — Plain init creates a v2 home, ready for launch.
+  An explicit DIR wins; otherwise it targets the home root (`~/.mercury` unless a home binding is set).
+  `MERCURY_HOME` is accepted as a legacy alias for that root; a collaboration-only binding never picks the home.
+  `--layout v2` remains an explicit spelling for new homes and repairs only a missing self record on an
+  existing v2 home. Plain init refuses existing homes; it never implicitly repairs or migrates them. `init --refresh` validates a v2 home read-only and
+  preserves a legacy workspace byte-for-byte (it prints the migration route); it never overlays files.
+  A v2 home's application files must match the invoking app's shipped source or refresh refuses with
+  `drift=different|unverifiable` and keeps everything. Inspect using `mercury package compare --source
+  /path/to/home --reference /path/to/app` (exit 0 same, 1 different, 3 unverifiable); this compares bytes,
+  executable permissions and link targets under one manifest, without inferring version order.
+- `mercury migrate layout --dry-run|--confirm|--rollback` / `mercury migrate status` — the explicit,
+  journaled, reversible conversion of a legacy home into a v2 home (see "Layout migration" below).
 - `mercury plan <command>` — plan instances + the autonomous phase walker (`init`/`list`/`show`/
   `validate`/`status`/`start`/`pause`/`resume`/`advance`/`abort`; run `mercury plan` for usage).
-- `mercury --check [--profile generic]` / `mercury doctor` — verify the install / run health checks.
-- `mercury whoami` — inside a Mercury session (an agent pane), print the binding: collab, repo, app,
-  app version, the STARTUP the agents were pointed at, and the mode; exits 2 in a plain shell (it
-  never guesses from the current directory or a default workspace).
-- `mercury update` — one command on a consumer host: fetch the configured channel into a private,
+- `mercury --check [--profile generic]` / `mercury doctor [--project <id|name|mercury>]` — verify the install /
+  run health checks (home boundary, every record, runtime); `--project` selects a project's collab by id or
+  name — a provisional or needs-repo record too — so two projects on one host are checked independently.
+- Session identity (S1): every launch is `mercury-<id>` (`mercury` for self mode; the immutable record id
+  for a registered or provisional project), with coordinator runtime at `<collab>/state/live`.
+  A live session is joined only under its own name; another live session on the same runtime or a
+  coordinator from a pre-S1 layout is named and the launch refused. Inherited `MERCURY_HOME` (legacy alias), `MERCURY_PROJECT` and `MERCURY_SESSION` never choose a launch: the menu shows with a notice.
+  `--select <0|0.a|1|N>` and `MERCURY_PROJECT_SELECT` are explicit selectors; `--session NAME` chooses
+  the session name. Record ids are unique and permanent; a session is joined only when its binding
+  equals the selection. The runtime is reserved
+  atomically from the launch preflight until the coordinator owns it, so competing launches on one
+  runtime cannot both start. Nothing exported by the launcher reaches the tmux server; the session carries
+  the complete selected binding (`-e`, stale server bindings overridden empty), the coordinator and panes
+  receive the binding explicitly with stale names scrubbed, and exported `MERCURY_*` settings are forwarded
+  explicitly.
+- `mercury whoami` — inside a Mercury session (an agent pane), print the binding: mode, project name and
+  repo (read from the record), collab, app, app version, the STARTUP/PROTOCOL the agents were pointed at,
+  the record, `record_source` and `record_state` (`provisional` while a new project is being configured,
+  `ready` afterwards); exits 2 in a plain shell (it never guesses from the current directory or a default
+  workspace).
+- `mercury --update` (also `mercury update`) — one command on a consumer host: fetch the configured channel into a private,
   push-disabled cache under the install root, verify the fetched commit's exact git objects with the
   INSTALLED tool (nothing fetched runs before that), install the release as `versions/<release>-<sha>`
   through the unchanged install chain, and repoint `current`. While a Mercury session is live the
@@ -116,8 +549,14 @@ into Mercury with its context intact:
   release. `--source DIR --dry-run|--confirm` keeps the developer-host form (source tree -> verified
   export -> new version); a host whose `update.conf` says `role=source` (`mercury update --save --role
   source --from <source home>`, one-time) updates from that source home and refuses `--from`.
+  With no `update.conf` and no explicit channel, a publishing home is selected automatically: it must
+  contain `bin/mercury`, `packaging/manifest.tsv` and the source-only `packaging/frozen-repo/install.sh`
+  and `pre-push`. The command prints `SOURCE_DEFAULT home=... evidence=...`, uses the existing source
+  update checks and live-session deferral, and writes no configuration. Consumer copies lack those
+  source-only tools and still need a channel. Any existing configuration (including empty/invalid
+  configuration) or explicit channel prevents this fallback; a broken channel never selects local code.
   `--source` with `--from`/`--save` is refused. Existing workspaces and development source files are
-  never touched (an inherited `MERCURY_HOME` that is not a Mercury workspace never becomes one).
+  never touched (an inherited `MERCURY_HOME` — legacy alias of `MERCURY_COLLAB` — that is not a Mercury workspace never becomes one).
   `mercury` prints a one-line notice from the cached check at launch and never fetches; the installed
   launcher activates a pending release before launching when no session is live. `mercury doctor`
   WARNs `update.available`, `update.pending` and `install.residue` (owner + next command, no deletion).
@@ -218,3 +657,5 @@ does and the full agent/Operator I/O — for permanent history and as a future t
 - `mercury: session 'mercury' already running - attaching.` into an empty or broken layout: a stale or
   half-built tmux session is present — run `tmux kill-session -t mercury`, then launch again. Current
   versions remove half-built sessions automatically when session setup fails.
+
+<!-- codex — 2026-09-12T00:10:29-05:00 — protocol_version: 1: repair rollback recovery-path contract -->

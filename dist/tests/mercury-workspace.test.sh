@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# codex — 2026-09-18 — protocol_version: 1: v2 registration failures and explicit recovery
+# codex — 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
 # codex — 2026-09-09T18:25:00-05:00 — protocol_version: 1
 # Real registration/init failure tests in a disposable HOME; no tmux or agent launch.
 set -uo pipefail
@@ -17,46 +19,27 @@ run() {
 }
 reg() { run "$ROOT/bin/mercury" add-project "$@"; }
 
-# W1: failed initialization cannot become a ready registry row or brief; retry must work.
-out="$(run env MERCURY_INIT_BIN=/usr/bin/false "$ROOT/bin/mercury" add-project \
-  Alpha "$WORK/alpha" "$WORK/repo with spaces" 2>&1)"; rc=$?
-if [ "$rc" -ne 0 ] && ! grep -q '^Alpha' "$REG" 2>/dev/null && [ ! -e "$BRIEFS/alpha.md" ]; then
-  ok W1-failed-init-not-registered
-else no W1-failed-init-not-registered "rc=$rc $out"; fi
-out="$(reg Alpha "$WORK/alpha" "$WORK/repo with spaces" 2>&1)"; rc=$?
-if [ "$rc" -eq 0 ] && [ -f "$WORK/alpha/STARTUP.md" ] && grep -q '^Alpha' "$REG"; then
-  ok W1-retry-after-init-failure
-else no W1-retry-after-init-failure "rc=$rc $out"; fi
-
-# W2: nonexistent code directory is not silently advertised as ready.
-out="$(reg Missing "$WORK/missing-collab" "$WORK/missing-repo" 2>&1)"; rc=$?
-if [ "$rc" -ne 0 ] && ! grep -q '^Missing' "$REG" 2>/dev/null && [ ! -e "$BRIEFS/missing.md" ]; then
-  ok W2-missing-repo-refused-before-registration
-else no W2-missing-repo-refused-before-registration "rc=$rc $out"; fi
-
-# W3: init returning zero without making a workspace is also a failed registration.
-out="$(run env MERCURY_INIT_BIN=/usr/bin/true "$ROOT/bin/mercury" add-project \
-  Empty "$WORK/empty-collab" "$WORK/repo with spaces" 2>&1)"; rc=$?
-if [ "$rc" -ne 0 ] && ! grep -q '^Empty' "$REG" 2>/dev/null; then
-  ok W3-empty-successful-init-rejected
-else no W3-empty-successful-init-rejected "rc=$rc $out"; fi
-
-# W4: project identity is discoverable in the collab without inherited environment.
-out="$(reg Identity "$WORK/identity collab" "$WORK/repo with spaces" 2>&1)"; rc=$?
-record="$WORK/identity collab/project.md"
-if [ "$rc" -eq 0 ] && [ -f "$record" ] && \
-  grep -qF "repo_dir: $WORK/repo with spaces" "$record" && \
-  grep -qF "collab_dir: $WORK/identity collab" "$record"; then
-  ok W4-self-describing-collaboration
-else no W4-self-describing-collaboration "rc=$rc $out"; fi
-
-# W5: unknown files in a nonempty target are never overwritten or registered as ready.
-mkdir -p "$WORK/occupied"; printf 'keep\n' > "$WORK/occupied/private"
-out="$(reg Occupied "$WORK/occupied" "$WORK/repo with spaces" 2>&1)"; rc=$?
-if [ "$rc" -ne 0 ] && [ "$(cat "$WORK/occupied/private")" = keep ] && \
-  ! grep -q '^Occupied' "$REG" 2>/dev/null; then
-  ok W5-nonworkspace-preserved-and-refused
-else no W5-nonworkspace-preserved-and-refused "rc=$rc $out"; fi
+run "$ROOT/bin/mercury-init" --layout v2 >/dev/null 2>&1
+P="$TEST_HOME/.mercury/projects"
+for n in empty identity occupied late crash racing foreign; do mkdir -p "$WORK/repo-$n"; done
+# W1: failed initialization never publishes a ready record; a retry succeeds.
+out="$(run env MERCURY_INIT_BIN=/usr/bin/false "$ROOT/bin/mercury" add-project Alpha "$WORK/repo with spaces" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && [ ! -e "$P/alpha" ] && ok W1-failed-init-not-registered || no W1-failed-init-not-registered "$out"
+out="$(reg Alpha "$WORK/repo with spaces" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && [ -f "$P/alpha/project.md" ] && [ ! -e "$P/alpha/bin" ] && ok W1-retry-after-init-failure || no W1-retry-after-init-failure "$out"
+# W2: a missing repository cannot become ready.
+out="$(reg Missing "$WORK/missing-repo" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && [ ! -e "$P/missing" ] && ok W2-missing-repo-refused-before-registration || no W2-missing-repo-refused-before-registration "$out"
+# W3: zero exit without a baseline is still a failure.
+out="$(run env MERCURY_INIT_BIN=/usr/bin/true "$ROOT/bin/mercury" add-project Empty "$WORK/repo-empty" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && [ ! -e "$P/empty" ] && ok W3-empty-successful-init-rejected || no W3-empty-successful-init-rejected "$out"
+# W4: record carries identity without relying on inherited environment.
+out="$(reg Identity "$WORK/repo-identity" 2>&1)"; rc=$?; record="$P/identity/project.md"
+[ "$rc" -eq 0 ] && grep -qx 'project_id: identity' "$record" && grep -qxF "repo_dir: $WORK/repo-identity" "$record" && ok W4-self-describing-collaboration || no W4-self-describing-collaboration "$out"
+# W5: an occupied destination remains Operator data, never scaffolded around.
+mkdir -p "$P/occupied"; printf 'keep\n' > "$P/occupied/private"
+out="$(reg Occupied "$WORK/repo-occupied" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && [ "$(cat "$P/occupied/private")" = keep ] && [ ! -f "$P/occupied/project.md" ] && ok W5-nonworkspace-preserved-and-refused || no W5-nonworkspace-preserved-and-refused "$out"
 
 # W6: direct failed init leaves no partial workspace; a repaired source can retry.
 mkdir -p "$WORK/broken-app"
@@ -76,8 +59,13 @@ if [ "$rc" -eq 0 ] && [ -f "$WORK/explicit target/STARTUP.md" ] && [ ! -e "$WORK
 else no W7-explicit-init-target "rc=$rc $out"; fi
 
 # W8: explicit refresh keeps source-only publishing tools, custom helpers and local instructions.
+# codex — 2026-09-18 — protocol_version: 1: real pre-v2 initializer for retained legacy fixtures.
+. "$ROOT/tests/fixtures/older-initializers/legacy-app.sh"
+LEGACY_APP="$WORK/legacy-fixture-app"
+mercury_test_legacy_app "$ROOT" "$LEGACY_APP" || exit 2
+LEGACY_INIT="$LEGACY_APP/bin/mercury-init"
 refresh_target="$WORK/refresh"
-run env MERCURY_HOME="$refresh_target" "$ROOT/bin/mercury-init" > "$WORK/init.log" 2>&1
+run env MERCURY_SOURCE_ROOT="$LEGACY_APP" MERCURY_HOME="$refresh_target" "$LEGACY_INIT" > "$WORK/init.log" 2>&1
 mkdir -p "$refresh_target/packaging/frozen-repo"
 printf 'publisher\n' > "$refresh_target/packaging/frozen-repo/tool"
 printf 'helper\n' > "$refresh_target/bin/user-helper"
@@ -106,47 +94,33 @@ if [ "$complete" -eq 1 ] && grep -q '^task_id: none$' "$baseline_target/HANDOFF.
   ok W9-neutral-complete-startup-state
 else no W9-neutral-complete-startup-state "$(cat "$WORK/baseline.log")"; fi
 
-# codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1
+# W10/W11: portable self-describing record and its pane binding.
 mkdir -p "$TEST_HOME/code"
-out="$(reg Portable "$WORK/portable" "$TEST_HOME/code" 2>&1)"; rc=$?
-record="$WORK/portable/project.md"
-if [ "$rc" -eq 0 ] && grep -qx 'record: project' "$record" && \
-  grep -qx 'project_id: portable' "$record" && grep -qx 'state: ready' "$record" && \
-  grep -qx 'repo_dir: $HOME/code' "$record" && grep -q '^finalized: ' "$record"; then
-  ok W10-project-record-schema-and-portable-repo
-else no W10-project-record-schema-and-portable-repo "rc=$rc $out"; fi
-out="$(run env MERCURY_AGENT=codex MERCURY_HOME="$WORK/portable" MERCURY_PROJECT="$TEST_HOME/code" \
-  "$ROOT/bin/mercury" whoami 2>&1)"; rc=$?
-if [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -qxF "record=$record"; then
-  ok W11-whoami-record-path
-else no W11-whoami-record-path "$out"; fi
-ln -s "$WORK/alpha" "$WORK/alpha-alias"
-out="$(reg Alias "$WORK/alpha-alias" "$WORK/repo with spaces" 2>&1)"; rc=$?
-if [ "$rc" -ne 0 ] && ! grep -q '^Alias' "$REG"; then
-  ok W12-collaboration-alias-collision-refused
-else no W12-collaboration-alias-collision-refused "$out"; fi
-
-# codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1
-# A late metadata failure must undo a newly created collab and preserve unrelated state.
-printf 'keep\n' > "$WORK/blocked-brief-directory"
-out="$(run env MERCURY_PROJECT_BRIEF_DIR="$WORK/blocked-brief-directory" \
-  "$ROOT/bin/mercury" add-project Late "$WORK/late-collab" "$WORK/repo with spaces" 2>&1)"; rc=$?
-if [ "$rc" -ne 0 ] && [ ! -e "$WORK/late-collab" ] && ! grep -q '^Late' "$REG" && \
-  [ "$(cat "$WORK/blocked-brief-directory")" = keep ]; then
-  ok W13-late-failure-rolls-back-scaffold
-else no W13-late-failure-rolls-back-scaffold "rc=$rc $out"; fi
-out="$(reg Late "$WORK/late-collab" "$WORK/repo with spaces" 2>&1)"; rc=$?
-if [ "$rc" -eq 0 ] && grep -q '^Late' "$REG"; then
-  ok W14-late-failure-retries-cleanly
-else no W14-late-failure-retries-cleanly "$out"; fi
-
-# codex — 2026-09-09T19:01:00-05:00 — protocol_version: 1
-out="$(run "$ROOT/bin/mercury-init" 2>&1)"; rc=$?
-if [ "$rc" -eq 0 ] && [ -f "$TEST_HOME/collab/HANDOFF.md" ]; then
-  ok W15-default-fresh-init
-else no W15-default-fresh-init "$out"; fi
-
-# codex — 2026-09-09T19:03:00-05:00 — protocol_version: 1
+out="$(reg Portable "$TEST_HOME/code" 2>&1)"; rc=$?; record="$P/portable/project.md"
+[ "$rc" -eq 0 ] && grep -qx 'record: project' "$record" && grep -qx 'project_id: portable' "$record" && grep -qx 'state: ready' "$record" && grep -qx 'repo_dir: $HOME/code' "$record" && grep -q '^finalized: ' "$record" && ok W10-project-record-schema-and-portable-repo || no W10-project-record-schema-and-portable-repo "$out"
+out="$(run env MERCURY_AGENT=codex MERCURY_HOME="$TEST_HOME/.mercury" MERCURY_COLLAB="$P/portable" MERCURY_PROJECT_ID=portable "$ROOT/bin/mercury" whoami 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -qxF "record=$record" && ok W11-whoami-record-path || no W11-whoami-record-path "$out"
+# W12: physical repository aliases cannot register a second collaboration.
+ln -s "$WORK/repo with spaces" "$WORK/repo-alias"
+out="$(reg Alias "$WORK/repo-alias" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && [ ! -e "$P/alias" ] && ok W12-repo-alias-collision-refused || no W12-repo-alias-collision-refused "$out"
+# W13/14: fail the final publication after the baseline is built, then retry.
+mkdir -p "$TEST_HOME/.local/bin"
+cat > "$TEST_HOME/.local/bin/perl" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in *'mercury: publish:'*) exit 77;; esac
+exec /usr/bin/perl "$@"
+STUB
+chmod +x "$TEST_HOME/.local/bin/perl"
+out="$(reg Late "$WORK/repo-late" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && [ ! -e "$P/late" ] && [ -z "$(find "$P" -maxdepth 1 -name '.stage-late.*' -print)" ] && [ "$(cat "$P/occupied/private")" = keep ] && ok W13-late-failure-rolls-back-scaffold || no W13-late-failure-rolls-back-scaffold "$out"
+rm "$TEST_HOME/.local/bin/perl"
+out="$(reg Late "$WORK/repo-late" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && [ -f "$P/late/project.md" ] && ok W14-late-failure-retries-cleanly || no W14-late-failure-retries-cleanly "$out"
+# W15: fresh home init explicitly requests the operational layout.
+out="$(run "$ROOT/bin/mercury-init" "$WORK/fresh-home" --layout v2 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && [ -f "$WORK/fresh-home/projects/mercury/project.md" ] && ok W15-default-fresh-init || no W15-default-fresh-init "$out"
+# W16/17: home lock protects concurrent publication; killed publisher leaves recognizable claims.
 cat > "$WORK/gated-init" <<'GATE'
 #!/usr/bin/env bash
 [ -z "${MERCURY_TRANSACTION_FD:-}${MERCURY_TRANSACTION_OWNER:-}" ] || exit 89
@@ -155,45 +129,28 @@ printf '%s\n' "$PPID" > "$MERCURY_TEST_INIT_GATE.ready"
 n=0
 while [ ! -e "$MERCURY_TEST_INIT_GATE" ] && [ "$n" -lt 100 ]; do sleep 0.05; n=$((n+1)); done
 GATE
-chmod +x "$WORK/gated-init"
-gate="$WORK/init-gate"
-run env MERCURY_INIT_BIN="$WORK/gated-init" MERCURY_TEST_INIT_REAL="$ROOT/bin/mercury-init" \
-  MERCURY_TEST_INIT_GATE="$gate" "$ROOT/bin/mercury" add-project Crash "$WORK/crash-collab" \
-  "$WORK/repo with spaces" > "$WORK/crash.log" 2>&1 &
-job=$!
-n=0
-while [ ! -f "$gate.ready" ] && [ "$n" -lt 100 ]; do sleep 0.05; n=$((n+1)); done
+chmod +x "$WORK/gated-init"; gate="$WORK/init-gate"
+run env MERCURY_INIT_BIN="$WORK/gated-init" MERCURY_TEST_INIT_REAL="$ROOT/bin/mercury-init" MERCURY_TEST_INIT_GATE="$gate" "$ROOT/bin/mercury" add-project Crash "$WORK/repo-crash" > "$WORK/crash.log" 2>&1 & job=$!
+n=0; while [ ! -f "$gate.ready" ] && [ "$n" -lt 100 ]; do sleep 0.05; n=$((n+1)); done
 if [ -f "$gate.ready" ]; then
-  out="$(reg Racing "$WORK/racing-collab" "$WORK/repo with spaces" 2>&1)"; rc=$?
-  if [ "$rc" -ne 0 ] && [ ! -e "$WORK/racing-collab" ]; then
-    ok W16-concurrent-registration-refused
-  else no W16-concurrent-registration-refused "$out"; fi
-  kill -KILL "$(cat "$gate.ready")" 2>/dev/null || true
-  : > "$gate"; wait "$job" 2>/dev/null || true
-  sleep 0.15
-  out="$(reg Crash "$WORK/crash-collab" "$WORK/repo with spaces" 2>&1)"; rc=$?
-  if [ "$rc" -eq 0 ] && grep -q '^Crash' "$REG" && [ -f "$WORK/crash-collab/project.md" ] && \
-    [ -z "$(find "$WORK" -maxdepth 1 -name '.mercury-stage.*' -print)" ]; then
-    ok W17-interrupted-registration-recovers
-  else no W17-interrupted-registration-recovers "$out"; fi
+ out="$(run env MERCURY_LOCK_WAIT_SECONDS=0 "$ROOT/bin/mercury" add-project Racing "$WORK/repo-racing" 2>&1)"; rc=$?
+ [ "$rc" -ne 0 ] && [ ! -e "$P/racing" ] && ok W16-concurrent-registration-refused || no W16-concurrent-registration-refused "$out"
+ kill -KILL "$(cat "$gate.ready")" 2>/dev/null; : > "$gate"; wait "$job" 2>/dev/null || true
+ out="$(reg Crash "$WORK/repo-crash" 2>&1)"; rc=$?
+ if [ "$rc" -ne 0 ] && [ -d "$P/crash" ] && [ ! -f "$P/crash/project.md" ] && printf '%s' "$out" | grep -q 'claimed'; then
+  # The explicit recovery message permits removing only this empty claim; retain the abandoned hidden stage.
+  rmdir "$P/crash"; out="$(reg Crash "$WORK/repo-crash" 2>&1)"; rc=$?
+  [ "$rc" -eq 0 ] && [ -f "$P/crash/project.md" ] && [ -n "$(find "$P" -maxdepth 1 -name '.stage-crash.*' -print)" ] && ok W17-interrupted-registration-recovers-explicitly || no W17-interrupted-registration-recovers-explicitly "$out"
+ else no W17-interrupted-registration-recovers-explicitly "$out"; fi
 else
-  no W16-concurrent-registration-refused 'init never reached gate'
-  no W17-interrupted-registration-recovers 'init never reached gate'
-  : > "$gate"; wait "$job" 2>/dev/null || true
+ no W16-concurrent-registration-refused 'init never reached gate'; no W17-interrupted-registration-recovers-explicitly 'init never reached gate'; : > "$gate"; wait "$job" 2>/dev/null || true
 fi
-
-# codex — 2026-09-09T19:29:00-05:00 — protocol_version: 1; registry shares B2 ownership guards.
-mkdir "$REG.transaction"
-printf 'keep\n' > "$REG.transaction/private"
-out="$(reg Foreign "$WORK/foreign-collab" "$WORK/repo with spaces" 2>&1)"; rc=$?
-if [ "$rc" -ne 0 ] && [ "$(cat "$REG.transaction/private" 2>/dev/null)" = keep ] && \
-  [ ! -e "$WORK/foreign-collab" ] && ! grep -q '^Foreign' "$REG"; then
-  ok W18-foreign-registry-journal-preserved
-else no W18-foreign-registry-journal-preserved "$out"; fi
+# W18: a foreign legacy journal is preserved and cannot steer v2 registration.
+mkdir -p "$REG.transaction"; printf 'keep\n' > "$REG.transaction/private"
+out="$(reg Foreign "$WORK/repo-foreign" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && [ "$(cat "$REG.transaction/private")" = keep ] && [ -f "$P/foreign/project.md" ] && ok W18-foreign-registry-journal-preserved || no W18-foreign-registry-journal-preserved "$out"
+# W19: whoami can still inspect an explicit legacy bound home for recovery.
 out="$(run env MERCURY_AGENT=codex MERCURY_HOME="$WORK/legacy" "$ROOT/bin/mercury" whoami 2>&1)"; rc=$?
-if [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -qx 'record='; then
-  ok W19-whoami-missing-record-empty
-else no W19-whoami-missing-record-empty "$out"; fi
-
+[ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -qx 'record=' && ok W19-whoami-missing-record-empty || no W19-whoami-missing-record-empty "$out"
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

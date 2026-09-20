@@ -1,3 +1,4 @@
+# codex — 2026-09-19 — protocol_version: 1: state READMEs ship only through canonical templates.
 # protocol_version: 1
 # codex — 2026-09-09T19:03:27-05:00
 # Mercury package export manifest.
@@ -25,13 +26,15 @@ ship	prefix	bin/	generic Mercury executable tooling
 ship	prefix	packaging/	package manifest and export tooling
 ship	prefix	templates/	generic workspace templates
 ship	prefix	tests/	generic Mercury tooling tests
-ship	exact	tasks/README.md	generic task-board ownership note
 collaboration-history	prefix	tasks/	live per-agent task boards
-ship	exact	locks/README.md	generic lock protocol note
 local-state	prefix	locks/	active edit locks
 local-state	prefix	state/	generated live coordinator state
 local-state	prefix	plans/	live plan instances (coordinator/Operator; never shipped)
-local-state	prefix	projects/	archived local sessions
+local-state	prefix	projects/	project records (v2 home layout) and, in legacy collabs, archived local sessions
+local-state	prefix	sessions/	archived local sessions (S3b namespace)
+local-state	exact	.mercury-home	v2 home layout marker; never exported
+local-state	exact	.mercury-home.lock	registration lock of a v2 home (kernel-guarded, never unlinked); never exported
+local-state	prefix	.migrate/	layout migration journal (S3c); never exported
 collaboration-history	prefix	log/	live agent handoff logs
 collaboration-history	prefix	memory/	local durable collaboration memory
 collaboration-history	prefix	notes/	private/proposal notes

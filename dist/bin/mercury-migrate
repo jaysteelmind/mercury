@@ -1,0 +1,745 @@
+#!/usr/bin/env bash
+# claude-code — 2026-09-15 — protocol_version: 1 (S3c revision 2: intent-before-mutation journal, ownership-aware
+# restartable recovery, validated journal data, complete read-only preflight, shared launch admission)
+# codex — 2026-09-18 — protocol_version: 1: logical migration sizes and early same-filesystem preflight.
+# mercury-migrate — explicit, journaled, reversible layout migration of a Mercury home (S3c).
+#
+#   mercury migrate layout --dry-run     read-only plan (no lock, no journal, no scratch, no log); refusals before writes
+#   mercury migrate layout --confirm     re-derives the plan under the home lock, holds every runtime lock, refuses live
+#                                        writers, then performs ONE journaled transaction; the layout marker is
+#                                        committed LAST. Every mutation is preceded by a durable PREP row and followed
+#                                        by a DONE row; recovery reconciles the gap between them.
+#   mercury migrate layout --rollback    reverses the latest journal (committed or interrupted, restartable): originals
+#                                        renamed back, every object this migration created removed only while it is
+#                                        still that unchanged object (recorded manifest/sha), changed content retained
+#                                        at a reported recovery path; a journal is validated DATA, never a command list.
+#   mercury migrate status               prints the layout and journal state (read-only)
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$(perl -e 'use Cwd "realpath"; print realpath($ARGV[0])' -- "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")")" && pwd -P)"
+SOURCE_ROOT="${MERCURY_SOURCE_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+. "$SCRIPT_DIR/mercury-resolve.sh"
+mercury_resolve
+. "$SCRIPT_DIR/mercury-workspace.sh"
+. "$SCRIPT_DIR/mercury-install-state.sh"
+ORIGINAL_ARGS=("$@")
+
+die() { printf 'mercury-migrate: %s\n' "$*" >&2; exit "${2:-1}"; }
+refuse() { printf 'mercury-migrate: refused: %s\n' "$1" >&2; exit 2; }
+say() { printf '%s\n' "$*"; }
+usage() {
+  cat <<'EOF'
+usage: mercury-migrate layout (--dry-run | --confirm | --rollback)
+       mercury-migrate status
+The home is MERCURY_HOME (the ROOT). Registry: MERCURY_PROJECTS_FILE (default ~/.config/mercury/projects.tsv);
+briefs: MERCURY_PROJECT_BRIEF_DIR (default ~/.config/mercury/projects).
+EOF
+}
+
+ROOT="$MERCURY_HOME_RESOLVED"
+REG="${MERCURY_PROJECTS_FILE:-$HOME/.config/mercury/projects.tsv}"
+BRIEF_DIR="${MERCURY_PROJECT_BRIEF_DIR:-$HOME/.config/mercury/projects}"
+TS="$(date -u +%Y%m%dT%H%M%SZ)"
+NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+FORMAT="mercury-migration-v1"
+STATE_ENTRIES="HANDOFF.md log memory notes reviews artifacts tasks locks state sessions plans imports"
+CLONE_ENTRIES="bin templates tests packaging install.sh README.md STARTUP.md PROTOCOL.md PROTOCOL_VERSION .gitignore"
+ROOT_KEEP="$CLONE_ENTRIES .git local-profile verification .mercury-install-root .mercury-home .mercury-home.lock .migrate"
+JOURNAL_ROOT="$ROOT/.migrate"
+
+# ---- read-only helpers ----------------------------------------------------------------------------------------------
+in_list() { local x="$1"; shift; local w; for w in "$@"; do [ "$x" != "$w" ] || return 0; done; return 1; }
+phys() { (cd "$1" 2>/dev/null && pwd -P); }
+is_archive_dir() { [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/manifest.md" ]; }
+collab_live() { # COLLAB -> 0 when a coordinator or a launch reservation is alive in its runtime
+  local live="$1/state/live" pid
+  pid="$(head -n 1 "$live/mercury-live.pid" 2>/dev/null || true)"; case "$pid" in ''|*[!0-9]*) ;; *) kill -0 "$pid" 2>/dev/null && return 0 ;; esac
+  pid="$(sed -n 's/^pid: //p' "$live/launch.claim/claim" 2>/dev/null | head -n 1)"; case "$pid" in ''|*[!0-9]*) ;; *) kill -0 "$pid" 2>/dev/null && return 0 ;; esac
+  return 1
+}
+# manifest DIR [EXCLUDE...] -> type<TAB>mode<TAB>size<TAB>sha256<TAB>target<TAB>relpath per object (sorted); an object
+# that cannot be read makes the manifest FAIL (rc 1) - never silently skipped
+manifest() {
+  local dir="$1"; shift
+  perl -MFile::Find -MDigest::SHA=sha256_hex -e '
+    my ($dir, @ex) = @ARGV; my %ex = map { $_ => 1 } @ex; my @rows;
+    find({ no_chdir => 1, wanted => sub {
+      my $p = $File::Find::name; return if $p eq $dir;
+      my $rel = substr($p, length($dir) + 1); my ($top) = split m{/}, $rel;
+      if ($ex{$top}) { $File::Find::prune = 1 if -d $p && !-l $p; return }
+      my @s = lstat($p) or die "manifest: lstat failed: $p: $!\n"; my $mode = sprintf("%04o", $s[2] & 07777);
+      if (-l $p) { push @rows, join("\t", "l", $mode, 0, "", readlink($p), $rel) }
+      elsif (-d _) { push @rows, join("\t", "d", $mode, 0, "", "", $rel) }
+      elsif (-f _) { open my $fh, "<", $p or die "manifest: open failed: $p: $!\n"; binmode $fh; my $sha = Digest::SHA->new(256); $sha->addfile($fh); close $fh;
+                     push @rows, join("\t", "f", $mode, $s[7], $sha->hexdigest, "", $rel) }
+      else { push @rows, join("\t", "?", $mode, 0, "", "", $rel) }
+    } }, $dir);
+    print "$_\n" for sort { (split /\t/, $a)[5] cmp (split /\t/, $b)[5] } @rows;
+  ' -- "$dir" "$@"
+}
+sha_of() { perl -MDigest::SHA=sha256_hex -e 'open my $f,"<",$ARGV[0] or exit 1; binmode $f; local $/; print sha256_hex(<$f>)' -- "$1"; }
+brief_field() { awk -v k="$2" '{ if ($0 ~ /^[[:space:]]*$/) exit; i=index($0, ":"); if (i > 0 && substr($0, 1, i-1) == k) { v=substr($0, i+1); sub(/^[ \t]+/, "", v); print v; exit } }' "$1" 2>/dev/null; }
+brief_body() { awk 'p { print } /^[[:space:]]*$/ && !p { p=1 }' "$1"; }
+latest_journal() { # only a REAL directory named by a stamp under a REAL .migrate directory counts
+  local d last=""
+  [ -d "$JOURNAL_ROOT" ] && [ ! -L "$JOURNAL_ROOT" ] || return 0
+  for d in "$JOURNAL_ROOT"/2*; do [ -d "$d" ] && [ ! -L "$d" ] || continue; last="$d"; done
+  [ -z "$last" ] || printf '%s\n' "$last"
+}
+journal_state() { cat "$1/state" 2>/dev/null || printf 'unknown'; }
+unsupported_objects() { manifest "$@" | awk -F '\t' '$1 == "?" { print $6 }'; }   # DIR [EXCLUDE...] -> relpaths of sockets/fifos/devices
+
+# Size only lstat metadata: no content reads, links are objects, never traversed. The full input includes
+# clones because stage_project copies them before filtering. Counts exclude the external root itself but
+# include each moved root entry. Baselines, records, journals and filesystem allocation are additional.
+SIZE_REPORT=""
+measure_plan() {
+  local args=("$ROOT" "$MODE" "$CLONE_ENTRIES" "${#P_ID[@]}") i=0 w
+  while [ "$i" -lt "${#P_ID[@]}" ]; do
+    args+=("${P_ID[$i]}" "${P_COLLAB[$i]}" "${P_CABSENT[$i]}"); i=$((i + 1))
+  done
+  for w in ${ROOT_STATE[@]+"${ROOT_STATE[@]}"}; do args+=("$ROOT/$w"); done
+  for w in ${ROOT_ARCHIVES[@]+"${ROOT_ARCHIVES[@]}"}; do args+=("$ROOT/projects/$w"); done
+  SIZE_REPORT="$(perl -e '
+    # mercury migration sizing: metadata only, fail closed on traversal/stat errors.
+    use strict; use warnings; use Fcntl qw(:mode); use Errno qw(ENOENT);
+    my ($root, $mode, $clones, $n) = splice @ARGV, 0, 4;
+    my %clones = map { $_ => 1 } split / /, $clones;
+    sub info { my ($p) = @_; my @s = lstat($p) or die "cannot measure $p: $!\n"; return @s }
+    sub children {
+      my ($p) = @_; opendir(my $d, $p) or die "cannot measure $p: $!\n";
+      my @names; $! = 0;
+      while (defined(my $name = readdir $d)) { push @names, $name unless $name eq "." || $name eq ".." }
+      die "cannot measure $p: $!\n" if $!;
+      closedir $d or die "cannot measure $p: $!\n";
+      return @names;
+    }
+    sub walk {
+      my ($p) = @_; my @s = info($p); my ($bytes, $objects) = (0, 1);
+      if (S_ISREG($s[2])) { $bytes = $s[7] }
+      elsif (S_ISDIR($s[2])) {
+        for my $name (children($p)) { my ($b, $o) = walk("$p/$name"); $bytes += $b; $objects += $o }
+      }
+      return ($bytes, $objects);
+    }
+    my $device = (info($root))[0];
+    sub same_device {
+      my ($p) = @_; my @s = info($p);
+      die "cross-filesystem migration rename: $p (home and staging/publication must share a device)\n" if $s[0] != $device;
+    }
+    for my $p ("$root/.migrate", "$root/projects") {
+      my @s = lstat($p);
+      if (@s) { same_device($p) }
+      elsif ($! != ENOENT) { die "cannot measure $p: $!\n" }
+    }
+    my ($input_b, $input_o, $keep_b, $keep_o, $move_b, $move_o) = (0) x 6;
+    for (1 .. $n) {
+      my ($id, $src, $absent) = splice @ARGV, 0, 3;
+      my ($b, $o, $kb, $ko) = (0) x 4;
+      if (!$absent) {
+        for my $name (children($src)) {
+          my ($cb, $co) = walk("$src/$name"); $b += $cb; $o += $co;
+          if (!$clones{$name}) { $kb += $cb; $ko += $co }
+        }
+      }
+      print "SIZE project=$id copy_input_file_bytes=$b copy_input_objects=$o retained_copy_file_bytes=$kb retained_copy_objects=$ko\n";
+      $input_b += $b; $input_o += $o; $keep_b += $kb; $keep_o += $ko;
+    }
+    for my $p (@ARGV) { same_device($p); my ($b, $o) = walk($p); $move_b += $b; $move_o += $o }
+    print "SIZE self moved_file_bytes=$move_b moved_objects=$move_o\n";
+    print "SIZE total copy_input_file_bytes=$input_b copy_input_objects=$input_o retained_copy_file_bytes=$keep_b retained_copy_objects=$keep_o moved_file_bytes=$move_b moved_objects=$move_o\n";
+    print "SIZE_NOTE logical regular-file bytes and path-object counts; links not followed; not filesystem allocation, not a reservation. Copy input includes temporary clones; retained copy is a subset, not an extra copy. Moved entries use same-filesystem rename. Generated baselines, records, journal and metadata need additional space.\n";
+  ' -- "${args[@]}")" || refuse "cannot measure migration inputs or satisfy same-filesystem preflight"
+}
+
+# ---- plan (read-only): fills the arrays below; refuses every static conflict before any write ------------------------
+P_ID=(); P_NAME=(); P_COLLAB=(); P_REPO=(); P_BRIEF=(); P_STATE=(); P_CREATED=(); P_CSRC=(); P_CABSENT=()
+WARNINGS=(); ROOT_UNKNOWN=(); ROOT_ARCHIVES=(); ROOT_STATE=(); MODE=""; ROOTP=""
+derive_plan() {
+  local line n c r b rest id name brief created prev="" i j cp rp e a u
+  P_ID=(); P_NAME=(); P_COLLAB=(); P_REPO=(); P_BRIEF=(); P_STATE=(); P_CREATED=(); P_CSRC=(); P_CABSENT=()
+  WARNINGS=(); ROOT_UNKNOWN=(); ROOT_ARCHIVES=(); ROOT_STATE=(); MODE=""; ROOTP=""
+  [ -d "$ROOT" ] || refuse "home missing: $ROOT"
+  [ ! -L "$ROOT" ] || refuse "home is a symlink: $ROOT"
+  ROOTP="$(phys "$ROOT")"
+  [ ! -L "$JOURNAL_ROOT" ] || refuse "$JOURNAL_ROOT is a symlink; the migration journal must be a real directory of the home"
+  [ ! -e "$JOURNAL_ROOT" ] || [ -d "$JOURNAL_ROOT" ] || refuse "$JOURNAL_ROOT exists and is not a directory"
+  if mercury_home_is_v2 "$ROOT"; then
+    mercury_home_marker_supported "$ROOT" || refuse "unsupported marker: $(mercury_home_marker_reason "$ROOT")"
+    MODE=rows-only
+  else
+    [ -f "$ROOT/PROTOCOL_VERSION" ] && { [ -f "$ROOT/STARTUP.md" ] || [ -f "$ROOT/PROTOCOL.md" ]; } || refuse "$ROOT is not a Mercury workspace (no PROTOCOL_VERSION with STARTUP.md/PROTOCOL.md); nothing to migrate"
+    MODE=legacy
+  fi
+  local jl; jl="$(latest_journal)"
+  if [ -n "$jl" ]; then case "$(journal_state "$jl")" in committed|rolled-back|rolled-back-retained) ;; *) refuse "partial migration journal $jl (state $(journal_state "$jl")): run mercury migrate layout --rollback first" ;; esac; fi
+  [ ! -e "$REG.migrated-$TS" ] || refuse "backup destination exists: $REG.migrated-$TS"
+  [ ! -e "$BRIEF_DIR.migrated-$TS" ] || refuse "backup destination exists: $BRIEF_DIR.migrated-$TS"
+  # registry rows
+  if [ -f "$REG" ]; then
+    [ ! -L "$REG" ] || refuse "registry is a symlink: $REG"
+    while IFS=$'\t' read -r n c r b rest || [ -n "$n" ]; do
+      n="${n%$'\r'}"; c="${c%$'\r'}"; r="${r%$'\r'}"; b="${b%$'\r'}"
+      [ -n "$n" ] || continue
+      case "$n" in \#*) case "$c" in /*) ;; *) continue ;; esac ;; esac   # a comment/header line (no absolute collab) is never a row; a project named "#..." is
+      [ -n "$c" ] && [ -n "$r" ] || refuse "registry row without collab/repo: $n"
+      case "$n$c$r$b" in *[[:cntrl:]]*) refuse "registry row carries a control byte: $n" ;; esac
+      case "$c" in /*) ;; *) refuse "registry row $n: collab is not absolute: $c" ;; esac
+      case "$r" in /*) ;; *) refuse "registry row $n: repo is not absolute: $r" ;; esac
+      [ ! -L "$c" ] || refuse "registry row $n: collab is a symlink: $c (resolve it explicitly before migrating)"
+      [ ! -e "$c" ] || [ -d "$c" ] || refuse "registry row $n: collab is not a directory: $c"
+      brief=""; [ -z "$b" ] || [ ! -f "$b" ] || brief="$b"
+      id=""; [ -z "$brief" ] || id="$(brief_field "$brief" project_id)"
+      [ -n "$id" ] || id="$(mercury_record_slug "$n")"
+      [ -n "$id" ] || refuse "registry row $n: no usable id"
+      case "$id" in *[!a-z0-9-]*|-*) refuse "registry row $n: id '$id' is not a record id" ;; esac
+      [ "${#id}" -le 40 ] || refuse "registry row $n: id '$id' is longer than 40 characters; rename the project first"
+      ! mercury_record_id_reserved "$id" || refuse "registry row $n: id '$id' is reserved (mercury, bootstrap, the provisional p-<stamp> form)"
+      created=""; [ -z "$brief" ] || created="$(brief_field "$brief" created)"
+      P_ID+=("$id"); P_NAME+=("$n"); P_COLLAB+=("$c"); P_REPO+=("$r"); P_BRIEF+=("$brief"); P_CREATED+=("$created")
+      if [ -d "$r" ]; then P_STATE+=(ready); else P_STATE+=(needs-repo); fi
+      if [ -d "$c" ]; then P_CABSENT+=(0); else P_CABSENT+=(1); fi
+    done < "$REG"
+  fi
+  n="${#P_ID[@]}"; i=0
+  while [ "$i" -lt "$n" ]; do
+    c="${P_COLLAB[$i]}"
+    [ ! -e "$ROOT/projects/${P_ID[$i]}" ] && [ ! -L "$ROOT/projects/${P_ID[$i]}" ] || { if [ "$MODE" = rows-only ]; then refuse "registry row ${P_NAME[$i]}: projects/${P_ID[$i]} already exists in the v2 home"; elif ! is_archive_dir "$ROOT/projects/${P_ID[$i]}"; then refuse "registry row ${P_NAME[$i]}: $ROOT/projects/${P_ID[$i]} already exists"; fi; }
+    cp=""; [ "${P_CABSENT[$i]}" = 1 ] || cp="$(phys "$c")"
+    if [ -n "$cp" ]; then
+      [ "$cp" != "$ROOTP" ] || refuse "registry row ${P_NAME[$i]}: its collab is the home itself"
+      case "$cp" in "$ROOTP"/*) refuse "registry row ${P_NAME[$i]}: collab $c lies inside the home $ROOT" ;; esac
+      case "$ROOTP" in "$cp"/*) refuse "registry row ${P_NAME[$i]}: the home lies inside collab $c" ;; esac
+      [ ! -e "$c.migrated-$TS" ] || refuse "backup destination exists: $c.migrated-$TS"
+      [ ! -e "$c/project.md" ] && [ ! -L "$c/project.md" ] || refuse "registry row ${P_NAME[$i]}: $c already carries a project.md; not a legacy collab"
+      # the collab's own shape: archives only under projects/, no sessions/ collision, no unsupported object types
+      if [ -e "$c/projects" ] || [ -L "$c/projects" ]; then
+        [ -d "$c/projects" ] && [ ! -L "$c/projects" ] || refuse "registry row ${P_NAME[$i]}: $c/projects is not a real directory"
+        for a in "$c"/projects/* "$c"/projects/.[!.]*; do
+          [ -e "$a" ] || [ -L "$a" ] || continue
+          is_archive_dir "$a" || refuse "registry row ${P_NAME[$i]}: $a is not a session archive (manifest.md); move it away first"
+          [ ! -e "$c/sessions/$(basename "$a")" ] && [ ! -L "$c/sessions/$(basename "$a")" ] || refuse "registry row ${P_NAME[$i]}: archive id collision: $c/sessions/$(basename "$a") already exists"
+        done
+      fi
+      [ ! -e "$c/sessions" ] || { [ -d "$c/sessions" ] && [ ! -L "$c/sessions" ]; } || refuse "registry row ${P_NAME[$i]}: $c/sessions is not a real directory"
+      u="$(unsupported_objects "$c" $CLONE_ENTRIES)" || refuse "registry row ${P_NAME[$i]}: cannot read $c completely"
+      [ -z "$u" ] || refuse "registry row ${P_NAME[$i]}: unsupported object type (socket/fifo/device) in $c: $(printf '%s' "$u" | head -n 1)"
+    fi
+    j=$((i + 1))
+    while [ "$j" -lt "$n" ]; do
+      [ "${P_ID[$i]}" != "${P_ID[$j]}" ] || refuse "registry rows ${P_NAME[$i]} and ${P_NAME[$j]} map to the same id '${P_ID[$i]}'"
+      if [ -n "$cp" ] && [ "${P_CABSENT[$j]}" != 1 ]; then
+        rp="$(phys "${P_COLLAB[$j]}")"
+        [ "$cp" != "$rp" ] || refuse "registry rows ${P_NAME[$i]} and ${P_NAME[$j]} share one collab $c"
+        case "$rp" in "$cp"/*) refuse "registry row ${P_NAME[$j]}: collab nested inside ${P_NAME[$i]}'s collab" ;; esac
+        case "$cp" in "$rp"/*) refuse "registry row ${P_NAME[$i]}: collab nested inside ${P_NAME[$j]}'s collab" ;; esac
+      fi
+      if [ "${P_REPO[$i]}" = "${P_REPO[$j]}" ] || { [ -d "${P_REPO[$i]}" ] && [ -d "${P_REPO[$j]}" ] && [ "$(phys "${P_REPO[$i]}")" = "$(phys "${P_REPO[$j]}")" ]; }; then
+        WARNINGS+=("duplicate repository: ${P_NAME[$i]} and ${P_NAME[$j]} both name ${P_REPO[$i]} (both migrated; one active project per repository is the registration rule, not the migration's)")
+      fi
+      j=$((j + 1))
+    done
+    i=$((i + 1))
+  done
+  # created: preserved when it is an ISO stamp and monotonic in registry order, else synthesized from the row order
+  i=0; while [ "$i" -lt "$n" ]; do
+    created="${P_CREATED[$i]}"
+    if mercury_record_is_iso "$created" && { [ -z "$prev" ] || [ "$created" \> "$prev" ]; }; then P_CSRC+=(brief)
+    else
+      if [ -z "$prev" ]; then created="$(perl -e 'my @t=gmtime(time-$ARGV[0]); printf "%04d-%02d-%02dT%02d:%02d:%02dZ", $t[5]+1900,$t[4]+1,$t[3],$t[2],$t[1],$t[0]' -- "$((n + 1))")"
+      else created="$(perl -MTime::Local -e 'my ($y,$m,$d,$H,$M,$S)=$ARGV[0]=~/(\d+)-(\d+)-(\d+)T(\d+):(\d+):(\d+)Z/; my @t=gmtime(timegm($S,$M,$H,$d,$m-1,$y)+1); printf "%04d-%02d-%02dT%02d:%02d:%02dZ", $t[5]+1900,$t[4]+1,$t[3],$t[2],$t[1],$t[0]' -- "$prev")"; fi
+      P_CREATED[$i]="$created"; P_CSRC+=(synthesized)
+    fi
+    prev="${P_CREATED[$i]}"; i=$((i + 1))
+  done
+  # the root (legacy mode): classify every entry; archives under projects/ move (no sessions/ collision); stray entries refuse
+  if [ "$MODE" = legacy ]; then
+    [ ! -e "$ROOT/projects/mercury" ] || is_archive_dir "$ROOT/projects/mercury" || refuse "$ROOT/projects/mercury exists and is not a session archive"
+    [ ! -e "$ROOT/sessions" ] || { [ -d "$ROOT/sessions" ] && [ ! -L "$ROOT/sessions" ]; } || refuse "$ROOT/sessions is not a real directory"
+    for e in "$ROOT"/* "$ROOT"/.[!.]*; do
+      [ -e "$e" ] || [ -L "$e" ] || continue; e="${e#$ROOT/}"
+      if in_list "$e" $STATE_ENTRIES; then
+        ROOT_STATE+=("$e")
+        if [ -d "$ROOT/$e" ] && [ ! -L "$ROOT/$e" ]; then u="$(unsupported_objects "$ROOT/$e")" || refuse "cannot read $ROOT/$e completely"; [ -z "$u" ] || refuse "unsupported object type (socket/fifo/device) in $ROOT/$e: $(printf '%s' "$u" | head -n 1)"; fi
+      elif in_list "$e" $ROOT_KEEP; then :
+      elif [ "$e" = projects ]; then
+        [ ! -L "$ROOT/projects" ] || refuse "$ROOT/projects is a symlink"
+        for a in "$ROOT"/projects/* "$ROOT"/projects/.[!.]*; do
+          [ -e "$a" ] || [ -L "$a" ] || continue
+          is_archive_dir "$a" || refuse "$a is not a session archive (manifest.md); the record tree must start empty - move it away first"
+          [ ! -e "$ROOT/sessions/$(basename "$a")" ] && [ ! -L "$ROOT/sessions/$(basename "$a")" ] || refuse "archive id collision: $ROOT/sessions/$(basename "$a") already exists"
+          ROOT_ARCHIVES+=("${a#$ROOT/projects/}")
+        done
+      else ROOT_UNKNOWN+=("$e"); fi
+    done
+    ! collab_live "$ROOT" || refuse "a Mercury session is live in $ROOT (coordinator or launch reservation); exit it first"
+  fi
+  i=0; while [ "$i" -lt "$n" ]; do
+    [ "${P_CABSENT[$i]}" = 1 ] || ! collab_live "${P_COLLAB[$i]}" || refuse "a Mercury session is live in ${P_COLLAB[$i]} (${P_NAME[$i]}); exit it first"
+    i=$((i + 1))
+  done
+  measure_plan
+}
+
+print_plan() {
+  local i n="${#P_ID[@]}" w
+  say "MIGRATE_PLAN home=$ROOT mode=$MODE registry=$REG rows=$n"
+  say "$SIZE_REPORT"
+  i=0; while [ "$i" -lt "$n" ]; do
+    say "PROJECT id=${P_ID[$i]} name=${P_NAME[$i]} from=${P_COLLAB[$i]}$([ "${P_CABSENT[$i]}" = 1 ] && printf ' (absent: baseline only)') to=$ROOT/projects/${P_ID[$i]} repo=${P_REPO[$i]} state=${P_STATE[$i]} created=${P_CREATED[$i]} (${P_CSRC[$i]}) brief=${P_BRIEF[$i]:-none}"
+    [ "${P_CABSENT[$i]}" = 1 ] || say "RETAIN ${P_COLLAB[$i]} -> ${P_COLLAB[$i]}.migrated-$TS (original kept; clones excluded from the record collab)"
+    i=$((i + 1))
+  done
+  if [ "$MODE" = legacy ]; then
+    say "SELF from=$ROOT ($([ "${#ROOT_STATE[@]}" -gt 0 ] && printf '%s' "${ROOT_STATE[*]}" || printf 'no state entries')) to=$ROOT/projects/mercury record=projects/mercury/project.md"
+    for w in ${ROOT_ARCHIVES[@]+"${ROOT_ARCHIVES[@]}"}; do say "ARCHIVE $ROOT/projects/$w -> $ROOT/projects/mercury/sessions/$w"; done
+    for w in ${ROOT_UNKNOWN[@]+"${ROOT_UNKNOWN[@]}"}; do say "UNKNOWN $ROOT/$w (left in place; not collaboration state, not app/source)"; done
+    [ ! -f "$ROOT/state/conversations.tsv" ] || say "LEDGER $ROOT/state/conversations.tsv moves byte-for-byte; native resume of ids recorded at the old path is refused at the new location (launch fresh)"
+    say "MARKER $ROOT/.mercury-home written LAST (protocol_version: 1, layout: 2)"
+  fi
+  [ ! -f "$REG" ] || say "RETAIN $REG -> $REG.migrated-$TS"
+  [ ! -d "$BRIEF_DIR" ] || say "RETAIN $BRIEF_DIR -> $BRIEF_DIR.migrated-$TS"
+  for w in ${WARNINGS[@]+"${WARNINGS[@]}"}; do say "WARN $w"; done
+}
+
+# ---- journal: intent before mutation --------------------------------------------------------------------------------
+# steps.tsv rows: PREP<TAB>n<TAB>op<TAB>src<TAB>dst<TAB>label  (before the mutation)
+#                 DONE<TAB>n<TAB>extra                          (after it: copy -> manifest file, write -> sha256)
+#                 UNDONE<TAB>n<TAB>result                       (appended by a rollback; restartable)
+J=""; STAGE=""; NSTEP=0; HOLDER_PID=""; HOLDER_STOP=""; CREATED_RUNTIME=""
+jappend() { printf '%s\n' "$1" >> "$J/steps.tsv" || die "journal append failed: $J/steps.tsv"; }
+jprep() { NSTEP=$((NSTEP + 1)); jappend "PREP	$NSTEP	$1	$2	$3	$4"; }   # OP SRC DST LABEL (uses NSTEP)
+jdone() { jappend "DONE	$1	${2:-}"; }
+jrename() { # LABEL SRC DST
+  [ ! -e "$3" ] && [ ! -L "$3" ] || die "migrate $1: destination exists: $3"
+  jprep rename "$2" "$3" "$1"; local n="$NSTEP"
+  perl -e 'rename($ARGV[0],$ARGV[1]) or die "migrate '"$1"': $!\n"' -- "$2" "$3"
+  jdone "$n"
+}
+jmkdir() { jprep mkdir - "$1" "$2"; local n="$NSTEP"; mkdir "$1"; jdone "$n"; }   # DST LABEL
+inode_of() { perl -e 'my @s = lstat($ARGV[0]) or exit 1; print $s[1]' -- "$1"; }
+jwrite() { # DST LABEL CONTENT-FILE  (never in a pipeline: the step counter must advance in THIS shell)
+  jprep write - "$1" "$2"; local n="$NSTEP"; cat "$3" > "$1"; rm -f -- "$3"; jdone "$n" "$(sha_of "$1"):$(inode_of "$1")"; }
+gen() { printf '%s\n' "$J/.gen.$NSTEP.$$"; }   # a scratch file inside the journal for generated content
+# the baseline of a staged collab with lstat semantics, journaled per component (never through a link, only absent)
+staged_baseline() { # DIR REPO COLLAB LABEL
+  local target="$1" repo="$2" collab="$3" label="$4" d f agent parent ts g; ts="$(date +%Y-%m-%dT%H:%M:%S%z)"
+  for d in memory log notes reviews artifacts tasks locks; do
+    if [ -L "$target/$d" ] || [ -e "$target/$d" ]; then continue; fi
+    jmkdir "$target/$d" "$label baseline $d"
+  done
+  if [ ! -L "$target/HANDOFF.md" ] && [ ! -e "$target/HANDOFF.md" ]; then
+    g="$(gen)"; mercury_write_clean_handoff "$g" "$repo" "$collab" mercury-init; jwrite "$target/HANDOFF.md" "$label baseline HANDOFF.md" "$g"
+  fi
+  for agent in claude-code codex; do
+    for f in "memory/INDEX.$agent.md" "log/handoff.$agent.md"; do
+      parent="${f%/*}"; [ -d "$target/$parent" ] && [ ! -L "$target/$parent" ] || continue
+      if [ -L "$target/$f" ] || [ -e "$target/$f" ]; then continue; fi
+      case "$f" in
+        memory/*) g="$(gen)"; printf '# Memory index — %s\nprotocol_version: 1\ngenerated_by: mercury-init\nupdated: %s\n\nNo facts yet.\n' "$agent" "$ts" > "$g"; jwrite "$target/$f" "$label baseline $f" "$g" ;;
+        log/*) g="$(gen)"; printf '# Handoff log — %s\nprotocol_version: 1\ngenerated_by: mercury-init\ncreated: %s\n' "$agent" "$ts" > "$g"; jwrite "$target/$f" "$label baseline $f" "$g" ;;
+      esac
+    done
+  done
+}
+release_runtime_locks() { [ -z "$HOLDER_PID" ] || { : > "$HOLDER_STOP" 2>/dev/null || true; kill "$HOLDER_PID" 2>/dev/null || true; wait "$HOLDER_PID" 2>/dev/null || true; HOLDER_PID=""; }; }
+# Admission is shared through the home lock (every launch's claim step probes it). The runtime locks of runtimes that
+# already EXIST are held too (confirm: the plan's; rollback: every CURRENT and historical location of this migration),
+# so a launch that passed admission and is mid-claim makes the transaction refuse, and a claim attempted during the
+# transaction is refused by its own lock. Ordering everywhere: home lock first, then runtime locks, all non-blocking.
+hold_runtime_locks() { # DIR... (runtime directories; absent ones are skipped - nothing is created in an original)
+  local dirs=() c
+  for c in "$@"; do [ -d "$c" ] && [ ! -L "$c" ] || continue; dirs+=("$c"); done
+  [ "${#dirs[@]}" -gt 0 ] || return 0
+  HOLDER_STOP="$J/.release-runtime-locks"
+  # the holder must never extend the HOME lock beyond the transaction: it closes the inherited transaction descriptor,
+  # and it exits as soon as the transaction process is gone (an orphan is reparented to a subreaper, not to pid 1)
+  perl -MFcntl=:flock,O_CREAT,O_RDWR,O_NOFOLLOW -MPOSIX=close -e '
+    my $stop = shift; my @fh; $| = 1; my $parent = getppid();
+    if (defined $ENV{MERCURY_TRANSACTION_FD} && $ENV{MERCURY_TRANSACTION_FD} =~ /^\d+$/) { POSIX::close($ENV{MERCURY_TRANSACTION_FD}); }
+    for my $d (@ARGV) { my $p = "$d/launch.lock"; sysopen(my $f, $p, O_CREAT|O_RDWR|O_NOFOLLOW, 0600) or die "cannot open $p: $!\n";
+      flock($f, LOCK_EX|LOCK_NB) or die "runtime lock held (a launch is in progress): $p\n"; push @fh, $f; }
+    print "held\n";
+    while (!-e $stop) { select(undef, undef, undef, 0.2); exit 0 unless kill(0, $parent); }
+  ' -- "$HOLDER_STOP" "${dirs[@]}" > "$J/.holder.out" 2> "$J/.holder.err" &
+  HOLDER_PID=$!
+  local t=0; while [ "$t" -lt 100 ]; do grep -q held "$J/.holder.out" 2>/dev/null && return 0; kill -0 "$HOLDER_PID" 2>/dev/null || break; sleep 0.05; t=$((t + 1)); done
+  wait "$HOLDER_PID" 2>/dev/null || true; HOLDER_PID=""
+  refuse "$(cat "$J/.holder.err" 2>/dev/null | head -n 1)"
+}
+plan_runtimes() { # -> the plan's runtime directories (confirm)
+  local i n="${#P_ID[@]}"
+  [ "$MODE" != legacy ] || printf '%s\n' "$ROOT/state/live"
+  i=0; while [ "$i" -lt "$n" ]; do [ "${P_CABSENT[$i]}" = 1 ] || printf '%s\n' "${P_COLLAB[$i]}/state/live"; i=$((i + 1)); done
+}
+on_exit() { # a refusal before the first journaled step leaves no journal and no runtime directory this run created
+  release_runtime_locks
+  if [ -n "$J" ] && [ -d "$J" ] && [ ! -s "$J/steps.tsv" ] && [ "$(cat "$J/state" 2>/dev/null)" != committed ]; then rm -rf -- "$J"; fi
+}
+record_text() { # I -> the record (header + body) for project I
+  local i="$1" locator
+  locator="${P_REPO[$i]}"; case "$locator" in "$HOME"/*) locator='$HOME/'"${locator#"$HOME"/}" ;; esac
+  printf 'protocol_version: 1\nrecord: project\nproject_id: %s\nproject_name: %s\nstate: %s\nrepo_dir: %s\ncreated: %s\ncreated_by: migrate\nfinalized: %s\n' "${P_ID[$i]}" "${P_NAME[$i]}" "${P_STATE[$i]}" "$locator" "${P_CREATED[$i]}" "$NOW"
+  if [ -n "${P_BRIEF[$i]}" ]; then
+    printf '\n'; brief_body "${P_BRIEF[$i]}"
+    printf '\n## Migrated\nMigrated from the legacy registry on %s (brief %s; collab %s retained as %s.migrated-%s).\n' "$NOW" "${P_BRIEF[$i]}" "${P_COLLAB[$i]}" "${P_COLLAB[$i]}" "$TS"
+  else
+    printf '\n# Project Brief: %s\n\n## Operator Contract\nNo project work starts until the Operator states the next job. On launch the agents align, load this record,\norient in the repo, then wait.\n\n## Repository\n%s\n\n## First Job\npending\n\n## Migrated\nMigrated from the legacy registry on %s (no brief; collab %s retained as %s.migrated-%s).\n' "${P_NAME[$i]}" "${P_REPO[$i]}" "$NOW" "${P_COLLAB[$i]}" "${P_COLLAB[$i]}" "$TS"
+  fi
+  mercury_record_rules_body
+}
+stage_project() { # I -> $STAGE/<id>: verified object copy (clones excluded), archives namespaced, baseline, record
+  local i="$1" id="${P_ID[$1]}" src="${P_COLLAB[$1]}" dst="$STAGE/${P_ID[$1]}" a e n rel
+  jmkdir "$dst" "stage project $id"
+  if [ "${P_CABSENT[$i]}" != 1 ]; then
+    manifest "$src" $CLONE_ENTRIES > "$J/manifest.$id.source" || die "cannot read $src completely"
+    jprep copy "$src" "$dst" "copy project $id"; n="$NSTEP"
+    cp -pPR "$src/." "$dst/" || die "copy failed for $src"
+    for e in $CLONE_ENTRIES; do [ ! -e "$dst/$e" ] && [ ! -L "$dst/$e" ] || rm -rf -- "$dst/$e"; done
+    perl -e '1' -- "migrate verify copy $id:"   # a labelled point for deterministic gates (nothing happens here)
+    manifest "$src" $CLONE_ENTRIES > "$J/manifest.$id.source.verify" || die "cannot read $src completely"
+    cmp -s "$J/manifest.$id.source" "$J/manifest.$id.source.verify" || die "verification failed: $src changed while it was being copied (see $J/manifest.$id.*); nothing published"
+    manifest "$dst" > "$J/manifest.$id.copy" || die "cannot read the copy of $src"
+    cmp -s "$J/manifest.$id.source" "$J/manifest.$id.copy" || die "verification failed: the copy of $src differs from its source manifest (see $J/manifest.$id.*); nothing published"
+    for e in $CLONE_ENTRIES; do   # drifted old clones are reported (their bytes stay in the retained original)
+      if [ -f "$src/$e" ] && [ ! -L "$src/$e" ]; then
+        { [ -f "$SOURCE_ROOT/$e" ] && cmp -s "$src/$e" "$SOURCE_ROOT/$e"; } || say "DRIFT $src/$e differs from the app copy; kept in ${src}.migrated-$TS only"
+      elif [ -d "$src/$e" ] && [ ! -L "$src/$e" ]; then
+        ( cd "$src" && find "$e" -type f -print ) 2>/dev/null | while IFS= read -r rel; do
+          { [ -f "$SOURCE_ROOT/$rel" ] && cmp -s "$src/$rel" "$SOURCE_ROOT/$rel"; } || say "DRIFT $src/$rel differs from the app copy; kept in ${src}.migrated-$TS only"
+        done
+      fi
+    done
+    if [ -d "$dst/projects" ] && [ ! -L "$dst/projects" ]; then   # legacy archives inside the collab -> sessions/ (preflight proved the shape)
+      [ -d "$dst/sessions" ] || { [ ! -e "$dst/sessions" ] && [ ! -L "$dst/sessions" ] || die "$src/sessions is not a directory"; mkdir "$dst/sessions"; }
+      for a in "$dst"/projects/* "$dst"/projects/.[!.]*; do [ -e "$a" ] || [ -L "$a" ] || continue; mv "$a" "$dst/sessions/$(basename "$a")"; done
+      rmdir "$dst/projects"
+    fi
+    manifest "$dst" > "$J/manifest.$id.staged" || die "cannot read the staged copy of $src"
+    jdone "$n" "manifest.$id.staged"
+  fi
+  staged_baseline "$dst" "${P_REPO[$i]}" "$ROOT/projects/$id" "project $id"
+  [ ! -e "$dst/project.md" ] && [ ! -L "$dst/project.md" ] || die "$src already carries a project.md; not a legacy collab"
+  local g; g="$(gen)"; record_text "$i" > "$g"; jwrite "$dst/project.md" "record $id" "$g"
+  local reason; reason="$(mercury_project_validate "$dst" "$id" "$ROOT" 2>&1)" || die "generated record for ${P_NAME[$i]} failed validation: $(printf '%s' "$reason" | head -n 1)"
+}
+self_record_text() {
+  printf 'protocol_version: 1\nrecord: project\nproject_id: mercury\nproject_name: Mercury\nstate: ready\nrepo_dir: %s\ncreated: %s\ncreated_by: migrate\nfinalized: %s\n' "$ROOT" "$NOW" "$NOW"
+  printf '\n# Project Brief: Mercury\n\nThe Mercury application itself (self mode): the repository is this home.\n\n## Migrated\nThe root collaboration state moved here on %s (mercury migrate layout).\n' "$NOW"
+  mercury_record_rules_body
+}
+stage_self() {
+  local dst="$STAGE/mercury" e a
+  jmkdir "$dst" "stage self"
+  for e in ${ROOT_STATE[@]+"${ROOT_STATE[@]}"}; do jrename "stage self $e" "$ROOT/$e" "$dst/$e"; done
+  if [ "${#ROOT_ARCHIVES[@]}" -gt 0 ]; then
+    if [ -L "$dst/sessions" ] || { [ -e "$dst/sessions" ] && [ ! -d "$dst/sessions" ]; }; then die "$ROOT/sessions is not a real directory"; fi
+    [ -d "$dst/sessions" ] || jmkdir "$dst/sessions" "stage self sessions"
+    for a in "${ROOT_ARCHIVES[@]}"; do jrename "stage archive $a" "$ROOT/projects/$a" "$dst/sessions/$a"; done
+  fi
+  staged_baseline "$dst" "$ROOT" "$ROOT/projects/mercury" "self"
+  local g; g="$(gen)"; self_record_text > "$g"; jwrite "$dst/project.md" "record mercury" "$g"
+  local reason; reason="$(mercury_project_validate "$dst" mercury "$ROOT" 2>&1)" || die "generated self record failed validation: $(printf '%s' "$reason" | head -n 1)"
+}
+do_confirm() {
+  local i n="${#P_ID[@]}" id e g c
+  [ -d "$JOURNAL_ROOT" ] || mkdir "$JOURNAL_ROOT"
+  J="$JOURNAL_ROOT/$TS"; mkdir "$J"; STAGE="$J/stage"; mkdir "$STAGE"
+  printf '%s\n' "$FORMAT" > "$J/format"; printf 'staging\n' > "$J/state"; : > "$J/steps.tsv"; print_plan > "$J/plan.txt"
+  { printf 'stamp\t%s\nroot\t%s\nregistry\t%s\nbriefs\t%s\n' "$TS" "$ROOT" "$REG" "$BRIEF_DIR"; i=0; while [ "$i" -lt "$n" ]; do printf 'collab\t%s\n' "${P_COLLAB[$i]}"; i=$((i + 1)); done; } > "$J/roots.tsv"
+  trap on_exit EXIT
+  local rt=(); while IFS= read -r c; do [ -n "$c" ] || continue; rt+=("$c"); done < <(plan_runtimes)
+  hold_runtime_locks ${rt[@]+"${rt[@]}"}
+  [ "$MODE" != legacy ] || ! collab_live "$ROOT" || die "a session became live in $ROOT; nothing published"
+  i=0; while [ "$i" -lt "$n" ]; do [ "${P_CABSENT[$i]}" = 1 ] || ! collab_live "${P_COLLAB[$i]}" || die "a session became live in ${P_COLLAB[$i]}; nothing published"; i=$((i + 1)); done
+  i=0; while [ "$i" -lt "$n" ]; do stage_project "$i"; i=$((i + 1)); done
+  [ "$MODE" != legacy ] || stage_self
+  if [ "$MODE" = legacy ]; then jmkdir "$STAGE/rootbase" "stage rootbase"; staged_baseline "$STAGE/rootbase" "$ROOT" "$ROOT" "rootbase"; fi
+  printf 'publishing\n' > "$J/state"
+  [ -d "$ROOT/projects" ] || jmkdir "$ROOT/projects" "publish projects dir"
+  i=0; while [ "$i" -lt "$n" ]; do id="${P_ID[$i]}"; jrename "publish project $id" "$STAGE/$id" "$ROOT/projects/$id"; i=$((i + 1)); done
+  if [ "$MODE" = legacy ]; then
+    if [ -e "$ROOT/projects/mercury" ] || [ -L "$ROOT/projects/mercury" ]; then rmdir "$ROOT/projects/mercury" 2>/dev/null || die "projects/mercury still holds entries after the archive move"; fi
+    jrename "publish self" "$STAGE/mercury" "$ROOT/projects/mercury"
+  fi
+  i=0; while [ "$i" -lt "$n" ]; do [ "${P_CABSENT[$i]}" = 1 ] || jrename "retain collab ${P_ID[$i]}" "${P_COLLAB[$i]}" "${P_COLLAB[$i]}.migrated-$TS"; i=$((i + 1)); done
+  [ ! -f "$REG" ] || jrename "retain registry" "$REG" "$REG.migrated-$TS"
+  [ ! -d "$BRIEF_DIR" ] || jrename "retain briefs" "$BRIEF_DIR" "$BRIEF_DIR.migrated-$TS"
+  if [ "$MODE" = legacy ]; then
+    for e in HANDOFF.md memory log notes reviews artifacts tasks locks; do
+      [ -e "$ROOT/$e" ] || [ -L "$ROOT/$e" ] || [ ! -e "$STAGE/rootbase/$e" ] || jrename "root baseline $e" "$STAGE/rootbase/$e" "$ROOT/$e"
+    done
+    g="$(gen)"; printf 'protocol_version: 1\nlayout: 2\n' > "$g"; jwrite "$STAGE/.mercury-home" "marker" "$g"
+    jrename "publish marker" "$STAGE/.mercury-home" "$ROOT/.mercury-home"
+  fi
+  printf 'committed\n' > "$J/state"
+  release_runtime_locks
+  local reason; reason="$(mercury_home_boundary "$ROOT" 2>&1)" || die "the migrated home failed its boundary check: $(printf '%s' "$reason" | head -n 1) (journal $J; --rollback restores the originals)"
+  say "MIGRATE PASS home=$ROOT mode=$MODE journal=$J projects=$n"
+}
+
+# ---- rollback: the journal is validated DATA (every field, every path, every cross-reference, operation-specific
+# roles); every path component is no-follow at use time; a candidate object is PARKED under a private journal name and
+# verified as that object (per-object inventories for trees); changed or unknown content is restored to its known name
+# when that name is free, else retained at the reported park path; every current runtime is owned before any check;
+# restartable (UNDONE rows) ---------------------------------------------------------------------------------------------
+R_ROOT=""; R_REG=""; R_BRIEFS=""; R_STAMP=""; R_COLLABS=""
+path_ok() { # PATH -> 0 when absolute, normalized, without control bytes
+  case "$1" in /*) ;; *) return 1 ;; esac
+  case "$1" in *[[:cntrl:]]*|*/../*|*/..|*/./*|*/.|*//*|*/) return 1 ;; esac
+  return 0
+}
+under() { case "$1" in "$2"/*) return 0 ;; esac; return 1; }        # PATH ROOT  (strictly below)
+under_eq() { [ "$1" = "$2" ] || under "$1" "$2"; }
+is_collab_root() { printf '%s\n' "$R_COLLABS" | grep -qxF -- "$1"; }
+is_backup_of_root() { # PATH -> 0 when PATH is <collab|registry|briefs>.migrated-<stamp> of this journal
+  [ "$1" = "$R_REG.migrated-$R_STAMP" ] || [ "$1" = "$R_BRIEFS.migrated-$R_STAMP" ] && return 0
+  printf '%s\n' "$R_COLLABS" | grep -qxF -- "${1%.migrated-$R_STAMP}" && [ "${1%.migrated-$R_STAMP}" != "$1" ]
+}
+in_home_not_journal() { under "$1" "$R_ROOT" && ! under_eq "$1" "$JOURNAL_ROOT"; }
+rename_ok() { # SRC DST -> operation-specific roles of a journaled rename
+  path_ok "$1" && path_ok "$2" || return 1
+  if under "$1" "$J/stage" && in_home_not_journal "$2"; then return 0; fi         # publish (stage -> home)
+  if in_home_not_journal "$1" && under "$2" "$J/stage"; then return 0; fi         # stage self / archives (home -> stage)
+  if is_collab_root "$1" && [ "$2" = "$1.migrated-$R_STAMP" ]; then return 0; fi  # retain a collab
+  if [ "$1" = "$R_REG" ] && [ "$2" = "$R_REG.migrated-$R_STAMP" ]; then return 0; fi
+  if [ "$1" = "$R_BRIEFS" ] && [ "$2" = "$R_BRIEFS.migrated-$R_STAMP" ]; then return 0; fi
+  return 1
+}
+manifest_name_ok() { case "$1" in manifest.*) case "$1" in */*|*[[:cntrl:]]*|*..*) return 1 ;; esac; [ -f "$J/$1" ] && [ ! -L "$J/$1" ] ;; *) return 1 ;; esac; }
+validate_journal() { # J -> sets R_* ; refuses anything malformed, foreign, out of role or outside the recorded roots
+  local j="$1" k v kind n op src dst label extra f last=0 seen_done="" seen_undone="" nf line
+  [ -d "$JOURNAL_ROOT" ] && [ ! -L "$JOURNAL_ROOT" ] || refuse "journal root is not a real directory: $JOURNAL_ROOT"
+  [ -d "$j" ] && [ ! -L "$j" ] || refuse "journal is not a real directory: $j"
+  case "$j" in "$JOURNAL_ROOT"/*) ;; *) refuse "journal outside the home's journal root: $j" ;; esac
+  for f in format state steps.tsv roots.tsv; do [ -f "$j/$f" ] && [ ! -L "$j/$f" ] || refuse "journal $j: $f is missing or not a regular file"; done
+  [ ! -e "$j/stage" ] && [ ! -L "$j/stage" ] || { [ -d "$j/stage" ] && [ ! -L "$j/stage" ]; } || refuse "journal $j: stage is not a real directory"
+  [ "$(cat "$j/format")" = "$FORMAT" ] || refuse "journal $j: unknown format (expected $FORMAT)"
+  J="$j"
+  R_ROOT=""; R_REG=""; R_BRIEFS=""; R_STAMP=""; R_COLLABS=""
+  while IFS=$'\t' read -r k v; do
+    case "$k" in
+      stamp) R_STAMP="$v" ;; root) R_ROOT="$v" ;; registry) R_REG="$v" ;; briefs) R_BRIEFS="$v" ;;
+      collab) path_ok "$v" || refuse "journal $j: malformed collab root: $v"; R_COLLABS="$R_COLLABS$v
+" ;;
+      *) refuse "journal $j: unknown roots row: $k" ;;
+    esac
+  done < "$j/roots.tsv"
+  case "$R_STAMP" in 2[0-9][0-9][0-9][0-1][0-9][0-3][0-9]T[0-2][0-9][0-5][0-9][0-5][0-9]Z) ;; *) refuse "journal $j: malformed stamp" ;; esac
+  path_ok "$R_ROOT" && [ "$(phys "$R_ROOT")" = "$(phys "$ROOT")" ] || refuse "journal $j: its root ($R_ROOT) is not this home ($ROOT)"
+  path_ok "$R_REG" && path_ok "$R_BRIEFS" || refuse "journal $j: malformed registry/briefs roots"
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    nf="$(printf '%s\n' "$line" | awk -F '\t' '{ print NF }')"
+    IFS=$'\t' read -r kind n op src dst label <<< "$line"
+    case "$n" in ''|*[!0-9]*|0*) refuse "journal $j: malformed step number in: $(printf '%s' "$line" | cut -c1-80)" ;; esac
+    case "$kind" in
+      PREP)
+        [ "$nf" -eq 6 ] || refuse "journal $j: PREP row with $nf fields (expected 6)"
+        [ "$n" -eq $((last + 1)) ] || refuse "journal $j: PREP $n out of sequence (expected $((last + 1)))"
+        last="$n"; [ -n "$label" ] || refuse "journal $j: step $n has no label"
+        case "$label" in *[[:cntrl:]]*) refuse "journal $j: step $n label carries control bytes" ;; esac
+        case "$op" in
+          rename) rename_ok "$src" "$dst" || refuse "journal $j: step $n rename outside its role: $src -> $dst" ;;
+          mkdir) [ "$src" = - ] && path_ok "$dst" && { under "$dst" "$j/stage" || [ "$dst" = "$R_ROOT/projects" ]; } || refuse "journal $j: step $n mkdir outside its role: $dst" ;;
+          write) [ "$src" = - ] && path_ok "$dst" && under "$dst" "$j/stage" || refuse "journal $j: step $n write outside the journal stage: $dst" ;;
+          copy) is_collab_root "$src" && path_ok "$dst" && [ "$(dirname "$dst")" = "$j/stage" ] || refuse "journal $j: step $n copy outside its role: $src -> $dst" ;;
+          *) refuse "journal $j: unknown operation '$op' in step $n" ;;
+        esac ;;
+      DONE)
+        [ "$nf" -eq 3 ] || refuse "journal $j: DONE row with $nf fields (expected 3)"
+        [ "$n" -le "$last" ] || refuse "journal $j: DONE $n before its PREP"
+        case " $seen_done " in *" $n "*) refuse "journal $j: duplicate DONE $n" ;; esac; seen_done="$seen_done $n"
+        extra="$op"; local pop; pop="$(awk -F '\t' -v n="$n" '$1=="PREP" && $2==n { print $3; exit }' "$j/steps.tsv")"
+        case "$pop" in
+          rename|mkdir) [ -z "$extra" ] || refuse "journal $j: DONE $n carries an unexpected value" ;;
+          write) printf '%s\n' "$extra" | LC_ALL=C grep -Eq '^[0-9a-f]{64}(:[0-9]+)?$' || refuse "journal $j: DONE $n of a write must carry a sha256[:inode]" ;;
+          copy) manifest_name_ok "$extra" || refuse "journal $j: DONE $n of a copy must name a manifest file inside the journal" ;;
+          *) refuse "journal $j: DONE $n references no PREP" ;;
+        esac ;;
+      UNDONE)
+        [ "$nf" -eq 3 ] || refuse "journal $j: UNDONE row with $nf fields (expected 3)"
+        [ "$n" -le "$last" ] || refuse "journal $j: UNDONE $n references no PREP"
+        case " $seen_undone " in *" $n "*) refuse "journal $j: duplicate UNDONE $n" ;; esac; seen_undone="$seen_undone $n" ;;
+      *) refuse "journal $j: unknown row kind '$kind'" ;;
+    esac
+  done < "$j/steps.tsv"
+}
+# no-follow at use time: every component between the recorded base and PATH's parent must be a real directory
+nofollow_ok() { # PATH BASE
+  local p="$1" base="$2" cur
+  [ -d "$base" ] && [ ! -L "$base" ] || return 1
+  under "$p" "$base" || return 1
+  cur="$base"; local rest="${p#$base/}" comp
+  while [ "$rest" != "${rest#*/}" ]; do
+    comp="${rest%%/*}"; rest="${rest#*/}"; cur="$cur/$comp"
+    [ -d "$cur" ] && [ ! -L "$cur" ] || return 1
+  done
+  return 0
+}
+base_of() { # PATH -> the recorded base containing it (the home; a collab or its backup; the registry/briefs parent)
+  local p="$1" c
+  if under "$p" "$R_ROOT"; then printf '%s\n' "$R_ROOT"; return 0; fi
+  if under_eq "$p" "$R_REG.migrated-$R_STAMP" || [ "$p" = "$R_REG" ]; then printf '%s\n' "$(dirname "$R_REG")"; return 0; fi
+  if under_eq "$p" "$R_BRIEFS.migrated-$R_STAMP" || under_eq "$p" "$R_BRIEFS"; then printf '%s\n' "$(dirname "$R_BRIEFS")"; return 0; fi
+  printf '%s\n' "$R_COLLABS" | while IFS= read -r c; do [ -n "$c" ] || continue; if under_eq "$p" "$c" || under_eq "$p" "$c.migrated-$R_STAMP"; then printf '%s\n' "$(dirname "$c")"; break; fi; done
+}
+done_extra() { awk -F '\t' -v n="$1" '$1=="DONE" && $2==n { print $3; f=1 } END { if (!f) print "\001none" }' "$J/steps.tsv"; }
+is_undone() { awk -F '\t' -v n="$1" '$1=="UNDONE" && $2==n { f=1 } END { exit f?0:1 }' "$J/steps.tsv"; }
+# reconcile_tree DIR INVENTORY [MAP-FROM MAP-TO] -> removes every object of DIR that matches its inventory row (type, mode,
+# size, sha256, link target; relpaths under MAP-FROM/ are looked up under MAP-TO/), never follows a link, removes only
+# directories that end up empty; prints the objects it retained (one per line); rc 0 always
+reconcile_tree() {
+  perl -MFile::Find -MDigest::SHA=sha256_hex -e '
+    my ($dir, $inv, $from, $to) = @ARGV; my %row;
+    open(my $in, "<", $inv) or die "inventory: $!\n"; while (<$in>) { chomp; my @f = split /\t/, $_, 6; $row{$f[5]} = [@f[0..4]]; } close $in;
+    my (@files, @dirs, @kept);
+    find({ no_chdir => 1, wanted => sub { my $p = $File::Find::name; return if $p eq $dir; if (-l $p || !-d $p) { push @files, $p } else { push @dirs, $p } } }, $dir);
+    for my $p (@files) {
+      my $rel = substr($p, length($dir) + 1); my $key = $rel;
+      if (defined $from && $from ne "" && index($rel, "$to/") == 0) { $key = "$from/" . substr($rel, length($to) + 1) }
+      my $r = $row{$key}; my @s = lstat($p); my $mode = sprintf("%04o", $s[2] & 07777); my $ok = 0;
+      if ($r) {
+        if (-l $p) { $ok = ($r->[0] eq "l" && $r->[4] eq readlink($p)) }
+        elsif (-f _) { if ($r->[0] eq "f" && $r->[1] eq $mode && $r->[2] == $s[7]) { open(my $fh, "<", $p) or next; binmode $fh; my $sha = Digest::SHA->new(256); $sha->addfile($fh); close $fh; $ok = ($sha->hexdigest eq $r->[3]) } }
+      }
+      if ($ok) { unlink($p) or push @kept, $p } else { push @kept, $p }
+    }
+    for my $d (sort { length($b) <=> length($a) } @dirs) {   # only a directory the inventory knows (same mode) may vanish, and only while empty
+      my $rel = substr($d, length($dir) + 1); my $key = $rel;
+      if (defined $from && $from ne "" && index($rel, "$to/") == 0) { $key = "$from/" . substr($rel, length($to) + 1) }
+      my $r = $row{$key}; my @s = lstat($d); my $mode = sprintf("%04o", $s[2] & 07777);
+      if ($r && $r->[0] eq "d" && $r->[1] eq $mode) { rmdir($d) or push @kept, $d } else { push @kept, $d }
+    }
+    print "$_\n" for @kept;
+  ' -- "$1" "$2" "${3:-}" "${4:-}"
+}
+park() { # PATH n -> renames the object at PATH to a private park name inside the journal; prints the park path
+  local pk="$J/.park.$2"; [ ! -e "$pk" ] && [ ! -L "$pk" ] || pk="$J/.park.$2.$$"
+  perl -e 'rename($ARGV[0],$ARGV[1]) or die "park: $!\n"' -- "$1" "$pk" || return 1
+  printf '%s\n' "$pk"
+}
+# restore_object SRC DST -> moves the object at SRC to the name DST WITHOUT ever replacing an object that exists or
+# appears at DST: a regular file is link(2)ed (EEXIST refuses) then SRC unlinked; a symlink is re-created with
+# symlink(2) (EEXIST refuses) then SRC unlinked; a directory is claimed with mkdir(2) (EEXIST refuses) and SRC renamed
+# onto that empty claim of ours (ENOTEMPTY refuses when a writer already put something into it). rc 0 = restored;
+# rc 1 = the name is taken (both objects survive); rc 2 = unsupported object type (left where it is).
+restore_object() {
+  perl -e '
+    my ($label, $src, $dst) = @ARGV; my @s = lstat($src) or exit 2;
+    if (-l $src) { my $t = readlink($src); symlink($t, $dst) or exit 1; unlink($src) or exit 1; exit 0 }
+    if (-f _) { link($src, $dst) or exit 1; unlink($src) or exit 1; exit 0 }
+    if (-d _) { mkdir($dst) or exit 1; if (!rename($src, $dst)) { rmdir($dst); exit 1 } exit 0 }
+    exit 2;
+  ' -- "restore object:" "$1" "$2" 2>/dev/null
+}
+unpark() { restore_object "$1" "$2"; }   # PARK PATH -> back under its known name only when that name is (still) free
+current_runtimes() { # -> every runtime location this migration may have created, moved or left: current records, stage, backups, originals
+  local d c
+  printf '%s\n' "$ROOT/state/live"
+  for d in "$ROOT"/projects/*/ "$STAGE"/*/; do d="${d%/}"; [ -d "$d" ] && [ ! -L "$d" ] || continue; printf '%s\n' "$d/state/live"; done
+  printf '%s\n' "$R_COLLABS" | while IFS= read -r c; do [ -n "$c" ] || continue; printf '%s\n%s\n' "$c/state/live" "$c.migrated-$R_STAMP/state/live"; done
+}
+do_rollback() {
+  local jl; jl="$(latest_journal)"
+  [ -n "$jl" ] || refuse "no migration journal under $JOURNAL_ROOT"
+  validate_journal "$jl"
+  case "$(journal_state "$jl")" in rolled-back|rolled-back-retained) refuse "journal $jl is already rolled back" ;; esac
+  J="$jl"; STAGE="$J/stage"
+  # 1. own every current runtime location (home lock first - held by the caller - then runtime locks, non-blocking)
+  local rt=() d; while IFS= read -r d; do [ -n "$d" ] || continue; rt+=("$d"); done < <(current_runtimes)
+  trap release_runtime_locks EXIT
+  hold_runtime_locks ${rt[@]+"${rt[@]}"}
+  # 2. liveness under that ownership: a coordinator or a reservation anywhere in those locations refuses
+  for d in ${rt[@]+"${rt[@]}"}; do d="${d%/state/live}"; ! collab_live "$d" || refuse "a Mercury session is live in $d; exit it first"; done
+  printf 'rolling-back\n' > "$J/state"
+  local retained="" line kind n op src dst label extra total removed=0 result base pk map_from map_to kept rr
+  total="$(awk -F '\t' '$1=="PREP" { if ($2+0 > m) m=$2+0 } END { print m+0 }' "$J/steps.tsv")"; n="$total"
+  while [ "$n" -gt 0 ]; do
+    line="$(awk -F '\t' -v n="$n" '$1=="PREP" && $2==n { print; exit }' "$J/steps.tsv")"
+    [ -n "$line" ] || { n=$((n - 1)); continue; }
+    if is_undone "$n"; then n=$((n - 1)); continue; fi
+    IFS=$'\t' read -r kind _ op src dst label <<< "$line"; extra="$(done_extra "$n")"; result=""
+    base="$(base_of "$dst")"
+    if [ -z "$base" ] || ! nofollow_ok "$dst" "$base"; then result="retained: $dst (a path component is no longer a real directory; not traversed)"
+    else
+    case "$op" in
+      rename)
+        if [ -e "$dst" ] || [ -L "$dst" ]; then                      # applied (or applied without its DONE row)
+          if [ -e "$src" ] || [ -L "$src" ]; then result="retained: $dst (original name occupied: $src)"
+          elif ! nofollow_ok "$src" "$(base_of "$src")"; then result="retained: $dst (the original location is no longer reachable without following a link)"
+          else rr=0; restore_object "$dst" "$src" || rr=$?; case "$rr" in 0) result="restored" ;; 1) result="retained: $dst (the original name $src was taken meanwhile; both objects kept)" ;; *) result="retained: $dst (unsupported object type)" ;; esac; fi
+        elif [ -e "$src" ] || [ -L "$src" ]; then result="not applied"
+        else result="missing: $dst (neither name exists)"; fi ;;
+      mkdir)
+        if [ -d "$dst" ] && [ ! -L "$dst" ]; then rmdir -- "$dst" 2>/dev/null && result="removed" || result="retained: $dst (not empty: content arrived after the migration; recovery there)"
+        elif [ -e "$dst" ] || [ -L "$dst" ]; then result="retained: $dst (no longer a directory)"
+        else result="not applied"; fi ;;
+      copy)
+        if [ -d "$dst" ] && [ ! -L "$dst" ]; then
+          # park the whole tree under a private name, then reconcile every object against its durable inventory
+          if pk="$(park "$dst" "$n")"; then
+            map_from=""; map_to=""
+            if [ "$extra" != "$(printf '\001none')" ]; then inv="$J/$extra"
+            else inv="$J/manifest.$(basename "$dst").source"; map_from=projects; map_to=sessions; fi
+            if [ -f "$inv" ] && [ ! -L "$inv" ]; then kept="$(reconcile_tree "$pk" "$inv" "$map_from" "$map_to")"; else kept="$(find "$pk" -mindepth 1 -print)"; fi
+            rmdir -- "$pk" 2>/dev/null || true   # the parked root itself vanishes only when every object matched
+            if [ -e "$pk" ] || [ -L "$pk" ]; then
+              if unpark "$pk" "$dst"; then result="retained: $dst (content beyond this migration's copy is kept there: $(printf '%s' "$kept" | head -n 1 | sed "s#^$pk#$dst#"))"
+              else result="retained: $pk (content beyond this migration's copy; the known name $dst is occupied)"; fi
+            else removed=$((removed + 1)); result="removed (every object matched the inventory)"; fi
+          else result="retained: $dst (cannot park)"; fi
+        elif [ -e "$dst" ] || [ -L "$dst" ]; then result="retained: $dst (no longer a directory)"
+        else result="not applied"; fi ;;
+      write)
+        if [ -f "$dst" ] && [ ! -L "$dst" ]; then
+          if pk="$(park "$dst" "$n")"; then
+            # identity: the recorded sha256 and, when recorded, the inode (a rename keeps it; a same-content replacement does not)
+            if [ "$extra" != "$(printf '\001none')" ] && [ -f "$pk" ] && [ ! -L "$pk" ] && [ "$(sha_of "$pk" 2>/dev/null || true)" = "${extra%%:*}" ] && { [ "$extra" = "${extra%%:*}" ] || [ "$(inode_of "$pk" 2>/dev/null || true)" = "${extra#*:}" ]; }; then rm -f -- "$pk"; removed=$((removed + 1)); result="removed (unchanged)"
+            elif unpark "$pk" "$dst"; then result="retained: $dst (changed since migration or unrecorded; recovery there)"
+            else result="retained: $pk (changed since migration; the known name $dst is occupied)"; fi
+          else result="retained: $dst (cannot park)"; fi
+        elif [ -e "$dst" ] || [ -L "$dst" ]; then result="retained: $dst (no longer a regular file; recovery there)"
+        else result="not applied"; fi ;;
+    esac
+    fi
+    case "$result" in retained:*|missing:*) retained="$retained | ${result}" ;; esac
+    jappend "UNDONE	$n	$result"
+    n=$((n - 1))
+  done
+  if [ -d "$STAGE" ] && [ ! -L "$STAGE" ]; then rmdir -- "$STAGE" 2>/dev/null || true; fi   # only the stage root, only when empty
+  if [ -e "$STAGE" ] || [ -L "$STAGE" ]; then retained="$retained | retained: $STAGE (recovery content)"; fi
+  for pk in "$J"/.park.*; do [ -e "$pk" ] || [ -L "$pk" ] || continue; retained="$retained | retained: $pk (parked recovery content)"; done
+  release_runtime_locks
+  if [ -n "$retained" ]; then printf 'rolled-back-retained\n' > "$J/state"; say "MIGRATE_ROLLBACK PASS-RETAINED journal=$J removed=$removed retained:$retained"
+  else printf 'rolled-back\n' > "$J/state"; say "MIGRATE_ROLLBACK PASS journal=$J (originals restored; everything this migration created removed)"; fi
+}
+
+# ---- dispatch ---------------------------------------------------------------------------------------------------------
+[ $# -ge 1 ] || { usage >&2; exit 2; }
+verb="$1"; shift
+case "$verb" in
+  status)
+    if mercury_home_is_v2 "$ROOT"; then say "LAYOUT v2 home=$ROOT marker=$( mercury_home_marker_supported "$ROOT" && echo supported || echo unsupported)"; else say "LAYOUT legacy home=$ROOT"; fi
+    jl="$(latest_journal)"; [ -z "$jl" ] && say "JOURNAL none" || say "JOURNAL $jl state=$(journal_state "$jl")"
+    exit 0 ;;
+  layout)
+    action=""
+    while [ $# -gt 0 ]; do case "$1" in --dry-run) action=dry-run ;; --confirm) action=confirm ;; --rollback) action=rollback ;; *) usage >&2; exit 2 ;; esac; shift; done
+    [ -n "$action" ] || { usage >&2; exit 2; }
+    command -v perl >/dev/null 2>&1 || die "Perl is required"
+    case "$action" in
+      dry-run) derive_plan; print_plan; [ "${#P_ID[@]}" -gt 0 ] || [ "$MODE" = legacy ] || say "NOTHING to migrate (v2 home without registry rows)"; say "MIGRATE_DRY_RUN PASS writes=0"; exit 0 ;;
+      confirm)
+        derive_plan
+        if [ "$MODE" = rows-only ] && [ "${#P_ID[@]}" -eq 0 ]; then say "NOTHING to migrate (v2 home without registry rows)"; say "MIGRATE PASS writes=0"; exit 0; fi
+        mercury_lock_enter "$ROOT/.mercury-home.lock" "$BASH" "${BASH_SOURCE[0]}" ${ORIGINAL_ARGS[@]+"${ORIGINAL_ARGS[@]}"}
+        derive_plan   # re-derived under the lock (inputs may have changed since the dry-run)
+        print_plan; do_confirm; exit 0 ;;
+      rollback)
+        [ -d "$ROOT" ] && [ ! -L "$ROOT" ] || refuse "home missing or a symlink: $ROOT"
+        mercury_lock_enter "$ROOT/.mercury-home.lock" "$BASH" "${BASH_SOURCE[0]}" ${ORIGINAL_ARGS[@]+"${ORIGINAL_ARGS[@]}"}
+        do_rollback; exit 0 ;;
+    esac ;;
+  *) usage >&2; exit 2 ;;
+esac

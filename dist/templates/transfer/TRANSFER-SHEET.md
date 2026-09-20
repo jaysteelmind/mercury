@@ -1,3 +1,4 @@
+<!-- codex — 2026-09-18T21:22:00-05:00 — protocol_version: 1: operational v2 home requirement -->
 # Claude → Mercury Transfer Sheet
 <!-- protocol_version: 1 · mercury_transfer_sheet_version: 1
      Give this ENTIRE file to the Claude session (claude.ai, Claude Code, etc.) that holds the
@@ -19,10 +20,11 @@ and fail-closed:
 
 - The file must START with the six header lines — no title, no preamble, no extra keys, each key
   exactly once, in any order, `mercury_transfer_version: 1` unchanged.
-- `repo_dir` and `collab_dir` must be ABSOLUTE paths. `repo_dir` is the project repository on the
-  user's machine (ask the user if you don't know it). `collab_dir` is a NEW dedicated directory for
-  Mercury's coordination files — suggest `$HOME/.mercury-<project-slug>` spelled out absolutely; it
-  must NOT be inside the user's Mercury self workspace (`~/.mercury`).
+- `repo_dir` and `collab_dir` must be ABSOLUTE paths. `repo_dir` is the existing project repository on
+  the user's machine (ask if unknown). `collab_dir` remains a required field in dossier format 1 for
+  compatibility, but current Mercury ignores it: coordination always lives at `<home>/projects/<id>`.
+  Use an absolute placeholder such as `/unused/mercury-collab`; Mercury will not create or write there.
+  A legacy Mercury home must be migrated before import.
 - All nine `##` sections are required, exactly once, in the order shown, with these exact titles.
   Use `none` as the content of a section that is truly empty. No other `##` headings anywhere
   (use `###` or lists inside a section if you need structure).

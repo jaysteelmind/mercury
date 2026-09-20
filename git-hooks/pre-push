@@ -15,7 +15,7 @@ set -euo pipefail
 remote_name="${1:-}"
 remote_url="${2:-}"
 ALLOWLIST="${MERCURY_DIST_REMOTE_ALLOWLIST:-git@github.com:jaysteelmind/mercury.git https://github.com/jaysteelmind/mercury.git}"
-ROOT_ALLOWLIST="dist RELEASE-MANIFEST.tsv PROVENANCE.txt install.sh git-hooks README.md LICENSE .gitignore"
+ROOT_ALLOWLIST="dist RELEASE-MANIFEST.tsv PROVENANCE.txt install.sh git-hooks README.md LICENSE .gitignore .github"
 export PATH="$HOME/.local/bin:$PATH"
 
 # The verifier is this hook itself, reading git objects with git plumbing and shasum: trusted local code,
@@ -72,13 +72,18 @@ verify_commit() {
   while IFS=$'\t' read -r meta path; do
     mode="${meta%% *}"; type="$(printf '%s' "$meta" | awk '{ print $2 }')"
     case "$path" in
-      dist|git-hooks) [ "$type" = tree ] || { rm -rf -- "$tmp"; refuse "commit $commit: $path is not a directory"; } ;;
+      # codex — 2026-09-20 — protocol_version: 1: exact CODEOWNERS-only repository policy.
+      dist|git-hooks|.github) [ "$type" = tree ] || { rm -rf -- "$tmp"; refuse "commit $commit: $path is not a directory"; } ;;
       RELEASE-MANIFEST.tsv|PROVENANCE.txt|README.md|LICENSE|.gitignore)
         [ "$type" = blob ] && [ "$mode" = 100644 ] || { rm -rf -- "$tmp"; refuse "commit $commit: $path must be a plain 644 file"; } ;;
       install.sh) [ "$type" = blob ] && [ "$mode" = 100755 ] || { rm -rf -- "$tmp"; refuse "commit $commit: install.sh must be an executable file"; } ;;
       *) rm -rf -- "$tmp"; refuse "commit $commit carries a non-allowlisted root entry '$path'" ;;
     esac
   done < "$tmp/root"
+  if git cat-file -e "$commit:.github" 2>/dev/null; then
+    git -c core.quotePath=false ls-tree --full-tree -r "$commit" -- .github > "$tmp/policy"
+    [ "$(wc -l < "$tmp/policy" | tr -d ' ')" = 1 ] && grep -q $'^100644 blob [0-9a-f]*\t.github/CODEOWNERS$' "$tmp/policy" || { rm -rf -- "$tmp"; refuse "commit $commit: .github must contain only a regular CODEOWNERS"; }
+  fi
   for path in dist RELEASE-MANIFEST.tsv PROVENANCE.txt install.sh git-hooks; do
     grep -q "	$path\$" "$tmp/root" || { rm -rf -- "$tmp"; refuse "commit $commit carries no verifiable release ($path missing; pre-release history is never pushed)"; }
   done

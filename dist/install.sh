@@ -6,17 +6,22 @@ set -euo pipefail
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# S3a: the installer's physical directory (a symlinked entry point resolves to the real bin/ siblings)
+SCRIPT_DIR="$(cd "$(dirname "$(perl -e 'use Cwd "realpath"; print realpath($ARGV[0])' -- "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")")" && pwd -P)"
 ORIGINAL_ARGS=("$@")
 . "$SCRIPT_DIR/bin/mercury-install-state.sh"
 SOURCE_ROOT="${MERCURY_INSTALL_SOURCE:-$SCRIPT_DIR}"
+FROM_HOME="" # codex — 2026-09-18 — protocol_version: 1: explicit destination adoption
+SOURCE_EXPLICIT=0
+[ -z "${MERCURY_INSTALL_SOURCE:-}" ] || SOURCE_EXPLICIT=1
 VERSION="${MERCURY_VERSION:-install-$(date -u +%Y%m%dT%H%M%SZ)-$$}"
 INSTALL_DIR="${MERCURY_INSTALL_DIR:-$HOME/.local/share/mercury/versions/$VERSION}"
 INSTALL_DIR_EXPLICIT=0
 [ "${MERCURY_INSTALL_DIR+x}" = "x" ] && INSTALL_DIR_EXPLICIT=1
 CURRENT_LINK="${MERCURY_CURRENT_LINK:-$HOME/.local/share/mercury/current}"
 BIN_DIR="${MERCURY_BIN_DIR:-$HOME/.local/bin}"
-WORKSPACE_DIR="${MERCURY_INSTALL_WORKSPACE:-${MERCURY_HOME:-$HOME/.mercury}}"
+. "$SCRIPT_DIR/bin/mercury-resolve.sh"   # S3a: one resolver (the installer's workspace = the home ROOT; install default ~/.mercury)
+WORKSPACE_DIR="${MERCURY_INSTALL_WORKSPACE:-${MERCURY_HOME:-$HOME/.mercury}}"   # transitional-exception: installer/updater workspace = home root
 PROJECT_DIR="${MERCURY_PROJECT:-${MERCURY_REPO:-$PWD}}"
 INSTALL_PROFILE="${MERCURY_INSTALL_PROFILE:-generic}"
 DRY_RUN=0
@@ -37,6 +42,7 @@ ALLOW_DOWNGRADE=0
 INVENTORY_HASH=""
 RECORD_PENDING=""
 DISCARD_PENDING_OP=0
+DEFER_IF_LIVE=0   # decide stage-vs-publish AFTER candidate verification: a live session gets a pending record
 # Comparison identity for install paths: physical when the path exists, textual tail otherwise.
 norm_path() { mercury_physical_path "$1" 2>/dev/null || printf '%s\n' "$1"; }
 link_identity() { printf '%s/%s\n' "$(norm_path "$(dirname "$1")")" "$(basename "$1")"; }
@@ -58,6 +64,7 @@ Options:
                          MERCURY_HOME, or ~/.mercury)
   --project DIR          project repo for agents (default: MERCURY_PROJECT,
                          MERCURY_REPO, or cwd)
+  --from-home DIR        install from an already-copied v2 home; retain context, park missing repos
   --source DIR           packaged source tree (default: directory containing install.sh)
   --release ID           release id recorded in the install marker (default: none)
   --channel-commit SHA   distribution commit recorded in the marker (default: none)
@@ -298,6 +305,33 @@ current_identity() { # physical path of the current target, or none
   local old; old="$(readlink "$CURRENT_LINK" 2>/dev/null || printf 'none')"
   if [ "$old" != none ] && [ -d "$old" ]; then norm_path "$old"; else printf 'none\n'; fi
 }
+# Liveness at ACTIVATION time (R1): the workspace's runtime pid file, a launch that has reserved that runtime
+# (its launcher alive), or any process outside this installer's own ancestry (maintenance tools excluded)
+# whose arguments reference this root's trees. Unknown liveness (no ps) counts as live: never publish blind.
+installer_own_chain() { local p=$$ out=" "; while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null; do out="$out$p "; p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')"; done; printf '%s' "$out"; }
+installer_session_live() {
+  # the same runtime the updater/launcher use for this workspace (MERCURY_LIVE_DIR overrides, as everywhere)
+  local live="${MERCURY_LIVE_DIR:-$WORKSPACE_DIR/state/live}" root pid chain table line args
+  root="$(dirname "$CURRENT_LINK")"
+  pid="$(head -n 1 "$live/mercury-live.pid" 2>/dev/null || true)"
+  case "$pid" in ''|*[!0-9]*) ;; *) kill -0 "$pid" 2>/dev/null && return 0 ;; esac
+  pid="$(sed -n 's/^pid: //p' "$live/launch.claim/claim" 2>/dev/null | head -n 1)"
+  case "$pid" in ''|*[!0-9]*) ;; *) kill -0 "$pid" 2>/dev/null && return 0 ;; esac
+  chain="$(installer_own_chain)"
+  table="$(ps -eo pid=,args= 2>/dev/null)" || return 0
+  [ -n "$table" ] || return 0
+  # Explicit found/no-match: the loop runs in THIS shell (here-string, no pipeline subshell), so a match is
+  # a plain variable — never an exit status of a producer that may or may not have seen SIGPIPE.
+  local found=0
+  while IFS= read -r line; do
+    line="${line#"${line%%[! ]*}"}"; pid="${line%% *}"; args="${line#* }"
+    case "$chain" in *" $pid "*) continue ;; esac
+    case "$args" in *mercury-update*|*mercury-package*|*mercury-doctor*|*install.sh*|*mercury-release*|*mercury-verify*) continue ;; esac
+    case "$args" in *"$root/versions/"*|*"$root/current/"*) found=1; break ;; esac
+  done <<< "$table"
+  [ "$found" -eq 1 ]
+}
+
 # The pending record names ONE intent per install root. Both writers (a stage-only install and
 # --record-pending) hold the install owner lock here, but the lock was taken AFTER their preflight: the
 # record is re-read now, at publication time, and a record naming a DIFFERENT candidate is preserved
@@ -367,6 +401,19 @@ run_activate() {
   # Required checks BEFORE the current commit (the target's own tooling, after verification).
   INSTALL_DIR="$target"
   post_install_verify
+  if [ "$DEFER_IF_LIVE" -eq 1 ] && installer_session_live; then
+    # A session became live: record the intent instead of publishing (the same guarded writer).
+    PENDING_HASH="${PENDING_HASH:-$recomputed}"; RELEASE="$(marker_field "$target" release)"; CHANNEL_COMMIT="$(marker_field "$target" channel_commit)"; STATE_SCHEMA="$(marker_field "$target" state_schema)"
+    mercury_tx_begin "$JOURNAL"
+    trap cleanup_install EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    record_pending
+    mercury_tx_commit "$JOURNAL"
+    trap - EXIT INT TERM
+    printf 'ACTIVATE result=staged target=%s note=a session became live before publication; recorded as pending, current preserved\n' "$target"
+    return 0
+  fi
   mercury_tx_begin "$JOURNAL"
   trap cleanup_install EXIT
   trap 'exit 130' INT
@@ -458,20 +505,56 @@ link_commands() {
 
 init_or_reuse_workspace() {
   if [ -d "$WORKSPACE_DIR" ] && ! is_empty_dir "$WORKSPACE_DIR"; then
+    # S3c: the installer identifies the layout before any write and never converts implicitly. A v2 home is
+    # validated (read-only; an incomplete one is reported, never repaired here); a legacy home is preserved
+    # byte-for-byte (`mercury migrate layout` is the explicit route); anything else refuses.
+    if [ -f "$WORKSPACE_DIR/.mercury-home" ]; then
+      printf 'WORKSPACE reuse=%s layout=v2\n' "$WORKSPACE_DIR"
+      if reason="$(. "$INSTALL_DIR/bin/mercury-resolve.sh" && mercury_home_boundary "$WORKSPACE_DIR" 2>&1)"; then printf 'WORKSPACE v2-validated=1\n'
+      else printf 'WORKSPACE v2-incomplete=1 reason=%s repair=mercury init %s --layout v2\n' "$(printf '%s' "$reason" | head -n 1)" "$WORKSPACE_DIR"; fi
+      printf 'WORKSPACE preserved=1\n'
+      return 0
+    fi
     if workspace_is_mercury "$WORKSPACE_DIR"; then
-      printf 'WORKSPACE reuse=%s\n' "$WORKSPACE_DIR"
+      printf 'WORKSPACE reuse=%s layout=legacy\n' "$WORKSPACE_DIR"
+      printf 'WORKSPACE legacy-preserved=1 migrate=mercury migrate layout --dry-run\n'
       printf 'WORKSPACE preserved=1\n'
       return 0
     fi
     die "workspace exists and is not a Mercury workspace: $WORKSPACE_DIR"
   fi
 
-  printf 'WORKSPACE init=%s\n' "$WORKSPACE_DIR"
-  local stage
+  # S3c r2 (R8): the initializer is invoked by its ACTUAL capability, read from its own usage text - never inferred
+  # from a call that happened to succeed, never retried by weakening validation:
+  #   --final-home supported  -> staged v2 home whose self record names the final path (current initializer)
+  #   --layout v2 only        -> the initializer creates the v2 home directly at the final path (it stages and renames
+  #                              internally; S3b-era initializer) - reported `via=direct-initializer`
+  #   neither                 -> a legacy workspace, staged and published here (pre-S3b initializer), reported
+  local stage caps mode
+  caps="$(run_mercury_env "$JOURNAL/never-a-workspace" "$PROJECT_DIR" "$INSTALL_PROFILE" "$INSTALL_DIR/bin/mercury" init --help 2>&1 || true)"
+  if printf '%s' "$caps" | grep -q -- '--final-home'; then mode=staged-v2
+  elif printf '%s' "$caps" | grep -q -- '--layout v2'; then mode=direct-v2
+  else mode=legacy; fi
   mkdir -p "$(dirname "$WORKSPACE_DIR")"
+  if [ "$mode" = direct-v2 ]; then
+    printf 'WORKSPACE init=%s layout=v2 via=direct-initializer\n' "$WORKSPACE_DIR"
+    run_mercury_env "$WORKSPACE_DIR" "$PROJECT_DIR" "$INSTALL_PROFILE" "$INSTALL_DIR/bin/mercury" init "$WORKSPACE_DIR" --layout v2 || die "initializer failed to create the v2 home at $WORKSPACE_DIR"
+    [ -f "$WORKSPACE_DIR/.mercury-home" ] && [ -f "$WORKSPACE_DIR/projects/mercury/project.md" ] && workspace_is_mercury "$WORKSPACE_DIR" || die "initializer did not produce a v2 home at $WORKSPACE_DIR"
+    . "$INSTALL_DIR/bin/mercury-workspace.sh"
+    mercury_write_clean_handoff "$WORKSPACE_DIR/HANDOFF.md" "$PROJECT_DIR" "$WORKSPACE_DIR" mercury-init
+    printf 'WORKSPACE published-by-initializer=1 note=retained if the app install fails afterwards\n'
+    return 0
+  fi
   stage="$(mercury_tx_stage "$JOURNAL" "$(dirname "$WORKSPACE_DIR")")"
-  run_mercury_env "$stage/workspace" "$PROJECT_DIR" "$INSTALL_PROFILE" "$INSTALL_DIR/bin/mercury" init
-  workspace_is_mercury "$stage/workspace" || die "initializer did not produce a workspace"
+  if [ "$mode" = staged-v2 ]; then
+    printf 'WORKSPACE init=%s layout=v2\n' "$WORKSPACE_DIR"
+    run_mercury_env "$stage/workspace" "$PROJECT_DIR" "$INSTALL_PROFILE" "$INSTALL_DIR/bin/mercury" init "$stage/workspace" --layout v2 --final-home "$WORKSPACE_DIR" || { rm -rf -- "$stage"; die "initializer failed (staged v2 home); nothing published"; }
+    { workspace_is_mercury "$stage/workspace" && [ -f "$stage/workspace/.mercury-home" ] && [ -f "$stage/workspace/projects/mercury/project.md" ]; } || { rm -rf -- "$stage"; die "initializer did not produce a v2 home; nothing published"; }
+  else
+    printf 'WORKSPACE init=%s layout=legacy note=the initializer of this release does not create v2 homes\n' "$WORKSPACE_DIR"
+    run_mercury_env "$stage/workspace" "$PROJECT_DIR" "$INSTALL_PROFILE" "$INSTALL_DIR/bin/mercury" init || { rm -rf -- "$stage"; die "initializer failed (legacy workspace); nothing published"; }
+    workspace_is_mercury "$stage/workspace" || { rm -rf -- "$stage"; die "initializer did not produce a workspace; nothing published"; }
+  fi
   # The neutral handoff must name the final collaboration, never its staging path.
   . "$INSTALL_DIR/bin/mercury-workspace.sh"
   mercury_write_clean_handoff "$stage/workspace/HANDOFF.md" "$PROJECT_DIR" "$WORKSPACE_DIR" mercury-init
@@ -596,9 +679,19 @@ run_install() {
   printf 'INSTALL_START version=%s source=%s install_dir=%s current_link=%s bin_dir=%s workspace=%s project=%s\n' \
     "$VERSION" "$SOURCE_ROOT" "$INSTALL_DIR" "$CURRENT_LINK" "$BIN_DIR" "$WORKSPACE_DIR" "$PROJECT_DIR"
   prepare_install_dir
+  if [ -n "$FROM_HOME" ]; then
+    # Record preparation is restartable and retained if the later app install fails. Never delete context.
+    run_mercury_env "$WORKSPACE_DIR" "$PROJECT_DIR" "$INSTALL_PROFILE" "$INSTALL_DIR/bin/mercury-project" prepare-home --confirm
+  fi
   init_or_reuse_workspace
   verify_installed_tree
   post_install_verify
+  # R1: the stage-vs-publish decision is taken HERE — after the candidate's own checks, under the install
+  # lock — never from a liveness observation made before the build.
+  if [ "$STAGE_ONLY" -eq 0 ] && [ "$DEFER_IF_LIVE" -eq 1 ] && installer_session_live; then
+    printf 'INSTALL live_session=1 action=stage note=a session became live before publication; recorded as pending, current preserved\n'
+    STAGE_ONLY=1
+  fi
   if [ "$STAGE_ONLY" -eq 1 ]; then
     record_pending
     mercury_tx_commit "$JOURNAL"
@@ -692,12 +785,16 @@ while [ $# -gt 0 ]; do
       PROJECT_DIR="${1#--project=}"
       shift
       ;;
+    --from-home) [ $# -ge 2 ] || die "--from-home requires DIR"; FROM_HOME="$2"; shift 2 ;;
+    --from-home=*) FROM_HOME="${1#*=}"; shift ;;
     --source)
+      SOURCE_EXPLICIT=1
       [ $# -ge 2 ] || die "--source requires a value"
       SOURCE_ROOT="$2"
       shift 2
       ;;
     --source=*)
+      SOURCE_EXPLICIT=1
       SOURCE_ROOT="${1#--source=}"
       shift
       ;;
@@ -707,6 +804,7 @@ while [ $# -gt 0 ]; do
     --channel) [ $# -ge 2 ] || die "--channel requires a value"; CHANNEL="$2"; shift 2 ;;
     --ref) [ $# -ge 2 ] || die "--ref requires a value"; CHANNEL_REF="$2"; shift 2 ;;
     --stage-only) STAGE_ONLY=1; shift ;;
+    --defer-if-live) DEFER_IF_LIVE=1; shift ;;
     --activate) [ $# -ge 2 ] || die "--activate requires DIR"; ACTIVATE="$2"; INSTALL=1; CONFIRM=1; shift 2 ;;
     --expected-current) [ $# -ge 2 ] || die "--expected-current requires a path"; EXPECTED_CURRENT="$2"; shift 2 ;;
     --pending-hash) [ $# -ge 2 ] || die "--pending-hash requires a hash"; PENDING_HASH="$2"; shift 2 ;;
@@ -727,7 +825,26 @@ done
 case "$VERSION" in
   ''|.|..|*[!A-Za-z0-9._-]*) die "invalid version label: $VERSION" ;;
 esac
+if [ -n "$FROM_HOME" ]; then
+  FROM_HOME="$(mercury_physical_path "$FROM_HOME")"
+  [ "$FROM_HOME" = "$(mercury_physical_path "$HOME/.mercury")" ] || die "--from-home must name the installed launcher home $HOME/.mercury; copy there first (nothing installed)"
+  WORKSPACE_DIR="$FROM_HOME"; PROJECT_DIR="$FROM_HOME"
+  [ "$SOURCE_EXPLICIT" -eq 1 ] || SOURCE_ROOT="$FROM_HOME"
+  [ -z "$ACTIVATE$RECORD_PENDING" ] && [ "$DISCARD_PENDING_OP" -eq 0 ] || die "--from-home cannot be combined with activation/pending operations"
+  # Read-only complete record/exclusion validation before installation creates any destination state.
+  run_mercury_env "$FROM_HOME" "$FROM_HOME" generic "$BASH" "$SCRIPT_DIR/bin/mercury-project" prepare-home --dry-run
+fi
 normalize_targets
+# codex — 2026-09-18 — protocol_version: 1: source preconditions shared by plan and confirm.
+if [ -n "$FROM_HOME" ]; then
+  [ -x "$SOURCE_ROOT/bin/mercury" ] && [ -x "$SOURCE_ROOT/bin/mercury-package" ] &&
+    [ -f "$SOURCE_ROOT/packaging/manifest.tsv" ] ||
+    die "--from-home requires Mercury application files at $SOURCE_ROOT; for a state-only home use --source <generic-export> with that export's install.sh"
+  printf 'FROM_HOME_APPLICATION source=%s version_comparison=none\n' "$SOURCE_ROOT"
+  if [ -e "$CURRENT_LINK" ] || [ -L "$CURRENT_LINK" ]; then
+    printf 'NOTICE --from-home selects this application over the existing installation; it may be older. Use --source <generic-export> to select a known application version.\n'
+  fi
+fi
 
 if [ "$DRY_RUN" -eq 1 ] && [ "$INSTALL" -eq 1 ]; then
   die "--dry-run and --install are mutually exclusive"
@@ -757,5 +874,14 @@ fi
 if [ "$DISCARD_PENDING_OP" -eq 1 ]; then
   run_discard_pending
   exit 0
+fi
+if [ -n "$FROM_HOME" ] && [ "$SOURCE_ROOT" = "$FROM_HOME" ]; then
+  # Copying context and exporting executable files are separate. Build the installed app from the
+  # copied source home through the existing verified package exporter, never copy context into a version.
+  FROM_STAGE="$(mktemp -d "${TMPDIR:-/tmp}/mercury-from-home.XXXXXX")"
+  trap 'rm -rf -- "$FROM_STAGE"' EXIT
+  run_mercury_env "$FROM_HOME" "$FROM_HOME" generic "$BASH" "$SCRIPT_DIR/bin/mercury-package" build --source "$FROM_HOME" --output "$FROM_STAGE/package"
+  "$BASH" "$FROM_STAGE/package/install.sh" "${ORIGINAL_ARGS[@]}" --source "$FROM_STAGE/package"
+  exit $?
 fi
 run_install

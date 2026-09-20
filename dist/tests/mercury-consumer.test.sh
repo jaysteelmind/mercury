@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# codex — 2026-09-18T22:04:42-05:00 — protocol_version: 1: supported launch fixture before retention baseline
+# codex — 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
 # claude-code — 2026-09-09 — protocol_version: 1
 # Consumer slice: `mercury update --check | (apply) | --from | --rollback | --prune | --activate-pending`,
 # object-level verification with the installed tool, deferred activation, doctor WARNs, launch banner.
@@ -39,7 +41,7 @@ case "\$1" in
 esac
 STUB
 chmod +x "$SRC/bin/mercury"
-for t in mercury-package mercury-install-state.sh mercury-workspace.sh mercury-update mercury-doctor mercury-memory mercury-emit.sh; do cp -p "$ROOT/bin/$t" "$SRC/bin/"; done
+for t in mercury-package mercury-install-state.sh mercury-workspace.sh mercury-resolve.sh mercury-update mercury-doctor mercury-memory mercury-emit.sh; do cp -p "$ROOT/bin/$t" "$SRC/bin/"; done
 printf '#!/usr/bin/env bash\n# fixture static verifier (the real one inspects the real tree; covered by its own suites)\nprintf "ok: verification profile selected: generic (fixture)\\n"\n' > "$SRC/bin/mercury-verify"; chmod +x "$SRC/bin/mercury-verify"
 cp -p "$ROOT/install.sh" "$SRC/install.sh"; cp -p "$ROOT/packaging/frozen-repo/"* "$SRC/packaging/frozen-repo/"
 printf 'local-profile\tprefix\tpackaging/frozen-repo/\tx\nship\tprefix\tbin/\tx\nship\tprefix\ttests/\tx\nship\tprefix\ttemplates/\tx\nship\tprefix\tpackaging/\tx\nship\texact\tinstall.sh\tx\nship\texact\tPROTOCOL_VERSION\tx\nship\texact\t.gitignore\tx\n' > "$SRC/packaging/manifest.tsv"
@@ -58,6 +60,16 @@ upd() { run "$TEST_SHELL" "$CUR/bin/mercury-update" "$@"; }   # the INSTALLED up
 digest() { ( cd "$1" && find . \( -type f -o -type l \) -print | LC_ALL=C sort | while IFS= read -r f; do if [ -L "$f" ]; then printf 'L %s %s\n' "$f" "$(readlink "$f")"; else printf 'F %s %s %s\n' "$f" "$(sha "$f")" "$( [ -x "$f" ] && echo x || echo - )"; fi; done ) | shasum -a 256 | awk '{print $1}'; }
 mkdir -p "$H/.claude/projects/-home-x" "$H/.mercury-proj"; printf 'native\n' > "$H/.claude/projects/-home-x/transcript.jsonl"; printf 'collab\n' > "$H/.mercury-proj/HANDOFF.md"; printf 'row\n' > "$H/.config/mercury/projects.tsv"
 retained() { digest "$H/.mercury"; digest "$H/.mercury-proj"; digest "$H/.claude"; sha "$H/.config/mercury/projects.tsv"; }
+# codex — 2026-09-18T18:20:56-05:00 — protocol_version: 1: F4 scaffold once BEFORE retention baseline.
+mkdir -p "$H/.mercury"; printf 'startup\n' > "$H/.mercury/STARTUP.md"; printf 'proto\n' > "$H/.mercury/PROTOCOL.md"; printf '1\n' > "$H/.mercury/PROTOCOL_VERSION"
+# The older-wrapper fixture above deliberately creates a legacy scaffold. Operational launch probes
+# need a complete v2 boundary. Prepare its marker/self record with the REAL initializer, naming the
+# final home, then install only those fixture objects BEFORE taking the immutable retention baseline.
+LAUNCH_SEED="$WORK/launch-seed"
+run "$TEST_SHELL" "$ROOT/bin/mercury-init" "$LAUNCH_SEED" --layout v2 --final-home "$H/.mercury" > "$WORK/launch-seed.log" 2>&1 || { echo "FATAL v2 launch fixture: $(tail -3 "$WORK/launch-seed.log")"; exit 1; }
+cp -p "$LAUNCH_SEED/.mercury-home" "$H/.mercury/.mercury-home"
+cp -a "$LAUNCH_SEED/projects" "$H/.mercury/projects"
+run "$TEST_SHELL" -c 'source "$1"; mercury_home_boundary "$2"' _ "$ROOT/bin/mercury-resolve.sh" "$H/.mercury" >/dev/null 2>&1 || { echo 'FATAL incomplete v2 launch fixture'; exit 1; }
 before_ret="$(retained)"
 
 # B1/B5: the wrapper bootstrapped the channel from its clone's origin into the INSTALL ROOT's update.conf
@@ -87,9 +99,10 @@ out="$(upd --check 2>&1)"; rc=$?
 [ "$rc" -eq 10 ] && echo "$out" | grep -q 'result=available' && echo "$out" | grep -q "commit=$R2" && [ "$(readlink "$CUR")" = "$V1" ] && ok C1-check-available-exit-10 || no C1-available "rc=$rc $out"
 # C8: launch banner from the cache, no network (git shim that fails on fetch is NOT invoked by dry-run)
 printf '#!/usr/bin/env bash\ncase " $* " in *" fetch "*) echo NETWORK >&2; exit 99;; esac; exec %s "$@"\n' "$(command -v git)" > "$H/.local/bin/git"; chmod +x "$H/.local/bin/git"
-mkdir -p "$H/.mercury"; printf 'startup\n' > "$H/.mercury/STARTUP.md"; printf '1\n' > "$H/.mercury/PROTOCOL_VERSION"
-out="$(run MERCURY_SOURCE_ROOT="$ROOT" MERCURY_HOME="$H/.mercury" MERCURY_PROJECT="$WORK" MERCURY_LIVE_BIN="$ROOT/bin/mercury-live" MERCURY_CLAUDE_BIN=/bin/true MERCURY_CODEX_BIN=/bin/true "$TEST_SHELL" "$ROOT/bin/mercury" --dry-run 2>&1)"; rc=$?
-echo "$out" | grep -q 'update available' && ! echo "$out" | grep -q NETWORK && ok C8-launch-banner-from-cache-no-fetch || no C8-banner "rc=$rc $(echo "$out" | grep -iE 'update|NETWORK' | head -3)"
+# Inherited bindings never select a launch. Menu 0 plans a provisional record in the complete v2
+# default home; dry-run is menu-less and must report cached update state without writing or fetching.
+out="$(run MERCURY_SOURCE_ROOT="$ROOT" MERCURY_HOME="$H/.mercury" MERCURY_PROJECT="$WORK" MERCURY_LIVE_BIN="$ROOT/bin/mercury-live" MERCURY_CLAUDE_BIN=/bin/true MERCURY_CODEX_BIN=/bin/true "$TEST_SHELL" "$ROOT/bin/mercury" --select 0 --dry-run 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && echo "$out" | grep -q 'update available' && ! echo "$out" | grep -q NETWORK && ok C8-launch-banner-from-cache-no-fetch || no C8-banner "rc=$rc $(echo "$out" | grep -iE 'update|NETWORK' | head -3)"
 rm -f "$H/.local/bin/git"
 
 # C2: one-command apply -> new version <release>-<sha>, marker fields, current repointed, log row; the fetched code never ran before verification
@@ -137,23 +150,24 @@ PEND="$(sed -n 's/^candidate=//p' "$ROOTDIR/pending" 2>/dev/null)"
 if [ "$rc" -eq 0 ] && echo "$out" | grep -q 'result=staged' && [ -f "$ROOTDIR/pending" ] && [ -n "$PEND" ] && [ -f "$PEND/.mercury-install-root" ] && [ "$(readlink "$CUR")" = "$V2" ] \
    && grep -q "^expected_current=$V2$" "$ROOTDIR/pending" && grep -q '^inventory_hash=[0-9a-f]\{64\}$' "$ROOTDIR/pending" && grep -q "^channel_commit=$R3$" "$ROOTDIR/pending"; then ok C4-live-session-stages-and-defers-with-bound-record; else no C4-stage "rc=$rc pend=$PEND $(cat "$ROOTDIR/pending" 2>/dev/null) $(echo "$out" | tail -3)"; fi
 # B2: payload AND marker jointly tampered (marker hash rewritten to match) -> still refused against the PENDING hash
+[ -n "$PEND" ] && [ -d "$PEND" ] || { no C4-candidate-missing "no staged candidate; the tamper cases below are skipped"; PEND="$WORK/no-candidate"; mkdir -p "$PEND/tests" "$PEND/bin"; : > "$PEND/tests/t.sh"; : > "$PEND/bin/mercury"; : > "$PEND/.mercury-install-root"; }
 cp -p "$PEND/.mercury-install-root" "$WORK/marker.keep"; printf 'joint\n' >> "$PEND/tests/t.sh"; jh="$(run "$CUR/bin/mercury-package" hash "$PEND" 2>/dev/null | sed -n 's/^inventory_hash=//p')"; sed -i "s/^inventory_hash: .*/inventory_hash: $jh/" "$PEND/.mercury-install-root"
 out="$(run MERCURY_LIVE_DIR="$LIVE" "$TEST_SHELL" "$CUR/bin/mercury-update" --activate-now 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && [ "$(readlink "$CUR")" = "$V2" ] && [ -f "$ROOTDIR/pending" ] && ok B2-joint-payload-marker-tamper-refused-against-pending-hash || no B2-joint-tamper "rc=$rc $(echo "$out" | tail -2)"
-cp -p "$WORK/marker.keep" "$PEND/.mercury-install-root"; ( cd "$PEND" && head -c -6 tests/t.sh > tests/t.fix && mv tests/t.fix tests/t.sh )
+cp -p "$WORK/marker.keep" "$PEND/.mercury-install-root"; ( cd "$PEND" && [ "$PWD" = "$PEND" ] && head -c -6 tests/t.sh > tests/t.fix && mv tests/t.fix tests/t.sh )
 # B2: current moved by another operation -> stale pending refused (expected current mismatch), never undoes it
 run "$TEST_SHELL" "$CUR/bin/mercury-update" --rollback --to "$V1" --activate-now >/dev/null 2>&1
 out="$(run MERCURY_LIVE_DIR="$LIVE" "$TEST_SHELL" "$CUR/bin/mercury-update" --activate-now 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && [ "$(readlink "$CUR")" = "$V1" ] && echo "$out" | grep -qi 'expected' && ok B2-stale-pending-refused-after-current-moved || no B2-stale-pending "rc=$rc cur=$(readlink "$CUR") $(echo "$out" | tail -2)"
 run "$TEST_SHELL" "$CUR/bin/mercury-update" --rollback --to "$V2" --activate-now >/dev/null 2>&1; sed -i "s#^expected_current=.*#expected_current=$V2#" "$ROOTDIR/pending"
-out="$(run MERCURY_LIVE_DIR="$LIVE" MERCURY_SOURCE_ROOT="$ROOT" MERCURY_HOME="$H/.mercury" MERCURY_PROJECT="$WORK" MERCURY_LIVE_BIN="$ROOT/bin/mercury-live" MERCURY_CLAUDE_BIN=/bin/true MERCURY_CODEX_BIN=/bin/true "$TEST_SHELL" "$ROOT/bin/mercury" --dry-run 2>&1)"
-echo "$out" | grep -q 'pending' && [ "$(readlink "$CUR")" = "$V2" ] && ok C4-dry-run-reports-pending-without-activating || no C4-dryrun-pending "$(echo "$out" | grep -i pending)"
+out="$(run MERCURY_LIVE_DIR="$LIVE" MERCURY_SOURCE_ROOT="$ROOT" MERCURY_HOME="$H/.mercury" MERCURY_PROJECT="$WORK" MERCURY_LIVE_BIN="$ROOT/bin/mercury-live" MERCURY_CLAUDE_BIN=/bin/true MERCURY_CODEX_BIN=/bin/true "$TEST_SHELL" "$ROOT/bin/mercury" --select 0 --dry-run 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && echo "$out" | grep -q 'pending' && [ "$(readlink "$CUR")" = "$V2" ] && ok C4-dry-run-reports-pending-without-activating || no C4-dryrun-pending "$(echo "$out" | grep -i pending)"
 out="$(run MERCURY_LIVE_DIR="$LIVE" "$TEST_SHELL" "$CUR/bin/mercury-update" --activate-pending 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && [ "$(readlink "$CUR")" = "$V2" ] && [ -f "$ROOTDIR/pending" ] && ok C4-activate-pending-refuses-while-live || no C4-activate-live "rc=$rc $out"
 printf 'tamper\n' >> "$PEND/bin/mercury"
 out="$(run MERCURY_LIVE_DIR="$LIVE" "$TEST_SHELL" "$CUR/bin/mercury-update" --activate-now 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && [ "$(readlink "$CUR")" = "$V2" ] && [ -f "$ROOTDIR/pending" ] && echo "$out" | grep -qi 'revalidat\|inventory' && ok C4-tampered-pending-refused-at-activation || no C4-tamper-pending "rc=$rc $out"
-( cd "$PEND" && head -c -7 bin/mercury > bin/mercury.fix && mv bin/mercury.fix bin/mercury && chmod +x bin/mercury )
+( cd "$PEND" && [ "$PWD" = "$PEND" ] && head -c -7 bin/mercury > bin/mercury.fix && mv bin/mercury.fix bin/mercury && chmod +x bin/mercury )
 out="$(run MERCURY_LIVE_DIR="$LIVE" "$TEST_SHELL" "$CUR/bin/mercury-update" --activate-now 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ "$(readlink "$CUR")" = "$PEND" ] && [ ! -e "$ROOTDIR/pending" ] && grep -q 'result=activate' "$ROOTDIR/update.log" && [ "$(cat "$ROOTDIR/previous" 2>/dev/null)" = "$V2" ] && ok C4-activate-now-publishes-with-live-note-and-previous || no C4-activate-now "rc=$rc prev=$(cat "$ROOTDIR/previous" 2>/dev/null) $(echo "$out" | tail -3)"
 V3="$PEND"
@@ -258,6 +272,97 @@ kill_shim() { # HOME LINK: SIGKILL the installer right after its rename onto LIN
   printf '#!/usr/bin/env bash\nif [ "${1:-}" = -e ] && [ $# -eq 4 ]; then case "$2" in *"rename("*) if [ "$4" = "%s" ]; then "%s" "$@"; rc=$?; p=$PPID; top=""; while [ "$p" -gt 1 ]; do if ps -o args= -p "$p" | grep -q "install.sh"; then top=$p; p=$(ps -o ppid= -p "$p" | tr -d " "); else break; fi; done; [ -n "$top" ] && kill -KILL "$top"; exit $rc; fi;; esac; fi\nexec "%s" "$@"\n' "$2" "$(command -v perl)" "$(command -v perl)" > "$1/.local/bin/perl"; chmod +x "$1/.local/bin/perl"; }
 LIVE2="$WORK/live2"; mkdir -p "$LIVE2"
 
+# ===== S1 transition (N1 on the source host): a role=source root defers while a session is live — stage +
+# pending like the channel path; --activate-pending when idle; --activate-now overrides. Red before the fix
+# (the source-role path activated immediately while live).
+if newhome rev-src; then
+  nupd --save --role source --from "$SRC" >/dev/null 2>&1; grep -q '^role=source$' "$NR/update.conf" || no SRC-setup "$(cat "$NR/update.conf" 2>/dev/null)"
+  printf 'src-live\n' > "$SRC/tests/t.sh"; cur0="$(readlink "$NR/current")"
+  mkdir -p "$NH/.mercury/state/live"; sleep 300 & lps=$!; printf '%s\n' "$lps" > "$NH/.mercury/state/live/mercury-live.pid"
+  out="$(nupd 2>&1)"; rc=$?; cand="$(sed -n 's/^candidate=//p' "$NR/pending" 2>/dev/null)"
+  [ "$rc" -eq 0 ] && echo "$out" | grep -q 'result=staged' && [ -n "$cand" ] && [ "$(readlink "$NR/current")" = "$cur0" ] && grep -q src-live "$cand/tests/t.sh" 2>/dev/null && ok SRC-source-role-defers-while-live || no SRC-defer "rc=$rc cur=$(readlink "$NR/current") cand=$cand $(echo "$out" | tail -2)"
+  out="$(nupd 2>&1)"; rc=$?
+  [ "$rc" -eq 0 ] && echo "$out" | grep -q 'pending-exists\|already staged' && ok SRC-rerun-while-staged-is-no-op || no SRC-rerun "rc=$rc $(echo "$out" | tail -1)"
+  kill $lps 2>/dev/null; wait $lps 2>/dev/null
+  out="$(nupd --activate-pending 2>&1)"; rc=$?
+  [ "$rc" -eq 0 ] && [ "$(readlink "$NR/current")" = "$cand" ] && [ ! -e "$NR/pending" ] && ok SRC-staged-source-update-activates-when-idle || no SRC-activate "rc=$rc cur=$(readlink "$NR/current") $(echo "$out" | tail -1)"
+  printf 'src-now\n' > "$SRC/tests/t.sh"; sleep 300 & lps=$!; printf '%s\n' "$lps" > "$NH/.mercury/state/live/mercury-live.pid"
+  out="$(nupd --activate-now 2>&1)"; rc=$?
+  [ "$rc" -eq 0 ] && [ "$(readlink "$NR/current")" != "$cand" ] && grep -q src-now "$(readlink "$NR/current")/tests/t.sh" 2>/dev/null && ok SRC-activate-now-overrides-deferral || no SRC-now "rc=$rc $(echo "$out" | tail -1)"
+  kill $lps 2>/dev/null; wait $lps 2>/dev/null; rm -rf "$NH/.mercury/state/live"
+fi
+
+# ===== Transition R1 (codex.s1.transition-validation.md): a session that becomes live DURING the build or
+# DURING the candidate's verification must leave current untouched (staged + pending) — on the source-role
+# path and on the channel path. The gate lives inside the fixture launcher's build or doctor arm (armed by
+# a per-case file so a gated stub baked into a release stays inert elsewhere); the live pid is published
+# only once the gate is reached; the same liveness contract as the SRC cases.
+late_live_case() { # NAME MODE(build|doctor) PATH(source|channel)
+  local name="$1" mode="$2" path="$3"; local G="$WORK/ll-$name.gate" R="$WORK/ll-$name.resume" ARM="$WORK/ll-$name.arm"; rm -f "$G" "$R" "$ARM"
+  cp -p "$SRC/bin/mercury" "$WORK/stub.orig"
+  local gate="if [ -e '$ARM' ] && [ ! -e '$G' ]; then : > '$G'; end=\$((SECONDS+40)); while [ ! -e '$R' ]; do [ \"\$SECONDS\" -lt \"\$end\" ] || exit 92; sleep 0.05; done; fi; "
+  if [ "$mode" = build ]; then A='      mkdir -p "$out"' B="      $gate"'mkdir -p "$out"' perl -pi -e 's/\Q$ENV{A}\E/$ENV{B}/' "$SRC/bin/mercury"
+  else A='  doctor) shift; exec' B="  doctor) shift; $gate"'exec' perl -pi -e 's/\Q$ENV{A}\E/$ENV{B}/' "$SRC/bin/mercury"; fi
+  grep -q "ll-$name.gate" "$SRC/bin/mercury" || no "$name-gate-install" "stub not gated"
+  if newhome "$name"; then
+    printf 'late-%s\n' "$name" > "$SRC/tests/t.sh"
+    if [ "$path" = source ]; then nupd --save --role source --from "$SRC" >/dev/null 2>&1; else release || no "$name-release" "$(tail -2 "$WORK/release.log")"; fi
+    local cur0; cur0="$(readlink "$NR/current")"; : > "$ARM"
+    nupd --version "late-$name" > "$WORK/ll-$name.log" 2>&1 & local up=$!
+    local w=0; while [ ! -e "$G" ] && kill -0 $up 2>/dev/null && [ "$w" -lt 1200 ]; do sleep 0.05; w=$((w+1)); done
+    mkdir -p "$NH/.mercury/state/live"; sleep 300 & local lp=$!; printf '%s\n' "$lp" > "$NH/.mercury/state/live/mercury-live.pid"
+    : > "$R"; wait $up; local rc=$?
+    local cand; cand="$(sed -n 's/^candidate=//p' "$NR/pending" 2>/dev/null)"
+    if [ -e "$G" ] && [ "$(readlink "$NR/current")" = "$cur0" ] && [ -n "$cand" ] && [ -d "$cand" ] && grep -q "late-$name" "$cand/tests/t.sh" 2>/dev/null && [ "$rc" -eq 0 ] && grep -q 'result=staged' "$WORK/ll-$name.log"; then ok "R1-late-live-$mode-$path-stages-and-preserves-current"; else no "R1-late-live-$mode-$path" "gate=$( [ -e "$G" ] && echo hit || echo MISSED) rc=$rc cur=$(readlink "$NR/current") cur0=$cur0 cand=$cand $(grep -E '^(UPDATE|INSTALL|install.sh:|mercury-update:)' "$WORK/ll-$name.log" | tail -2 | cut -c1-200)"; fi
+    kill $lp 2>/dev/null; wait $lp 2>/dev/null
+    local out; out="$(nupd --activate-pending 2>&1)"; rc=$?
+    [ "$rc" -eq 0 ] && [ "$(readlink "$NR/current")" = "$cand" ] && ok "R1-late-live-$mode-$path-activates-when-idle" || no "R1-late-live-$mode-$path-activate" "rc=$rc $(echo "$out" | tail -1)"
+    rm -rf "$NH/.mercury/state/live"
+  fi
+  cp -p "$WORK/stub.orig" "$SRC/bin/mercury"; rm -f "$ARM"
+}
+# R1 (codex transition-r2 validation): a foreign process bound to THIS installation's trees, with NO local
+# runtime pid or reservation (a coordinator or agent of another workspace), must defer the activation.
+# (1) the installer's own liveness helpers, sourced and driven by a controlled `ps` (both path shapes, and
+# the controls: unrelated process, maintenance tool, own ancestry, no ps -> fail-closed);
+# (2) the full updater with a real harmless process carrying the installed current/bin path in its argv.
+FUNCS_INST="$WORK/installer-live.sh"; { awk '/^installer_own_chain\(\)/,/^}/' "$ROOT/install.sh"; awk '/^installer_session_live\(\)/,/^}/' "$ROOT/install.sh"; } > "$FUNCS_INST"
+live_probe() { # TABLE-FILE -> prints live|idle using the installer's helpers with ps replaced by the table
+  # (SELFPID in a row stands for the probing shell's own pid, i.e. the installer's own ancestry)
+  bash -c '
+    CURRENT_LINK="$1/current"; WORKSPACE_DIR="$2"; T="$3.self"; sed "s/^SELFPID /$$ /" "$3" > "$T"; source "$4"
+    ps() { case " $* " in *" -eo pid=,args= "*) [ "${MTEST_PS_FAIL:-}" = 1 ] && return 1; cat "$T" ;; *" -o ppid= "*) printf "1\n" ;; *) return 1 ;; esac; }
+    installer_session_live && echo live || echo idle' _ "$NR" "$NH/.mercury" "$1" "$FUNCS_INST" 2>/dev/null; }
+if newhome rev-foreign; then
+  T="$WORK/ps-table"; rm -rf "$NH/.mercury/state/live"
+  printf '4242 bash %s/versions/v1/bin/mercury-live run\n' "$NR" > "$T"; [ "$(live_probe "$T")" = live ] && ok R1-foreign-versions-path-is-live || no R1-foreign-versions "$(live_probe "$T")"
+  printf '4243 bash %s/current/bin/mercury-live run\n' "$NR" > "$T"; [ "$(live_probe "$T")" = live ] && ok R1-foreign-current-path-is-live || no R1-foreign-current "$(live_probe "$T")"
+  printf '4244 sleep 300\n4245 bash /elsewhere/versions/x/bin/mercury-live run\n' > "$T"; [ "$(live_probe "$T")" = idle ] && ok R1-unrelated-processes-idle || no R1-unrelated "$(live_probe "$T")"
+  printf '4246 bash %s/current/bin/mercury-doctor --profile generic\n' "$NR" > "$T"; [ "$(live_probe "$T")" = idle ] && ok R1-maintenance-tool-excluded || no R1-maintenance "$(live_probe "$T")"
+  printf 'SELFPID bash %s/current/bin/mercury-live run\n' "$NR" > "$T"; [ "$(live_probe "$T")" = idle ] && ok R1-own-ancestry-excluded || no R1-own-ancestry "$(live_probe "$T")"
+  [ "$(MTEST_PS_FAIL=1 live_probe "$T")" = live ] && ok R1-no-ps-fails-closed-live || no R1-no-ps "$(MTEST_PS_FAIL=1 live_probe "$T")"
+  # full updater: a real harmless process carrying the installed current path; no pid file, no claim
+  nupd --save --role source --from "$SRC" >/dev/null 2>&1; printf 'foreign\n' > "$SRC/tests/t.sh"; cur0="$(readlink "$NR/current")"
+  ( exec -a "bash $NR/current/bin/mercury-live run" sleep 300 ) & fp=$!
+  out="$(nupd --version late-foreign 2>&1)"; rc=$?
+  [ "$rc" -eq 0 ] && [ "$(readlink "$NR/current")" = "$cur0" ] && [ -f "$NR/pending" ] && echo "$out" | grep -q 'result=staged' && ok R1-foreign-bound-process-defers-full-update || no R1-foreign-full "rc=$rc cur=$(readlink "$NR/current") cur0=$cur0 pending=$( [ -f "$NR/pending" ] && echo yes) $(echo "$out" | tail -1 | cut -c1-160)"
+  kill $fp 2>/dev/null; wait $fp 2>/dev/null
+  out="$(nupd --activate-pending 2>&1)"; rc=$?
+  [ "$rc" -eq 0 ] && [ "$(readlink "$NR/current")" != "$cur0" ] && ok R1-foreign-then-idle-activates || no R1-foreign-activate "rc=$rc $(echo "$out" | tail -1)"
+fi
+
+late_live_case ll-src-build build source
+late_live_case ll-src-doctor doctor source
+late_live_case ll-ch-doctor doctor channel
+# a launch in progress (runtime reserved by a live launcher, coordinator not yet started) also defers
+if newhome ll-claim; then
+  nupd --save --role source --from "$SRC" >/dev/null 2>&1; printf 'late-claim\n' > "$SRC/tests/t.sh"; cur0="$(readlink "$NR/current")"
+  mkdir -p "$NH/.mercury/state/live/launch.claim"; sleep 300 & lpc=$!; printf 'session: mercury-mercury\npid: %s\nlaunch_id: l-x\n' "$lpc" > "$NH/.mercury/state/live/launch.claim/claim"
+  out="$(nupd --version late-claim 2>&1)"; rc=$?
+  [ "$rc" -eq 0 ] && [ "$(readlink "$NR/current")" = "$cur0" ] && [ -f "$NR/pending" ] && ok R1-reserved-runtime-counts-as-live || no R1-reserved-runtime "rc=$rc cur=$(readlink "$NR/current") $(echo "$out" | tail -1)"
+  kill $lpc 2>/dev/null; wait $lpc 2>/dev/null; rm -rf "$NH/.mercury/state/live"
+fi
+
 # B1: preview options never activate, discard or save
 if newhome rev-b1; then
   v1="$(readlink "$NR/current")"; nver="$(ls "$NR/versions" | wc -l | tr -d ' ')"
@@ -279,6 +384,14 @@ if newhome rev-b1; then
   [ "$(sha "$NR/update.conf")" = "$conf_sha" ] && grep -q '^ref=main$' "$NR/update.conf" && ok RB1-save-dry-run-keeps-conf || no RB1-save-dry-run "rc=$rc $(cat "$NR/update.conf") $(echo "$out" | tail -1)"
   kill $lpb 2>/dev/null; wait $lpb 2>/dev/null
   nupd --discard-pending >/dev/null 2>&1
+fi
+
+# S1: the updater's live-session runtime is the WORKSPACE's <collab>/state/live (never a shared /tmp dir)
+if [ -d "$NR" ]; then
+  mkdir -p "$NH/.mercury/state/live"; sleep 300 & lpw=$!; printf '%s\n' "$lpw" > "$NH/.mercury/state/live/mercury-live.pid"
+  out="$(nupd --rollback --dry-run 2>&1)"; rc=$?
+  [ "$rc" -eq 0 ] && echo "$out" | grep -q 'mode=stage-pending' && ok S1-updater-live-runtime-is-workspace-scoped || no S1-updater-live "rc=$rc $(echo "$out" | tail -1)"
+  kill $lpw 2>/dev/null; wait $lpw 2>/dev/null; rm -rf "$NH/.mercury/state/live"
 fi
 
 # B2: every pending operation runs under the install owner lock with normalized identities

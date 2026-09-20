@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# codex — 2026-09-18 — protocol_version: 1
+# S5 record maintenance. Each publication is atomic; completed preparation is retained on later failure.
+set -euo pipefail
+SCRIPT="$(perl -MCwd=realpath -e 'print realpath($ARGV[0])' -- "${BASH_SOURCE[0]}")"
+APP="$(cd "$(dirname "$SCRIPT")/.." && pwd -P)"
+. "$APP/bin/mercury-resolve.sh"
+. "$APP/bin/mercury-install-state.sh"
+mercury_resolve
+ROOT="$MERCURY_HOME_RESOLVED"
+ARGS=("$@")
+STAGE=""
+fail() { printf 'mercury project: %s\n' "$*" >&2; exit 2; }
+cleanup() { [ -z "$STAGE" ] || rm -rf -- "$STAGE"; }
+trap cleanup EXIT
+usage() { printf '%s\n' 'usage: mercury project set <id> repo <absolute-path|$HOME/path|$MERCURY_HOME/path>' 'internal: mercury-project prepare-home --dry-run|--confirm (installer destination preparation)'; }
+MODE="${1:-}"; ID=""; NEW=""; CONFIRM=0
+case "$MODE" in
+ set) [ $# -eq 4 ] && [ "$3" = repo ] || { usage; exit 2; }; ID="$2"; NEW="$4"; CONFIRM=1 ;;
+ prepare-home) [ $# -eq 2 ] || { usage; exit 2; }; case "$2" in --confirm) CONFIRM=1;; --dry-run) ;; *) usage; exit 2;; esac ;;
+ --help|-h) usage; exit 0 ;;
+ *) usage; exit 2 ;;
+esac
+case "$ROOT" in *[[:cntrl:]]*) fail 'home path contains control bytes';; esac
+[ -d "$ROOT" ] && [ ! -L "$ROOT/projects" ] || fail 'missing home or linked record tree'
+ROOT="$(cd "$ROOT" && pwd -P)"
+mercury_home_marker_supported "$ROOT" || fail 'requires a supported v2 home; use mercury migrate layout for a legacy home'
+[ -f "$ROOT/projects/mercury/project.md" ] || fail 'missing self record; repair with mercury init --layout v2'
+if [ "$MODE" = set ]; then
+ case "$ID" in ''|*[!a-z0-9-]*|-*|mercury) fail 'set requires a non-self project id';; esac
+ [ "${#ID}" -le 40 ] || fail 'invalid project id'
+ case "$NEW" in ''|*[[:cntrl:]]*) fail 'repo path is empty or contains control bytes';; esac
+fi
+# Entire preflight runs without a lock or scratch; confirmed operation repeats it under the home lock.
+IDS=(); VALUES=(); STATES=()
+plan_record() { # DIR -> candidate changes only
+ local d="$1" id old state repo value next owner other why
+ [ ! -L "$d" ] && [ -d "$d" ] && [ ! -L "$d/project.md" ] || fail "linked or missing project: $d"
+ id="$(basename "$d")"
+ why="$(mercury_project_validate "$d" "$id" "$ROOT" allow-missing-repo 2>&1)" || fail "$id: $why"
+ old="$(mercury_record_raw_field "$d/project.md" repo_dir)"; state="$(mercury_record_raw_field "$d/project.md" state)"
+ value="$old"; next="$state"
+ if [ "$MODE" = prepare-home ]; then
+  if [ "$id" = mercury ]; then value='$MERCURY_HOME'
+  else
+   repo="$(mercury_project_field "$d/project.md" repo_dir)"
+   case "$state" in active|ready) [ -d "$repo" ] || next=needs-repo;; esac
+  fi
+ else
+  case "$state" in provisional) fail 'use add-project or import to finalize a provisional project';; esac
+  repo="$(mercury_record_locator "$d/project.md" "$NEW")"
+  case "$repo" in /*) ;; *) fail 'repository path must be absolute or use a supported locator';; esac
+  [ -d "$repo" ] || fail "repository does not exist: $repo"
+  repo="$(cd "$repo" && pwd -P)"
+  case "$repo" in "$ROOT"|"$ROOT/projects"|"$ROOT/projects/"*) fail 'repository cannot be the home or inside its project collabs';; esac
+  for other in "$ROOT"/projects/*; do
+   [ -f "$other/project.md" ] || continue
+   [ "$other" != "$d" ] || continue
+   owner="$(mercury_project_field "$other/project.md" repo_dir)"
+   [ -d "$owner" ] || continue
+   [ "$(cd "$owner" && pwd -P)" != "$repo" ] || fail "repository already belongs to $(basename "$other")"
+  done
+  # Store a literal home locator when possible; never rewrite historical context or native bindings.
+  case "$NEW" in '$HOME/'*|'$MERCURY_HOME/'*|'~/'*) value="$NEW";; *) case "$repo" in "$HOME/"*) value="\$HOME/${repo#"$HOME/"}";; *) value="$repo";; esac;; esac
+  [ "$state" != needs-repo ] || next=ready
+ fi
+ printf 'PROJECT id=%s state=%s repo=%s\n' "$id" "$next" "$value"
+ if [ "$value" != "$old" ] || [ "$next" != "$state" ]; then
+  IDS+=("$id"); VALUES+=("$value"); STATES+=("$next")
+ fi
+}
+preflight() {
+ local d
+ IDS=(); VALUES=(); STATES=()
+ if [ "$MODE" = prepare-home ]; then
+  for d in "$ROOT/.migrate" "$ROOT/local-profile" "$ROOT"/projects/*/state/live; do
+   [ ! -e "$d" ] && [ ! -L "$d" ] || fail "excluded host state exists: $d; copy to a fresh destination with the documented rsync exclusions"
+  done
+  for d in "$ROOT"/projects/*; do [ -e "$d/project.md" ] || [ -L "$d/project.md" ] || continue; plan_record "$d"; done
+ else
+  plan_record "$ROOT/projects/$ID"
+ fi
+}
+preflight
+[ "$CONFIRM" -eq 1 ] || { printf 'PROJECT_PLAN writes=0\n'; exit 0; }
+mercury_lock_enter "$ROOT/.mercury-home.lock" "$BASH" "$SCRIPT" "${ARGS[@]}"
+# The lock re-exec repeats the read-only preflight before returning here.
+i=0
+while [ "$i" -lt "${#IDS[@]}" ]; do
+ id="${IDS[$i]}"; d="$ROOT/projects/$id"; rec="$d/project.md"
+ # A live pane remains bound even if its coordinator has exited. Custom session names carry the
+ # same collab binding; a canonical-name-only check would miss them.
+ if [ -n "${MERCURY_AGENT:-}" ] && [ "$(mercury_physical_path "$COLLAB")" = "$d" ]; then
+  fail "project $id is bound to this agent session; finish it before changing the repository"
+ fi
+ if command -v tmux >/dev/null 2>&1; then
+  if tmux has-session -t "=mercury-$id" 2>/dev/null; then fail "project $id has a live session; finish it before changing the repository"; fi
+  while IFS= read -r session; do
+   [ -n "$session" ] || continue
+   bound="$(tmux show-environment -t "=$session" MERCURY_COLLAB 2>/dev/null || true)"
+   case "$bound" in MERCURY_COLLAB=*) bound="${bound#MERCURY_COLLAB=}";; *) continue;; esac
+   [ "$(mercury_physical_path "$bound")" != "$d" ] || fail "project $id has live session $session; finish it before changing the repository"
+  done < <(tmux list-sessions -F '#{session_name}' 2>/dev/null || true)
+ fi
+ STAGE="$(mktemp -d "$d/.record.XXXXXX")"
+ cp -p "$rec" "$STAGE/original"
+ cp -p "$rec" "$STAGE/project.md"
+ perl -e 'my($p,$repo,$state)=@ARGV;open my $f,"<",$p or die $!;local $/;my $s=<$f>;close $f;my($h,$b)=$s=~/\A(.*?)(\r?\n[ \t]*\r?\n.*)\z/s; if(!defined $h){$h=$s;$b=""} if($h !~ s/^repo_dir:.*$/repo_dir: $repo/m){$h.="\n" unless $h=~/\n\z/;$h.="repo_dir: $repo";}$h=~s/^state:.*$/state: $state/m;open my $o,">",$p or die $!;print $o "$h$b";close $o or die $!' "$STAGE/project.md" "${VALUES[$i]}" "${STATES[$i]}"
+ why="$(mercury_project_validate "$STAGE" "$id" "$ROOT" 2>&1)" || fail "candidate invalid: $why"
+ # S5 publish: home lock prevents new admission; runtime lock serializes claim steps.
+ # Live claim/coordinator PID checks below refuse a launch that has already been admitted.
+ # Check original bytes immediately before the atomic record rename. Never remove a public dossier/context path.
+ perl -MFcntl=:flock,O_RDWR,O_NOFOLLOW -e '
+  # S5 publish
+  my($old,$new,$dest,$live)=@ARGV;my $lock;
+  if(-e $live || -l $live){die "linked runtime\n" if -l $live;die "linked runtime parent\n" if -l "$live/..";
+   if(-e "$live/launch.lock" || -l "$live/launch.lock") {sysopen($lock,"$live/launch.lock",O_RDWR|O_NOFOLLOW) or die "runtime lock: $!\n";flock($lock,LOCK_EX|LOCK_NB) or die "launch in progress\n"}
+   for my $p ("$live/mercury-live.pid","$live/launch.claim/claim") {next unless -f $p;open my $f,"<",$p or die $!;local $/;my $s=<$f>;my($pid)=$s=~/^(?:pid: )?([0-9]+)(?:\n|$)/m;die "live project; finish session first\n" if $pid && kill(0,$pid)}
+  }
+  sub bytes{open my $f,"<",$_[0] or die $!;binmode $f;local $/;return <$f>}
+  die "record changed meanwhile; retry\n" if -l $dest || bytes($old) ne bytes($dest);
+  rename($new,$dest) or die "record publication: $!\n";
+ ' "$STAGE/original" "$STAGE/project.md" "$rec" "$d/state/live" || fail "record publication failed for $id; prior completed records retained; retry"
+ cleanup; STAGE=""; printf 'PROJECT_UPDATED id=%s state=%s repo=%s\n' "$id" "${STATES[$i]}" "${VALUES[$i]}"
+ i=$((i+1))
+done
+printf 'PROJECT_OK changes=%s\n' "${#IDS[@]}"

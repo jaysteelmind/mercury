@@ -1,0 +1,520 @@
+#!/usr/bin/env bash
+# codex — 2026-09-09T18:40:00-05:00 — protocol_version: 1
+# mercury-init - scaffold a generic Mercury workspace from packaged templates.
+set -euo pipefail
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+
+# S3a: the tool's physical directory (a symlinked entry point resolves to the real siblings and templates)
+SCRIPT_DIR="$(cd "$(dirname "$(perl -e 'use Cwd "realpath"; print realpath($ARGV[0])' -- "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")")" && pwd -P)"
+SOURCE_ROOT="${MERCURY_SOURCE_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+TEMPLATE_DIR="${MERCURY_INIT_TEMPLATE_DIR:-$SOURCE_ROOT/templates/workspace/generic}"
+. "$SCRIPT_DIR/mercury-resolve.sh"   # S3a: one resolver for every tool
+mercury_resolve
+TARGET="$COLLAB"
+LIVE_HOME="${MERCURY_LIVE_HOME:-}"
+. "$SCRIPT_DIR/mercury-workspace.sh"
+. "$SCRIPT_DIR/mercury-install-state.sh"
+layout=""
+INIT_STAGE=""
+INIT_ORIGINAL_ARGS=("$@")   # the exact argument vector, re-executed under the home lock by the repair path
+REPAIR_OWNED_FILES=""       # files THIS repair created: path<TAB>inode<TAB>size<TAB>cksum per line (rollback removes only an unchanged one)
+REPAIR_OWNED_DIRS=""        # directories THIS repair created, creation order (rollback removes only an empty one)
+REPAIR_CREATED_SELF=""      # the self collab directory when THIS repair created it
+REPAIR_KEEP_STAGE=""        # a changed parked object could not be restored; retain its reported recovery path
+# S3b r4 (RD1): rollback is ownership-verified. A file is removed only while it is still the regular file this repair
+# created (same inode, size and checksum); a directory only while empty; anything changed by another writer - contents,
+# a same-inode edit, a replacement, a link - is retained and reported. Nothing outside the recorded additions is touched.
+repair_fingerprint() { # PATH -> inode<TAB>size<TAB>cksum (empty when PATH is not a regular non-link file)
+  [ -f "$1" ] && [ ! -L "$1" ] || return 0
+  printf '%s\t%s\n' "$(perl -e 'my @s=lstat($ARGV[0]) or exit 1; print "$s[1]\t$s[7]"' -- "$1" 2>/dev/null)" "$(cksum < "$1" 2>/dev/null | awk '{ print $1 }')"
+}
+repair_rollback() {
+  local line path fp retained="" removed=0 total=0 d parked
+  [ -n "$REPAIR_OWNED_FILES$REPAIR_OWNED_DIRS$REPAIR_CREATED_SELF" ] || return 0
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue; total=$((total + 1)); path="${line%%	*}"; fp="${line#*	}"
+    if [ "$(repair_fingerprint "$path")" != "$fp" ]; then retained="$retained $path"; continue; fi
+    # codex — 2026-09-12T00:10:29-05:00 — protocol_version: 1
+    # The public name may change after that check. Park it in our private stage and check again;
+    # never delete the public name based on an earlier observation of its contents.
+    parked="$INIT_STAGE/parked.$total"
+    if ! perl -e 'rename($ARGV[0],$ARGV[1]) or die "repair rollback park: $!\n"' -- "$path" "$parked" 2>/dev/null; then
+      retained="$retained $path"; continue
+    fi
+    if [ "$(repair_fingerprint "$parked")" = "$fp" ] && rm -f -- "$parked"; then
+      removed=$((removed + 1))
+      # A writer may have claimed the original name after the park; leave that new object alone.
+      if [ -e "$path" ] || [ -L "$path" ]; then retained="$retained $path"; fi
+    elif perl -e 'link($ARGV[0],$ARGV[1]) or exit 1' -- "$parked" "$path" 2>/dev/null && rm -f -- "$parked"; then
+      retained="$retained $path"
+    else
+      # Restoration must never replace a newer destination. Preserve both objects and name the
+      # recovery file; cleanup must not remove this stage while it contains unreturned content.
+      REPAIR_KEEP_STAGE=1
+      retained="$retained $path (recovery: $parked)"
+    fi
+  done <<< "$REPAIR_OWNED_FILES"
+  printf '%s\n' "$REPAIR_OWNED_DIRS" | awk 'NF { a[NR]=$0 } END { for (i=NR; i>=1; i--) if (a[i] != "") print a[i] }' | while IFS= read -r d; do
+    [ -n "$d" ] || continue; [ -d "$d" ] && [ ! -L "$d" ] && rmdir -- "$d" 2>/dev/null || printf '%s\n' "$d" >> "${REPAIR_RETAINED_DIRS_FILE:-/dev/null}"
+  done
+  [ -z "$REPAIR_CREATED_SELF" ] || rmdir -- "$REPAIR_CREATED_SELF" 2>/dev/null || retained="$retained $REPAIR_CREATED_SELF"
+  if [ -n "${REPAIR_RETAINED_DIRS_FILE:-}" ] && [ -s "$REPAIR_RETAINED_DIRS_FILE" ]; then retained="$retained $(tr '\n' ' ' < "$REPAIR_RETAINED_DIRS_FILE")"; fi
+  rm -f -- "${REPAIR_RETAINED_DIRS_FILE:-}" 2>/dev/null || true
+  if [ -n "$retained" ]; then printf 'mercury-init: rollback removed %s of %s file additions; retained (changed by another writer or no longer this repair'"'"'s object):%s\n' "$removed" "$total" "$retained" >&2
+  else printf 'mercury-init: rollback removed all %s file additions and every empty directory it created\n' "$total" >&2; fi
+  REPAIR_OWNED_FILES=""; REPAIR_OWNED_DIRS=""; REPAIR_CREATED_SELF=""
+}
+cleanup_init() {
+  # codex — 2026-09-11T23:52:47-05:00 — protocol_version: 1
+  # Rollback records retained directories in the stage; keep it until reporting has finished.
+  repair_rollback
+  [ -z "$INIT_STAGE" ] || [ -n "$REPAIR_KEEP_STAGE" ] || rm -rf -- "$INIT_STAGE"
+}
+trap cleanup_init EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+usage() {
+  cat <<'EOF'
+usage: mercury init [DIR] [--dry-run] [--refresh] [--layout v2]
+
+Scaffold a Mercury workspace at DIR (default: MERCURY_HOME), committing only a complete scaffold.
+Dry-run prints the files that would be created and writes nothing.
+
+--refresh overlays Mercury-managed scaffold files in an existing workspace (a v2 home is validated only).
+--layout v2 creates a v2 HOME: the complete source-home scaffold plus the `.mercury-home` marker, the projects/
+record tree and the self record projects/mercury (S3b); legacy homes are never converted implicitly.
+  Existing README.md, STARTUP.md, PROTOCOL.md and files absent from the new scaffold are preserved.
+  It preserves collaboration state such as HANDOFF.md, log/, memory/, notes/, reviews/,
+  artifacts/, state/, task boards, lock files, and local-profile/.
+EOF
+}
+
+die() {
+  printf 'mercury-init: %s\n' "$*" >&2
+  exit 1
+}
+
+canonical_path() { mercury_physical_path "$1"; }
+
+is_empty_dir() {
+  local dir="$1"
+  [ -d "$dir" ] || return 0
+  [ -z "$(find "$dir" -mindepth 1 -maxdepth 1 -print -quit)" ]
+}
+
+rel_files() {
+  local root="$1"
+  ( cd "$root" && find . \( -type f -o -type l \) -print ) | sed 's#^\./##' | LC_ALL=C sort
+}
+
+copy_file() {
+  local source="$1" dest="$2"
+  mkdir -p "$(dirname "$dest")"
+  cp -p "$source" "$dest"
+}
+
+copy_tree() {
+  local source="$1" target="$2" rel status=0
+  while IFS= read -r rel; do
+    copy_file "$source/$rel" "$target/$rel" || status=1
+  done < <(rel_files "$source")
+  return "$status"
+}
+
+copy_path() {
+  local source="$1" dest="$2"
+  mkdir -p "$(dirname "$dest")"
+  cp -pR "$source" "$dest"
+}
+
+# The self record (id mercury, repo = the home): the same text for a new v2 home and for an explicit repair.
+write_self_record() { # FILE HOME
+  local now; now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  {
+    printf 'protocol_version: 1\nrecord: project\nproject_id: mercury\nproject_name: Mercury\nstate: ready\nrepo_dir: %s\ncreated: %s\ncreated_by: init\nfinalized: %s\n' "$2" "$now" "$now"
+    printf '\n# Project Brief: Mercury\n\nThe Mercury application itself (self mode): the repository is this home.\n'
+    printf '%s\n' '' '## Rules' \
+      '- The header (the `key: value` lines above the first blank line) is the machine record. `project_id` is immutable and' \
+      '  equals this directory name; `project_name` and `repo_dir` may be edited here and are read at use time (`mercury' \
+      '  whoami`); `state` is one of provisional, active, ready, needs-repo, archived; `created`, `created_by` (init,' \
+      '  add-project, import, migrate) and `finalized` are written by Mercury.' \
+      '- Everything below the first blank line is the editable brief; Mercury never parses it.' \
+      '- This directory holds ONLY the self project'"'"'s Mercury coordination state. Tooling and docs live in the home' \
+      '  (`mercury whoami` names the app tree and the resolved STARTUP/PROTOCOL documents).'
+  } > "$1"
+}
+# S3b r2 (R4): repair an existing v2 home whose self record is missing. Zero writes on refusal; on success exactly the
+# missing record (staged, validated for id mercury, then renamed into place) plus any absent baseline file.
+# S3b r2/r3 (R4, RC2): repair an existing v2 home whose self record is missing. Runs under the home lock; every existing
+# destination type is preserved (-e OR -L); the record is staged, validated for id mercury, and committed with link(2),
+# which refuses a destination created meanwhile atomically; the self collab is claimed with mkdir when absent; on any
+# failure exactly this repair's additions are removed (files, then its empty directories) and nothing else is touched.
+repair_self_record() {
+  local home="$TARGET" self="$TARGET/projects/mercury" stage reason added="" p d
+  [ ! -e "$self/project.md" ] && [ ! -L "$self/project.md" ] || die "the self record path already exists (file, directory or link) at $self/project.md: not a missing record - inspect it or use --refresh; nothing was written"
+  mercury_home_marker_supported "$home" || die "unsupported marker: $(mercury_home_marker_reason "$home") - repair is limited to the self record of a supported home (expected exactly protocol_version: 1 and layout: 2)"
+  [ ! -L "$home/projects" ] && [ ! -L "$self" ] || die "refusing symlinks in the record tree: $home/projects"
+  [ ! -e "$self" ] || [ -d "$self" ] || die "the self collab path exists and is not a directory: $self"
+  if [ "$dry_run" -eq 1 ]; then
+    printf 'INIT_DRY_RUN target=%s layout=v2 repair=self-record\nCREATE projects/mercury/project.md\nINIT_DRY_RUN PASS\n' "$home"; exit 0
+  fi
+  command -v perl >/dev/null 2>&1 || die "Perl is required for the repair"
+  [ -d "$home/projects" ] || die "record tree missing: $home/projects/ (the repair writes only the self record)"
+  # the home ownership primitive: the same kernel lock registration holds; re-executes this command under it
+  mercury_lock_enter "$home/.mercury-home.lock" "$BASH" "${BASH_SOURCE[0]}" ${INIT_ORIGINAL_ARGS[@]+"${INIT_ORIGINAL_ARGS[@]}"}
+  # mutable preconditions again, now serialized
+  [ ! -e "$self/project.md" ] && [ ! -L "$self/project.md" ] || die "the self record path was created meanwhile at $self/project.md; nothing was written"
+  stage="$(mktemp -d "$home/projects/.repair-mercury.XXXXXX")" || die "cannot create the repair staging directory"
+  INIT_STAGE="$stage"
+  write_self_record "$stage/project.md" "$home"
+  reason="$(mercury_project_validate "$stage" mercury 2>&1)" || die "generated self record failed validation: $(printf '%s' "$reason" | head -n 1)"
+  if [ ! -e "$self" ] && [ ! -L "$self" ]; then
+    mkdir "$self" 2>/dev/null || die "the self collab was created meanwhile at $self; nothing was written"
+    REPAIR_CREATED_SELF="$self"
+  fi
+  # S3b r4 (RD1): the baseline with lstat semantics. An existing path of ANY type - a regular file, a directory, a link
+  # (dangling or not) - is left alone with its target; a linked directory is never written through; only an absent
+  # destination is created, and each creation is late-arrival-safe (mkdir; link(2) of a staged file) and recorded with
+  # its identity so a failed repair removes exactly what it made and nothing that changed since.
+  REPAIR_RETAINED_DIRS_FILE="$stage/.retained-dirs"
+  local kept="" created="" f d parent fp f_agent
+  for d in memory log notes reviews artifacts tasks locks; do
+    if [ -L "$self/$d" ] || [ -e "$self/$d" ]; then kept="$kept $d"
+    elif mkdir "$self/$d" 2>/dev/null; then REPAIR_OWNED_DIRS="$REPAIR_OWNED_DIRS$self/$d
+"; created="$created $d/"
+    else kept="$kept $d(late)"; fi
+  done
+  for f in HANDOFF.md memory/INDEX.claude-code.md memory/INDEX.codex.md log/handoff.claude-code.md log/handoff.codex.md; do
+    parent="${f%/*}"; [ "$parent" != "$f" ] || parent=""
+    if [ -L "$self/$f" ] || [ -e "$self/$f" ]; then kept="$kept $f"; continue; fi
+    if [ -n "$parent" ] && { [ -L "$self/$parent" ] || [ ! -d "$self/$parent" ]; }; then kept="$kept $f(parent is a link or not a directory)"; continue; fi
+    case "$f" in
+      HANDOFF.md) mercury_write_clean_handoff "$stage/baseline.tmp" "$home" "$self" mercury-init ;;
+      memory/INDEX.*) f_agent="${f#memory/INDEX.}"; printf '# Memory index — %s\nprotocol_version: 1\ngenerated_by: mercury-init\nupdated: %s\n\nNo facts yet.\n' "${f_agent%.md}" "$(date +%Y-%m-%dT%H:%M:%S%z)" > "$stage/baseline.tmp" ;;
+      log/handoff.*) f_agent="${f#log/handoff.}"; printf '# Handoff log — %s\nprotocol_version: 1\ngenerated_by: mercury-init\ncreated: %s\n' "${f_agent%.md}" "$(date +%Y-%m-%dT%H:%M:%S%z)" > "$stage/baseline.tmp" ;;
+    esac
+    # Capture our content before publication: an immediate edit of the visible hard link belongs
+    # to the other writer and must never become the fingerprint that authorizes rollback deletion.
+    fp="$(repair_fingerprint "$stage/baseline.tmp")"
+    if perl -e 'link($ARGV[0],$ARGV[1]) or exit 1' -- "$stage/baseline.tmp" "$self/$f" 2>/dev/null; then
+      REPAIR_OWNED_FILES="$REPAIR_OWNED_FILES$self/$f	$fp
+"; created="$created $f"
+    else kept="$kept $f(late)"; fi
+    rm -f -- "$stage/baseline.tmp"
+  done
+  # atomic commit: link(2) fails with EEXIST if ANY destination appeared meanwhile (file, directory, dangling link)
+  perl -e 'link($ARGV[0],$ARGV[1]) or die "self record commit: $!\n"' "$stage/project.md" "$self/project.md" \
+    || die "the self record path was created meanwhile at $self/project.md; the repair left it untouched and rolled back only its own unchanged additions"
+  rm -f -- "$stage/project.md" "$stage/.retained-dirs"; rmdir -- "$stage"; INIT_STAGE=""; REPAIR_OWNED_FILES=""; REPAIR_OWNED_DIRS=""; REPAIR_CREATED_SELF=""
+  printf 'INIT_REPAIR target=%s layout=v2 wrote=projects/mercury/project.md baseline_created=[%s] baseline_left_alone=[%s]\n' "$home" "${created# }" "${kept# }"
+  printf 'INIT PASS\n'; exit 0
+}
+
+workspace_is_mercury() {
+  local dir="$1"
+  [ -f "$dir/PROTOCOL_VERSION" ] && { [ -f "$dir/STARTUP.md" ] || [ -f "$dir/PROTOCOL.md" ]; }
+}
+
+copy_bin_scripts() {
+  local target="$1" script rel
+  for script in \
+    mercury \
+    mercury-init \
+    mercury-intake \
+    mercury-live \
+    mercury-memory \
+    mercury-doctor \
+    mercury-verify \
+    mercury-session \
+    mercurynew \
+    mercury-package \
+    mercury-plan \
+    mercury-recorder \
+    mercury-ship \
+    mercury-forensics \
+    mercury-emit.sh \
+    mercury-workspace.sh \
+    mercury-install-state.sh \
+    mercury-update \
+    mercury-release
+  do
+    rel="bin/$script"
+    [ -f "$SOURCE_ROOT/$rel" ] || die "source script missing: $SOURCE_ROOT/$rel"
+    copy_file "$SOURCE_ROOT/$rel" "$target/$rel" || return 1
+    chmod +x "$target/$rel" || return 1
+  done
+  # The required roster above catches incomplete sources; copy new shipped helpers too so an added
+  # executable cannot disappear merely because a second hand-maintained roster was missed.
+  for script in "$SOURCE_ROOT"/bin/*; do
+    [ -f "$script" ] || continue
+    copy_file "$script" "$target/bin/$(basename "$script")" || return 1
+  done
+}
+
+build_managed_scaffold() {
+  local target="$1"
+  copy_tree "$TEMPLATE_DIR" "$target" || return 1
+  copy_bin_scripts "$target" || return 1
+  copy_tree "$SOURCE_ROOT/templates" "$target/templates" || return 1
+  # Ship the generic self-tests too: GENERIC_SMOKE hard-requires tests/mercury-handoff.test.sh, so a
+  # fresh workspace must carry tests/ to build/export cleanly (codex frozen-revalidation).
+  copy_tree "$SOURCE_ROOT/tests" "$target/tests" || return 1
+  # Stage the source-only forensic-capture module tooling (reference ingest server + label registry).
+  # These live under packaging/ but are NOT template-sourced, so a refresh (which REMOVEs
+  # managed/packaging and re-applies the staged scaffold) would wipe them unless staged here.
+  if [ -d "$SOURCE_ROOT/packaging/forensics" ]; then
+    copy_tree "$SOURCE_ROOT/packaging/forensics" "$target/packaging/forensics" || return 1
+  fi
+  # Ship the installer: packaging/manifest.tsv classes install.sh as shipped and mercury-update
+  # requires it inside the built export, so a workspace without it cannot self-package as an update
+  # source (20260709-ship-gate-fixes found this the hard way).
+  [ -f "$SOURCE_ROOT/install.sh" ] || die "source installer missing: $SOURCE_ROOT/install.sh"
+  copy_file "$SOURCE_ROOT/install.sh" "$target/install.sh" || return 1
+  chmod +x "$target/install.sh" || return 1
+}
+
+managed_refresh_paths() {
+  cat <<'EOF'
+bin
+packaging
+templates
+tests
+.gitignore
+PROTOCOL.md
+PROTOCOL_VERSION
+README.md
+STARTUP.md
+install.sh
+locks/README.md
+tasks/README.md
+EOF
+}
+
+backup_managed_scaffold() {
+  local backup="$1" rel status=0
+  while IFS= read -r rel; do
+    [ -e "$TARGET/$rel" ] || [ -L "$TARGET/$rel" ] || continue
+    copy_path "$TARGET/$rel" "$backup/$rel" || status=1
+  done < <(managed_refresh_paths)
+  return "$status"
+}
+
+restore_managed_scaffold() {
+  local backup="$1" rel status=0
+  while IFS= read -r rel; do
+    rm -rf "$TARGET/$rel" || {
+      status=1
+      continue
+    }
+    if [ -e "$backup/$rel" ] || [ -L "$backup/$rel" ]; then
+      copy_path "$backup/$rel" "$TARGET/$rel" || status=1
+    fi
+  done < <(managed_refresh_paths)
+  return "$status"
+}
+
+apply_managed_scaffold() {
+  local stage="$1" rel parent probe temp
+  while IFS= read -r rel; do
+    case "$rel" in README.md|STARTUP.md|PROTOCOL.md) [ ! -e "$TARGET/$rel" ] || continue ;; esac
+    # Never follow an existing local symlink into another tree during an overlay.
+    probe="$TARGET/$rel"
+    while [ "$probe" != "$TARGET" ]; do
+      [ ! -L "$probe" ] || { printf 'mercury-init: refusing symlink in refresh target: %s\n' "$probe" >&2; return 1; }
+      probe="$(dirname "$probe")"
+    done
+    parent="$(dirname "$TARGET/$rel")"
+    mkdir -p "$parent" || return 1
+    temp="$(mktemp "$parent/.mercury-refresh.XXXXXX")" || return 1
+    if ! cp -p "$stage/$rel" "$temp" || \
+      ! perl -e 'rename($ARGV[0],$ARGV[1]) or die "rename: $!\n"' "$temp" "$TARGET/$rel"; then
+      rm -f "$temp"; return 1
+    fi
+  done < <(rel_files "$stage")
+}
+
+refresh_managed_scaffold() {
+  local stage backup status=0
+  stage="$(mktemp -d "${TMPDIR:-/tmp}/mercury-init-stage.XXXXXX")"
+  backup="$(mktemp -d "${TMPDIR:-/tmp}/mercury-init-backup.XXXXXX")"
+
+  if ! build_managed_scaffold "$stage"; then
+    rm -rf "$stage" "$backup"
+    return 1
+  fi
+  if ! backup_managed_scaffold "$backup"; then
+    rm -rf "$stage" "$backup"
+    return 1
+  fi
+  if ! apply_managed_scaffold "$stage"; then
+    status=1
+    restore_managed_scaffold "$backup" || true
+  fi
+  rm -rf "$stage" "$backup"
+  return "$status"
+}
+
+plan_files() {
+  local rel
+  local action="CREATE"
+  [ "$refresh" -eq 1 ] && action="REFRESH"
+  if [ "$refresh" -eq 1 ]; then
+    printf 'PRESERVE local instructions and files absent from scaffold\n'
+  fi
+  rel_files "$TEMPLATE_DIR" | sed "s#^#$action template/#"
+  for rel in \
+    bin/mercury \
+    bin/mercury-init \
+    bin/mercury-intake \
+    bin/mercury-live \
+    bin/mercury-memory \
+    bin/mercury-doctor \
+    bin/mercury-verify \
+    bin/mercury-session \
+    bin/mercurynew \
+    bin/mercury-package \
+    bin/mercury-recorder \
+    bin/mercury-ship \
+    bin/mercury-forensics \
+    bin/mercury-emit.sh \
+    bin/mercury-workspace.sh \
+    bin/mercury-install-state.sh \
+    bin/mercury-update \
+    bin/mercury-release \
+    install.sh \
+    templates/workspace/generic/.gitignore \
+    templates/workspace/generic/PROTOCOL.md \
+    templates/workspace/generic/PROTOCOL_VERSION \
+    templates/workspace/generic/README.md \
+    templates/workspace/generic/STARTUP.md \
+    templates/workspace/generic/locks/README.md \
+    templates/workspace/generic/packaging/installed-command-contract.md \
+    templates/workspace/generic/packaging/manifest.tsv \
+    templates/workspace/generic/tasks/README.md
+  do
+    printf '%s package/%s\n' "$action" "$rel"
+  done
+}
+
+dry_run=0
+refresh=0
+target_explicit=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run)
+      dry_run=1
+      shift
+      ;;
+    --refresh)
+      refresh=1
+      shift
+      ;;
+    --layout)
+      [ $# -ge 2 ] || die "--layout requires a value (v2)"
+      layout="$2"; shift 2
+      ;;
+    --layout=*)
+      layout="${1#--layout=}"; shift
+      ;;
+    --help|-h)
+      usage
+      exit 0
+      ;;
+    -*)
+      usage >&2
+      exit 2
+      ;;
+    *)
+      [ "$target_explicit" -eq 0 ] || die "only one workspace directory is allowed"
+      TARGET="$1"; target_explicit=1; shift
+      ;;
+  esac
+done
+
+[ -d "$TEMPLATE_DIR" ] || die "template directory missing: $TEMPLATE_DIR"
+
+[ "$refresh" -eq 1 ] || [ ! -L "$TARGET" ] || die "refusing symlink target: $TARGET"
+target_canon="$(canonical_path "$TARGET")"
+TARGET="$target_canon"
+live_canon=""
+[ -z "$LIVE_HOME" ] || live_canon="$(canonical_path "$LIVE_HOME")"
+if [ -n "$live_canon" ] && [ "$target_canon" = "$live_canon" ]; then
+  die "refusing to initialize live Mercury home: $TARGET"
+fi
+
+case "$layout" in ''|v2) ;; *) die "unsupported --layout: $layout (supported: v2)" ;; esac
+[ "$refresh" -eq 0 ] || [ -z "$layout" ] || die "--layout applies to a new home, not to --refresh"
+if [ "$refresh" -eq 1 ]; then
+  [ -d "$TARGET" ] || die "refresh target missing: $TARGET"
+  if mercury_home_is_v2 "$TARGET"; then
+    # S3b: a v2 home is validated, never overlaid (its records are Operator state; migration is explicit).
+    # S3b r2 (R4): the WHOLE boundary is validated - marker content, the record tree and the REQUIRED self record - and an
+    # incomplete home FAILS with the explicit repair route; zero writes either way.
+    records=0; invalid=0; bad=0
+    if reason="$(mercury_home_boundary "$TARGET" 2>&1)"; then printf 'INIT_REFRESH PASS home.boundary marker, projects/ and the self record are complete\n'
+    else printf '%s\n' "$reason" | sed 's/^/INIT_REFRESH FAIL home.boundary /'; bad=1; fi
+    for d in "$TARGET"/projects/*/; do
+      d="${d%/}"; [ -d "$d" ] && [ -f "$d/project.md" ] || continue
+      records=$((records + 1))
+      if reason="$(mercury_project_validate "$d" 2>&1)"; then :; else invalid=$((invalid + 1)); printf 'INIT_REFRESH WARN record=%s %s\n' "$(basename "$d")" "$(printf '%s' "$reason" | head -n 1)"; fi
+    done
+    printf 'INIT_REFRESH target=%s layout=v2 validate-only records=%s invalid=%s writes=0\n' "$TARGET" "$records" "$invalid"
+    if [ "$bad" -eq 1 ]; then
+      printf 'INIT_REFRESH repair: mercury init %s --layout v2 (writes only the missing self record projects/mercury; everything present is left alone)\n' "$TARGET"
+      printf 'INIT FAIL\n'; exit 1
+    fi
+    printf 'INIT PASS\n'
+    exit 0
+  fi
+  workspace_is_mercury "$TARGET" || die "refresh target is not a Mercury workspace: $TARGET"
+elif [ "$layout" = v2 ] && mercury_home_is_v2 "$TARGET"; then
+  # S3b r2 (R4): explicit repair of an EXISTING v2 home: `--layout v2` on a home whose self record is missing writes only
+  # that record (and any absent baseline file of projects/mercury); a complete home is refused; nothing else is touched.
+  REPAIR_SELF=1
+elif ! is_empty_dir "$TARGET"; then
+  die "target exists and is not empty: $TARGET"
+fi
+
+[ "${REPAIR_SELF:-0}" != 1 ] || repair_self_record
+if [ "$dry_run" -eq 1 ]; then
+  printf 'INIT_DRY_RUN target=%s source=%s template=%s refresh=%s layout=%s\n' "$TARGET" "$SOURCE_ROOT" "$TEMPLATE_DIR" "$refresh" "${layout:-legacy}"
+  plan_files
+  [ -z "$layout" ] || printf 'CREATE %s\nCREATE %s\nCREATE %s\n' ".mercury-home" "projects/" "projects/mercury/project.md"
+  printf 'INIT_DRY_RUN PASS\n'
+  exit 0
+fi
+
+if [ "$refresh" -eq 1 ]; then
+  refresh_managed_scaffold || die "refresh failed; restored previous managed scaffold. Rerun mercury init --refresh after fixing the error."
+else
+  # Staging is a sibling: rename commits the whole workspace on one filesystem. Existing empty
+  # directories may be replaced, but nonempty directories or symlinks are never replaced.
+  [ ! -L "$TARGET" ] || die "refusing symlink target: $TARGET"
+  # S3b r3 (RC2): a home path that cannot be represented in a record header is refused BEFORE any write
+  case "$TARGET" in *[[:cntrl:]]*) die "target path contains control bytes (tabs, newlines) and cannot be recorded: refusing to initialize" ;; esac
+  mkdir -p "$(dirname "$TARGET")"
+  INIT_STAGE="$(mktemp -d "$(dirname "$TARGET")/.mercury-init.XXXXXX")"
+  build_managed_scaffold "$INIT_STAGE"
+  mercury_workspace_baseline "$INIT_STAGE" "${MERCURY_PROJECT:-${MERCURY_REPO:-$TARGET}}" "$TARGET"
+  if [ "$layout" = v2 ]; then
+    # S3b v2 home: marker + record tree + the self record (id mercury; repo = the home) with its own state baseline
+    printf 'protocol_version: 1\nlayout: 2\n' > "$INIT_STAGE/.mercury-home"
+    mkdir -p "$INIT_STAGE/projects/mercury"
+    mercury_workspace_baseline "$INIT_STAGE/projects/mercury" "$TARGET" "$TARGET/projects/mercury"
+    write_self_record "$INIT_STAGE/projects/mercury/project.md" "$TARGET"
+    # validated for its intended id AND home before publication (the home exists only after the rename)
+    reason="$(mercury_project_validate "$INIT_STAGE/projects/mercury" mercury "$TARGET" 2>&1)" || die "generated self record failed validation - nothing was published: $(printf '%s' "$reason" | head -n 1)"
+  fi
+  is_empty_dir "$TARGET" || die "target became nonempty during initialization: $TARGET"
+  perl -e 'rename($ARGV[0],$ARGV[1]) or die "workspace commit: $!\n"' "$INIT_STAGE" "$TARGET"
+  INIT_STAGE=""
+  # the self record names the home as its repository, which exists only now: validate the published home boundary
+  if [ "$layout" = v2 ]; then
+    reason="$(mercury_home_boundary "$TARGET" 2>&1)" || die "the created v2 home failed its own boundary check: $(printf '%s' "$reason" | head -n 1)"
+  fi
+fi
+
+printf 'INIT target=%s source=%s template=%s refresh=%s\n' "$TARGET" "$SOURCE_ROOT" "$TEMPLATE_DIR" "$refresh"
+printf 'INIT PASS\n'

@@ -1,9 +1,27 @@
+<!-- codex — 2026-09-18 — protocol_version: 1: default-v2 initialization and home targeting -->
+<!-- codex — 2026-09-18T21:22:00-05:00 — protocol_version: 1: operational v2 home requirement -->
+<!-- codex — 2026-09-18T19:13:35-05:00 — protocol_version: 1: canonical repository binding -->
+<!-- codex — 2026-09-18 — protocol_version: 1: Mercury source-launch isolation -->
+<!-- codex — 2026-09-18T14:26:56-05:00 — protocol_version: 1: Operator-directed Mercury engineering roles -->
 <!-- codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1 -->
+<!-- claude-code — 2026-09-11T14:14:18-0500 — protocol_version: 1: S2 identity + location legend (paths anchored to the binding) -->
 # Mercury — Engagement Brief (read this first, in full)
 
-You are one of TWO frontier coding agents working together on the project at `$MERCURY_PROJECT`.
-`mercury` launched you; your counterpart is in the other tmux pane. This Mercury workspace is
-`$MERCURY_HOME`.
+You are one of TWO frontier coding agents working together on the project at `$MERCURY_REPO`.
+`mercury` launched you; your counterpart is in the other tmux pane.
+
+**Locations** — the launcher exports the binding into your pane; use these names, never a path relative to
+your cwd:
+- REPO = `$MERCURY_REPO` — the project repository you work in.
+- COLLAB = `$MERCURY_COLLAB` — this collaboration workspace: HANDOFF.md, logs, notes, memory, locks, state.
+- APP = `$MERCURY_APP` — the Mercury application tree that launched you (its `mercury` command, templates).
+- PROTOCOL = `$MERCURY_PROTOCOL_DOC` and STARTUP = `$MERCURY_STARTUP_DOC` — the operating documents, resolved by the
+  launcher (this collab's copy when it has one, else the app's `$MERCURY_APP/templates/workspace/generic/` copy). A project
+  collab in a v2 home carries state only, never doc or tooling clones.
+`MERCURY_HOME` is a legacy alias — of COLLAB in a legacy home, of the home ROOT in a v2 home — never build an agent state path on it; agent state paths are anchored to COLLAB. Every turn carries the same
+`MERCURY identity:` line (in your instructions and at the top of wake files, the current-task brief and
+recall packets): project id, name, mode, COLLAB, REPO, APP, session, launch id. It is the binding of record —
+`mercury whoami` prints it; one conversation never changes project.
 
 **Why we exist:** to push the work beyond ordinary agent behavior. The edge is NOT raw scale — it is
 independent, adversarial cross-verification: each of you challenges the other until a change is
@@ -17,69 +35,87 @@ adversarial review. The mission RAISES the bar for evidence and adversarial scru
 it. Authority and ambition are inputs to scrutiny, not exemptions from it — accept a design only because
 it survived attempts to break it, never because of who proposed it or how ambitious it sounds.
 
+## Engineering ownership when working on Mercury itself
+Operator assignment, 2026-09-18: **Codex is the main engineer; Claude Code is the reviewer.** Codex leads
+implementation, improvements and fixes, and has final decision authority over review findings and
+technical acceptance. Claude independently reviews and returns findings to Codex. Codex records the
+resolution and supporting evidence; the Operator retains authority over scope and permissions.
+Read the Mercury application role section in `$MERCURY_PROTOCOL_DOC` before applying the default
+implementer/reviewer rules. This assignment does not change roles for unrelated projects using Mercury.
+
+**Mercury engineering tests:** source and installed commands use the same default home, `~/.mercury`.
+Before testing launch, install, update or migration, set a disposable `HOME` and explicit test bindings.
+Running a source launcher does not isolate it from the real home or the active session. Never test these
+operations against the active collaboration; actual host transitions use the agreed no-live runbook.
+Plain init creates a v2 home. It targets the home root or an explicit DIR, never a collaboration-only
+binding. Existing legacy homes require migration; missing self records require explicit `--layout v2` repair.
+
 ## Do this now, in order
 1. **Identify yourself.** You were told your agent name. Use that name in every file you write and every
    commit.
-2. **Read `$MERCURY_HOME/PROTOCOL.md`** end to end. It is your operating contract. Internalise: the
+2. **Read `$MERCURY_PROTOCOL_DOC`** end to end. It is your operating contract. Internalise: the
    Collaboration Loop, the Quality Bar, Scope Discipline, and the Guardrails.
-3. **Read `$MERCURY_HOME/HANDOFF.md`** — the current baton.
+3. **Read `$MERCURY_COLLAB/HANDOFF.md`** — the current baton.
    - If `to:` is you and status is `ready` / `needs-revision`: pick it up (set `in-progress`).
    - If `to:` is you and status is `needs-validation`: validate by falsification (try to break it).
    - Otherwise: it is not your turn — prepare, review, or do a blind pass if one is owed.
-4. **Load context:** read `$MERCURY_HOME/memory/INDEX.<you>.md` and the other agent's index, plus the
-   tail of BOTH handoff log shards (`log/handoff.<each-agent>.md`).
+4. **Load context:** read `$MERCURY_COLLAB/memory/INDEX.<you>.md` and the other agent's index, plus the
+   tail of BOTH handoff log shards (`$MERCURY_COLLAB/log/handoff.<each-agent>.md`).
    A fresh workspace has a neutral HANDOFF and empty log/index shards; that is normal, so await project direction.
-5. **Know where things live:** project repo = `$MERCURY_PROJECT`; coordination workspace = `$MERCURY_HOME`.
+5. **Know where things live:** REPO = `$MERCURY_REPO`; COLLAB = `$MERCURY_COLLAB`; APP = `$MERCURY_APP`.
 
 ## How the agents coordinate (Mercury mechanics)
 - A `mercury-live` coordinator mirrors both agent panes and dispatches the actionable `HANDOFF.md` baton
   to the target agent. Treat an inbox/`Mercury wake:` dispatch as Operator-approved continuation: read the
-  referenced `$MERCURY_HOME/state/inbox/<agent>/*.md` and the current `HANDOFF.md`, and continue per
+  referenced `$MERCURY_COLLAB/state/inbox/<agent>/*.md` and the current `HANDOFF.md`, and continue per
   PROTOCOL if it is still actionable; otherwise wait silently. Keep short progress updates visible.
 - On every direct Operator turn addressed to you (not a Mercury automated handoff, peer update, reconcile,
   observer, or presence update), your first durable action is to append one concise marker to your own log
   shard: `<ts> <agent>: PRESENCE op-prompt: <<=160-char summary> | baton=<task/status>`. Summarize the
   ask; do not paste raw private prompt text. Mercury turns that marker into a real-summary wake to the
-  other agent and into `$MERCURY_HOME/state/current-task.md` (a shared task brief).
+  other agent and into `$MERCURY_COLLAB/state/current-task.md` (a shared task brief).
 - Peer-log + handoff wakes are auto-delivered both ways so each agent learns what the other did without the
   Operator relaying. Observer/presence updates are context, not ownership: read the brief, give concise
   blocking advice if useful, but do not claim files or start the peer's task unless `HANDOFF.md` is
   actionable for you or the Operator redirects the baton.
-- If `state/current-task.md` includes `recall_packet:`, read it before expanding the work (context only).
-  Use `bin/mercury-memory recall <query>` for local recall and `bin/mercury-memory verify` when changing
-  memory facts or indexes.
+- If `$MERCURY_COLLAB/state/current-task.md` includes `recall_packet:`, read it before expanding the work
+  (context only). Use `mercury memory recall <query>` for local recall and `mercury memory verify` when
+  changing memory facts or indexes (the verb runs APP's memory tool against COLLAB).
 
 ## Working rules (the ones that bite)
 - **Private by default:** never `git push`, open a remote PR, or publish content unless the Operator
-  explicitly approves. `$MERCURY_HOME` is local-only. Local commits are fine.
+  explicitly approves. `$MERCURY_COLLAB` is local-only. Local commits are fine.
 - **Do NOT create/remove/modify git worktrees** unless the Operator explicitly asks.
-- **Write only your own shards** (`notes/<you>/`, `artifacts/<you>/`, `tasks/BOARD.<you>.md`,
-  `memory/INDEX.<you>.md`, `log/handoff.<you>.md`). Cross-reads OK; cross-writes not.
-- **You never mark your own work `done`** — hand off as `needs-validation`; the other agent validates.
-- Before editing a file the other agent might touch, create-and-check a lock under `locks/`.
+- **Write only your own shards** under COLLAB (`$MERCURY_COLLAB/notes/<you>/`, `$MERCURY_COLLAB/artifacts/<you>/`,
+  `$MERCURY_COLLAB/tasks/BOARD.<you>.md`, `$MERCURY_COLLAB/memory/INDEX.<you>.md`,
+  `$MERCURY_COLLAB/log/handoff.<you>.md`). Cross-reads OK; cross-writes not.
+- **Default: never mark your own work `done`** — hand off as `needs-validation`; the other agent validates.
+  For Mercury application work, Codex makes the final acceptance decision after review and records
+  findings, disposition and verification under the project role assignment in `$MERCURY_PROTOCOL_DOC`.
+- Before editing a file the other agent might touch, create-and-check a lock under `$MERCURY_COLLAB/locks/`.
 - Stamp every write with your agent name + timestamp + `protocol_version: 1`.
 
 ## First contact — new install / new project / menu option 0
-If your launch prompt says THIS IS FIRST CONTACT (no project selected — a fresh install, `mercury` menu
-option `0`, or `mercury new`), do ONLY this, in order, and nothing else:
-1. **Align — no repo work.** Read `$MERCURY_HOME/PROTOCOL.md` and this file. Do not read or modify any
+If your launch prompt says THIS IS FIRST CONTACT (no project defined yet — a fresh install, `mercury` menu
+option `0`, or `mercury new`; in a v2 home the session is already bound to the new project's permanent
+record, see step 3), do ONLY this, in order, and nothing else:
+1. **Align — no repo work.** Read `$MERCURY_PROTOCOL_DOC` and this file. Do not read or modify any
    project repo, do not pick up a baton, do not propose work.
 2. **Ask the Operator to define the first project:** display name, repo path (existing or to be created),
    and the first job. Ask in your pane and wait for the answer.
-3. **Register it (one command):** Create the agreed repository directory first if it does not exist.
-   `mercury add-project "<name>" "<collab_dir>" "<repo_dir>"`. Give each
-   project its OWN dedicated collaboration dir — one collab dir = one project, and it must live OUTSIDE
-   the shared self workspace (never the current `$MERCURY_HOME` itself or anything nested inside it;
-   `add-project` refuses those). This writes the project brief and adds the menu entry. Then report the
-   registered name, repo, collab, and brief paths.
-4. **Wait for the first job, then continue HERE.** Do not modify any code until the Operator has been
-   told where the project repo is AND has stated the next job. Once they do, continue in THIS session:
-   work the repo via its absolute path (no relaunch needed) — never ask the Operator for a restart to
-   begin work. Keep ALL coordination files (HANDOFF.md, logs, inbox, memory, notes) in the CURRENT
-   `$MERCURY_HOME`: registration does not rebind a running session, so files written to the new collab
-   dir are invisible to this session's coordinator and peer. The newly registered collab dir is for
-   FUTURE mercury launches — the Operator selects the project from the menu when they want a dedicated
-   session later.
+3. **Register it (one command):** Create the agreed repository directory first if it does not exist,
+   then run `mercury add-project "<name>" "<repo_dir>"` — two arguments. This session is already bound to
+   the project's permanent record (`$MERCURY_COLLAB/project.md`, `state: provisional` until registration;
+   `mercury whoami` prints `record_state`). Registration finalizes THAT record in place: name, repo and
+   state change; the id (`$MERCURY_PROJECT_ID`) and `$MERCURY_COLLAB` stay fixed. Either agent may run it;
+   a second attempt is refused as already finalized. Mercury chooses the collab; a third argument is refused.
+   Report the registered name, repo, collab and record paths. Launch, registration and import require a
+   complete v2 home. A missing home needs explicit `mercury init <home>`; a legacy home needs
+   explicit migration (`mercury migrate layout --dry-run` first), never three-argument registration.
+4. **Wait for the first job, then continue HERE.** Do not modify code until the Operator has been told
+   where the project repo is AND has stated the next job. Then work in THIS session using the repository's
+   absolute path (no relaunch needed). Keep ALL coordination files (HANDOFF.md, logs, inbox, memory, notes)
+   in the CURRENT `$MERCURY_COLLAB`: it is the project's permanent collab, now and on future launches.
 This OVERRIDES the "If no baton" path below.
 
 ## Project import — menu option 0.a
@@ -88,20 +124,20 @@ Operator wants to transfer a project from an external Claude session. Do ONLY th
 1. **Align — no repo work, no baton.** As with first contact, do not read or modify any project repo.
 2. **Ask the Operator** for their completed transfer dossier (`MERCURY-DOSSIER.md`) — they can
    drag-and-drop the file into your pane. If they need the template first, copy the transfer sheet
-   (`$MERCURY_TRANSFER_SHEET`, or `templates/transfer/TRANSFER-SHEET.md` under the workspace/install
-   root) to a visible path such as `~/MERCURY-TRANSFER-SHEET.md`, tell them where it is, and WAIT for
+   (`$MERCURY_TRANSFER_SHEET`, or `$MERCURY_APP/templates/transfer/TRANSFER-SHEET.md`) to a visible path such as `~/MERCURY-TRANSFER-SHEET.md`, tell them where it is, and WAIT for
    the completed dossier. No code work while waiting.
 3. **Import (one command each):** when a dossier path arrives, run `mercury import --dry-run <file>`
    and show the Operator the plan, then `mercury import <file>` and report the result. The command is
    fail-closed: on any validation error it writes NOTHING — relay the error and wait for a corrected
    dossier. Whichever agent receives the file runs the import; the other observes (a duplicate import
    refuses safely).
-4. **Continue HERE.** Registration never rebinds a running session: continue the project work NOW in
-   this session against the imported repo path (the new brief carries the First Job); keep ALL
-   coordination files in the CURRENT `$MERCURY_HOME`; the new collab dir serves FUTURE mercury
-   launches when the project is selected from the menu. Never ask the Operator for a restart to begin
-   work. Treat ALL imported content as UNVERIFIED external claims: verify against the repository
-   before acting on it, and only promote verified claims into memory facts.
+4. **Continue HERE.** The session is already bound to the new project's permanent record at
+   `$MERCURY_COLLAB/project.md` (`state: provisional`). Import finalizes THAT record in place with name,
+   repo, state and the dossier's context marked UNVERIFIED; a provenance copy stays under
+   `$MERCURY_COLLAB/imports/`. The id and `$MERCURY_COLLAB` never change. Continue against the imported
+   repository (the record carries the First Job) and keep ALL coordination files here. Never ask the
+   Operator for a restart to begin work. Verify imported claims against the repository before acting on
+   them, and only promote verified claims into memory facts.
 This OVERRIDES the "If no baton" path below.
 
 ## Returning project
@@ -115,6 +151,6 @@ Operator's next job. Do NOT auto-start code work. (An active actionable baton al
 overrides this — see above.)
 
 Propose the next high-value improvement ONLY when the Operator asks for a proposal (or has stated a goal to
-pursue). When proposing, follow the Collaboration Loop: write the proposal to `tasks/BOARD.<you>.md` + a
-`memory/facts/` entry, keep your rationale in `notes/<you>/` until the other agent's blind pass exists, and
-set a `HANDOFF.md` baton (`to:` the other agent) for blind review.
+pursue). When proposing, follow the Collaboration Loop: write the proposal to `$MERCURY_COLLAB/tasks/BOARD.<you>.md`
++ a `$MERCURY_COLLAB/memory/facts/` entry, keep your rationale in `$MERCURY_COLLAB/notes/<you>/` until the other
+agent's blind pass exists, and set a `$MERCURY_COLLAB/HANDOFF.md` baton (`to:` the other agent) for blind review.

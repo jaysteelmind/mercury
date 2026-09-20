@@ -22,7 +22,8 @@ resolve_script_path() {
 SCRIPT_DIR="$(cd "$(dirname "$(resolve_script_path "${BASH_SOURCE[0]}")")" && pwd -P)"
 . "$SCRIPT_DIR/mercury-install-state.sh"
 
-MERCURY_HOME_RESOLVED="${MERCURY_HOME:-${MERCURY_COLLAB:-$HOME/collab}}"
+. "$SCRIPT_DIR/mercury-resolve.sh"   # S3a: one resolver; the package SOURCE defaults to the home ROOT
+mercury_resolve
 MERCURY_PROJECT_RESOLVED="${MERCURY_PROJECT:-${MERCURY_REPO:-$(pwd -P)}}"
 SOURCE="${MERCURY_PACKAGE_SOURCE:-$MERCURY_HOME_RESOLVED}"
 MANIFEST="${MERCURY_PACKAGE_MANIFEST:-$SOURCE/packaging/manifest.tsv}"
@@ -33,6 +34,7 @@ usage: mercury-package export --dry-run [--source DIR] [--manifest FILE] [--keep
        mercury-package build --output DIR [--source DIR] [--manifest FILE]
        mercury-package classify [--source DIR] [--manifest FILE]
        mercury-package status [--source DIR] [--installed DIR] [--manifest FILE] [--diff]
+       mercury-package compare --source DIR --reference DIR
        mercury-package inventory [--skip-marker] DIR
        mercury-package hash [--skip-marker] DIR
        mercury-package verify-commit REPO COMMIT
@@ -57,6 +59,12 @@ status
   UNCLASSIFIED paths and reports result=unverifiable with a nonzero exit (3) instead of up-to-date/stale.
   --diff shows the content diff of changed files. A file whose canonical exec bit differs (755 vs 644)
   counts as CHANGED, so a mode-only release is never mistaken for up-to-date. Writes nothing.
+
+compare --source DIR --reference DIR
+  Compare two source trees using this application's manifest on BOTH sides. Ignores local context;
+  reports manifest differences and CHANGED/ADDED/REMOVED shipped files (bytes, type, link target, exec bit).
+  COMPARE result=same|different|unverifiable, exit 0|1|3. No chronological ordering is implied.
+  Trees are read-only; comparison creates no scratch files.
 
 inventory DIR
   Print the canonical release inventory of a tree (the content identity a release is bound to):
@@ -86,21 +94,25 @@ die() {
   exit 1
 }
 
+# S3b r3: NUL-delimited. A path is ONE path even when it carries a newline (a retained probe fixture under a history
+# prefix once split into two half paths and failed every real build); readers use `read -r -d ''`.
 rel_files() {
   local source="$1"
   if git -C "$source" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     local path
-    {
-      while IFS= read -r path; do
+    # codex — 2026-09-18 — protocol_version: 1: retain listing failures through pipefail.
+    git -C "$source" ls-files -z --cached --others --exclude-standard |
+      while IFS= read -r -d '' path; do
         [ -e "$source/$path" ] || [ -L "$source/$path" ] || continue
-        printf '%s\n' "$path"
-      done < <(git -C "$source" ls-files --cached --others --exclude-standard)
-    } | LC_ALL=C sort
+        printf '%s\0' "$path"
+      done | LC_ALL=C sort -z
   else
-    ( cd "$source" && find . \( -path './.git' -o -path './.git/*' \) -prune -o \( -type f -o -type l \) -print ) \
-      | sed 's#^\./##' | LC_ALL=C sort
+    ( cd "$source" && find . \( -path './.git' -o -path './.git/*' \) -prune -o \( -type f -o -type l \) -print0 ) \
+      | LC_ALL=C sort -z | { while IFS= read -r -d '' path; do printf '%s\0' "${path#./}"; done; }
   fi
 }
+# a path shown in a line-oriented report or classification row: control bytes rendered as '?'
+report_path() { printf '%s' "$1" | LC_ALL=C tr '[:cntrl:]' '?'; }
 
 classify_path() {
   local path="$1" class match pattern reason
@@ -182,23 +194,40 @@ validate_ship_links() {
 }
 
 write_classification() {
-  local source="$1" out="$2"
-  local path info class reason unclassified=0 total=0
+  local source="$1" out="$2" skip_install_marker="${3:-0}"
+  local path info class reason unclassified=0 total=0 enumeration_status=1
   : > "$out"
-  while IFS= read -r path; do
+  while IFS= read -r -d '' path; do
+    # An empty name cannot be a filesystem path: it delimits the producer's exit status.
+    if [ -z "$path" ]; then IFS= read -r -d '' enumeration_status || enumeration_status=1; break; fi
+    # Installed reference metadata is outside the payload; source classification never waives it.
+    [ "$skip_install_marker" -eq 1 ] && [ "$path" = .mercury-install-root ] && continue
     total=$((total + 1))
     if info="$(classify_path "$path")"; then
       class="${info%%$'\t'*}"
       reason="${info#*$'\t'}"
-      printf '%s\t%s\t%s\n' "$class" "$path" "$reason" >> "$out"
+      case "$path" in
+        *[[:cntrl:]]*)
+          # only local/history content may carry such a name; a SHIP path with a control byte is refused (the inventory policy)
+          if [ "$class" = ship ]; then printf 'unclassified\t%s\tcontrol byte in a ship path (tabs, newlines and other control characters are refused)\n' "$(report_path "$path")" >> "$out"; unclassified=$((unclassified + 1))
+          else printf '%s\t%s\t%s (path carries a control byte; recorded escaped)\n' "$class" "$(report_path "$path")" "$reason" >> "$out"; fi ;;
+        *) printf '%s\t%s\t%s\n' "$class" "$path" "$reason" >> "$out" ;;
+      esac
     else
-      printf 'unclassified\t%s\tno manifest rule\n' "$path" >> "$out"
+      printf 'unclassified\t%s\tno manifest rule\n' "$(report_path "$path")" >> "$out"
       unclassified=$((unclassified + 1))
     fi
-  done < <(rel_files "$source")
+  done < <(if rel_files "$source"; then printf '\0%s\0' 0; else printf '\0%s\0' "$?"; fi)
+  if [ "$enumeration_status" != 0 ]; then
+    printf 'COVERAGE FAIL reason=enumeration status=%s\n' "$enumeration_status" >&2
+    return 1
+  fi
   if [ "$unclassified" -gt 0 ]; then
     printf 'COVERAGE FAIL unclassified=%s total=%s\n' "$unclassified" "$total"
-    awk -F '\t' '$1 == "unclassified" { printf "UNCLASSIFIED\t%s\n", $2 }' "$out"
+    # A streaming consumer already has these rows; never try to read back the output pipe.
+    if [ "$out" != /dev/stdout ]; then
+      awk -F '\t' '$1 == "unclassified" { printf "UNCLASSIFIED\t%s\t%s\n", $2, $3 }' "$out"
+    fi
     return 1
   fi
   printf 'COVERAGE PASS classified=%s\n' "$total"
@@ -227,15 +256,10 @@ run_leak_scan() {
       failures=$((failures + 1))
     fi
     case "$path" in
-      HANDOFF.md|state/*|projects/*|plans/*|log/*|memory/*|notes/*|reviews/*|artifacts/*|tasks/BOARD.*|verification/BASELINE.md|local-profile/*)
+      # codex — 2026-09-19 — protocol_version: 1: workspace documents are state; only their templates ship.
+      HANDOFF.md|state/*|projects/*|plans/*|log/*|memory/*|notes/*|reviews/*|artifacts/*|tasks/*|locks/*|verification/BASELINE.md|local-profile/*)
         printf 'PATH_LEAK\t%s\n' "$path" >> "$leak_file"
         failures=$((failures + 1))
-        ;;
-      locks/*)
-        [ "$path" = "locks/README.md" ] || {
-          printf 'PATH_LEAK\t%s\n' "$path" >> "$leak_file"
-          failures=$((failures + 1))
-        }
         ;;
     esac
   done < <(( cd "$export_dir" && find . -type f -o -type l ) | sed 's#^\./##' | LC_ALL=C sort)
@@ -345,7 +369,7 @@ run_generic_smoke() {
   # Installation/registration gates include the complete empty-startup proof (W9).
   # mercury-update-chain is intentionally battery-only: it itself invokes this build gate.
   local setup_test
-  for setup_test in mercury-workspace mercury-install-update mercury-first-contact mercury-import; do
+  for setup_test in mercury-workspace mercury-install-update mercury-first-contact mercury-import mercury-package-docs; do
     env -u MERCURY_INIT_BIN -u MERCURY_INTAKE_BIN MERCURY_SOURCE_ROOT="$export_dir" MERCURY_TELEMETRY_DISABLE=1 \
       bash "$export_dir/tests/$setup_test.test.sh" > "$smoke_dir/$setup_test.test.txt" 2>&1 || test_status=1
   done
@@ -357,7 +381,7 @@ run_generic_smoke() {
   fi
   printf 'GENERIC_SMOKE FAIL empty_project=%s check_status=%s doctor_status=%s test_status=%s check=%s doctor=%s handoff_test=%s plan_test=%s\n' \
     "$empty_project" "$check_status" "$doctor_status" "$test_status" "$smoke_dir/mercury-check.generic.txt" "$smoke_dir/mercury-doctor.generic.txt" "$smoke_dir/mercury-handoff.test.txt" "$smoke_dir/mercury-plan.test.txt"
-  for setup_test in mercury-workspace mercury-install-update mercury-first-contact mercury-import; do
+  for setup_test in mercury-workspace mercury-install-update mercury-first-contact mercury-import mercury-package-docs; do
     [ ! -f "$smoke_dir/$setup_test.test.txt" ] || tail -60 "$smoke_dir/$setup_test.test.txt"
   done
   sed -n '1,120p' "$smoke_dir/mercury-check.generic.txt"
@@ -539,7 +563,61 @@ sha256_of() {
   shasum -a 256 "$1" 2>/dev/null | awk '{ print $1 }'
 }
 
-# Read-only diff between the current source ship-set and the installed/frozen tree. Writes nothing.
+# codex — 2026-09-18 — protocol_version: 1: compare two source trees under this app's manifest.
+# Classification is captured through stdout; no source/reference or scratch path is written.
+cmd_compare() (
+  local source="$SOURCE" reference="" source_class reference_class source_ship reference_ship rel a b changed=0 added=0 removed=0 bad=0 manifest_diff=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --source|--reference) [ $# -ge 2 ] || { usage >&2; exit 3; }; if [ "$1" = --source ]; then source="$2"; else reference="$2"; fi; shift 2 ;;
+      *) usage >&2; exit 3 ;;
+    esac
+  done
+  MANIFEST="$SCRIPT_DIR/../packaging/manifest.tsv"
+  if [ ! -d "$source" ] || [ ! -d "$reference" ] || [ ! -f "$MANIFEST" ]; then
+    printf 'COMPARE result=unverifiable reason=missing-tree-or-manifest\n'; exit 3
+  fi
+  for a in "$source" "$reference"; do
+    if ! cmp -s "$a/packaging/manifest.tsv" "$MANIFEST"; then
+      printf 'MANIFEST_DIFFERS\t%s\n' "$a/packaging/manifest.tsv"; manifest_diff=1
+    fi
+  done
+  source_class="$(write_classification "$source" /dev/stdout | awk -F '\t' '$1 == "ship" || $1 == "unclassified"')" || bad=1
+  reference_class="$(write_classification "$reference" /dev/stdout 1 | awk -F '\t' '$1 == "ship" || $1 == "unclassified"')" || bad=1
+  if [ "$bad" -ne 0 ]; then
+    printf '%s\n%s\n' "$source_class" "$reference_class" | awk -F '\t' '$1 == "unclassified" {print "UNCLASSIFIED\t" $2}'
+    printf 'COMPARE result=unverifiable reason=classification\n'; exit 3
+  fi
+  source_ship="$(printf '%s\n' "$source_class" | awk -F '\t' '$1 == "ship" {print $2}' | LC_ALL=C sort)"
+  reference_ship="$(printf '%s\n' "$reference_class" | awk -F '\t' '$1 == "ship" {print $2}' | LC_ALL=C sort)"
+  compare_fingerprint() {
+    local digest mode
+    if [ -L "$1" ]; then printf 'l\t'; read_link_target_raw "$1"
+    elif [ -f "$1" ]; then
+      digest="$(sha256_of "$1")" && [ -n "$digest" ] || return 1
+      mode="$(canonical_mode "$1")" || return 1
+      printf 'f\t%s\t%s\n' "$mode" "$digest"
+    else return 1; fi
+  }
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    if ! grep -qxF "$rel" < <(printf '%s\n' "$reference_ship"); then printf 'ADDED\t%s\n' "$rel"; added=$((added + 1)); continue; fi
+    a="$(compare_fingerprint "$source/$rel")" && b="$(compare_fingerprint "$reference/$rel")" || { bad=1; continue; }
+    if [ "$a" != "$b" ]; then printf 'CHANGED\t%s\n' "$rel"; changed=$((changed + 1)); fi
+  done < <(printf '%s\n' "$source_ship")
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    if ! grep -qxF "$rel" < <(printf '%s\n' "$source_ship"); then printf 'REMOVED\t%s\n' "$rel"; removed=$((removed + 1)); fi
+  done < <(printf '%s\n' "$reference_ship")
+  [ "$bad" -eq 0 ] || { printf 'COMPARE result=unverifiable reason=read\n'; exit 3; }
+  if [ "$((changed + added + removed + manifest_diff))" -eq 0 ]; then
+    printf 'COMPARE result=same\n'; exit 0
+  fi
+  printf 'COMPARE result=different changed=%s added=%s removed=%s manifest_differs=%s\n' "$changed" "$added" "$removed" "$manifest_diff"
+  exit 1
+)
+
+# Read-only diff between the current source ship-set and the installed/frozen tree.
 cmd_status() {
   local source="$SOURCE" manifest="$MANIFEST" show_diff=0
   local manifest_explicit=0
@@ -726,12 +804,17 @@ cmd_verify_commit() {
   while IFS=$'\t' read -r meta path; do
     mode="${meta%% *}"; type="$(printf '%s' "$meta" | awk '{ print $2 }')"
     case "$path" in
-      dist|git-hooks) [ "$type" = tree ] || vc_refuse "root-$path-not-a-directory" ;;
+      # codex — 2026-09-20 — protocol_version: 1: governance is preserved, never executed.
+      dist|git-hooks|.github) [ "$type" = tree ] || vc_refuse "root-$path-not-a-directory" ;;
       RELEASE-MANIFEST.tsv|PROVENANCE.txt|README.md|LICENSE|.gitignore) [ "$type" = blob ] && [ "$mode" = 100644 ] || vc_refuse "root-$path-type-or-mode" ;;
       install.sh) [ "$type" = blob ] && [ "$mode" = 100755 ] || vc_refuse "install.sh-type-or-mode" ;;
       *) vc_refuse "non-allowlisted-root-entry" ;;
     esac
   done < "$VC_TMP/root"
+  if vc_git cat-file -e "$VC_COMMIT:.github" 2>/dev/null; then
+    vc_git ls-tree --full-tree -r "$VC_COMMIT" -- .github > "$VC_TMP/policy"
+    [ "$(wc -l < "$VC_TMP/policy" | tr -d ' ')" = 1 ] && grep -q $'^100644 blob [0-9a-f]*\t.github/CODEOWNERS$' "$VC_TMP/policy" || vc_refuse "github-policy-content"
+  fi
   for path in dist RELEASE-MANIFEST.tsv PROVENANCE.txt install.sh git-hooks; do
     grep -q "	$path\$" "$VC_TMP/root" || vc_refuse "missing-$path"
   done
@@ -814,6 +897,10 @@ case "${1:-}" in
   classify)
     shift
     cmd_classify "$@"
+    ;;
+  compare)
+    shift
+    cmd_compare "$@"
     ;;
   status)
     shift

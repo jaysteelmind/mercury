@@ -29,12 +29,18 @@ resolve_script_path() {
   printf '%s/%s\n' "$dir" "$(basename "$source")"
 }
 SCRIPT_DIR="$(cd "$(dirname "$(resolve_script_path "${BASH_SOURCE[0]}")")" && pwd -P)"
-MERCURY_HOME_RESOLVED="${MERCURY_HOME:-${MERCURY_COLLAB:-$HOME/collab}}"
+. "$SCRIPT_DIR/mercury-resolve.sh"   # S3a: one resolver for every tool
+mercury_resolve
 MERCURY_PROJECT_RESOLVED="${MERCURY_PROJECT:-${MERCURY_REPO:-$(pwd -P)}}"
-COLLAB="$MERCURY_HOME_RESOLVED"
-LIVE_DIR="${MERCURY_LIVE_DIR:-${TMPDIR:-/tmp}/mercury-live-${USER:-user}}"
+LIVE_DIR="${MERCURY_LIVE_DIR:-$COLLAB/state/live}"
 REPO="$MERCURY_PROJECT_RESOLVED"
+# S3b: new archives live under sessions/ (projects/ is the home's project-record tree in a v2 layout); archives
+# parked under the legacy projects/ namespace stay listed and restorable (identified by their manifest.md).
+SESSIONS_DIR="$COLLAB/sessions"
 PROJECTS_DIR="$COLLAB/projects"
+archive_dir_of() { # ID -> the archive directory (sessions/ first, then the legacy namespace), or empty
+  if [ -f "$SESSIONS_DIR/$1/manifest.md" ]; then printf '%s\n' "$SESSIONS_DIR/$1"; elif [ -f "$PROJECTS_DIR/$1/manifest.md" ]; then printf '%s\n' "$PROJECTS_DIR/$1"; fi
+}
 # Sibling tools next to this script (the tree it runs from), never a collab copy.
 DOCTOR_BIN="${MERCURY_DOCTOR_BIN:-$SCRIPT_DIR/mercury-doctor}"
 MEMORY_BIN="${MERCURY_MEMORY_BIN:-$SCRIPT_DIR/mercury-memory}"
@@ -94,7 +100,7 @@ cmd_archive() {
   [ -n "$name" ] && slug="$(slugify "$name")" || slug="$(slugify "${task_id:-session}")"
   [ -n "$slug" ] || slug="session"
   id="$(now_stamp)-$slug"
-  dest="$PROJECTS_DIR/$id"
+  dest="$SESSIONS_DIR/$id"
 
   if [ "$DRY_RUN" -eq 1 ]; then
     log "DRY archive id=$id dest=$dest"
@@ -149,7 +155,7 @@ cmd_archive() {
 
   # doctor runtime health snapshot (read-only)
   if [ -x "$DOCTOR_BIN" ]; then
-    MERCURY_HOME="$COLLAB" MERCURY_COLLAB="$COLLAB" MERCURY_LIVE_DIR="$LIVE_DIR" "$DOCTOR_BIN" > "$dest/live/doctor.txt" 2>&1 || true
+    MERCURY_HOME="$MERCURY_HOME_RESOLVED" MERCURY_COLLAB="$COLLAB" MERCURY_LIVE_DIR="$LIVE_DIR" "$DOCTOR_BIN" > "$dest/live/doctor.txt" 2>&1 || true
   fi
 
   # checksums of the archived ACTIVE files (for AC2 integrity proof)
@@ -163,6 +169,8 @@ protocol_version: 1
 session_id: $id
 created: $(now_iso)
 kind: $kind
+project_id: ${MERCURY_PROJECT_ID:-}
+collab: $COLLAB
 label: ${name:-}
 summary: ${summary:-}
 parked_task_id: ${task_id:-none}
@@ -236,10 +244,10 @@ clear_dir() { find "$1" -mindepth 1 -delete 2>/dev/null || true; }
 
 # ---------- LIST ----------
 cmd_list() {
-  if [ ! -d "$PROJECTS_DIR" ]; then log "no archived sessions (no $PROJECTS_DIR)"; return 0; fi
+  if [ ! -d "$SESSIONS_DIR" ] && [ ! -d "$PROJECTS_DIR" ]; then log "no archived sessions (no $SESSIONS_DIR)"; return 0; fi
   local m id
   local found=0
-  for m in "$PROJECTS_DIR"/*/manifest.md; do
+  for m in "$SESSIONS_DIR"/*/manifest.md "$PROJECTS_DIR"/*/manifest.md; do
     [ -e "$m" ] || continue
     found=1
     id="$(field_value "$m" session_id)"
@@ -249,21 +257,46 @@ cmd_list() {
       "$(field_value "$m" parked_handoff_status)" \
       "$(field_value "$m" created)"
   done
-  [ "$found" -eq 1 ] || log "no archived sessions in $PROJECTS_DIR"
+  [ "$found" -eq 1 ] || log "no archived sessions in $SESSIONS_DIR (or the legacy $PROJECTS_DIR)"
 }
 
 # ---------- RESTORE ----------
 cmd_restore() {
-  local id="" full=0
+  local id="" full=0 rebind=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --full) full=1; shift ;;
+      --rebind) rebind=1; shift ;;
       *) [ -z "$id" ] && id="$1"; shift ;;
     esac
   done
   [ -n "$id" ] || { log "restore: missing <session-id>"; return 2; }
-  local src="$PROJECTS_DIR/$id"
-  [ -d "$src" ] || { log "restore: unknown session id: $id ($src not found)"; return 2; }
+  local src; src="$(archive_dir_of "$id")"
+  [ -n "$src" ] && [ -d "$src" ] || { log "restore: unknown session id: $id (no manifest under $SESSIONS_DIR or $PROJECTS_DIR)"; return 2; }
+
+  # S2 resume guard (D-6): a parked session carries the project id + collab it was bound to; restoring it
+  # under a DIFFERENT binding would relabel that conversation as another project. Refused before any side
+  # effect (dry-run included) unless the Operator asks for it with --rebind. Archives without the fields
+  # (pre-S2) restore as before.
+  local m_pid m_collab m_phys c_phys
+  m_pid="$(field_value "$src/manifest.md" project_id 2>/dev/null || true)"
+  m_collab="$(field_value "$src/manifest.md" collab 2>/dev/null || true)"
+  if [ "$rebind" -eq 0 ]; then
+    if [ -n "$m_pid" ] && [ -n "${MERCURY_PROJECT_ID:-}" ] && [ "$m_pid" != "$MERCURY_PROJECT_ID" ]; then
+      log "restore: archive $id was parked under project_id $m_pid; this session is bound to project_id $MERCURY_PROJECT_ID."
+      log "  Refusing to relabel a parked session (restore it from its own project, or pass --rebind deliberately)."
+      return 2
+    fi
+    if [ -n "$m_collab" ]; then
+      m_phys="$(cd "$m_collab" 2>/dev/null && pwd -P || printf '%s' "$m_collab")"; c_phys="$(cd "$COLLAB" 2>/dev/null && pwd -P || printf '%s' "$COLLAB")"
+      if [ "$m_phys" != "$c_phys" ]; then
+        log "restore: archive $id was parked in collab $m_collab; this session's collab is $COLLAB. Refusing (pass --rebind deliberately)."
+        return 2
+      fi
+    fi
+  elif [ -n "$m_pid$m_collab" ]; then
+    log "restore: --rebind: restoring archive $id (project_id ${m_pid:-unknown}, collab ${m_collab:-unknown}) under project_id ${MERCURY_PROJECT_ID:-unknown}, collab $COLLAB"
+  fi
 
   # --full prerequisite, checked BEFORE any side effect: a byte-exact memory restore needs a complete
   # snapshot (facts present). Refuse safely (nonzero) rather than half-restoring an inconsistent graph.
@@ -317,7 +350,7 @@ cmd_restore() {
     [ -f "$src/memory-snapshot/ACTIVE.md" ] && cp "$src/memory-snapshot/ACTIVE.md" "$COLLAB/memory/ACTIVE.md"
     for idx in "$src"/memory-snapshot/INDEX.*.md; do [ -e "$idx" ] && cp "$idx" "$COLLAB/memory/"; done
 
-    if [ -x "$MEMORY_BIN" ] && ! MERCURY_HOME="$COLLAB" MERCURY_COLLAB="$COLLAB" "$MEMORY_BIN" verify >/dev/null 2>&1; then
+    if [ -x "$MEMORY_BIN" ] && ! MERCURY_HOME="$MERCURY_HOME_RESOLVED" MERCURY_COLLAB="$COLLAB" "$MEMORY_BIN" verify >/dev/null 2>&1; then
       log "restore --full: archived memory snapshot fails verification; rolling back to pre-restore"
       log "  memory and refusing (nonzero). The archive's memory snapshot is not internally consistent."
       rm -rf "$COLLAB/memory"

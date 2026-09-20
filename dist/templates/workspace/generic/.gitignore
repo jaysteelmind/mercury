@@ -13,7 +13,11 @@ state/presence/
 state/inbox/
 state/tasks/
 state/recall/
+state/live/
 state/current-task.md
 local-profile/
 *.tmp
 .DS_Store
+sessions/
+.migrate/
+.mercury-home.lock

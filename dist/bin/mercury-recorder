@@ -28,7 +28,12 @@ SPOOL="${MERCURY_TELEMETRY_DIR:-$XDG_DATA/mercury/telemetry}"
 DISABLE="${MERCURY_TELEMETRY_DISABLE:-0}"
 MIN_FREE_MB="${MERCURY_TELEMETRY_MIN_FREE_MB:-512}"
 MAX_CHUNK_BYTES="${MERCURY_TELEMETRY_MAX_CHUNK_BYTES:-4194304}"   # cap bytes captured per source per pass
-LIVE_DIR="${MERCURY_LIVE_DIR:-${TMPDIR:-/tmp}/mercury-live-${USER:-user}}"
+# S1: the coordinator runtime is the collab's <collab>/state/live; without a bound collab the panes source
+# is simply absent (collect_source skips an empty path) unless MERCURY_LIVE_DIR is given explicitly.
+MERCURY_LIB_DIR="$(cd "$(dirname "$(perl -e 'use Cwd "realpath"; print realpath($ARGV[0])' -- "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")")" 2>/dev/null && pwd -P)"
+[ -r "$MERCURY_LIB_DIR/mercury-resolve.sh" ] && . "$MERCURY_LIB_DIR/mercury-resolve.sh"   # S3a: shared explicit-binding rule (no default: the recorder stays unbound)
+if type mercury_resolve_explicit_collab >/dev/null 2>&1; then REC_COLLAB="$(mercury_resolve_explicit_collab)"; else REC_COLLAB="${MERCURY_COLLAB:-}"; [ -n "$REC_COLLAB" ] || REC_COLLAB="${MERCURY_HOME:-}"; fi
+LIVE_DIR="${MERCURY_LIVE_DIR:-${REC_COLLAB:+$REC_COLLAB/state/live}}"
 UPDATE_LOG="${MERCURY_TELEMETRY_UPDATE_LOG:-$(dirname "$SPOOL")/update.log}"
 HOSTN="$(hostname 2>/dev/null || printf 'unknown')"
 

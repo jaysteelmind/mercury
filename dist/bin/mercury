@@ -1,4 +1,11 @@
 #!/usr/bin/env bash
+# codex — 2026-09-19T01:28:13-05:00 — protocol_version: 1: one-command update entry
+# codex — 2026-09-18T21:09:00-05:00 — protocol_version: 1: operational v2 coverage
+# codex — 2026-09-18T20:56:39-05:00 — protocol_version: 1: explicit operational home boundary; legacy path retirement
+# codex — 2026-09-18T20:26:51-05:00 — protocol_version: 1: new-project and ROOT usage guidance
+# codex — 2026-09-18T20:02:14-05:00 — protocol_version: 1: canonical usage guidance
+# codex — 2026-09-18T19:13:35-05:00 — protocol_version: 1: export canonical REPO; retire legacy project/brief values.
+# codex — 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
 # codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1
 # Revised by codex at 2026-09-09T19:30:55-05:00; protocol_version: 1
 # mercury - bootstrap the claude-code + codex collaboration in tmux.
@@ -46,16 +53,34 @@ if [ "${MERCURY_DISABLE_LOCAL_PROFILE:-0}" != "1" ] && [ -f "$LOCAL_PROFILE_ENV"
   # shellcheck source=/dev/null
   . "$LOCAL_PROFILE_ENV"
 fi
-DEFAULT_MERCURY_HOME="$HOME/collab"
-[ -f "$SOURCE_ROOT/.mercury-install-root" ] && DEFAULT_MERCURY_HOME="$HOME/.mercury"
-MERCURY_HOME_RESOLVED="${MERCURY_HOME:-${MERCURY_COLLAB:-$DEFAULT_MERCURY_HOME}}"
+# S3a: the shared resolver (bin/mercury-resolve.sh) is the ONE source of APP/ROOT/COLLAB and the default home.
+. "$SCRIPT_DIR/mercury-resolve.sh"
+mercury_resolve
+DEFAULT_MERCURY_HOME="$MERCURY_DEFAULT_HOME"
 MERCURY_PROJECT_RESOLVED="${MERCURY_PROJECT:-${MERCURY_REPO:-$(pwd -P 2>/dev/null || printf '%s' "${PWD:-}")}}"
-COLLAB="$MERCURY_HOME_RESOLVED"
 STARTUP="$COLLAB/STARTUP.md"
 # The engagement doc the agents are told to read: the collab's own copy when it has one, else the app's
 # shipped copy (a collab holds only project state once it no longer carries a clone of the app).
 STARTUP_DOC=""
-SESSION="${MERCURY_SESSION:-mercury}"
+PROTOCOL_DOC=""
+SESSION="mercury"
+SESSION_ARG=""      # --session NAME: the explicit escape hatch (ownership-validated like any attach)
+RUNTIME_CLAIMED=0   # this launch holds $LIVE_DIR/launch.claim
+SESSION_CREATED=0   # this launch created its tmux session (cleanup may touch nothing before that)
+CREATED_SESSION_ID="" # tmux's own id ($N) of the session this launch created; cleanup targets it, never a bare name
+SETTINGS_ENV=""     # exported non-binding MERCURY_* settings, forwarded explicitly (never via the server)
+SCRUB_ENV=""        # env -u list clearing stale binding names in every pane/coordinator command
+# Binding names: set explicitly per launch, never inherited from a shell or a tmux server's globals.
+# Retired PROJECT/PROJECT_BRIEF stay here for unexport/scrub and empty session tombstones only.
+MERCURY_BINDING_NAMES="MERCURY_HOME MERCURY_COLLAB MERCURY_PROJECT MERCURY_REPO MERCURY_PROJECT_NAME MERCURY_PROJECT_BRIEF MERCURY_PROJECT_ID MERCURY_SESSION MERCURY_LIVE_DIR MERCURY_LAUNCH_ID MERCURY_FIRST_CONTACT MERCURY_IMPORT_MODE MERCURY_SELF MERCURY_NEW_PROJECT MERCURY_PROJECT_LABEL MERCURY_PROJECT_SELECT MERCURY_INBOUND_PATH MERCURY_APP MERCURY_AGENT MERCURY_TRANSFER_SHEET MERCURY_CLAUDE_PANE MERCURY_CODEX_PANE MERCURY_ACTIVATED_RELAUNCH MERCURY_LAUNCH_CLAIM_WAIT_SECONDS MERCURY_ATTACH MERCURY_IDENTITY_LINE MERCURY_STARTUP_DOC MERCURY_PROTOCOL_DOC"
+# Every new launch uses the default supported v2 home. Bound recovery helpers still resolve explicit paths.
+# Session identity is the immutable record id; a provisional project gets its own collab before launch.
+HOME_ROOT="$DEFAULT_MERCURY_HOME"; SELF_COLLAB="$HOME_ROOT/projects/mercury"
+mercury_require_supported_layout() { mercury_operational_home "$HOME_ROOT" mercury || exit $?; }
+mercury_require_complete_home() { mercury_require_supported_layout; }
+PROJECT_ID=""
+LIVE_DIR=""
+SELECT_ARG=""
 CLAUDE_DIR="${MERCURY_CLAUDE_DIR:-$MERCURY_PROJECT_RESOLVED}"
 CODEX_DIR="${MERCURY_CODEX_DIR:-$MERCURY_PROJECT_RESOLVED}"
 LAUNCH_PROFILE="${MERCURY_PROFILE:-${MERCURY_DEFAULT_PROFILE:-generic}}"
@@ -108,12 +133,11 @@ mercury_update_notice() {
 # offline (the installed installer revalidates the candidate under the install lock). On success the new
 # version is launched through the current link; on refusal this version launches and the record stays.
 mercury_activate_pending_at_launch() {
-  local pid live_dir="${MERCURY_LIVE_DIR:-${TMPDIR:-/tmp}/mercury-live-${USER:-user}}"
   [ -f "$MERCURY_INSTALL_ROOT_DIR/pending" ] || return 0
   [ "${MERCURY_ACTIVATED_RELAUNCH:-0}" != 1 ] || return 0
   [ -f "$SOURCE_ROOT/.mercury-install-root" ] || return 0
   [ -x "$UPDATE_BIN" ] || return 0
-  if [ -f "$live_dir/mercury-live.pid" ] && pid="$(cat "$live_dir/mercury-live.pid" 2>/dev/null)" && [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then return 0; fi
+  # The installed updater refuses while any session is live (host-wide scan); no pid check here.
   if "$UPDATE_BIN" --activate-pending >&2; then
     if [ -x "$MERCURY_INSTALL_ROOT_DIR/current/bin/mercury" ] && [ "$(cd "$MERCURY_INSTALL_ROOT_DIR/current" 2>/dev/null && pwd -P)" != "$SOURCE_ROOT" ]; then
       printf 'mercury: activated the pending release; launching it\n' >&2
@@ -154,7 +178,6 @@ FIRST_CONTACT=0
 IMPORT_MODE=0
 MERCURY_SELF_SELECTED=0
 mercury_registry_file() { printf '%s\n' "${MERCURY_PROJECTS_FILE:-$HOME/.config/mercury/projects.tsv}"; }
-mercury_brief_dir() { printf '%s\n' "${MERCURY_PROJECT_BRIEF_DIR:-$HOME/.config/mercury/projects}"; }
 
 # Derive a filesystem-safe slug from a display name (lowercase, non-alnum runs -> single '-', trimmed).
 mercury_slug() {
@@ -206,70 +229,49 @@ mercury_path_contains() {
   return 1
 }
 
-mercury_select_project() {
-  PICKED_NAME=""; PICKED_SESSION=""; PICKED_BRIEF=""; FIRST_CONTACT=0; IMPORT_MODE=0; MERCURY_SELF_SELECTED=0
-  # Explicit binding wins — never override an Operator-provided project/collab/home.
-  if [ -n "${MERCURY_PROJECT:-}" ] || [ -n "${MERCURY_REPO:-}" ] || [ -n "${MERCURY_COLLAB:-}" ] || [ -n "${MERCURY_HOME:-}" ]; then
-    return 0
-  fi
-  local reg; reg="$(mercury_registry_file)"
-  local names=() collabs=() repos=() briefs=() n c r b _rest
-  # Load registered projects when a registry exists. A missing registry (or one with no valid data rows) is
-  # NOT an early exit: we still render the menu below so first-run users get "0. Create a new project" plus
-  # guidance instead of a silent launch. Selection 0 (or the empty-registry default) still means FIRST CONTACT
-  # — we never silently bind $(pwd) as the project.
+
+# Load selectable records once in creation order. Also report invalid records and
+# unnumbered report lines: invalid records and legacy registry rows that need `mercury migrate layout`.
+mercury_load_rows() {
+  names=(); collabs=(); repos=(); briefs=(); rowids=(); unselectable=()
+  local n c r b _rest reg
+  mercury_require_supported_layout
+  local created id name repo state dir reason
+  while IFS=$'\t' read -r created id name repo state dir; do
+    [ -n "$id" ] || continue
+    names+=("$name"); collabs+=("$dir"); repos+=("$repo"); briefs+=("$dir/project.md"); rowids+=("$id")
+  done < <(mercury_record_rows "$HOME_ROOT")
+  while IFS=$'\t' read -r id reason; do [ -n "$id" ] || continue; unselectable+=("$id (record invalid: $reason)"); done < <(mercury_record_invalid "$HOME_ROOT")
+  # S3b r2 (R4): valid records in a state the menu cannot launch are shown unnumbered with the way forward
+  local pstate pname prepo
+  while IFS=$'\t' read -r id pstate pname prepo; do
+    [ -n "$id" ] || continue
+    case "$pstate" in
+      needs-repo) unselectable+=("$id (needs repo: create ${prepo:-the repository}, then set repo_dir and state: ready in $HOME_ROOT/projects/$id/project.md)") ;;
+      provisional) unselectable+=("$id (provisional: being configured - finish it from its own session with mercury add-project \"<name>\" \"<repo_dir>\", or from any shell: mercury add-project --finalize $id \"<name>\" \"<repo_dir>\"; or remove $HOME_ROOT/projects/$id)") ;;
+      *) unselectable+=("$id ($pstate)") ;;
+    esac
+  done < <(mercury_record_pending "$HOME_ROOT")
+  reg="$(mercury_registry_file)"
   if [ -f "$reg" ]; then
     while IFS=$'\t' read -r n c r b _rest; do
-      # Strip a trailing CR so CRLF-edited registries don't leak \r into paths/briefs.
-      n="${n%$'\r'}"; c="${c%$'\r'}"; r="${r%$'\r'}"; b="${b%$'\r'}"
-      # A data row needs name+collab+repo. Header/comment lines have no tabs (so collab parses empty) and fall
-      # out here — which means a legitimate display name beginning with '#' (a real tab-separated row) stays
-      # selectable rather than being mistaken for a comment.
+      n="${n%$'\r'}"; c="${c%$'\r'}"; r="${r%$'\r'}"
+      case "$n" in \#*) case "$c" in /*) ;; *) continue ;; esac ;; esac   # a comment/header line (no absolute collab) is never a row; a project named "#..." is
       [ -n "$n" ] && [ -n "$c" ] && [ -n "$r" ] || continue
-      names+=("$n"); collabs+=("$c"); repos+=("$r"); briefs+=("$b")
+      unselectable+=("$n (needs upgrade: legacy registry row; run mercury migrate layout)")
     done < "$reg"
   fi
-  local count="${#names[@]}"
-  # First-run guidance: when nothing is registered yet, explain what "0. Create a new project" does and how to
-  # register non-interactively. The menu is still shown below (Operator choice: always show the menu).
-  if [ "$count" -eq 0 ]; then
-    printf '\nMercury is installed, but no projects are registered yet.\n' >&2
-    printf 'Choose "0. Create a new project" to launch the agents — they help you define and\n' >&2
-    printf 'register your first project (name, repo path, first job). Or register it yourself:\n' >&2
-    printf '  mercury add-project "<name>" "<collab_dir>" "<repo_dir>"\n' >&2
-    printf 'then run `mercury` again to pick it from this menu.\n' >&2
-  fi
-  printf '\nMercury projects:\n' >&2
-  printf '  0. Create a new project\n' >&2
-  # 0.a is STATIC: import a project from a completed Mercury Transfer Dossier (MERCURY-DOSSIER.md).
-  # Deliberately a sub-option of 0 so EXISTING numbers never shift: 1 stays Mercury, projects stay 2..N
-  # (Operator decision 2026-08-05 — a renumbering would silently change MERCURY_PROJECT_SELECT scripts).
-  printf '  0.a New Project Import\n' >&2
-  # Option 1 is STATIC (never a registry row): the Mercury application itself. Registered projects
-  # therefore render and select from 2.
-  printf '  1. Mercury\n' >&2
-  local i=2 nm
-  # ${names[@]+...} guard: bash < 4.4 (notably macOS stock 3.2.57, which `#!/usr/bin/env bash`
-  # resolves to on a stock Mac) treats expanding an EMPTY array under `set -u` as a fatal
-  # unbound-variable error, killing a fresh install at menu render. 4.4+ exempts empty arrays.
-  for nm in ${names[@]+"${names[@]}"}; do printf '  %d. %s\n' "$i" "$nm" >&2; i=$((i + 1)); done
+
+}
+
+# Apply a selection token: 0 / 0.a / 1 / 2..N. Rows are re-read through the ONE loader so an argv selector and
+# the interactive path share exactly one binding rule.
+mercury_apply_selection() {
+  local sel="$1" count="$2"; shift 2
+  local names=() collabs=() repos=() briefs=() rowids=() unselectable=()
+  mercury_load_rows
+  count="${#names[@]}"
   local top=$((count + 1))
-  # Default selection: the first registered project (menu number 2), or "0. Create a new project" when
-  # none exist yet. Mercury self mode (1) is always an explicit Operator choice, never a default.
-  local default_sel=0; [ "$count" -ge 1 ] && default_sel=2
-  local sel="${MERCURY_PROJECT_SELECT:-}"
-  if [ -z "$sel" ]; then
-    if [ -n "${MERCURY_DRY:-}" ]; then
-      # --dry-run must never block on input and must write nothing: take the default non-interactively.
-      sel="$default_sel"
-    else
-      printf 'Select [0-%d or 0.a] (default %d): ' "$top" "$default_sel" >&2
-      if [ -t 0 ]; then read -r sel || sel=""
-      elif [ -r /dev/tty ]; then read -r sel </dev/tty || sel=""
-      else read -r sel || sel=""; fi
-      [ -n "$sel" ] || sel="$default_sel"
-    fi
-  fi
   # 0a / 0.a = New Project Import (exact tokens, checked BEFORE the digits-only validation below,
   # which rejects every other non-numeric input). Import mode launches the agents to receive a
   # Mercury Transfer Dossier — agent-driven, like first contact; the registry is NOT mutated here.
@@ -286,34 +288,116 @@ mercury_select_project() {
   # snapshot under ~/.local/share/mercury is immutable and must never become the working tree.
   if [ "$sel" -eq 1 ]; then
     MERCURY_SELF_SELECTED=1
-    export MERCURY_COLLAB="$COLLAB"
-    export MERCURY_PROJECT="$COLLAB"
+    MERCURY_COLLAB="$SELF_COLLAB"
+    MERCURY_PROJECT="$SELF_COLLAB"
     PICKED_NAME="Mercury"
-    PICKED_BRIEF=""; [ -f "$COLLAB/README.md" ] && PICKED_BRIEF="$COLLAB/README.md"
-    PICKED_SESSION="mercury-Mercury"
+    PICKED_BRIEF=""; [ -f "$SELF_COLLAB/README.md" ] && PICKED_BRIEF="$SELF_COLLAB/README.md"
+    # the self RECORD binds self mode: collab = projects/mercury, repo = the record's repo (the home root)
+    if ! mercury_project_validate "$SELF_COLLAB" >/dev/null 2>&1; then
+      echo "mercury: self record missing or invalid at $SELF_COLLAB/project.md (run: mercury init $HOME_ROOT --layout v2)" >&2; exit 2
+    fi
+    MERCURY_PROJECT="$(mercury_project_field "$SELF_COLLAB/project.md" repo_dir)"
+    PICKED_BRIEF="$SELF_COLLAB/project.md"
+    PROJECT_ID=mercury
+    PICKED_SESSION="mercury-mercury"
     printf 'mercury: selected project=Mercury (self mode) collab=%s repo=%s\n' "$MERCURY_COLLAB" "$MERCURY_PROJECT" >&2
     return 0
   fi
   if [ "$sel" -gt "$top" ]; then
+    if [ ${#unselectable[@]} -gt 0 ]; then
+      echo "mercury: selection $sel is not selectable (0-$top are; the unnumbered rows are invalid records or legacy registry rows that need \`mercury migrate layout\`)" >&2; exit 2
+    fi
     echo "mercury: selection out of range (0-$top)" >&2; exit 2
   fi
   local idx=$((sel - 2))
-  export MERCURY_COLLAB="${collabs[$idx]}"
-  export MERCURY_PROJECT="${repos[$idx]}"
+  MERCURY_COLLAB="${collabs[$idx]}"
+  MERCURY_PROJECT="${repos[$idx]}"
   PICKED_NAME="${names[$idx]}"
   PICKED_BRIEF="${briefs[$idx]:-}"
-  PICKED_SESSION="mercury-${PICKED_NAME}"
+  PROJECT_ID="${rowids[$idx]}"
+  PICKED_SESSION="mercury-${PROJECT_ID}"
   printf 'mercury: selected project=%s collab=%s repo=%s\n' "$PICKED_NAME" "$MERCURY_COLLAB" "$MERCURY_PROJECT" >&2
+}
+
+mercury_select_project() {
+  PICKED_NAME=""; PICKED_SESSION=""; PICKED_BRIEF=""; FIRST_CONTACT=0; IMPORT_MODE=0; MERCURY_SELF_SELECTED=0
+  # S1: inherited paths never select a launch (a pane's or profile's MERCURY_HOME/PROJECT would otherwise
+  # silently bind the next launch). Say so once; the selectors are --select / MERCURY_PROJECT_SELECT.
+  local inherited="" v
+  for v in MERCURY_HOME MERCURY_COLLAB MERCURY_PROJECT MERCURY_REPO MERCURY_SESSION; do eval "[ -n \"\${$v:-}\" ]" && inherited="$inherited $v"; done
+  if [ -n "$inherited" ] && [ -z "$SELECT_ARG" ] && [ -z "${MERCURY_PROJECT_SELECT:-}" ]; then
+    printf 'mercury: note:%s set in this shell are ignored for project selection (pick from the menu, or use --select / MERCURY_PROJECT_SELECT)\n' "$inherited" >&2
+  fi
+  local names=() collabs=() repos=() briefs=() rowids=() unselectable=()
+  # Load the selectable rows through the ONE loader (records in a v2 home, the registry otherwise). A missing
+  # registry / empty record tree is NOT an early exit: the menu still renders so first-run users get
+  # "0. Create a new project" plus guidance. Selection 0 still means FIRST CONTACT — never $(pwd).
+  mercury_load_rows
+  local count="${#names[@]}"
+  # An argv selector (--select) is a scripted, menu-less pick (mercury new); the menu text is skipped.
+  if [ -n "$SELECT_ARG" ]; then
+    mercury_apply_selection "$SELECT_ARG" "$count" ${names[@]+"${names[@]}"}; return $?
+  fi
+  # First-run guidance: when nothing is registered yet, explain what "0. Create a new project" does and how to
+  # register non-interactively. The menu is still shown below (Operator choice: always show the menu).
+  if [ "$count" -eq 0 ]; then
+    printf '\nMercury is installed, but no projects are registered yet.\n' >&2
+    printf 'Choose "0. Create a new project" to launch the agents — they help you define and\n' >&2
+    printf 'register your first project (name, repo path, first job). Or register it yourself:\n' >&2
+    printf '  mercury add-project "<name>" "<repo_dir>"\n' >&2
+    printf 'then run `mercury` again to pick it from this menu.\n' >&2
+  fi
+  printf '\nMercury projects:\n' >&2
+  printf '  0. Create a new project\n' >&2
+  # 0.a is STATIC: import a project from a completed Mercury Transfer Dossier (MERCURY-DOSSIER.md).
+  # Deliberately a sub-option of 0 so EXISTING numbers never shift: 1 stays Mercury, projects stay 2..N
+  # (Operator decision 2026-08-05 — a renumbering would silently change MERCURY_PROJECT_SELECT scripts).
+  printf '  0.a New Project Import\n' >&2
+  # Option 1 is STATIC (never a registry row): the Mercury application itself. Registered projects
+  # therefore render and select from 2.
+  printf '  1. Mercury\n' >&2
+  local i=2 nm
+  # ${names[@]+...} guard: bash < 4.4 (notably macOS stock 3.2.57, which `#!/usr/bin/env bash`
+  # resolves to on a stock Mac) treats expanding an EMPTY array under `set -u` as a fatal
+  # unbound-variable error, killing a fresh install at menu render. 4.4+ exempts empty arrays.
+  for nm in ${names[@]+"${names[@]}"}; do printf '  %d. %s\n' "$i" "$nm" >&2; i=$((i + 1)); done
+  # v2: invalid records and legacy registry rows are shown unnumbered (never selectable, never silently hidden)
+  for nm in ${unselectable[@]+"${unselectable[@]}"}; do printf '  -  %s\n' "$nm" >&2; done
+  local top=$((count + 1))
+  # Default selection: the first registered project (menu number 2), or "0. Create a new project" when
+  # none exist yet. Mercury self mode (1) is always an explicit Operator choice, never a default.
+  local default_sel=0; [ "$count" -ge 1 ] && default_sel=2
+  local sel="${SELECT_ARG:-${MERCURY_PROJECT_SELECT:-}}"
+  if [ -z "$sel" ]; then
+    if [ -n "${MERCURY_DRY:-}" ]; then
+      # --dry-run must never block on input and must write nothing: take the default non-interactively.
+      sel="$default_sel"
+    else
+      printf 'Select [0-%d or 0.a] (default %d): ' "$top" "$default_sel" >&2
+      if [ -t 0 ]; then read -r sel || sel=""
+      elif [ -r /dev/tty ]; then read -r sel </dev/tty || sel=""
+      else read -r sel || sel=""; fi
+      [ -n "$sel" ] || sel="$default_sel"
+    fi
+  fi
+  mercury_apply_selection "$sel" "$count" ${names[@]+"${names[@]}"}
 }
 
 # Re-derive the launch-relevant dirs from a menu selection (the top-level resolution ran before the pick).
 mercury_apply_pick() {
   if [ "$FIRST_CONTACT" = "1" ] || [ "$IMPORT_MODE" = "1" ]; then
-    # No project chosen yet — agents bootstrap (first contact) or receive a transfer dossier (import
-    # mode). Use the collab workspace as a harmless cwd; never $(pwd).
+    # S4: in a v2 home a new project is bound to its PERMANENT record from the first moment: the plan names the
+    # immutable id (slug(label) for a named creation, p-<stamp> for a bare 0) and the collab <home>/projects/<id>;
+    # the record itself is allocated under the home lock right before the identity line, before any tmux work.
+    mercury_plan_provisional
+    COLLAB="$HOME_ROOT/projects/$PROJECT_ID"
+    STARTUP="$COLLAB/STARTUP.md"
+    SESSION="${SESSION_ARG:-mercury-$PROJECT_ID}"
+    LIVE_DIR="$COLLAB/state/live"
     CLAUDE_DIR="${MERCURY_CLAUDE_DIR:-$COLLAB}"
     CODEX_DIR="${MERCURY_CODEX_DIR:-$COLLAB}"
     return 0
+
   fi
   [ -n "$PICKED_NAME" ] || return 0
   COLLAB="$MERCURY_COLLAB"
@@ -325,31 +409,238 @@ mercury_apply_pick() {
   CODEX_DIR="${MERCURY_CODEX_DIR:-$MERCURY_PROJECT}"
   LIVE_BIN="${MERCURY_LIVE_BIN:-$SOURCE_ROOT/bin/mercury-live}"
   PACKAGE_BIN="${MERCURY_PACKAGE_BIN:-$SOURCE_ROOT/bin/mercury-package}"
-  SESSION="${MERCURY_SESSION:-$PICKED_SESSION}"
+  SESSION="${SESSION_ARG:-$PICKED_SESSION}"
+  LIVE_DIR="$COLLAB/state/live"
+}
+
+# S1 env hygiene: nothing exported by this process may reach the tmux SERVER it spawns (the server's
+# environment outlives this launch and would bind every later window). Bindings travel explicitly.
+mercury_unexport_bindings() {
+  local v
+  for v in $(compgen -A export 2>/dev/null | grep '^MERCURY_' || true); do export -n "$v"; done
+}
+# The session recorded in a VALID instance.md (pid equal to the pid file's, start equal when both known).
+mercury_instance_session() {
+  local f="$LIVE_DIR/instance.md" ipid istart pstart
+  [ -f "$f" ] || return 0
+  ipid="$(sed -n 's/^pid: //p' "$f" | head -n 1)"; [ "$ipid" = "$1" ] || return 0
+  istart="$(sed -n 's/^start: //p' "$f" | head -n 1)"; pstart="$(ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//')" || pstart=""
+  if [ -n "$istart" ] && [ -n "$pstart" ] && [ "$istart" != "$pstart" ]; then return 0; fi
+  sed -n 's/^session: //p' "$f" | head -n 1
+}
+# A session name is never proof of ownership: an existing tmux session is joined only when ITS binding
+# (session env MERCURY_COLLAB + MERCURY_PROJECT_ID) equals the selected one; anything else is named and
+# refused (a pre-S1 or foreign session carries no binding and is refused too).
+mercury_session_owner() { # NAME -> "collab<TAB>project_id" (empty fields when unbound)
+  local c="" p=""
+  c="$(tmux show-environment -t "=$1" MERCURY_COLLAB 2>/dev/null | sed -n 's/^MERCURY_COLLAB=//p' | head -n 1)" || c=""
+  p="$(tmux show-environment -t "=$1" MERCURY_PROJECT_ID 2>/dev/null | sed -n 's/^MERCURY_PROJECT_ID=//p' | head -n 1)" || p=""
+  printf '%s\t%s\n' "$c" "$p"
+}
+mercury_attach_if_owned() { # NAME: attach when bound to our collab + id, else refuse (exit 2)
+  local own c p
+  own="$(mercury_session_owner "$1")"; c="${own%%	*}"; p="${own#*	}"
+  if [ -n "$c" ] && [ "$(mercury_norm_path "$c")" = "$(mercury_norm_path "$COLLAB")" ] && [ "$p" = "$PROJECT_ID" ]; then
+    mercury_release_runtime_claim
+    echo "mercury: session '$1' is live for project $PROJECT_ID - attaching."
+    exec tmux attach -t "=$1"
+  fi
+  mercury_release_runtime_claim
+  if [ -n "$c" ]; then
+    echo "mercury: session '$1' exists but belongs to collab=$c project=${p:-?} (selected collab=$COLLAB project=$PROJECT_ID); exit it or select that project" >&2
+  else
+    echo "mercury: session '$1' exists but carries no Mercury binding (a pre-S1 or foreign session); exit it first, or join it yourself with: tmux attach -t =$1" >&2
+  fi
+  exit 2
+}
+# Atomic runtime reservation (B3): after the pid preflight, exactly one launch may own $LIVE_DIR until its
+# coordinator has claimed the pid file. A reservation whose launcher is dead (and no coordinator alive) is
+# stale and reclaimed; a live one refuses the competitor, which changes nothing.
+mercury_runtime_coordinator_alive() { # a live coordinator owns $LIVE_DIR right now
+  local pid; pid="$(head -n 1 "$LIVE_DIR/mercury-live.pid" 2>/dev/null || true)"
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$pid" 2>/dev/null
+}
+# Every decision about the claim directory (is it live? reclaim it; create mine; release mine) runs under a
+# kernel lock on $LIVE_DIR/launch.lock (a regular file that is never unlinked), inside a short-lived perl
+# child — so the lock is never inherited by the launcher, tmux or the agents, and no fd or owner credential
+# leaks. A dead holder's claim is not removed in place: it is RENAMED away under the lock (identity
+# preserved) and only that unique path is deleted afterwards, so an old observation can never delete a
+# replacement live claim. Output: free | live PID SESSION | stale PATH | acquired | held PID SESSION |
+# released PATH | notours | error WHAT.
+mercury_claim_step() {
+  perl -MFcntl=:flock,O_CREAT,O_RDWR,O_NOFOLLOW -e '
+    my ($mode,$live,$session,$pid,$launch,$ts,$homelock,$homewait) = @ARGV; $homewait = 0 unless defined $homewait && $homewait =~ /^[0-9]+$/;
+    # S4: a SHORT home transaction (another launch allocating its record, a registration, a repair) is waited for
+    # (bounded); a long one (migration, rollback) still refuses the launch once the wait expires.
+    sub home_probe { my ($h) = @_; return 1 if flock($h, LOCK_SH|LOCK_NB); return 0 unless $homewait > 0;
+      my $got = 0; eval { local $SIG{ALRM} = sub { die "wait\n" }; alarm $homewait; $got = flock($h, LOCK_SH); alarm 0; }; alarm 0; return $got ? 1 : 0 }
+    my $claim = "$live/launch.claim"; my $lock = "$live/launch.lock";
+    sysopen(my $f, $lock, O_CREAT|O_RDWR|O_NOFOLLOW, 0600) or do { print "error open\n"; exit 0 };
+    my @s = stat($f); (-f $f && $s[4] == $<) or do { print "error unsafe-lock\n"; exit 0 };
+    # S3c r2 (R3): a runtime lock held by a home transaction (migration/rollback) is reported as such, not as a timeout
+    if (!flock($f, LOCK_EX|LOCK_NB)) {
+      if ($mode ne "release" && $homelock ne "" && -f $homelock && !-l $homelock && open(my $h0, "+<", $homelock)) {
+        if (!home_probe($h0)) { print "transaction home-lock-held\n"; exit 0 }
+        flock($h0, LOCK_UN); close($h0);
+      }
+      local $SIG{ALRM} = sub { print "error timeout\n"; exit 0 }; alarm 15;
+      flock($f, LOCK_EX) or do { print "error lock\n"; exit 0 }; alarm 0;
+    }
+    # S3c r2 (R3): admission is shared with the home transactions (migration, rollback, registration, repair): while
+    # this runtime lock is held, a SHARED probe of the home lock must succeed; an EXCLUSIVE holder refuses this launch.
+    # The probe is released immediately: a transaction that starts afterwards takes THIS runtime lock next and is
+    # refused by it while the launch is between admission and the coordinator claim.
+    if ($mode ne "release" && $homelock ne "" && -e $homelock) {
+      if (-l $homelock || !-f $homelock) { print "transaction unsafe-home-lock\n"; exit 0 }
+      if (open(my $h, "+<", $homelock)) {
+        if (!home_probe($h)) { print "transaction home-lock-held\n"; exit 0 }
+        flock($h, LOCK_UN); close($h);
+      }
+    }
+    sub rec { my ($k) = @_; open(my $r, "<", "$claim/claim") or return ""; while (<$r>) { chomp; return $1 if /^\Q$k\E: (.*)$/ } return "" }
+    sub park { my $d = "$live/.stale." . $$ . "." . int(rand(1e9)); mkdir($d) or return ""; rename($claim, "$d/launch.claim") or do { rmdir($d); return "" }; return "$d/launch.claim" }
+    if ($mode eq "inspect") {
+      if (!-d $claim) { print "free\n"; exit 0 }
+      my $p = rec("pid"); my $s = rec("session");
+      if ($p =~ /^\d+$/ && kill(0, $p)) { print "live $p $s\n"; exit 0 }
+      my $moved = park(); if ($moved eq "") { print "error rename\n"; exit 0 }
+      print "stale $moved\n"; exit 0;
+    }
+    if ($mode eq "acquire") {
+      if (!mkdir($claim)) { my $p = rec("pid"); my $s = rec("session"); print "held ", ($p eq "" ? "?" : $p), " ", ($s eq "" ? "?" : $s), "\n"; exit 0 }
+      open(my $w, ">", "$claim/claim") or do { rmdir($claim); print "error record\n"; exit 0 };
+      print $w "session: $session\npid: $pid\nlaunch_id: $launch\nts: $ts\n"; close($w);
+      print "acquired\n"; exit 0;
+    }
+    if ($mode eq "release") {
+      if (!-d $claim || rec("pid") ne $pid) { print "notours\n"; exit 0 }
+      my $moved = park(); if ($moved eq "") { print "error rename\n"; exit 0 }
+      print "released $moved\n"; exit 0;
+    }
+    print "error mode\n";
+  ' "$1" "$LIVE_DIR" "$SESSION" "$$" "$MERCURY_LAUNCH_ID" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${HOME_ROOT:-}/.mercury-home.lock" "$(mercury_home_lock_wait)"
+}
+mercury_home_lock_wait() { local w="${MERCURY_LOCK_WAIT_SECONDS:-15}"; case "$w" in ''|*[!0-9]*) w=15 ;; esac; printf '%s\n' "$w"; }
+mercury_discard_parked_claim() { # PATH (a parked, uniquely named claim directory): delete it, then its parent
+  [ -n "$1" ] || return 0
+  rm -rf -- "$1" 2>/dev/null || true
+  rmdir "$(dirname "$1")" 2>/dev/null || true
+}
+mercury_reserve_runtime() {
+  local out kind rest hpid attempt=0
+  mkdir -p "$LIVE_DIR"
+  while :; do
+    attempt=$((attempt + 1)); [ "$attempt" -le 4 ] || { echo "mercury: cannot reserve the runtime $LIVE_DIR (contended)" >&2; exit 2; }
+    out="$(mercury_claim_step inspect)"; kind="${out%% *}"; rest="${out#* }"
+    case "$kind" in
+      transaction)
+        echo "mercury: a home transaction is in progress on $HOME_ROOT (migration, rollback, registration or repair holds $HOME_ROOT/.mercury-home.lock; $rest) - launches are refused until it completes" >&2; exit 2 ;;
+      live)
+        hpid="${rest%% *}"
+        echo "mercury: a launch of session '${rest#* }' is in progress on this runtime ($LIVE_DIR, pid $hpid) — the runtime is reserved; wait for it or exit that session first" >&2; exit 2 ;;
+      stale) mercury_discard_parked_claim "$rest" ;;
+      free) ;;
+      *) echo "mercury: cannot reserve the runtime $LIVE_DIR ($out)" >&2; exit 2 ;;
+    esac
+    out="$(mercury_claim_step acquire)"; kind="${out%% *}"; rest="${out#* }"
+    case "$kind" in
+      acquired) ;;
+      transaction)
+        echo "mercury: a home transaction is in progress on $HOME_ROOT (migration, rollback, registration or repair holds $HOME_ROOT/.mercury-home.lock; $rest) - launches are refused until it completes" >&2; exit 2 ;;
+      held)
+        hpid="${rest%% *}"
+        case "$hpid" in ''|*[!0-9]*|'?') continue ;; esac
+        if kill -0 "$hpid" 2>/dev/null; then
+          echo "mercury: a launch of session '${rest#* }' is in progress on this runtime ($LIVE_DIR, pid $hpid) — the runtime is reserved; wait for it or exit that session first" >&2; exit 2
+        fi
+        continue ;;
+      *) echo "mercury: cannot reserve the runtime $LIVE_DIR ($out)" >&2; exit 2 ;;
+    esac
+    RUNTIME_CLAIMED=1
+    # Serialization proves nothing about what happened BEFORE it: re-read the runtime while holding the
+    # reservation. A coordinator that became live meanwhile owns the runtime — release only our claim and
+    # let the gate attach (same session, owned) or refuse; nothing of the winner is touched.
+    if mercury_runtime_coordinator_alive; then
+      mercury_release_runtime_claim
+      mercury_runtime_gate     # exits (attach/refuse) while the winner is alive; returns only if it is gone
+      continue
+    fi
+    printf '%s\n' "$SESSION" > "$LIVE_DIR/session"
+    return 0
+  done
+}
+mercury_release_runtime_claim() { # only a claim this process wrote (verified under the lock)
+  local out
+  [ "${RUNTIME_CLAIMED:-0}" = 1 ] || return 0
+  out="$(mercury_claim_step release)"
+  case "$out" in released\ *) mercury_discard_parked_claim "${out#released }" ;; esac
+  RUNTIME_CLAIMED=0
+}
+mercury_wait_coordinator_claim() { # release the reservation once the coordinator owns the pid file (bounded)
+  local secs="${MERCURY_LAUNCH_CLAIM_WAIT_SECONDS:-15}" i=0 pid=""
+  case "$secs" in ''|*[!0-9]*) secs=15 ;; esac
+  while [ "$i" -lt $((secs * 5)) ]; do
+    pid="$(head -n 1 "$LIVE_DIR/mercury-live.pid" 2>/dev/null || true)"
+    case "$pid" in ''|*[!0-9]*) ;; *) if kill -0 "$pid" 2>/dev/null; then mercury_release_runtime_claim; return 0; fi ;; esac
+    sleep 0.2; i=$((i + 1))
+  done
+  printf 'mercury: note: the coordinator has not claimed %s yet; the runtime stays reserved by this launch (pid %s) until it does\n' "$LIVE_DIR" "$$" >&2
+}
+# Attach or refuse deliberately: a live coordinator on this runtime is joined only under ITS session name;
+# any other live session on the same collab (or a pre-S1 runtime) is named and the launch refused.
+mercury_runtime_gate() {
+  local legacy="${TMPDIR:-/tmp}/mercury-live-${USER:-user}" pid="" name=""
+  if [ -f "$legacy/mercury-live.pid" ] && [ "$(mercury_norm_path "$legacy")" != "$(mercury_norm_path "$LIVE_DIR")" ]; then
+    pid="$(head -n 1 "$legacy/mercury-live.pid" 2>/dev/null || true)"
+    case "$pid" in ''|*[!0-9]*) ;; *) if kill -0 "$pid" 2>/dev/null; then
+      echo "mercury: a coordinator from a previous Mercury layout is running (pid $pid, runtime $legacy); exit that session first" >&2; exit 2; fi ;; esac
+  fi
+  [ -f "$LIVE_DIR/mercury-live.pid" ] || return 0
+  pid="$(head -n 1 "$LIVE_DIR/mercury-live.pid" 2>/dev/null || true)"
+  case "$pid" in ''|*[!0-9]*) return 0 ;; esac
+  kill -0 "$pid" 2>/dev/null || return 0
+  [ ! -f "$LIVE_DIR/session" ] || name="$(head -n 1 "$LIVE_DIR/session" 2>/dev/null || true)"
+  [ -n "$name" ] || name="$(mercury_instance_session "$pid")"
+  if [ "$name" = "$SESSION" ]; then
+    if tmux has-session -t "=$SESSION" 2>/dev/null; then mercury_attach_if_owned "$SESSION"; fi
+    echo "mercury: coordinator pid $pid is live for '$SESSION' but its tmux session is gone; stop it (kill $pid) before launching" >&2; exit 2
+  fi
+  if [ -n "$name" ]; then
+    echo "mercury: session '$name' is live on this runtime ($LIVE_DIR, coordinator pid $pid); exit that session first" >&2
+  else
+    echo "mercury: a coordinator (pid $pid) is live on $LIVE_DIR; exit that session first" >&2
+  fi
+  exit 2
 }
 
 usage() {
   cat <<'EOF'
-usage: mercury [--profile generic|trusted] [add-project <name> <collab> <repo>|import <dossier.md> [--dry-run]|init [DIR] [--dry-run]|new [label]|sessions|resume <id> [--full]|plan <command>|doctor [--profile live|generic]|whoami|forensics <command>|package ...|update ...|release ...|--check [--profile live|generic]|--dry-run|--help]
+usage: mercury [--profile generic|trusted] [add-project <name> <repo> | add-project --provisional [label] | add-project --finalize <id> <name> <repo>|import <dossier.md> [--dry-run] [--finalize <id>]|init [DIR] [--dry-run] [--layout v2] [--refresh]|migrate layout (--dry-run|--confirm|--rollback)|migrate status|new [label]|sessions|resume <id> [--full]|plan <command>|doctor [--profile live|generic]|whoami|forensics <command>|package ...|update ...|release ...|--check [--profile live|generic]|--dry-run|--help]
 
 With no arguments, shows the PROJECT MENU: option 0 creates a new project (agent-driven onboarding), option
 0.a "New Project Import" is STATIC and launches the agents to receive a completed Mercury Transfer Dossier
 (exports MERCURY_IMPORT_MODE=1; existing numbers never shift), option 1 "Mercury" is STATIC and selects the
 Mercury application itself (self mode: both agents launch knowing the Operator intends to modify or learn
 about Mercury; exports MERCURY_SELF=1), and 2..N+1 continue a registered project, regardless of the directory
-you launched from. An explicit MERCURY_PROJECT/MERCURY_COLLAB (env or local profile) skips the menu. With NO
-registry the menu still renders, listing options 0, 0.a and 1 with first-run guidance (default 0; with
-registered projects the default is 2, the first project — self mode and import are never a default).
+you launched from. Launch, registration and import require a complete v2 home. Missing homes name explicit
+init; legacy homes name migrate layout --dry-run; incomplete homes name repair, with no writes.
+An explicit MERCURY_REPO/MERCURY_COLLAB routes bound helper commands, never a new launch.
+MERCURY_PROJECT is also accepted as an older input alias for bound commands. With no ready project records the menu still renders,
+listing options 0, 0.a and 1 (default 0; with ready projects default 2 — self mode and import are never defaults).
 MERCURY_PROJECT_SELECT pre-answers the menu with the same numbering (note: 1 selects Mercury, not the first
 registered project; the exact tokens 0a / 0.a select import). Menu option 0 (or a fresh install) starts FIRST
 CONTACT: it launches the agents to align and then wait for you to define the first project — it never silently
 uses the current directory and never prompts for project details in the shell.
 
-  add-project <name> <collab> <repo>
-                       register a project + write its brief (default registry: ~/.config/mercury/projects.tsv,
-                       briefs: ~/.config/mercury/projects/<slug>.md; override with MERCURY_PROJECTS_FILE /
-                       MERCURY_PROJECT_BRIEF_DIR). Refuses duplicate names, same-collab collisions, and the
-                       reserved name "Mercury" (static menu option 1).
+  add-project <name> <repo>
+                       register a project record and state-only collab at <home>/projects/<id>.
+                       Refuses reserved/taken ids, duplicate repositories, missing repositories and paths
+                       inside the record tree or equal to the home. A third argument is refused. Inside a
+                       new-project session (menu 0 / 0.a / mercury new) it finalizes the session's own
+                       provisional record in place; add-project --provisional [label] allocates such a record
+                       (the launcher's route), add-project --finalize <id> <name> <repo> completes one from any
+                       shell; import --finalize <id> <dossier.md> does the same from a dossier.
   import <dossier.md> [--dry-run]
                        register a project from a completed Mercury Transfer Dossier (produced by an
                        external Claude session following templates/transfer/TRANSFER-SHEET.md).
@@ -358,19 +649,37 @@ uses the current directory and never prompts for project details in the shell.
                        carries the imported First Job + context marked UNVERIFIED; the dossier is
                        copied to <collab>/imports/ for provenance. Fresh state is neutral; imported claims
                        never become active batons or memory facts.
-  init [DIR] [--dry-run]    create a complete workspace at DIR (default: MERCURY_HOME)
-  new [label]          archive the in-flight session, reset state, start a FRESH project (= mercurynew)
+  init [DIR] [--dry-run] [--layout v2] [--refresh]
+                       plain init creates a v2 home at DIR (default: MERCURY_HOME, else HOME/.mercury);
+                       a collaboration-only binding never picks the home. --layout v2 on an existing v2 home
+                       repairs only a missing self record; --refresh validates read-only and preserves legacy homes
+  new [label]          start a NEW project (= mercurynew). v2 home: the label reserves the project's id and the
+                       launch allocates its permanent record; legacy/missing homes require migration/init first
   sessions             list archived sessions
-  resume <id> [--full] archive current, then restore a parked session over current memory
+  resume <id> [--full] archive current, then restore a parked session over current memory (a parked
+                       session of another project id is refused unless --rebind is given)
+  memory <verb> ...    run the app tree's memory tool against this collab (recall/verify/index/promote)
+  Native conversations: every generic launch mints Claude's conversation id (--session-id) and records it
+                       in <collab>/state/conversations.tsv; a native --resume in MERCURY_CLAUDE_FLAGS is
+                       allowed only for an id recorded for the selected project (picker/--continue/codex
+                       resume are refused). MERCURY_IDENTITY_FLAGS=0 removes the identity flags.
   plan <command>       plan instances + the autonomous phase walker (init/list/show/validate/status/
                        start/pause/resume/advance/abort — run `mercury plan` for per-verb usage)
-  doctor [--profile]   read-only health checks; generic validates the Mercury tree the command runs
-                       from (installed snapshot / export / source), never the workspace's files
+  doctor [--profile] [--project <id|name|mercury>|--all]
+                       read-only health checks (home boundary, records, runtime); generic validates the Mercury
+                       tree the command runs from (installed snapshot / export / source), never the workspace's
+                       files; --project selects a project's collab and runtime (a provisional record too)
+  project set <id> repo <path>
+                       repair a repository location in its existing record (v2, idle project); preserves context
+  migrate layout ...   explicit layout migration of the home (legacy registry -> v2 records): --dry-run is
+                       read-only, --confirm runs one journaled transaction under the home lock (the marker is
+                       committed last), --rollback restores the originals; `migrate status` reports layout/journal.
   whoami               print the binding of the Mercury session this shell belongs to (agent, collab,
                        repo, app, app_version, startup, mode); exits 2 outside an agent pane — the
                        launcher-only MERCURY_AGENT marker is the gate, never cwd or a profile default
   package export --dry-run
                        build a temp generic package export and run fail-safe gates
+  --update             update from the configured source/channel (same as update)
   update --dry-run|--confirm
                        manually update an installed Mercury snapshot through verified export/install
   release --dry-run|--confirm
@@ -380,7 +689,9 @@ uses the current directory and never prompts for project details in the shell.
 
 Launches a tmux session with claude-code, codex, and a live coordination pane.
 Use MERCURY_CLAUDE_DIR and MERCURY_CODEX_DIR to point at Operator-provisioned worktrees.
-MERCURY_HOME and MERCURY_PROJECT are canonical; MERCURY_COLLAB and MERCURY_REPO remain aliases.
+MERCURY_REPO and MERCURY_COLLAB are the canonical repository and collaboration bindings.
+MERCURY_HOME names the home root (ROOT); MERCURY_COLLAB names the selected collaboration workspace.
+When only one is set, the other accepts it as an older input alias. State paths use MERCURY_COLLAB.
 Launch profiles follow --profile > MERCURY_PROFILE > local profile > generic default. generic launches
 normal claude/codex; trusted uses local-profile configured launchers and is unavailable when not configured.
 For --check/doctor health profiles, pass --profile after the subcommand; a launch --profile before a
@@ -395,8 +706,7 @@ quote() {
 
 exec_resolved_env() {
   exec env \
-    MERCURY_HOME="$COLLAB" \
-    MERCURY_COLLAB="$COLLAB" \
+    MERCURY_HOME="$MERCURY_HOME_RESOLVED" MERCURY_COLLAB="$COLLAB" \
     MERCURY_PROJECT="$MERCURY_PROJECT_RESOLVED" \
     MERCURY_REPO="$MERCURY_PROJECT_RESOLVED" \
     "$@"
@@ -406,8 +716,7 @@ exec_resolved_env_scrub_launch_profile() {
   exec env \
     -u MERCURY_PROFILE \
     -u MERCURY_DEFAULT_PROFILE \
-    MERCURY_HOME="$COLLAB" \
-    MERCURY_COLLAB="$COLLAB" \
+    MERCURY_HOME="$MERCURY_HOME_RESOLVED" MERCURY_COLLAB="$COLLAB" \
     MERCURY_PROJECT="$MERCURY_PROJECT_RESOLVED" \
     MERCURY_REPO="$MERCURY_PROJECT_RESOLVED" \
     "$@"
@@ -415,10 +724,10 @@ exec_resolved_env_scrub_launch_profile() {
 
 run_resolved_env() {
   env \
-    MERCURY_HOME="$COLLAB" \
-    MERCURY_COLLAB="$COLLAB" \
+    MERCURY_HOME="$MERCURY_HOME_RESOLVED" MERCURY_COLLAB="$COLLAB" \
     MERCURY_PROJECT="$MERCURY_PROJECT_RESOLVED" \
     MERCURY_REPO="$MERCURY_PROJECT_RESOLVED" \
+    MERCURY_PROJECT_ID="${PROJECT_ID:-${MERCURY_PROJECT_ID:-}}" \
     "$@"
 }
 
@@ -426,191 +735,6 @@ die_usage() {
   printf 'mercury: %s\n' "$*" >&2
   usage >&2
   exit 2
-}
-
-# --- Shared registration core (add-project + import) -----------------------------------------------
-# validate: every guard with ZERO writes; commit: verify scaffold, record and brief, then publish
-# the registry last. The split exists so `mercury import` can stage a transferred brief through the
-# SAME guards without the shell-out-then-patch shape that would leave partial registration behind if
-# later staging failed. Validation results are exported via V_* globals for the caller/commit step.
-V_SLUG=""; V_REG=""; V_BRIEF_DIR=""; V_BRIEF=""
-mercury_validate_project_registration() {
-  local name="$1" collab="$2" repo="$3"
-  case "$name" in *[$'\t\n']*) die_usage "project name must not contain tabs/newlines" ;; esac
-  case "$collab" in *[$'\t\n']*) die_usage "collab path must not contain tabs/newlines" ;; esac
-  case "$repo" in *[$'\t\n']*) die_usage "repo path must not contain tabs/newlines" ;; esac
-  case "$collab" in /*) ;; *) die_usage "collab path must be absolute: $collab" ;; esac
-  case "$repo" in /*) ;; *) die_usage "repo path must be absolute: $repo" ;; esac
-  [ -d "$repo" ] || die_usage "repo directory does not exist: $repo; create it before registering"
-  local slug; slug="$(mercury_slug "$name")"
-  [ -n "$slug" ] || die_usage "project name '$name' has no usable slug characters"
-  # "Mercury" is reserved: menu option 1 is always the Mercury application itself (static, never a
-  # registry row). Slug comparison makes the check case/punctuation-insensitive.
-  if [ "$slug" = "mercury" ]; then
-    echo "mercury: project name '$name' is reserved - menu option 1 is always the Mercury application itself" >&2; exit 2
-  fi
-  # The default/self workspace (DEFAULT_MERCURY_HOME: $HOME/.mercury on an installed host, $HOME/collab
-  # otherwise) is SHARED Mercury state — menu option 1 and first contact bind it, and it holds its own
-  # HANDOFF/log/memory. A project registered there mixes cross-project batons, so the coordinator can
-  # sit on stale state and never dispatch the new project's first baton (fresh-install field failure
-  # 2026-07-22). NESTING is refused in both directions for the same reason: a collab INSIDE the self
-  # workspace plants a project workspace in its local state (field failure #3: ~/.mercury/projects/<x>
-  # registered cleanly, then coordination split-brained), and a collab CONTAINING it would scaffold a
-  # project workspace around it. Refuse before any write; compare physically-normalized paths so a
-  # trailing slash or a symlink alias cannot sneak past.
-  local norm_collab norm_self
-  norm_collab="$(mercury_norm_path "$collab")"
-  norm_self="$(mercury_norm_path "$DEFAULT_MERCURY_HOME")"
-  if [ "$norm_collab" = "$norm_self" ]; then
-    echo "mercury: collab dir '$collab' is the shared Mercury self workspace (menu option 1) - give each project its OWN dedicated collab dir, e.g. \$HOME/.mercury-$slug (one collab = one project)" >&2; exit 2
-  fi
-  if mercury_path_contains "$norm_self" "$norm_collab"; then
-    echo "mercury: collab dir '$collab' is nested inside the shared Mercury self workspace ($norm_self) - use a dedicated dir OUTSIDE it, e.g. \$HOME/.mercury-$slug (one collab = one project)" >&2; exit 2
-  fi
-  if mercury_path_contains "$norm_collab" "$norm_self"; then
-    echo "mercury: collab dir '$collab' would contain the shared Mercury self workspace ($norm_self) - use a dedicated dir OUTSIDE it, e.g. \$HOME/.mercury-$slug (one collab = one project)" >&2; exit 2
-  fi
-  local reg brief_dir brief
-  reg="$(mercury_registry_file)"
-  brief_dir="$(mercury_brief_dir)"
-  brief="$brief_dir/$slug.md"
-  if [ -f "$reg" ]; then
-    # Refuse a duplicate name OR a same-collab collision (one collab_dir = one current project). Either
-    # check failing aborts before any write.
-    if awk -F '\t' -v n="$name" '$1==n{f=1} END{exit !f}' "$reg" 2>/dev/null; then
-      echo "mercury: project '$name' already registered in $reg" >&2; exit 2
-    fi
-    if awk -F '\t' -v c="$collab" 'NF>=3 && $2==c{f=1} END{exit !f}' "$reg" 2>/dev/null; then
-      echo "mercury: collab dir '$collab' already bound to another project in $reg (one collab = one project)" >&2; exit 2
-    fi
-  fi
-  local existing_name existing_collab ignored
-  if [ -f "$reg" ]; then
-    while IFS=$'\t' read -r existing_name existing_collab ignored; do
-      [ -n "$existing_collab" ] || continue
-      [ "$(mercury_norm_path "$existing_collab")" != "$norm_collab" ] || die_usage "collab already bound: $collab"
-    done < "$reg"
-  fi
-  [ ! -L "$reg" ] || die_usage "registry must be a regular file"
-  [ ! -e "$reg" ] || [ -f "$reg" ] || die_usage "registry must be a regular file"
-  for ignored in "$reg" "$brief_dir"; do
-    mercury_paths_overlap "$norm_collab" "$(mercury_physical_path "$ignored")" && die_usage "registration metadata overlaps collab: $ignored"
-  done
-  if [ -e "$collab" ] || [ -L "$collab" ]; then
-    [ -d "$collab" ] && [ ! -L "$collab" ] || die_usage "collab must be a directory, not a symlink"
-    if [ -n "$(find "$collab" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
-      [ -f "$collab/PROTOCOL_VERSION" ] && { [ -f "$collab/STARTUP.md" ] || [ -f "$collab/PROTOCOL.md" ]; } || die_usage "target is not a Mercury workspace: $collab"
-    fi
-  fi
-  [ ! -e "$collab/project.md" ] && [ ! -L "$collab/project.md" ] || die_usage "collab already has a project record: $collab/project.md"
-  if [ -e "$brief" ] || [ -L "$brief" ]; then
-    echo "mercury: refusing to overwrite existing brief: $brief" >&2; exit 2
-  fi
-  V_SLUG="$slug"; V_REG="$reg"; V_BRIEF_DIR="$brief_dir"; V_BRIEF="$brief"
-}
-
-# codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1
-# Registration shares the install journal primitives. The registry is the final commit point.
-mercury_registration_cleanup() {
-  local rc=$?
-  trap - EXIT
-  mercury_tx_recover "$REG_JOURNAL" || { printf 'mercury: registration recovery conflict: %s\n' "$REG_JOURNAL" >&2; rc=1; }
-  exit "$rc"
-}
-
-mercury_registration_recover_pending() {
-  local reg
-  reg="$(mercury_registry_file)"
-  [ -e "$reg.transaction" ] || [ -L "$reg.transaction" ] || return 0
-  mercury_lock_enter "$reg.lock" "$BASH" "$SCRIPT_PATH" "${ORIGINAL_ARGS[@]}"
-  mercury_tx_recover "$reg.transaction" || die_usage "registration recovery conflict: $reg.transaction"
-}
-
-mercury_registration_begin() {
-  command -v perl >/dev/null 2>&1 || die_usage "Perl is required for project registration"
-  mkdir -p "$(dirname "$V_REG")"
-  mercury_lock_enter "$V_REG.lock" "$BASH" "$SCRIPT_PATH" "${ORIGINAL_ARGS[@]}"
-  REG_JOURNAL="$V_REG.transaction"
-  mercury_tx_recover "$REG_JOURNAL" || die_usage "registration recovery conflict: $REG_JOURNAL"
-  # Recheck inside the lock. A racing registration may have finished before acquisition.
-  mercury_validate_project_registration "$1" "$2" "$3"
-  mercury_tx_begin "$REG_JOURNAL"
-  trap mercury_registration_cleanup EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-}
-
-mercury_commit_project_registration() {
-  local name="$1" collab="$2" repo="$3" staged_brief="$4" dossier="${5:-}"
-  local stage target fresh=0 now locator reg_stage brief_stage
-  target="$collab"
-  if [ ! -d "$collab" ] || [ -z "$(find "$collab" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
-    fresh=1
-    mkdir -p "$(dirname "$collab")"
-    stage="$(mercury_tx_stage "$REG_JOURNAL" "$(dirname "$collab")")"
-    target="$stage/workspace"
-    MERCURY_HOME="$target" MERCURY_COLLAB="$target" MERCURY_PROJECT="$repo" MERCURY_REPO="$repo" mercury_without_lock "$INIT_BIN" >/dev/null
-    [ -f "$target/PROTOCOL_VERSION" ] && [ -f "$target/STARTUP.md" ] && [ -f "$target/HANDOFF.md" ] \
-      && [ -f "$target/memory/INDEX.codex.md" ] && [ -f "$target/memory/INDEX.claude-code.md" ] \
-      && [ -f "$target/log/handoff.codex.md" ] && [ -f "$target/log/handoff.claude-code.md" ] \
-      || die_usage "initializer did not produce a complete Mercury workspace"
-    MERCURY_HOME="$target" mercury_without_lock "$SOURCE_ROOT/bin/mercury-memory" verify >/dev/null
-    mercury_write_clean_handoff "$target/HANDOFF.md" "$repo" "$collab" mercury-init
-  fi
-  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  locator="$repo"
-  case "$repo" in "$HOME"/*) locator='$HOME/'"${repo#"$HOME"/}" ;; esac
-  # D1/D3: a self-describing state record and a portable repo locator under HOME.
-  cat > "$REG_JOURNAL/record" <<RECORD
-protocol_version: 1
-record: project
-project_id: $V_SLUG
-project_name: $name
-state: ready
-repo_dir: $locator
-collab_dir: $collab
-created: $now
-created_by: mercury
-finalized: $now
-RECORD
-  if [ "$fresh" -eq 1 ]; then
-    cp -p "$REG_JOURNAL/record" "$target/project.md"
-  else
-    stage="$(mercury_tx_stage "$REG_JOURNAL" "$target")"
-    cp -p "$REG_JOURNAL/record" "$stage/project.md"
-    mercury_tx_publish "$REG_JOURNAL" "$stage/project.md" "$target/project.md"
-  fi
-  if [ -n "$dossier" ]; then
-    [ ! -e "$target/imports/$V_SLUG-dossier.md" ] && [ ! -L "$target/imports" ] || die_usage "dossier destination already exists or is unsafe"
-    if [ "$fresh" -eq 1 ]; then
-      mkdir -p "$target/imports"
-      cp -p "$dossier" "$target/imports/$V_SLUG-dossier.md"
-    else
-      if [ ! -d "$target/imports" ]; then
-        stage="$(mercury_tx_stage "$REG_JOURNAL" "$target")"
-        mkdir "$stage/imports"
-        mercury_tx_publish "$REG_JOURNAL" "$stage/imports" "$target/imports"
-      fi
-      stage="$(mercury_tx_stage "$REG_JOURNAL" "$target/imports")"
-      cp -p "$dossier" "$stage/dossier"
-      mercury_tx_publish "$REG_JOURNAL" "$stage/dossier" "$target/imports/$V_SLUG-dossier.md"
-    fi
-  fi
-  if [ "$fresh" -eq 1 ]; then
-    [ ! -d "$collab" ] || rmdir "$collab"
-    mercury_tx_publish "$REG_JOURNAL" "$target" "$collab"
-  fi
-  mkdir -p "$V_BRIEF_DIR"
-  brief_stage="$(mercury_tx_stage "$REG_JOURNAL" "$V_BRIEF_DIR")"
-  cp -p "$staged_brief" "$brief_stage/brief"
-  mercury_tx_publish "$REG_JOURNAL" "$brief_stage/brief" "$V_BRIEF"
-  reg_stage="$(mercury_tx_stage "$REG_JOURNAL" "$(dirname "$V_REG")")"
-  if [ -f "$V_REG" ]; then cp -p "$V_REG" "$reg_stage/registry";
-  else printf '# Mercury projects: name<TAB>collab_dir<TAB>repo_dir<TAB>brief_path\n' > "$reg_stage/registry"; fi
-  printf '%s\t%s\t%s\t%s\n' "$name" "$collab" "$repo" "$V_BRIEF" >> "$reg_stage/registry"
-  mercury_tx_publish "$REG_JOURNAL" "$reg_stage/registry" "$V_REG" commit
-  mercury_tx_commit "$REG_JOURNAL"
-  trap - EXIT INT TERM
 }
 
 # Registration never rebinds a RUNNING session: the coordinator and both agents keep the collab dir
@@ -623,50 +747,271 @@ RECORD
 # coordination stays put; the new collab dir is a future-launch concern.
 mercury_registration_note() {
   local name="$1" collab="$2" repo="$3"
+  # S3a: the session's coordination files live in its selected COLLAB (never the home ROOT)
   if { [ -n "${MERCURY_HOME:-}" ] || [ -n "${MERCURY_COLLAB:-}" ]; } \
-    && [ "$(mercury_norm_path "$MERCURY_HOME_RESOLVED")" != "$(mercury_norm_path "$collab")" ]; then
-    printf 'mercury: note: continue the project work NOW in this session, against the repo at %s. Keep this session'\''s coordination files (HANDOFF, logs, inbox, memory) in %s. The new collab dir %s is used by future mercury launches when '\''%s'\'' is selected from the menu.\n' "$repo" "$MERCURY_HOME_RESOLVED" "$collab" "$name" >&2
+    && [ "$(mercury_norm_path "$COLLAB")" != "$(mercury_norm_path "$collab")" ]; then
+    printf 'mercury: note: continue the project work NOW in this session, against the repo at %s. Keep this session'\''s coordination files (HANDOFF, logs, inbox, memory) in %s. The new collab dir %s is used by future mercury launches when '\''%s'\'' is selected from the menu.\n' "$repo" "$COLLAB" "$collab" "$name" >&2
   fi
 }
 
-# Atomic, non-interactive project registration + brief creation. The agents call this AFTER the Operator
-# supplies the project details (agent-driven onboarding); it is never an interactive shell prompt. Validates
-# first so a refusal mutates neither the registry nor any brief.
-mercury_add_project() {
-  local name="$1" collab="$2" repo="$3"
-  mercury_registration_recover_pending
-  mercury_validate_project_registration "$name" "$collab" "$repo"
-  mercury_registration_begin "$name" "$collab" "$repo"
-  local now; now="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf 'unknown')"
-  local tmp="$REG_JOURNAL/brief"
-  cat > "$tmp" <<BRIEF
-protocol_version: 1
-project_id: $V_SLUG
-project_name: $name
-repo_dir: $repo
-collab_dir: $collab
-created: $now
-created_by: mercury
+# S3b v2 registration: `mercury add-project "<name>" "<repo>"` (TWO args; the collab is Mercury's decision:
+# <home>/projects/<slug>). Under the home lock: canonical-repo uniqueness across valid records (physical paths),
+# then the atomic id claim (mkdir; EEXIST = duplicate id), a HIDDEN staging directory that receives the
+# state/record baseline (never an app clone), and one rename onto the empty claim — a record is visible only when
+# complete, and a staging directory is never a menu item. Zero writes on refusal.
+V2_STAGE=""; V2_CLAIM=""
+# S4 revision 3 (codex RC1): the cleanup never touches a PUBLIC name. A dossier copy placed by a finalization whose
+# record publication then fails is RETAINED at imports/<id>-dossier.md (a check-then-delete of that name would lose an
+# edit or a replacement arriving after the check); the retry's read-only copy preflight reuses it while it is identical
+# to the dossier and reports it as a conflict once it differs. Only the hidden stage and an empty claim are removed.
+mercury_v2_registration_cleanup() {
+  [ -z "$V2_STAGE" ] || rm -rf "$V2_STAGE"
+  if [ -n "$V2_CLAIM" ] && [ -d "$V2_CLAIM" ]; then rmdir "$V2_CLAIM" 2>/dev/null || true; fi
+}
+mercury_add_project_v2() {
+  local name="$1" repo="$2" dossier="${3:-}" slug pre now locator final lock reason origin
+  command -v perl >/dev/null 2>&1 || die_usage "Perl is required for project registration"
+  mercury_require_complete_home   # S3b r3 (RC3): runs before the lock and again under it (the arm re-executes)
+  # S3b r2 (R1/R5): every input is validated by the shared READ-ONLY preflight before any write (control bytes, absolute
+  # existing repo, slug/reserved id, repo outside the record tree, canonical-repo uniqueness, id claim) ...
+  if ! pre="$(mercury_v2_registration_preflight "$HOME_ROOT" "$name" "$repo")"; then printf 'mercury: %s\n' "$pre" >&2; exit 2; fi
+  lock="$HOME_ROOT/.mercury-home.lock"
+  mercury_home_lock_enter "$lock"
+  # ... and again under the home lock (a concurrent registration may have claimed the id or the repository meanwhile)
+  if ! pre="$(mercury_v2_registration_preflight "$HOME_ROOT" "$name" "$repo")"; then printf 'mercury: %s\n' "$pre" >&2; exit 2; fi
+  slug="${pre%%$'\t'*}"
+  final="$HOME_ROOT/projects/$slug"
+  [ -d "$HOME_ROOT/projects" ] || mkdir -p "$HOME_ROOT/projects"
+  if ! mkdir "$final" 2>/dev/null; then
+    if [ -f "$final/project.md" ]; then echo "mercury: project id '$slug' already registered at $final" >&2; else echo "mercury: project id '$slug' is already claimed at $final (an interrupted registration? remove the empty directory to retry)" >&2; fi
+    exit 2
+  fi
+  # Failure cleanup is limited to what this registration created: its hidden stage and its still-EMPTY claim.
+  V2_CLAIM="$final"
+  trap mercury_v2_registration_cleanup EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
+  V2_STAGE="$(mktemp -d "$HOME_ROOT/projects/.stage-$slug.XXXXXX")" || die_usage "cannot create the staging directory"
+  mercury_v2_stage_collab "$V2_STAGE" "$repo" "$final"
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  locator="$repo"; case "$repo" in "$HOME"/*) locator='$HOME/'"${repo#"$HOME"/}" ;; esac
+  if [ -n "$dossier" ]; then origin=import; else origin=add-project; fi
+  {
+    printf 'protocol_version: 1\nrecord: project\nproject_id: %s\nproject_name: %s\nstate: ready\nrepo_dir: %s\ncreated: %s\ncreated_by: %s\nfinalized: %s\n' "$slug" "$name" "$locator" "$now" "$origin" "$now"
+    printf '\n# Project Brief: %s\n\n## Operator Contract\nNo project work starts until the Operator states the next job. On launch the agents align, load this record,\norient in the repo, then wait.\n\n## Repository\n%s\n' "$name" "$repo"
+    if [ -n "$dossier" ]; then printf '\n## Imported Context - UNVERIFIED (external claims; verify against the repository before acting)\n'; awk 'p{print} /^$/{p=1}' "$dossier"; else printf '\n## First Job\npending\n'; fi
+    mercury_record_rules_body
+  } > "$V2_STAGE/project.md"
+  if [ -n "$dossier" ]; then mkdir -p "$V2_STAGE/imports"; cp -p "$dossier" "$V2_STAGE/imports/$slug-dossier.md"; fi
+  # Only a record that passes the shared validator FOR ITS INTENDED ID is published; nothing else ever becomes visible.
+  if ! reason="$(mercury_project_validate "$V2_STAGE" "$slug" 2>&1)"; then
+    echo "mercury: the staged record failed validation - nothing was published: $(printf '%s' "$reason" | head -n 1)" >&2; exit 1
+  fi
+  perl -e 'rename($ARGV[0], $ARGV[1]) or die "mercury: publish: $!\n"' "$V2_STAGE" "$final" || die_usage "publishing the record failed"
+  V2_STAGE=""; V2_CLAIM=""
+  trap - EXIT INT TERM
+  if ! reason="$(mercury_project_validate "$final" 2>&1)"; then echo "mercury: published record failed validation: $(printf '%s' "$reason" | head -n 1)" >&2; exit 1; fi
+  if [ -n "$dossier" ]; then echo "mercury: imported project '$name' (id $slug) -> collab=$final repo=$repo record=$final/project.md"; else echo "mercury: registered project '$name' (id $slug) -> collab=$final repo=$repo record=$final/project.md"; fi
+  mercury_registration_note "$name" "$final" "$repo"
+}
 
-# Project Brief: $name
+# S4: registration, the provisional allocation and finalization queue briefly behind a short home transaction (another
+# registration or repair) instead of refusing at once - two simultaneous new-project launches both succeed, and two
+# competing finalizers see one consistent outcome. Bounded (MERCURY_LOCK_WAIT_SECONDS, default 15; 0 = refuse at
+# once); a long transaction (migration) still refuses. The wait never reaches tool children (mercury_without_lock).
+mercury_home_lock_enter() { # LOCK -> re-executes this command under the lock (returns only when the lock is owned)
+  MERCURY_TRANSACTION_WAIT_SECONDS="$(mercury_home_lock_wait)" mercury_lock_enter "$1" "$BASH" "$SCRIPT_PATH" "${ORIGINAL_ARGS[@]}"
+}
 
-## Operator Contract
-No project work starts until the Operator states the next job. On launch the agents align, load this brief,
-orient in the repo, then wait.
+# codex — 2026-09-18 — protocol_version: 1: explicit state-only project baseline.
+# The project-collab BASELINE in a staging directory: state files only,
+# plus a neutral HANDOFF that names the FINAL collab path (shared by registration and the provisional allocation).
+mercury_v2_stage_collab() { # STAGE REPO FINAL
+  local stage="$1" repo="$2" final="$3"
+  MERCURY_HOME="$stage" MERCURY_COLLAB="$stage" MERCURY_PROJECT="$repo" MERCURY_REPO="$repo" mercury_without_lock "$INIT_BIN" "$stage" --state-only >/dev/null || die_usage "initializer failed for the project baseline"
+  [ -f "$stage/HANDOFF.md" ] && [ -f "$stage/memory/INDEX.codex.md" ] && [ -f "$stage/memory/INDEX.claude-code.md" ] \
+    && [ -f "$stage/log/handoff.codex.md" ] && [ -f "$stage/log/handoff.claude-code.md" ] || die_usage "initializer did not produce a complete baseline"
+  mercury_write_clean_handoff "$stage/HANDOFF.md" "$repo" "$final" add-project
+}
 
-## Repository
-$repo
-
-## Collaboration workspace
-$collab
-
-## First Job
-pending
-BRIEF
-  mercury_commit_project_registration "$name" "$collab" "$repo" "$tmp"
-  echo "mercury: registered project '$name' -> collab=$collab repo=$repo brief=$V_BRIEF"
-  mercury_registration_note "$name" "$collab" "$repo"
-  exit 0
+# ---- S4 permanent project binding before launch (claude-code - 2026-09-18 - protocol_version: 1) -------------------
+# A new project's id, record and collab are allocated BEFORE the agents start and never move: a named creation
+# (`mercury new <label>`) reserves slug(label); a bare menu 0 / 0.a mints p-<YYYYMMDD-HHMMSS> (a same-second
+# collision takes -2 .. -9). The record is published with `state: provisional` (no name needed, no repo) together with
+# the state-only baseline, under the home lock, through the same staged claim-and-rename path as registration.
+# `mercury add-project` / `mercury import` then FINALIZE that record in place (name, repo, state, finalized) - the
+# id, the directory, the runtime, logs, memory and the ledger are untouched; nothing is moved or re-pointed.
+mercury_add_project_provisional() { # [LABEL] -> stdout `PROVISIONAL id=<id> collab=<dir> record=<dir>/project.md`
+  local label="${1:-}" id="" stamp k lock final now reason pname
+  command -v perl >/dev/null 2>&1 || die_usage "Perl is required for project registration"
+  mercury_require_complete_home
+  case "$label" in *[[:cntrl:]]*) echo "mercury: project label must not contain control bytes (tabs, newlines)" >&2; exit 2 ;; esac
+  mercury_provisional_label_check "$label"
+  lock="$HOME_ROOT/.mercury-home.lock"
+  mercury_home_lock_enter "$lock"
+  mercury_provisional_label_check "$label"   # again under the lock (a concurrent creation may have taken the slug)
+  [ -d "$HOME_ROOT/projects" ] || mkdir -p "$HOME_ROOT/projects"
+  if [ -n "$label" ]; then
+    id="$(mercury_record_slug "$label")"
+  else
+    stamp="p-$(date -u +%Y%m%d-%H%M%S)"; id="$stamp"; k=1
+    while [ -e "$HOME_ROOT/projects/$id" ] || [ -L "$HOME_ROOT/projects/$id" ]; do
+      k=$((k + 1)); [ "$k" -le 9 ] || { echo "mercury: cannot allocate a provisional project id ($stamp and its -2..-9 variants are taken); retry in a moment" >&2; exit 2; }
+      id="$stamp-$k"
+    done
+  fi
+  final="$HOME_ROOT/projects/$id"
+  if ! mkdir "$final" 2>/dev/null; then
+    if [ -f "$final/project.md" ]; then echo "mercury: project id '$id' already registered at $final - select it from the menu, or choose another name" >&2
+    else echo "mercury: project id '$id' is already claimed at $final (an interrupted registration? remove the empty directory to retry)" >&2; fi
+    exit 2
+  fi
+  V2_CLAIM="$final"
+  trap mercury_v2_registration_cleanup EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
+  V2_STAGE="$(mktemp -d "$HOME_ROOT/projects/.stage-$id.XXXXXX")" || die_usage "cannot create the staging directory"
+  mercury_v2_stage_collab "$V2_STAGE" "$final" "$final"
+  mercury_write_clean_handoff "$V2_STAGE/HANDOFF.md" "(not yet registered: the project is being configured)" "$final" add-project
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; pname="$label"; [ -n "$pname" ] || pname="(being configured)"
+  {
+    printf 'protocol_version: 1\nrecord: project\nproject_id: %s\n' "$id"
+    [ -z "$label" ] || printf 'project_name: %s\n' "$label"
+    printf 'state: provisional\ncreated: %s\ncreated_by: add-project\n' "$now"
+    printf '\n# Project Brief: %s\n\n## Operator Contract\nThis project is being configured: its permanent id is %s and its collab is this directory. No project work starts\nuntil the Operator has defined the project (name, repository, first job) and it has been registered - `mercury add-project\n"<name>" "<repo_dir>"` from the bound session (or `mercury add-project --finalize %s "<name>" "<repo_dir>"` from any\nshell) finalizes THIS record in place; nothing is moved.\n\n## Repository\n(not yet registered)\n\n## First Job\npending\n' "$pname" "$id" "$id"
+    mercury_record_rules_body
+  } > "$V2_STAGE/project.md"
+  if ! reason="$(mercury_project_validate "$V2_STAGE" "$id" 2>&1)"; then
+    echo "mercury: the staged provisional record failed validation - nothing was published: $(printf '%s' "$reason" | head -n 1)" >&2; exit 1
+  fi
+  perl -e 'rename($ARGV[0], $ARGV[1]) or die "mercury: publish: $!\n"' "$V2_STAGE" "$final" || die_usage "publishing the provisional record failed"
+  V2_STAGE=""; V2_CLAIM=""
+  trap - EXIT INT TERM
+  if ! reason="$(mercury_project_validate "$final" 2>&1)"; then echo "mercury: published record failed validation: $(printf '%s' "$reason" | head -n 1)" >&2; exit 1; fi
+  printf 'PROVISIONAL id=%s collab=%s record=%s/project.md\n' "$id" "$final" "$final"
+  printf 'mercury: allocated provisional project %s (collab=%s; being configured - add-project/import finalize it in place)\n' "$id" "$final" >&2
+}
+# A label reserves slug(label) as the immutable id: it must have slug characters, not be reserved, and be free.
+mercury_provisional_label_check() { # LABEL (empty = nothing to check)
+  local label="$1" id
+  [ -n "$label" ] || return 0
+  id="$(mercury_record_slug "$label")"; [ -n "$id" ] || { echo "mercury: project label '$label' has no usable slug characters" >&2; exit 2; }
+  if mercury_record_id_reserved "$id"; then echo "mercury: project id '$id' is reserved (mercury, bootstrap and the provisional p-<stamp> form); choose another name" >&2; exit 2; fi
+  if [ -e "$HOME_ROOT/projects/$id" ] || [ -L "$HOME_ROOT/projects/$id" ]; then
+    if [ -f "$HOME_ROOT/projects/$id/project.md" ]; then echo "mercury: project id '$id' already registered at $HOME_ROOT/projects/$id - select it from the menu, or choose another name" >&2
+    else echo "mercury: project id '$id' is already claimed at $HOME_ROOT/projects/$id (an interrupted registration? remove the empty directory to retry)" >&2; fi
+    exit 2
+  fi
+}
+# Finalize a provisional record IN PLACE: same id, same directory, same `created`; name, repo, state ready, finalized
+# stamp (and the dossier's imported context + provenance copy for an import). Under the home lock, after the shared
+# read-only preflight (finalize mode: the target must be a valid provisional record; canonical-repo uniqueness is
+# rechecked); the new record is staged hidden, validated for its id and home, and then replaces the provisional record
+# with ONE rename - the only write that touches an existing file. Everything else in the collab is untouched.
+mercury_finalize_project_v2() { # ID NAME REPO [DOSSIER]
+  local id="$1" name="$2" repo="$3" dossier="${4:-}" pre lock final rec stage now locator reason origin created copy=absent
+  command -v perl >/dev/null 2>&1 || die_usage "Perl is required for project registration"
+  mercury_require_complete_home
+  if ! pre="$(mercury_v2_registration_preflight "$HOME_ROOT" "$name" "$repo" "$id")"; then printf 'mercury: %s\n' "$pre" >&2; exit 2; fi
+  if [ -n "$dossier" ] && ! copy="$(mercury_import_copy_preflight "$HOME_ROOT/projects/$id" "$id" "$dossier")"; then printf 'mercury: %s\n' "$copy" >&2; exit 2; fi
+  lock="$HOME_ROOT/.mercury-home.lock"
+  mercury_home_lock_enter "$lock"
+  if ! pre="$(mercury_v2_registration_preflight "$HOME_ROOT" "$name" "$repo" "$id")"; then printf 'mercury: %s\n' "$pre" >&2; exit 2; fi
+  if [ -n "$dossier" ] && ! copy="$(mercury_import_copy_preflight "$HOME_ROOT/projects/$id" "$id" "$dossier")"; then printf 'mercury: %s\n' "$copy" >&2; exit 2; fi
+  final="$HOME_ROOT/projects/$id"; rec="$final/project.md"
+  created="$(mercury_record_raw_field "$rec" created)"; origin="$(mercury_record_raw_field "$rec" created_by)"
+  [ -z "$dossier" ] || origin=import
+  V2_CLAIM=""
+  V2_STAGE="$(mktemp -d "$HOME_ROOT/projects/.finalize-$id.XXXXXX")" || die_usage "cannot create the staging directory"
+  trap mercury_v2_registration_cleanup EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  locator="$repo"; case "$repo" in "$HOME"/*) locator='$HOME/'"${repo#"$HOME"/}" ;; esac
+  {
+    printf 'protocol_version: 1\nrecord: project\nproject_id: %s\nproject_name: %s\nstate: ready\nrepo_dir: %s\ncreated: %s\ncreated_by: %s\nfinalized: %s\n' "$id" "$name" "$locator" "$created" "$origin" "$now"
+    printf '\n# Project Brief: %s\n\n## Operator Contract\nNo project work starts until the Operator states the next job. On launch the agents align, load this record,\norient in the repo, then wait.\n\n## Repository\n%s\n' "$name" "$repo"
+    if [ -n "$dossier" ]; then printf '\n## Imported Context - UNVERIFIED (external claims; verify against the repository before acting)\n'; awk 'p{print} /^$/{p=1}' "$dossier"; else printf '\n## First Job\npending\n'; fi
+    mercury_record_rules_body
+  } > "$V2_STAGE/project.md"
+  [ -z "$dossier" ] || cp -p "$dossier" "$V2_STAGE/dossier" || die_usage "cannot stage the dossier copy"
+  if ! reason="$(mercury_project_validate "$V2_STAGE" "$id" 2>&1)"; then
+    echo "mercury: the finalized record failed validation - nothing was written: $(printf '%s' "$reason" | head -n 1)" >&2; exit 1
+  fi
+  if [ -n "$dossier" ] && [ "$copy" = absent ]; then
+    # the copy is placed with link(2) (never overwriting). It is not withdrawn on a later failure (S4 revision 3): a
+    # retry reuses it while it is identical to the dossier, and reports it as a conflict once it differs.
+    [ -d "$final/imports" ] || mkdir "$final/imports" || die_usage "cannot create $final/imports"
+    perl -e 'link($ARGV[0], $ARGV[1]) or die "mercury: dossier copy: $!\n"' "$V2_STAGE/dossier" "$final/imports/$id-dossier.md" || { echo "mercury: the dossier copy could not be placed at $final/imports/$id-dossier.md (a file appeared there meanwhile; it is never overwritten); the record was not finalized" >&2; exit 1; }
+  fi
+  if ! perl -e 'rename($ARGV[0], $ARGV[1]) or die "mercury: finalize: $!\n"' "$V2_STAGE/project.md" "$rec"; then
+    if [ -n "$dossier" ]; then echo "mercury: finalizing the record failed; the record stays provisional and the dossier copy at $final/imports/$id-dossier.md is retained - retry the import (an identical copy is reused; a copy changed meanwhile is reported as a conflict)" >&2
+    else echo "mercury: finalizing the record failed; the record stays provisional - retry the registration" >&2; fi
+    exit 1
+  fi
+  rm -rf "$V2_STAGE"; V2_STAGE=""
+  trap - EXIT INT TERM
+  if ! reason="$(mercury_project_validate "$final" 2>&1)"; then echo "mercury: finalized record failed validation: $(printf '%s' "$reason" | head -n 1)" >&2; exit 1; fi
+  if [ -n "$dossier" ]; then echo "mercury: imported project '$name' (id $id) finalized in place -> collab=$final repo=$repo record=$rec"
+  else echo "mercury: finalized project '$name' (id $id) in place -> collab=$final repo=$repo record=$rec"; fi
+}
+# S4 revision 2 (codex R2): the provenance copy <collab>/imports/<id>-dossier.md is checked READ-ONLY before any
+# mutation, by the plan and by the confirm alike: absent -> it will be placed; identical to the dossier -> it is reused
+# (an earlier attempt's own leftover, or an Operator's identical copy); anything else -> a conflict that refuses
+# (a pre-existing or edited copy is never overwritten). Prints absent|identical, or the conflict reason with rc 2.
+mercury_import_copy_preflight() { # COLLAB ID DOSSIER
+  local dst="$1/imports/$2-dossier.md"
+  if [ -L "$dst" ] || [ -e "$dst" ]; then
+    if [ -f "$dst" ] && [ ! -L "$dst" ] && cmp -s "$dst" "$3"; then printf 'identical\n'; return 0; fi
+    printf "a different dossier copy already exists at %s (it is never overwritten; move it away, or import an identical dossier)\n" "$dst"; return 2
+  fi
+  if [ -L "$1/imports" ] || { [ -e "$1/imports" ] && [ ! -d "$1/imports" ]; }; then printf "%s/imports exists but is not a plain directory\n" "$1"; return 2; fi
+  printf 'absent\n'
+}
+# The bound new-project session, if this command runs inside one: the launcher-only pane marker, a first-contact or
+# import binding whose project id is a record (never `bootstrap`) and whose collab IS <home>/projects/<id>. Inherited
+# or stale exports without the pane marker never qualify (they register an ordinary new project).
+mercury_bound_provisional_id() {
+  local id="${MERCURY_PROJECT_ID:-}" c
+  [ -n "${MERCURY_AGENT:-}" ] || return 1
+  [ "${MERCURY_FIRST_CONTACT:-0}" = 1 ] || [ "${MERCURY_IMPORT_MODE:-0}" = 1 ] || return 1
+  [ -n "$id" ] && [ "$id" != bootstrap ] || return 1
+  case "$id" in *[!a-z0-9-]*|-*) return 1 ;; esac
+  c="${MERCURY_COLLAB:-}"; [ -n "$c" ] && [ -d "$c" ] && [ -d "$HOME_ROOT/projects/$id" ] || return 1
+  [ "$(cd "$c" 2>/dev/null && pwd -P)" = "$(cd "$HOME_ROOT/projects/$id" 2>/dev/null && pwd -P)" ] || return 1
+  printf '%s\n' "$id"
+}
+# The launch-time plan (dry-run reports it, nothing is written): the id a new-project launch will bind.
+PROVISIONAL_PLAN=0
+mercury_plan_provisional() {
+  local label="${MERCURY_PROJECT_LABEL:-}"
+  PROVISIONAL_PLAN=1
+  if [ -n "$label" ]; then
+    case "$label" in *[[:cntrl:]]*) echo "mercury: project label must not contain control bytes (tabs, newlines)" >&2; exit 2 ;; esac
+    mercury_provisional_label_check "$label"
+    PROJECT_ID="$(mercury_record_slug "$label")"; PICKED_NAME="$label"
+  else
+    PROJECT_ID="p-$(date -u +%Y%m%d-%H%M%S)"
+  fi
+}
+# The allocation itself: `add-project --provisional [label]` in a child under the home lock (a short critical
+# section; the launcher never holds the home lock across tmux work), with no inherited binding in its environment.
+mercury_allocate_provisional() {
+  local out id
+  [ "${PROVISIONAL_PLAN:-0}" = 1 ] || return 0
+  if ! out="$(mercury_without_lock env -u MERCURY_HOME -u MERCURY_COLLAB -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_PROJECT_ID -u MERCURY_FIRST_CONTACT -u MERCURY_IMPORT_MODE -u MERCURY_AGENT -u MERCURY_PROJECT_SELECT -u MERCURY_NEW_PROJECT -u MERCURY_PROJECT_LABEL \
+      "$BASH" "$SCRIPT_PATH" add-project --provisional ${MERCURY_PROJECT_LABEL:+"$MERCURY_PROJECT_LABEL"})"; then
+    echo "mercury: could not allocate the new project's record (nothing was launched)" >&2; exit 2
+  fi
+  id="$(printf '%s\n' "$out" | sed -n 's/^PROVISIONAL id=\([^ ]*\) .*/\1/p' | head -n 1)"
+  case "$id" in ''|*[!a-z0-9-]*|-*) echo "mercury: the allocation reported no project id (nothing was launched): $(printf '%s' "$out" | head -n 1)" >&2; exit 2 ;; esac
+  PROJECT_ID="$id"
+  COLLAB="$HOME_ROOT/projects/$PROJECT_ID"
+  STARTUP="$COLLAB/STARTUP.md"
+  [ -n "$SESSION_ARG" ] || SESSION="mercury-$PROJECT_ID"
+  LIVE_DIR="$COLLAB/state/live"
+  CLAUDE_DIR="${MERCURY_CLAUDE_DIR:-$COLLAB}"
+  CODEX_DIR="${MERCURY_CODEX_DIR:-$COLLAB}"
+  [ -f "$COLLAB/project.md" ] || { echo "mercury: the allocated record $COLLAB/project.md is missing (nothing was launched)" >&2; exit 2; }
+  PROVISIONAL_PLAN=0
+  resolve_startup_doc
+  check_prereqs
+  PROVISIONAL_PLAN=1
+  printf 'mercury: new project id=%s record=%s/project.md (state: provisional - being configured; add-project or import finalizes it in place)\n' "$PROJECT_ID" "$COLLAB" >&2
 }
 
 # `mercury import <dossier.md> [--dry-run]` — consume a Mercury Transfer Dossier produced by an external
@@ -676,10 +1021,11 @@ BRIEF
 # imported content is external CLAIMS the agents verify against the repo before trusting. Import never
 # creates active coordination state or memory facts; init supplies only the neutral startup baseline.
 mercury_import() {
-  local dry=0 dossier=""
+  local dry=0 dossier="" fin=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --dry-run) dry=1 ;;
+      --finalize) [ $# -ge 2 ] || die_usage "import --finalize requires the provisional project id"; fin="$2"; shift ;;
       -*) die_usage "unknown import option: $1" ;;
       *) [ -z "$dossier" ] || die_usage "import takes exactly one dossier file"; dossier="$1" ;;
     esac
@@ -694,30 +1040,30 @@ mercury_import() {
   name="$(printf '%s\n' "$fields" | awk -F '\t' '$1=="project_name"{print $2; exit}')"
   repo="$(printf '%s\n' "$fields" | awk -F '\t' '$1=="repo_dir"{print $2; exit}')"
   collab="$(printf '%s\n' "$fields" | awk -F '\t' '$1=="collab_dir"{print $2; exit}')"
-  [ "$dry" = 1 ] || mercury_registration_recover_pending
-  mercury_validate_project_registration "$name" "$collab" "$repo"
-  # Import exists to launch agents INTO the repo with context — a dossier pointing at a repo that is
-  # not there is a broken transfer, caught before any write.
-  [ -d "$repo" ] || { printf 'mercury: dossier repo_dir does not exist or is not a directory: %s\n' "$repo" >&2; exit 2; }
-  local copy="$collab/imports/$V_SLUG-dossier.md"
-  if [ "$dry" = "1" ]; then
-    printf 'mercury: import plan (dry-run - nothing written):\n'
-    printf '  project_name: %s\n  slug: %s\n  repo_dir: %s\n  collab_dir: %s\n  brief: %s\n  registry: %s\n  dossier_copy: %s\n' \
-      "$name" "$V_SLUG" "$repo" "$collab" "$V_BRIEF" "$V_REG" "$copy"
+  mercury_require_supported_layout
+  # S3b: the collab is Mercury's decision (<home>/projects/<slug>); the dossier's collab_dir is accepted but ignored.
+  # S3b r2 (R5): the plan is the shared read-only preflight - the same checks registration repeats under the lock.
+  local pre v2slug
+  mercury_require_complete_home
+  # S4: inside a bound new-project session (or with --finalize <id>) the import finalizes that record in place
+  [ -n "$fin" ] || fin="$(mercury_bound_provisional_id)" || fin=""
+  if ! pre="$(mercury_v2_registration_preflight "$HOME_ROOT" "$name" "$repo" "$fin")"; then printf 'mercury: %s\n' "$pre" >&2; exit 2; fi
+  v2slug="${pre%%$'\t'*}"
+  [ -z "$collab" ] || printf 'mercury: dossier collab_dir %s is ignored in this home: the record lives at %s/projects/%s\n' "$collab" "$HOME_ROOT" "$v2slug" >&2
+  if [ -n "$fin" ]; then
+    local copy; if ! copy="$(mercury_import_copy_preflight "$HOME_ROOT/projects/$fin" "$fin" "$dossier")"; then printf 'mercury: %s\n' "$copy" >&2; exit 2; fi
+    if [ "$dry" = 1 ]; then
+      printf 'mercury: import plan (dry-run - nothing written):\n  project_name: %s\n  id: %s (immutable; finalized in place)\n  repo_dir: %s\n  record: %s/projects/%s/project.md\n  dossier_copy: %s/projects/%s/imports/%s-dossier.md%s\n' "$name" "$fin" "$repo" "$HOME_ROOT" "$fin" "$HOME_ROOT" "$fin" "$fin" "$([ "$copy" = identical ] && printf ' (an identical copy already exists and is reused)')"
+      exit 0
+    fi
+    mercury_finalize_project_v2 "$fin" "$name" "$repo" "$dossier"; exit 0
+  fi
+  if [ "$dry" = 1 ]; then
+    printf 'mercury: import plan (dry-run - nothing written):\n  project_name: %s\n  id: %s\n  repo_dir: %s\n  record: %s/projects/%s/project.md\n  dossier_copy: %s/projects/%s/imports/%s-dossier.md\n' "$name" "$v2slug" "$repo" "$HOME_ROOT" "$v2slug" "$HOME_ROOT" "$v2slug" "$v2slug"
     exit 0
   fi
-  mercury_registration_begin "$name" "$collab" "$repo"
-  local now; now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  local tmp="$REG_JOURNAL/brief"
-  if ! mercury_without_lock "$intake" brief "$dossier" "$V_SLUG" "$now" "$copy" > "$tmp"; then
-    rm -f "$tmp"
-    echo "mercury: staging the imported brief failed - nothing was registered" >&2
-    exit 2
-  fi
-  mercury_commit_project_registration "$name" "$collab" "$repo" "$tmp" "$dossier"
-  echo "mercury: imported project '$name' -> collab=$collab repo=$repo brief=$V_BRIEF"
-  mercury_registration_note "$name" "$collab" "$repo"
-  exit 0
+  mercury_add_project_v2 "$name" "$repo" "$dossier"; exit 0
+
 }
 
 has_command_profile_arg() {
@@ -801,7 +1147,7 @@ doc_for() {
     printf '%s\n' "$COLLAB/$name"
   fi
 }
-resolve_startup_doc() { STARTUP_DOC="$(doc_for STARTUP.md "$SOURCE_ROOT")"; }
+resolve_startup_doc() { STARTUP_DOC="$(doc_for STARTUP.md "$SOURCE_ROOT")"; PROTOCOL_DOC="$(doc_for PROTOCOL.md "$SOURCE_ROOT")"; }
 
 # Read the version stamp of an app tree (the installed snapshot's marker); never fatal.
 app_version_of() {
@@ -830,16 +1176,379 @@ mercury_whoami() {
     /*) ;;
     *) echo "mercury: refusing a relative collab path in the session binding: $COLLAB" >&2; exit 2 ;;
   esac
-  local mode=project app="${MERCURY_APP:-}"
+  local mode=project app="${MERCURY_APP:-}" name repo rec="" src=launch-env rec_id="" r_name="" r_repo="" r_collab="" r_phys c_phys reason r_state=""
   [ "${MERCURY_SELF:-0}" = "1" ] && mode=self
   [ "${MERCURY_FIRST_CONTACT:-0}" = "1" ] && mode=first-contact
   [ "${MERCURY_IMPORT_MODE:-0}" = "1" ] && mode=import
+  name="${MERCURY_PROJECT_NAME:-}"; repo="${MERCURY_PROJECT:-${MERCURY_REPO:-}}"
+  # S2 (B4): the project RECORD is the source of the mutable name/repo at use time; the immutable binding
+  # (project id, collab) validates it and a mismatch fails closed instead of relabelling. Bootstrap sessions
+  # have no record; a pre-S2 record without an id is read and labelled; a missing record leaves the launch-time
+  # values, labelled as such.
+  case "$mode" in
+    first-contact|import)
+      # S4: a new project configured in a v2 home is bound to its permanent record from launch (project_id != bootstrap):
+      # the record is the authority (present, valid, same id) and its state says whether it is still being configured;
+      # legacy first-contact bindings must migrate and start a new session.
+      if [ -n "${MERCURY_PROJECT_ID:-}" ] && mercury_home_is_v2 "$MERCURY_HOME_RESOLVED"; then
+        mercury_home_marker_supported "$MERCURY_HOME_RESOLVED" || { echo "mercury: unsupported .mercury-home marker: $(mercury_home_marker_reason "$MERCURY_HOME_RESOLVED")" >&2; exit 2; }
+        if ! reason="$(mercury_project_validate "$COLLAB" "$MERCURY_PROJECT_ID" 2>&1)"; then
+          echo "mercury: no authoritative project record at $COLLAB/project.md for project_id $MERCURY_PROJECT_ID: $(printf '%s' "$reason" | head -n 1) (restore the record; the menu lists invalid records unnumbered)" >&2
+          exit 2
+        fi
+        rec="$COLLAB/project.md"; src=record
+        rec_id="$(mercury_project_field "$rec" project_id)"; r_name="$(mercury_project_field "$rec" project_name)"; r_repo="$(mercury_project_field "$rec" repo_dir)"
+        [ -z "$r_name" ] || name="$r_name"; [ -z "$r_repo" ] || repo="$r_repo"
+      else echo "mercury: this first-contact binding has no permanent record; migrate the legacy home and start a new session" >&2; exit 2; fi ;;
+    *)
+      # S3b r2/r3 (R2, RC3): in a v2 home a project/self binding is authoritative only through a PRESENT record that passes
+      # the shared validator - a missing or invalid record fails closed (exit 2) instead of falling back to launch-time
+      # values. Older bound project sessions retain diagnostic brief/launch-env reads.
+      if mercury_home_is_v2 "$MERCURY_HOME_RESOLVED"; then
+        mercury_home_marker_supported "$MERCURY_HOME_RESOLVED" || { echo "mercury: unsupported .mercury-home marker: $(mercury_home_marker_reason "$MERCURY_HOME_RESOLVED") (expected exactly protocol_version: 1 and layout: 2)" >&2; exit 2; }
+        if ! reason="$(mercury_project_validate "$COLLAB" 2>&1)"; then
+          echo "mercury: no authoritative project record at $COLLAB/project.md: $(printf '%s' "$reason" | head -n 1) (restore or re-register the record; the menu lists invalid records unnumbered)" >&2
+          exit 2
+        fi
+      fi
+      if [ -f "$COLLAB/project.md" ]; then
+        rec="$COLLAB/project.md"
+        rec_id="$(mercury_project_field "$rec" project_id)"; r_name="$(mercury_project_field "$rec" project_name)"
+        r_repo="$(mercury_project_field "$rec" repo_dir)"; r_collab="$(mercury_project_field "$rec" collab_dir)"
+        if [ -n "$rec_id" ] && [ -n "${MERCURY_PROJECT_ID:-}" ] && [ "$rec_id" != "$MERCURY_PROJECT_ID" ]; then
+          echo "mercury: record conflict: $rec is the record of project_id $rec_id, but this session is bound to project_id $MERCURY_PROJECT_ID (refusing to relabel; re-register or fix the record)" >&2
+          exit 2
+        fi
+        if [ -n "$r_collab" ]; then
+          r_phys="$(cd "$r_collab" 2>/dev/null && pwd -P || printf '%s' "$r_collab")"; c_phys="$(cd "$COLLAB" 2>/dev/null && pwd -P || printf '%s' "$COLLAB")"
+          if [ "$r_phys" != "$c_phys" ]; then
+            echo "mercury: record conflict: $rec names collab $r_collab, but this session's collab is $COLLAB (refusing to relabel)" >&2
+            exit 2
+          fi
+        fi
+        src=record; [ -n "$rec_id" ] || src=record-legacy
+        [ -z "$r_name" ] || name="$r_name"; [ -z "$r_repo" ] || repo="$r_repo"
+      fi
+      ;;
+  esac
   printf 'bound=yes\nsource=launcher\nagent=%s\nmode=%s\nproject_name=%s\ncollab=%s\nrepo=%s\nbrief=%s\napp=%s\napp_version=%s\nstartup=%s\nprotocol=%s\nlaunch_id=%s\n' \
-    "$MERCURY_AGENT" "$mode" "${MERCURY_PROJECT_NAME:-}" "$COLLAB" "${MERCURY_PROJECT:-${MERCURY_REPO:-}}" \
-    "${MERCURY_PROJECT_BRIEF:-}" "$app" "$(app_version_of "$app")" "$(doc_for STARTUP.md "$app")" \
-    "$(doc_for PROTOCOL.md "$app")" "$INBOUND_LAUNCH_ID"
-  if [ -f "$COLLAB/project.md" ]; then printf 'record=%s\n' "$COLLAB/project.md"; else printf 'record=\n'; fi
+    "$MERCURY_AGENT" "$mode" "$name" "$COLLAB" "$repo" \
+    "$rec" "$app" "$(app_version_of "$app")" "${MERCURY_STARTUP_DOC:-$(doc_for STARTUP.md "$app")}" \
+    "${MERCURY_PROTOCOL_DOC:-$(doc_for PROTOCOL.md "$app")}" "$INBOUND_LAUNCH_ID"
+  [ -z "$rec" ] || r_state="$(mercury_record_raw_field "$rec" state)"
+  printf 'record=%s\nrecord_source=%s\nrecord_project_id=%s\nrecord_state=%s\n' "$rec" "$src" "$rec_id" "$r_state"
+  printf 'identity=%s\n' "${MERCURY_IDENTITY_LINE:-}"
   exit 0
+}
+
+# ---- S2 persistent project identity (claude-code — 2026-09-11 — protocol_version: 1; revision 2) ----------
+# ONE identity line, built from the same variables that feed the pane environment (identity == binding),
+# reaches both agents every turn: Claude through `--append-system-prompt`, Codex through
+# `-c developer_instructions=`. The Operator's own instructions come FIRST: Claude's own append flag and
+# Codex's EFFECTIVE developer_instructions (global/profile/project-local config and the pane's own -c
+# overrides), which codex renders itself (`debug prompt-input`) when invoked with the pane's exact argument
+# vector, from the pane's working directory, under a time bound. Immutable anchors only; the mutable project
+# name/repo are read from the record at use time (`mercury whoami`). ASCII only (tmux sanitizes
+# non-printable bytes in the C locale).
+mercury_identity_line() {
+  local mode=project name repo record='(none)'
+  if [ "$IMPORT_MODE" = "1" ]; then mode=import
+  elif [ "$FIRST_CONTACT" = "1" ] || [ "${MERCURY_NEW_PROJECT:-0}" = "1" ]; then mode=first-contact
+  elif [ "${MERCURY_SELF_SELECTED:-0}" = "1" ]; then mode=self; fi
+  name="${PICKED_NAME:-}"; [ -n "$name" ] || name='(not yet registered)'
+  case "$mode" in first-contact|import) repo='(none)' ;; *) repo="${MERCURY_PROJECT_RESOLVED:-}"; [ -n "$repo" ] || repo='(none)' ;; esac
+  [ ! -f "$COLLAB/project.md" ] || record="$COLLAB/project.md"
+  printf 'MERCURY identity: project_id=%s mode=%s collab=%s app=%s session=%s launch_id=%s record=%s launch_name=%s launch_repo=%s - project name and repo come from the record at use time (mercury whoami); read %s/HANDOFF.md before acting; write only your own shards.' \
+    "$PROJECT_ID" "$mode" "$COLLAB" "$SOURCE_ROOT" "$SESSION" "$MERCURY_LAUNCH_ID" "$record" "$name" "$repo" "$COLLAB"
+}
+# TOML basic-string body (no surrounding quotes): backslash, double quote, newline, tab, CR escaped.
+mercury_toml_basic_string() {
+  local s="$1"
+  s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/\\n}"; s="${s//$'\t'/\\t}"; s="${s//$'\r'/\\r}"
+  printf '%s' "$s"
+}
+# The pane's flag string under ONE interpretation shared by the pane command, the renderer and the guard:
+# POSIX shell quoting (single quotes literal; double quotes and backslashes honoured; whitespace separates),
+# NO expansion of any kind — a `$` or backtick outside single quotes, or a leading unquoted `~`, cannot be given
+# the same meaning by the launcher and a pane shell without evaluating the Operator's text twice, so such flags
+# are refused (exit 3, the word named) and an unbalanced quote is refused (exit 4). Words are printed
+# NUL-separated (a newline is data inside a quoted word).
+mercury_flag_argv() {
+  perl -e '
+    my $s = $ARGV[0]; my @w; my $cur = ""; my $in = 0; my $q = "";
+    my @c = split //, $s; my $i = 0;
+    while ($i < @c) {
+      my $ch = $c[$i];
+      if ($q eq "\x27") { if ($ch eq "\x27") { $q = "" } else { $cur .= $ch } $i++; next }
+      if ($q eq "\"") {
+        if ($ch eq "\\" && $i + 1 < @c && $c[$i+1] eq "\n") { $i += 2; next }   # line continuation: removed
+        if ($ch eq "\\" && $i + 1 < @c && $c[$i+1] =~ /["\\\$`]/) { $cur .= $c[$i+1]; $i += 2; next }
+        if ($ch eq "\"") { $q = ""; $i++; next }
+        if ($ch eq "\$" || $ch eq "`") { print STDERR "expansion:$cur$ch\n"; exit 3 }
+        $cur .= $ch; $i++; next
+      }
+      if ($ch =~ /\s/) { if ($in) { push @w, $cur; $cur = ""; $in = 0 } $i++; next }
+      if ($ch eq "\\") {
+        if ($i + 1 >= @c) { $cur .= "\\"; $in = 1; $i++; next }            # a trailing backslash is kept, as bash keeps it
+        if ($c[$i+1] eq "\n") { $i += 2; next }                             # line continuation: removed
+        $cur .= $c[$i+1]; $in = 1; $i += 2; next
+      }
+      if ($ch eq "\x27" || $ch eq "\"") { $q = $ch; $in = 1; $i++; next }
+      if ($ch eq "\$" || $ch eq "`") { print STDERR "expansion:$cur$ch\n"; exit 3 }
+      if ($ch eq "~" && !$in) { print STDERR "tilde:~\n"; exit 3 }
+      $cur .= $ch; $in = 1; $i++;
+    }
+    if ($q ne "") { print STDERR "unbalanced quote\n"; exit 4 }
+    push @w, $cur if $in;
+    print "$_\0" for @w;' -- "${1:-}"
+}
+# Parse both flag strings ONCE into CLAUDE_ARGV / CODEX_ARGV (refusing before any side effect), and render
+# them back as the exact %q-quoted words the pane command will carry.
+mercury_parse_flags() {
+  local var val out rc w
+  CLAUDE_ARGV=(); CODEX_ARGV=(); CLAUDE_FLAGS_Q=""; CODEX_FLAGS_Q=""
+  for var in MERCURY_CLAUDE_FLAGS MERCURY_CODEX_FLAGS; do
+    case "$var" in MERCURY_CLAUDE_FLAGS) val="${CLAUDE_FLAGS:-}" ;; *) val="${CODEX_FLAGS:-}" ;; esac
+    out="$(mktemp "${TMPDIR:-/tmp}/mercury-argv.XXXXXX")" || { echo "mercury: cannot create scratch for flag parsing" >&2; exit 1; }
+    if mercury_flag_argv "$val" > "$out" 2>"$out.err"; then rc=0; else rc=$?; fi
+    if [ "$rc" -ne 0 ]; then
+      case "$rc" in
+        3) printf 'mercury: %s contains shell expansion syntax (%s): Mercury passes launch flags to the panes as literal words under POSIX quoting and never expands them, so a $, a backtick or a leading ~ outside single quotes cannot mean the same thing in the launcher and the pane. Expand it in your own shell before exporting (e.g. MERCURY_CODEX_FLAGS="... $HOME/x") or quote it in single quotes to keep it literal.\n' "$var" "$(head -n 1 "$out.err")" >&2 ;;
+        4) printf 'mercury: %s has an unbalanced quote; fix the flag string.\n' "$var" >&2 ;;
+        *) printf 'mercury: %s could not be parsed (perl required).\n' "$var" >&2 ;;
+      esac
+      rm -f "$out" "$out.err"; exit 2
+    fi
+    while IFS= read -r -d '' w; do
+      case "$var" in MERCURY_CLAUDE_FLAGS) CLAUDE_ARGV+=("$w"); CLAUDE_FLAGS_Q="$CLAUDE_FLAGS_Q $(quote "$w")" ;; *) CODEX_ARGV+=("$w"); CODEX_FLAGS_Q="$CODEX_FLAGS_Q $(quote "$w")" ;; esac
+    done < "$out"
+    rm -f "$out" "$out.err"
+  done
+}
+# Effective developer_instructions, resolved through codex itself: two renders of the model-visible prompt
+# input (`codex <pane argv> debug prompt-input`, run from the pane's working directory, each bounded by an alarm),
+# one with a sentinel override appended; the developer-message element that carries the sentinel is the slot
+# the effective value occupies in the plain render (absent = none). Prints `configured` + the text, `none`,
+# or `unresolved` (renderer missing/failed/timed out/unexpected shape). Scratch files are always removed.
+mercury_codex_configured_instructions() {
+  local sentinel="MERCURY-IDENTITY-SENTINEL-$$-$RANDOM" ta tb rc=0 bound="${MERCURY_IDENTITY_RENDER_TIMEOUT:-15}"
+  ta="$(mktemp "${TMPDIR:-/tmp}/mercury-cx.XXXXXX" 2>/dev/null)" || { printf 'unresolved\n'; return 0; }
+  tb="$(mktemp "${TMPDIR:-/tmp}/mercury-cx.XXXXXX" 2>/dev/null)" || { rm -f "$ta"; printf 'unresolved\n'; return 0; }
+  ( cd "$CODEX_DIR" 2>/dev/null && perl -e 'alarm shift @ARGV; exec @ARGV or exit 127' "$bound" \
+      "$CODEX_BIN" ${CODEX_ARGV[@]+"${CODEX_ARGV[@]}"} -c "developer_instructions=\"$sentinel\"" debug prompt-input </dev/null >"$ta" 2>/dev/null ) || rc=1
+  [ "$rc" -eq 0 ] && { ( cd "$CODEX_DIR" 2>/dev/null && perl -e 'alarm shift @ARGV; exec @ARGV or exit 127' "$bound" \
+      "$CODEX_BIN" ${CODEX_ARGV[@]+"${CODEX_ARGV[@]}"} debug prompt-input </dev/null >"$tb" 2>/dev/null ) || rc=1; }
+  if [ "$rc" -eq 0 ]; then
+    perl -MJSON::PP -e '
+      my ($fa, $fb, $s) = @ARGV;
+      sub slurp { local $/; open my $h, "<", $_[0] or return ""; my $t = <$h>; close $h; $t }
+      sub dev { my $d = eval { JSON::PP->new->decode($_[0]) }; return undef unless ref $d eq "ARRAY";
+        for my $m (@$d) { next unless ref $m eq "HASH" && ($m->{role} // "") eq "developer" && ref $m->{content} eq "ARRAY"; return $m->{content} }
+        return undef }
+      my $ca = dev(slurp($fa)); my $cb = dev(slurp($fb));
+      if (!$ca || !$cb) { print "unresolved\n"; exit 0 }
+      my $k = -1; for my $i (0 .. $#$ca) { if ((ref $ca->[$i] eq "HASH") && (($ca->[$i]{text} // "") eq $s)) { $k = $i; last } }
+      if ($k < 0) { print "unresolved\n"; exit 0 }
+      if (@$cb == @$ca) { my $t = $cb->[$k]{text}; if (defined $t) { binmode STDOUT, ":utf8"; print "configured\n", $t; exit 0 } print "unresolved\n"; exit 0 }
+      if (@$cb == @$ca - 1) { print "none\n"; exit 0 }
+      print "unresolved\n";' "$ta" "$tb" "$sentinel" 2>/dev/null || printf 'unresolved\n'
+  else
+    printf 'unresolved\n'
+  fi
+  rm -f "$ta" "$tb"
+}
+# BIND flags, separate from the autonomy flags (an explicit MERCURY_*_FLAGS override keeps the identity);
+# MERCURY_IDENTITY_FLAGS=0 is the kill switch. Claude: the Operator's own --append-system-prompt (if any) +
+# newline + the identity line, as one LAST flag. Codex: the EFFECTIVE developer_instructions + newline + the
+# identity line in ONE TOML basic string as the LAST -c; when the renderer cannot resolve the effective value
+# the codex flag is OMITTED (never silently replacing the Operator's configuration) and a notice says so — the
+# identity still reaches codex through the launch prompt, the pane environment and the coordinator headers.
+mercury_bind_flags() {
+  BIND_FLAGS_CLAUDE=""; BIND_FLAGS_CODEX=""
+  [ "${MERCURY_IDENTITY_FLAGS:-1}" != "0" ] || return 0
+  [ "$LAUNCH_PROFILE_KIND" = generic ] || return 0
+  # codex — 2026-09-11T17:12:00-05:00 — protocol_version: 1
+  # Use the semantic option value captured by the guard's existing argv walk. An option-like word
+  # inside a name or prompt is data, never another append option.
+  local res status text body user_append="${CLAUDE_APPEND_TEXT:-}"
+  BIND_FLAGS_CLAUDE="--append-system-prompt $(quote "${user_append:+$user_append$'\n'}$IDENTITY_LINE")"
+  res="$(mercury_codex_configured_instructions)"
+  status="${res%%$'\n'*}"; text=""; case "$res" in *$'\n'*) text="${res#*$'\n'}" ;; esac
+  [ "$status" = configured ] && [ -z "$text" ] && status=none   # an empty effective value composes to the line alone
+  case "$status" in
+    configured) body="$(mercury_toml_basic_string "$text")\\n$(mercury_toml_basic_string "$IDENTITY_LINE")" ;;
+    none) body="$(mercury_toml_basic_string "$IDENTITY_LINE")" ;;
+    *) printf 'mercury: notice: codex identity flag omitted (the effective developer_instructions could not be resolved through `%s debug prompt-input` from %s within %ss); the identity line still travels in the launch prompt, MERCURY_IDENTITY_LINE and the coordinator headers\n' "$CODEX_BIN" "$CODEX_DIR" "${MERCURY_IDENTITY_RENDER_TIMEOUT:-15}" >&2; return 0 ;;
+  esac
+  BIND_FLAGS_CODEX="-c $(quote "developer_instructions=\"$body\"")"
+}
+# Native conversation provenance + resume guard (D-6). Claude reuses a conversation's recorded SYSTEM PROMPT on a
+# native `--resume`, so a conversation of another project must never be resumed under this binding. Every
+# generic launch mints Claude's conversation id (`--session-id <uuid v4>`) and records it in
+# <collab>/state/conversations.tsv (native_id, agent, project_id, collab, launch_id, created). A native resume in
+# the Operator's pane flags is allowed ONLY for an id recorded for THIS project in THIS collab; an id recorded
+# elsewhere, an unknown or pre-S2 (unrecorded) id, the interactive picker (`--resume`/`-r` without an id),
+# `--continue`/`-c` (cwd-based, unknown provenance) and codex's native `resume` are refused before any tmux
+# work. An Operator-supplied `--session-id` is honoured and recorded instead of a mint. Independent of the
+# identity kill switch (provenance is not instruction text).
+mercury_uuid_v4() {
+  perl -e 'open my $f, "<", "/dev/urandom" or exit 1; read $f, my $b, 16 or exit 1; my @h = unpack("C16", $b);
+    $h[6] = ($h[6] & 0x0f) | 0x40; $h[8] = ($h[8] & 0x3f) | 0x80;
+    printf "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x\n", @h' 2>/dev/null
+}
+mercury_conversation_record_file() { printf '%s/state/conversations.tsv\n' "$COLLAB"; }
+mercury_native_conversation_guard() {
+  BIND_CLAUDE_SESSION=""
+  CLAUDE_APPEND_TEXT=""
+  [ "$LAUNCH_PROFILE_KIND" = generic ] || return 0
+  local n=${#CLAUDE_ARGV[@]} i w name val has resume_id="" picker=0 continue_seen=0 fork_seen=0 given_id="" entry="" f
+  local uuid_re='^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89abAB][0-9a-f]{3}-[0-9a-f]{12}$'
+  # Claude Code 2.1.x option shapes (positional context, not word scanning): one value, values until the next
+  # option, an optional value, or none. A verb that is merely an option VALUE is not an entry.
+  # A finite supported contract (Claude Code 2.1.x): a MANDATORY value is always the next word, even when it
+  # looks like a flag (native: `--append-system-prompt --continue` is data); an OPTIONAL value is the next word
+  # only when it does not start with `-`; a variadic option takes words until the next `-`; a short cluster is
+  # read like the native parser: boolean letters (c p v h) may be followed by more letters, a value-taking
+  # letter (r d w optional, n mandatory) takes the rest of the cluster or the next word; any other short
+  # letter is refused because its native interpretation has not been established. Unknown long options are
+  # taken as valueless (put their values in --name=value form).
+  local one=' --agent --agents --append-system-prompt --append-system-prompt-file --autocompact --debug-file --effort --environment --fallback-model --input-format --json-schema --max-budget-usd --max-turns --model --name --output-format --permission-mode --permission-prompt-tool --permission-prompts --plugin-dir --plugin-url --remote-control-session-name-prefix --session-id --setting-sources --settings --system-prompt --system-prompt-file --system-prompt-snapshot '
+  local many=' --add-dir --allowedTools --allowed-tools --disallowedTools --disallowed-tools --betas --file --mcp-config --tools '
+  local opt=' --resume --from-pr --teleport --cloud --prompt-suggestions --remote-control --debug --worktree '
+  local pending=() k letter rest
+  i=0
+  while [ "$i" -lt "$n" ] || [ ${#pending[@]} -gt 0 ]; do
+    if [ ${#pending[@]} -gt 0 ]; then w="${pending[0]}"; pending=("${pending[@]:1}"); else w="${CLAUDE_ARGV[$i]}"; i=$((i+1)); fi
+    has=0; val=""
+    case "$w" in
+      --) break ;;
+      --*=*) name="${w%%=*}"; val="${w#*=}"; has=1 ;;
+      --*) name="$w" ;;
+      -?*) letter="${w:1:1}"; rest="${w:2}"
+        case "$letter" in
+          c) name=--continue ;; p) name=--print ;; v) name=--version ;; h) name=--help ;;
+          r) name=--resume ;; d) name=--debug ;; w) name=--worktree ;; n) name=--name ;;
+          *) echo "mercury: refusing MERCURY_CLAUDE_FLAGS short option -$letter (in '$w'): its native interpretation is not part of Mercury's supported contract; use the long option form." >&2; exit 2 ;;
+        esac
+        case "$letter" in
+          c|p|v|h) [ -z "$rest" ] || pending=("-$rest" ${pending[@]+"${pending[@]}"}) ;;   # the rest is another cluster
+          *) [ -z "$rest" ] || { val="$rest"; has=1; } ;;                                   # the rest is the value
+        esac
+        ;;
+      *) continue ;;   # a positional (the launcher adds the prompt itself)
+    esac
+    case "$name" in
+      --continue) continue_seen=1; continue ;;
+      --fork-session) fork_seen=1; continue ;;
+      --from-pr|--teleport|--cloud) entry="$name" ;;
+    esac
+    if [ "$has" -eq 0 ]; then
+      case " $one " in *" $name "*)
+        [ "$i" -lt "$n" ] || { echo "mercury: MERCURY_CLAUDE_FLAGS: $name requires a value." >&2; exit 2; }
+        val="${CLAUDE_ARGV[$i]}"; has=1; i=$((i+1)) ;;
+      esac
+      case " $opt " in *" $name "*)
+        if [ "$i" -lt "$n" ]; then case "${CLAUDE_ARGV[$i]}" in -*) ;; *) val="${CLAUDE_ARGV[$i]}"; has=1; i=$((i+1)) ;; esac; fi ;;
+      esac
+      case " $many " in *" $name "*)
+        while [ "$i" -lt "$n" ]; do case "${CLAUDE_ARGV[$i]}" in -*) break ;; *) i=$((i+1)) ;; esac; done ;;
+      esac
+    fi
+    case "$name" in
+      --resume) if [ "$has" -eq 1 ] && [ -n "$val" ]; then resume_id="$val"; else picker=1; fi ;;
+      --session-id) given_id="$val" ;;
+      --append-system-prompt) CLAUDE_APPEND_TEXT="$val" ;;
+    esac
+  done
+  if [ -n "$entry" ]; then
+    echo "mercury: refusing a native Claude $entry in MERCURY_CLAUDE_FLAGS: it loads or attaches existing conversation history whose project binding Mercury cannot verify. Resume a conversation recorded for this project with --resume <id>, or launch without it." >&2
+    exit 2
+  fi
+  if [ "$continue_seen" -eq 1 ]; then
+    echo "mercury: refusing a native Claude --continue/-c in MERCURY_CLAUDE_FLAGS: it resumes the most recent conversation in the working directory, whose project binding cannot be verified. Resume a conversation recorded for this project with --resume <id>, or launch without it." >&2
+    exit 2
+  fi
+  if [ "$picker" -eq 1 ]; then
+    echo "mercury: refusing a native Claude --resume/-r without a conversation id: the interactive picker can select a conversation of another project. Pass the recorded id: --resume <id>." >&2
+    exit 2
+  fi
+  # codex: the first positional word is the subcommand; `resume` and `fork` load existing history
+  n=${#CODEX_ARGV[@]}; i=0
+  local cone=' -c --config --enable --disable --remote --remote-auth-token-env -m --model --local-provider -p --profile -s --sandbox -C --cd --add-dir -a --ask-for-approval '
+  local cmany=' -i --image '
+  while [ "$i" -lt "$n" ]; do
+    w="${CODEX_ARGV[$i]}"; i=$((i+1))
+    case "$w" in
+      --) break ;;
+      --*=*) continue ;;
+      --*) name="$w" ;;
+      -?*) name="-${w:1:1}"; [ -z "${w:2}" ] || continue ;;   # an attached value is consumed with the option
+      *) case "$w" in resume|fork)
+           echo "mercury: refusing a native codex '$w' in MERCURY_CODEX_FLAGS: codex conversation ids are not recorded by Mercury, so their project binding cannot be verified (a resumed or forked conversation keeps its original identity). Launch without it." >&2; exit 2 ;;
+         esac; break ;;   # another subcommand or a positional: no history entry
+    esac
+    case " $cone " in *" $name "*) i=$((i+1)) ;; esac
+    case " $cmany " in *" $name "*) while [ "$i" -lt "$n" ]; do case "${CODEX_ARGV[$i]}" in -*) break ;; *) i=$((i+1)) ;; esac; done ;; esac
+  done
+  # S4 revision 2 (codex R1): a NEW project (a provisional record allocated by this launch) has no prior native
+  # conversation of its own: the binding that will actually launch does not exist yet (the planned generated id may
+  # even collide with an existing record's, whose ledger must never approve a resume into the new project). Every
+  # native resume/fork is refused here - before the allocation, before any tmux call. A returning project's
+  # same-record resume/fork is validated against its own ledger below, unchanged.
+  if [ "${PROVISIONAL_PLAN:-0}" = 1 ] && { [ -n "$resume_id" ] || [ "$fork_seen" -eq 1 ]; }; then
+    echo "mercury: refusing a native Claude --resume/--fork-session in MERCURY_CLAUDE_FLAGS for a NEW project: this launch allocates a new project record, which has no prior conversation (nothing was allocated, nothing launched). To continue a recorded conversation, select its project from the menu." >&2
+    exit 2
+  fi
+  f="$(mercury_conversation_record_file)"
+  if [ -n "$resume_id" ]; then
+    # the ledger validates the WHOLE immutable binding: id + agent + project id + collab (physical);
+    # conflicting rows for one id are ambiguous and refused
+    local c_phys rows n_rows verdict rp rcol rphys
+    c_phys="$(cd "$COLLAB" 2>/dev/null && pwd -P || printf '%s' "$COLLAB")"
+    rows=""; [ -f "$f" ] && rows="$(awk -F'\t' -v i="$resume_id" '$1==i && $2=="claude-code" {print $3 "\t" $4}' "$f" 2>/dev/null | sort -u)"
+    if [ -z "$rows" ]; then
+      echo "mercury: refusing native Claude --resume $resume_id: that conversation is not recorded for project $PROJECT_ID in $f (a conversation of another project, a pre-S2 conversation, or an unknown id would keep its original identity). Launch without --resume, or resume it from its own project." >&2
+      exit 2
+    fi
+    n_rows="$(printf '%s\n' "$rows" | grep -c .)"
+    if [ "$n_rows" -ne 1 ]; then
+      echo "mercury: refusing native Claude --resume $resume_id: $f records conflicting bindings for that conversation ($(printf '%s' "$rows" | tr '\t' '=' | tr '\n' ' ')); fix the ledger before resuming." >&2
+      exit 2
+    fi
+    rp="${rows%%	*}"; rcol="${rows#*	}"; rphys="$(cd "$rcol" 2>/dev/null && pwd -P || printf '%s' "$rcol")"
+    if [ "$rp" != "$PROJECT_ID" ] || [ "$rphys" != "$c_phys" ]; then
+      echo "mercury: refusing native Claude --resume $resume_id: recorded for project $rp in collab $rcol; this launch binds project $PROJECT_ID in collab $COLLAB." >&2
+      exit 2
+    fi
+    if [ "$fork_seen" -eq 0 ]; then
+      if [ -n "$given_id" ]; then
+        echo "mercury: --session-id with --resume in MERCURY_CLAUDE_FLAGS is only valid together with --fork-session (Claude's own rule); resume the recorded conversation without --session-id, or fork it." >&2; exit 2
+      fi
+      return 0   # a recorded conversation of this binding: resumed as-is, nothing minted
+    fi
+    # a same-binding FORK creates a NEW native conversation: mint (or honour) its id and record it so the fork
+    # is itself resumable under this binding later
+  elif [ "$fork_seen" -eq 1 ]; then
+    echo "mercury: --fork-session in MERCURY_CLAUDE_FLAGS needs a recorded --resume <id> to fork from." >&2; exit 2
+  fi
+  if [ -n "$given_id" ]; then
+    printf '%s' "$given_id" | grep -Eq "$uuid_re" || { echo "mercury: --session-id must be a UUID: $given_id" >&2; exit 2; }
+  else
+    given_id="$(mercury_uuid_v4)"; [ -n "$given_id" ] || { echo "mercury: could not mint a conversation id (perl + /dev/urandom required)" >&2; exit 1; }
+    BIND_CLAUDE_SESSION="--session-id $(quote "$given_id")"
+  fi
+  CONVERSATION_RECORD_ID="$given_id"
+}
+# The ledger row for a minted/given conversation id, written once the collab is final (S4: after a provisional
+# allocation) and before the panes exist; a plain recorded resume records nothing.
+CONVERSATION_RECORD_ID=""
+mercury_record_conversation() {
+  local f; [ -n "$CONVERSATION_RECORD_ID" ] || return 0
+  f="$(mercury_conversation_record_file)"
+  mkdir -p "$COLLAB/state" 2>/dev/null || true
+  [ -s "$f" ] || printf '# mercury conversations v1: native_id\tagent\tproject_id\tcollab\tlaunch_id\tcreated\n' > "$f" 2>/dev/null || true
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$CONVERSATION_RECORD_ID" claude-code "$PROJECT_ID" "$COLLAB" "$MERCURY_LAUNCH_ID" "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || printf now)" >> "$f" 2>/dev/null \
+    || echo "mercury: warning: could not record conversation $CONVERSATION_RECORD_ID in $f" >&2
 }
 
 check_prereqs() {
@@ -847,12 +1556,15 @@ check_prereqs() {
   require_command_or_executable "claude" "$CLAUDE_BIN"
   require_command_or_executable "codex" "$CODEX_BIN"
   [ -x "$LIVE_BIN" ] || { echo "mercury: live coordinator missing: $LIVE_BIN" >&2; exit 1; }
+  # S4: a planned provisional collab does not exist yet (it is allocated after every side-effect-free refusal); its
+  # directory checks run again once it has been published
+  [ "${PROVISIONAL_PLAN:-0}" = 1 ] && [ ! -d "$COLLAB" ] && { [ -f "$STARTUP_DOC" ] || { echo "mercury: engagement file missing: $STARTUP_DOC" >&2; exit 1; }; return 0; }
   [ -d "$COLLAB" ] || { echo "mercury: collaboration workspace missing: $COLLAB" >&2; exit 1; }
   if [ "$STARTUP_DOC" != "$STARTUP" ]; then
     # The collab has no STARTUP.md: it may hold project state only (fine) or be an arbitrary directory
     # (refuse — pre-existing fail-closed behaviour). PROTOCOL.md is the workspace signature until a
     # project record exists.
-    [ -f "$COLLAB/PROTOCOL.md" ] || { echo "mercury: $COLLAB is not a Mercury workspace (no STARTUP.md or PROTOCOL.md); run 'mercury init' there or re-register the project" >&2; exit 1; }
+    [ -f "$COLLAB/PROTOCOL.md" ] || [ -f "$COLLAB/project.md" ] || { echo "mercury: $COLLAB is not a Mercury workspace (no STARTUP.md or PROTOCOL.md); run 'mercury init' there or re-register the project" >&2; exit 1; }
     printf 'mercury: note: %s has no STARTUP.md; agents read the app copy %s\n' "$COLLAB" "$STARTUP_DOC" >&2
   fi
   [ -f "$STARTUP_DOC" ] || { echo "mercury: engagement file missing: $STARTUP_DOC" >&2; exit 1; }
@@ -873,6 +1585,24 @@ while [ $# -gt 0 ]; do
       LAUNCH_PROFILE="${1#--profile=}"
       LAUNCH_PROFILE_RAW="$LAUNCH_PROFILE"
       LAUNCH_PROFILE_SOURCE=flag
+      shift
+      ;;
+    --select)
+      [ $# -ge 2 ] || die_usage "--select requires 0, 0.a, 1 or a menu number"
+      SELECT_ARG="$2"
+      shift 2
+      ;;
+    --select=*)
+      SELECT_ARG="${1#--select=}"
+      shift
+      ;;
+    --session)
+      [ $# -ge 2 ] || die_usage "--session requires a name"
+      SESSION_ARG="$2"
+      shift 2
+      ;;
+    --session=*)
+      SESSION_ARG="${1#--session=}"
       shift
       ;;
     *)
@@ -898,6 +1628,8 @@ case "${1:-}" in
   init)
     shift
     warn_unused_launch_profile
+    # codex — 2026-09-18 — protocol_version: 1: do not promote a COLLAB-only binding into a home target.
+    MERCURY_HOME_RESOLVED="${MERCURY_HOME:-$DEFAULT_MERCURY_HOME}"
     exec_resolved_env "$INIT_BIN" "$@"
     ;;
   new)
@@ -909,10 +1641,29 @@ case "${1:-}" in
     warn_unused_launch_profile
     exec_resolved_env "$SOURCE_ROOT/bin/mercury-session" list
     ;;
+  project)
+    # codex — 2026-09-18 — protocol_version: 1: S5 same-record repository repair.
+    shift
+    warn_unused_launch_profile
+    exec_resolved_env "$SOURCE_ROOT/bin/mercury-project" "$@"
+    ;;
+  migrate)
+    # S3c: explicit, journaled, reversible layout migration of the ROOT (legacy registry -> v2 records); never implicit
+    shift
+    warn_unused_launch_profile
+    exec_resolved_env "$SOURCE_ROOT/bin/mercury-migrate" "$@"
+    ;;
   resume|restore)
     shift
     warn_unused_launch_profile
     run_resolved_env "$SOURCE_ROOT/bin/mercury-session" restore "$@"
+    exit $?
+    ;;
+  memory)
+    # S2: the memory tool lives in the APP tree; the collab is bin-less (T30e route pin, identity suite S2-7).
+    shift
+    warn_unused_launch_profile
+    run_resolved_env "$SOURCE_ROOT/bin/mercury-memory" "$@"
     exit $?
     ;;
   doctor)
@@ -940,7 +1691,7 @@ case "${1:-}" in
     warn_unused_launch_profile
     exec_resolved_env "$SOURCE_ROOT/bin/mercury-forensics" "$@"
     ;;
-  update)
+  update|--update)
     shift
     warn_unused_launch_profile
     exec_resolved_env "$UPDATE_BIN" "$@"
@@ -952,10 +1703,22 @@ case "${1:-}" in
     ;;
   add-project)
     shift
-    [ $# -ge 3 ] || die_usage "add-project requires: <name> <collab_dir> <repo_dir>"
-    mercury_add_project "$1" "$2" "$3"
+    mercury_require_supported_layout
+    # S4: `--provisional [label]` allocates a permanent record before the project is defined (the launcher's own
+    # route for menu 0 / 0.a / `mercury new`); `--finalize <id>` completes a provisional record from any shell;
+    # inside a bound new-project session the two-argument form finalizes THAT record in place; otherwise it
+    # registers a new project.
+    case "${1:-}" in
+      --provisional) shift; [ $# -le 1 ] || die_usage "add-project --provisional takes at most one label"; mercury_add_project_provisional "${1:-}"; exit 0 ;;
+      --finalize) [ $# -eq 4 ] || die_usage "add-project --finalize takes: <id> \"<name>\" \"<repo_dir>\""; mercury_finalize_project_v2 "$2" "$3" "$4"; exit 0 ;;
+    esac
+    [ $# -eq 2 ] || die_usage "add-project takes two arguments in this home: mercury add-project \"<name>\" \"<repo_dir>\" (the collab is <home>/projects/<id>)"
+    if bound_id="$(mercury_bound_provisional_id)"; then mercury_finalize_project_v2 "$bound_id" "$1" "$2"; exit 0; fi
+    mercury_add_project_v2 "$1" "$2"; exit 0
+
     ;;
   import)
+    mercury_require_complete_home
     shift
     warn_unused_launch_profile
     mercury_import "$@"
@@ -977,6 +1740,24 @@ case "${1:-}" in
           LAUNCH_PROFILE_SOURCE=flag
           shift
           ;;
+        --select)
+          [ $# -ge 2 ] || die_usage "--select requires 0, 0.a, 1 or a menu number"
+          SELECT_ARG="$2"
+          shift 2
+          ;;
+        --select=*)
+          SELECT_ARG="${1#--select=}"
+          shift
+          ;;
+        --session)
+          [ $# -ge 2 ] || die_usage "--session requires a name"
+          SESSION_ARG="$2"
+          shift 2
+          ;;
+        --session=*)
+          SESSION_ARG="${1#--session=}"
+          shift
+          ;;
         *)
           die_usage "unknown dry-run argument: $1"
           ;;
@@ -992,10 +1773,15 @@ case "${1:-}" in
     DRY_PROJECT="${PICKED_NAME:-<pwd-default>}"
     [ "$FIRST_CONTACT" = "1" ] && DRY_PROJECT='<first-contact>'
     [ "$IMPORT_MODE" = "1" ] && DRY_PROJECT='<import>'
-    printf 'project=%s\nfirst_contact=%s\nimport_mode=%s\nmercury_self=%s\nproject_name=%s\nproject_brief=%s\nsession=%s\nlaunch_profile=%s\nlaunch_profile_source=%s\nlaunch_profile_raw=%s\nlaunch_profile_kind=%s\nclaude_dir=%s\ncodex_dir=%s\nclaude_launcher=%s\ncodex_launcher=%s\nlive=%s\nstartup=%s\ncollab=%s\napp=%s\nlive_percent=%s\nattach=%s\n' \
+    printf 'project=%s\nfirst_contact=%s\nimport_mode=%s\nmercury_self=%s\nproject_name=%s\nproject_brief=%s\nsession=%s\nlaunch_profile=%s\nlaunch_profile_source=%s\nlaunch_profile_raw=%s\nlaunch_profile_kind=%s\nclaude_dir=%s\ncodex_dir=%s\nclaude_launcher=%s\ncodex_launcher=%s\nlive=%s\nstartup=%s\ncollab=%s\napp=%s\nlive_percent=%s\nattach=%s\nproject_id=%s\nlive_dir=%s\n' \
       "$DRY_PROJECT" \
       "$FIRST_CONTACT" "$IMPORT_MODE" "${MERCURY_SELF_SELECTED:-0}" "${PICKED_NAME:-}" "${PICKED_BRIEF:-}" \
-      "$SESSION" "$LAUNCH_PROFILE" "$LAUNCH_PROFILE_SOURCE" "$LAUNCH_PROFILE_RAW" "$LAUNCH_PROFILE_KIND" "$CLAUDE_DIR" "$CODEX_DIR" "$CLAUDE_BIN" "$CODEX_BIN" "$LIVE_BIN" "$STARTUP_DOC" "$COLLAB" "$SOURCE_ROOT" "$LIVE_PERCENT" "$ATTACH"
+      "$SESSION" "$LAUNCH_PROFILE" "$LAUNCH_PROFILE_SOURCE" "$LAUNCH_PROFILE_RAW" "$LAUNCH_PROFILE_KIND" "$CLAUDE_DIR" "$CODEX_DIR" "$CLAUDE_BIN" "$CODEX_BIN" "$LIVE_BIN" "$STARTUP_DOC" "$COLLAB" "$SOURCE_ROOT" "$LIVE_PERCENT" "$ATTACH" "$PROJECT_ID" "$LIVE_DIR"
+    # How the launch binds: provisional (a permanent record allocated at launch), self or project. Historical first
+    # contact / import), self, or project (a selected record/registry row)
+    if [ "${PROVISIONAL_PLAN:-0}" = 1 ]; then printf 'binding=provisional\n'
+    elif [ "${MERCURY_SELF_SELECTED:-0}" = "1" ]; then printf 'binding=self\n'
+    else printf 'binding=project\n'; fi
     exit 0
     ;;
   whoami)
@@ -1004,6 +1790,7 @@ case "${1:-}" in
     mercury_whoami "$@"
     ;;
   "")
+    mercury_require_complete_home
     mercury_activate_pending_at_launch "$@"
     mercury_select_project
     mercury_apply_pick
@@ -1014,22 +1801,26 @@ case "${1:-}" in
     ;;
 esac
 
-# FIRST CONTACT / IMPORT MODE with a missing collab workspace: scaffold it so the agents have
-# STARTUP.md/PROTOCOL.md to align against. Never touches an existing workspace. (Not done in dry-run,
-# which must not write.)
-if { [ "$FIRST_CONTACT" = "1" ] || [ "$IMPORT_MODE" = "1" ]; } && [ ! -f "$STARTUP" ] && [ -x "$INIT_BIN" ]; then
-  MERCURY_HOME="$COLLAB" MERCURY_COLLAB="$COLLAB" "$INIT_BIN" >/dev/null 2>&1 \
-    && printf 'mercury: initialized Mercury workspace at %s\n' "$COLLAB" >&2 \
-    || printf 'mercury: note: run "mercury init" in %s if needed\n' "$COLLAB" >&2
-fi
 
 resolve_startup_doc
 resolve_launch_profile
 check_prereqs
-
-if tmux has-session -t "$SESSION" 2>/dev/null; then
-  echo "mercury: session '$SESSION' already running - attaching."
-  exec tmux attach -t "$SESSION"
+# S2: the pane flags are parsed ONCE (refusing before any side effect); provenance and identity are computed
+# BEFORE any runtime reservation or tmux work (a slow renderer can never hold a claim; a refused native resume
+# never touches tmux).
+mercury_parse_flags
+mercury_native_conversation_guard
+# S4: the permanent record is published now (v2 first contact / import): after the flag parse and the resume guard
+# (refusals that must write nothing), before the conversation ledger row, the identity line and any tmux call.
+mercury_allocate_provisional
+mercury_record_conversation
+IDENTITY_LINE=""; [ "${MERCURY_IDENTITY_FLAGS:-1}" != "0" ] && IDENTITY_LINE="$(mercury_identity_line)"
+mercury_bind_flags
+case "$SESSION" in ''|-*|*[!A-Za-z0-9._-]*) echo "mercury: invalid session name '$SESSION'" >&2; exit 2 ;; esac
+mercury_runtime_gate
+mercury_reserve_runtime
+if tmux has-session -t "=$SESSION" 2>/dev/null; then
+  mercury_attach_if_owned "$SESSION"
 fi
 mercury_update_notice
 
@@ -1038,8 +1829,12 @@ mercury_update_notice
 # in all cases STARTUP governs whether an active baton resumes or the agents align/report/wait.
 if [ "$IMPORT_MODE" = "1" ]; then
   SUFFIX=" This is PROJECT IMPORT (menu option 0.a): the Operator wants to transfer a project from an external Claude session. Do NOT modify code, pick up a baton, or start work yet. Follow STARTUP's \"Project import\" section: ask the Operator to drag their completed MERCURY-DOSSIER.md into your pane — or, if they need the template first, copy the transfer sheet to a visible path for them and WAIT for the completed file. When a dossier path arrives, run 'mercury import --dry-run <file>', show the plan, then 'mercury import <file>', report the result, and continue the project work NOW in this session against the imported repo path."
+  # S4: the session is already bound to the new project's permanent record; the import finalizes it in place
+  [ "${PROVISIONAL_PLAN:-0}" = 1 ] && SUFFIX="$SUFFIX This session is already bound to the new project's permanent record ${COLLAB}/project.md (id ${PROJECT_ID}, state provisional - being configured): 'mercury import <file>' finalizes THIS record in place (name, repo, state); the id and this collab never change, so every coordination file stays here."
 elif [ "$FIRST_CONTACT" = "1" ] || [ "${MERCURY_NEW_PROJECT:-0}" = "1" ]; then
   SUFFIX=" This is FIRST CONTACT: no project is selected yet. Do NOT modify code, pick up a baton, or start work. Align to the Mercury environment, then follow STARTUP's \"First contact\" section: ask the Operator to define the project (name, repo path, first job), then wait."
+  if [ "${PROVISIONAL_PLAN:-0}" = 1 ]; then SUFFIX="$SUFFIX This session is already bound to the new project's permanent record ${COLLAB}/project.md (id ${PROJECT_ID}, state provisional - being configured). Register it with the two-argument form: mercury add-project \"<name>\" \"<repo_dir>\" - it finalizes THIS record in place (name, repo, state); the id and this collab never change, so every coordination file stays here."
+  fi
   [ -n "${MERCURY_PROJECT_LABEL:-}" ] && SUFFIX="$SUFFIX The Operator's new project: ${MERCURY_PROJECT_LABEL}."
 elif [ "${MERCURY_SELF_SELECTED:-0}" = "1" ]; then
   SUFFIX=" Selected project: Mercury — the Mercury application itself (${MERCURY_PROJECT_RESOLVED}). The Operator intends to modify or learn about Mercury. Orient in bin/, templates/, and tests/ before anything else, then follow STARTUP. Changes here affect the launcher and live session tooling: work tests-first (tests/*.test.sh); the installed snapshot under ~/.local/share/mercury is updated only via mercury update/package, never edited directly."
@@ -1054,10 +1849,13 @@ P_CLAUDE="You are claude-code in the Mercury collaboration. Read $STARTUP_DOC in
 P_CODEX="You are codex in the Mercury collaboration. Read $STARTUP_DOC in full and follow it before doing anything else.${SUFFIX}"
 
 # Project context exported into BOTH agent processes (not just named in the prompt), so the agents can read
-# the active selection from their environment. First contact carries no project — only the bootstrap flag.
+# the active selection from their environment. First contact carries a permanent provisional record binding.
 # MERCURY_APP names the tree this session runs (for `mercury whoami`); MERCURY_LAUNCH_ID is passed
 # explicitly so a pane never depends on what the tmux server happened to inherit.
-AGENT_ENV="MERCURY_HOME=$(quote "$COLLAB") MERCURY_COLLAB=$(quote "$COLLAB") MERCURY_APP=$(quote "$SOURCE_ROOT") MERCURY_LAUNCH_ID=$(quote "$MERCURY_LAUNCH_ID")"
+# ROOT and COLLAB are distinct. The resolved STARTUP/PROTOCOL routes travel with the binding (a project collab carries
+# no doc clones), so `$MERCURY_PROTOCOL_DOC` resolves in every pane.
+LAUNCH_HOME="$HOME_ROOT"
+AGENT_ENV="MERCURY_HOME=$(quote "$LAUNCH_HOME") MERCURY_COLLAB=$(quote "$COLLAB") MERCURY_APP=$(quote "$SOURCE_ROOT") MERCURY_STARTUP_DOC=$(quote "$STARTUP_DOC") MERCURY_PROTOCOL_DOC=$(quote "$PROTOCOL_DOC") MERCURY_LAUNCH_ID=$(quote "$MERCURY_LAUNCH_ID") MERCURY_PROJECT_ID=$(quote "$PROJECT_ID") MERCURY_SESSION=$(quote "$SESSION") MERCURY_LIVE_DIR=$(quote "$LIVE_DIR") MERCURY_IDENTITY_LINE=$(quote "$IDENTITY_LINE")"
 if [ "$IMPORT_MODE" = "1" ]; then
   # Import mode carries no project either — the dossier defines it. MERCURY_IMPORT_MODE=1 makes the
   # mode detectable without parsing prompt text (codex consensus pin, 20260805-claude-transfer-intake);
@@ -1069,9 +1867,8 @@ if [ "$IMPORT_MODE" = "1" ]; then
 elif [ "$FIRST_CONTACT" = "1" ] || [ "${MERCURY_NEW_PROJECT:-0}" = "1" ]; then
   AGENT_ENV="$AGENT_ENV MERCURY_FIRST_CONTACT=1"
 else
-  AGENT_ENV="$AGENT_ENV MERCURY_PROJECT=$(quote "$MERCURY_PROJECT_RESOLVED") MERCURY_REPO=$(quote "$MERCURY_PROJECT_RESOLVED")"
+  AGENT_ENV="$AGENT_ENV MERCURY_REPO=$(quote "$MERCURY_PROJECT_RESOLVED")"
   [ -n "$PICKED_NAME" ] && AGENT_ENV="$AGENT_ENV MERCURY_PROJECT_NAME=$(quote "$PICKED_NAME")"
-  [ -n "$PICKED_BRIEF" ] && AGENT_ENV="$AGENT_ENV MERCURY_PROJECT_BRIEF=$(quote "$PICKED_BRIEF")"
   # Self mode is detectable by tooling/agents without parsing prompt text.
   [ "${MERCURY_SELF_SELECTED:-0}" = "1" ] && AGENT_ENV="$AGENT_ENV MERCURY_SELF=1"
 fi
@@ -1088,11 +1885,63 @@ submit_pane_command() {
 # A launch that dies mid-setup must not leave a half-built session behind: the next run would see it,
 # print "already running - attaching", and drop the Operator into a broken layout with no agents.
 cleanup_partial_session() {
-  tmux kill-session -t "$SESSION" 2>/dev/null || true
-  echo "mercury: session setup failed - removed partial session '$SESSION' (see the tmux error above)." >&2
+  # Only a session THIS launch created is ever killed, by tmux's own id when known (a bare name may by now
+  # belong to another owner, e.g. two collabs using the same explicit --session); a failed creation kills
+  # nothing. Then only this launch's own reservation and session file.
+  if [ "${SESSION_CREATED:-0}" = 1 ]; then
+    if [ -n "$CREATED_SESSION_ID" ]; then tmux kill-session -t "$CREATED_SESSION_ID" 2>/dev/null || true
+    else tmux kill-session -t "=$SESSION" 2>/dev/null || true; fi
+    echo "mercury: session setup failed - removed partial session '$SESSION' (see the tmux error above)." >&2
+  else
+    echo "mercury: session setup failed before '$SESSION' was created; nothing was removed (see the tmux error above)." >&2
+  fi
+  if [ "${RUNTIME_CLAIMED:-0}" = 1 ]; then rm -f "$LIVE_DIR/session" 2>/dev/null || true; mercury_release_runtime_claim; fi
 }
+# S1 (B2): the COMPLETE selected context. Settings = exported non-binding MERCURY_* (e.g. MERCURY_FORENSICS,
+# MERCURY_LIVE_POLL_SECONDS) captured before un-exporting and forwarded explicitly to the coordinator and
+# panes; binding names travel only as explicit assignments. Stale bindings a pre-existing tmux SERVER may
+# hold (an older first-contact/import launch) are overridden in THIS session's env with empty values and
+# removed from every pane/coordinator command with `env -u` — the server's globals and other sessions are
+# never mutated.
+for _v in $(compgen -A export 2>/dev/null | grep '^MERCURY_' || true); do
+  case " $MERCURY_BINDING_NAMES " in *" $_v "*) continue ;; esac
+  SETTINGS_ENV="$SETTINGS_ENV $_v=$(quote "${!_v}")"
+done
+STALE_NAMES="$MERCURY_BINDING_NAMES"
+for _v in $(tmux show-environment -g 2>/dev/null | sed -n 's/^\(MERCURY_[A-Za-z0-9_]*\)=.*/\1/p' || true); do
+  case " $STALE_NAMES " in *" $_v "*) ;; *) STALE_NAMES="$STALE_NAMES $_v" ;; esac
+done
+for _v in $STALE_NAMES; do SCRUB_ENV="$SCRUB_ENV -u $_v"; done
+SCRUB_ENV="${SCRUB_ENV# }"
+mercury_unexport_bindings
+SESSION_KV=("MERCURY_HOME=$LAUNCH_HOME" "MERCURY_COLLAB=$COLLAB" "MERCURY_STARTUP_DOC=$STARTUP_DOC" "MERCURY_PROTOCOL_DOC=$PROTOCOL_DOC" "MERCURY_LIVE_DIR=$LIVE_DIR" "MERCURY_SESSION=$SESSION" "MERCURY_LAUNCH_ID=$MERCURY_LAUNCH_ID" "MERCURY_PROJECT_ID=$PROJECT_ID" "MERCURY_APP=$SOURCE_ROOT")
+if [ "$IMPORT_MODE" = "1" ]; then SESSION_KV+=("MERCURY_IMPORT_MODE=1")
+elif [ "$FIRST_CONTACT" = "1" ] || [ "${MERCURY_NEW_PROJECT:-0}" = "1" ]; then SESSION_KV+=("MERCURY_FIRST_CONTACT=1")
+else
+  SESSION_KV+=("MERCURY_REPO=$MERCURY_PROJECT_RESOLVED")
+  [ -z "$PICKED_NAME" ] || SESSION_KV+=("MERCURY_PROJECT_NAME=$PICKED_NAME")
+  [ "${MERCURY_SELF_SELECTED:-0}" != "1" ] || SESSION_KV+=("MERCURY_SELF=1")
+fi
+for _v in $STALE_NAMES; do
+  case "$_v" in MERCURY_AGENT|MERCURY_CLAUDE_PANE|MERCURY_CODEX_PANE|MERCURY_ACTIVATED_RELAUNCH|MERCURY_LAUNCH_CLAIM_WAIT_SECONDS|MERCURY_ATTACH|MERCURY_PROJECT_SELECT|MERCURY_INBOUND_PATH) continue ;; esac
+  _set=0; for _kv in "${SESSION_KV[@]}"; do [ "${_kv%%=*}" != "$_v" ] || _set=1; done
+  [ "$_set" -eq 1 ] || SESSION_KV+=("$_v=")
+done
+SESSION_ENV=(); for _kv in "${SESSION_KV[@]}"; do SESSION_ENV+=(-e "$_kv"); done
 trap cleanup_partial_session ERR
-CLAUDE_PANE="$(tmux new-session -d -s "$SESSION" -n agents -c "$CLAUDE_DIR" -P -F '#{pane_id}')"
+# A SPACE separates the two ids (a tab is sanitized to '_' by tmux in the C locale); ids carry no spaces.
+NS_FMT='#{pane_id} #{session_id}'
+if ! NS_OUT="$(tmux new-session -d -s "$SESSION" -n agents -c "$CLAUDE_DIR" "${SESSION_ENV[@]}" -P -F "$NS_FMT" 2>/dev/null)"; then
+  NS_OUT="$(tmux new-session -d -s "$SESSION" -n agents -c "$CLAUDE_DIR" -P -F "$NS_FMT")"
+  SESSION_CREATED=1
+  for _kv in "${SESSION_KV[@]}"; do
+    tmux set-environment -t "=$SESSION" "${_kv%%=*}" "${_kv#*=}" 2>/dev/null || true
+  done
+fi
+SESSION_CREATED=1
+CLAUDE_PANE="${NS_OUT%% *}"
+case "$NS_OUT" in *" "*) CREATED_SESSION_ID="${NS_OUT#* }" ;; *) CREATED_SESSION_ID="" ;; esac
+case "$CREATED_SESSION_ID" in '$'[0-9]*) ;; *) CREATED_SESSION_ID="" ;; esac
 # Size the live pane with -l N% (tmux >= 3.0). The deprecated -p percentage flag is broken on tmux 3.4
 # (upstream typo: its handler reads -l and errors "size missing"); keep -p only as a fallback for
 # pre-3.0 tmux, where -l takes plain line counts and rejects percentages.
@@ -1103,18 +1952,19 @@ tmux select-pane -t "$CLAUDE_PANE" -T claude-code 2>/dev/null || true
 tmux select-pane -t "$CODEX_PANE" -T codex 2>/dev/null || true
 tmux select-pane -t "$LIVE_PANE" -T mercury-live 2>/dev/null || true
 # MERCURY_AGENT is the launcher-only pane marker `mercury whoami` fails closed without.
-submit_pane_command "$CLAUDE_PANE" "cd $(quote "$CLAUDE_DIR") && MERCURY_AGENT=claude-code $AGENT_ENV $(quote "$CLAUDE_BIN")${CLAUDE_FLAGS:+ $CLAUDE_FLAGS} $(quote "$P_CLAUDE")"
-submit_pane_command "$CODEX_PANE" "cd $(quote "$CODEX_DIR") && MERCURY_AGENT=codex $AGENT_ENV $(quote "$CODEX_BIN")${CODEX_FLAGS:+ $CODEX_FLAGS} $(quote "$P_CODEX")"
+submit_pane_command "$CLAUDE_PANE" "cd $(quote "$CLAUDE_DIR") && env $SCRUB_ENV MERCURY_AGENT=claude-code $AGENT_ENV$SETTINGS_ENV $(quote "$CLAUDE_BIN")$CLAUDE_FLAGS_Q${BIND_CLAUDE_SESSION:+ $BIND_CLAUDE_SESSION}${BIND_FLAGS_CLAUDE:+ $BIND_FLAGS_CLAUDE} $(quote "$P_CLAUDE")"
+submit_pane_command "$CODEX_PANE" "cd $(quote "$CODEX_DIR") && env $SCRUB_ENV MERCURY_AGENT=codex $AGENT_ENV$SETTINGS_ENV $(quote "$CODEX_BIN")$CODEX_FLAGS_Q${BIND_FLAGS_CODEX:+ $BIND_FLAGS_CODEX} $(quote "$P_CODEX")"
 # MERCURY_PEER_AUTO_INPUT=1: each agent's log output wakes the other (bidirectional real-time awareness).
 # The local profile may opt into peer-log auto-input; generic installs keep explicit defaults.
-LIVE_CMD="MERCURY_PEER_AUTO_INPUT=${MERCURY_PEER_AUTO_INPUT:-1} MERCURY_HOME=$(quote "$COLLAB") MERCURY_COLLAB=$(quote "$COLLAB") MERCURY_CLAUDE_PANE=$(quote "$CLAUDE_PANE") MERCURY_CODEX_PANE=$(quote "$CODEX_PANE") $(quote "$LIVE_BIN") run"
+LIVE_CMD="env $SCRUB_ENV MERCURY_PEER_AUTO_INPUT=${MERCURY_PEER_AUTO_INPUT:-1}$SETTINGS_ENV MERCURY_HOME=$(quote "$LAUNCH_HOME") MERCURY_COLLAB=$(quote "$COLLAB") MERCURY_LIVE_DIR=$(quote "$LIVE_DIR") MERCURY_SESSION=$(quote "$SESSION") MERCURY_LAUNCH_ID=$(quote "$MERCURY_LAUNCH_ID") MERCURY_PROJECT_ID=$(quote "$PROJECT_ID") MERCURY_PROJECT_NAME=$(quote "${PICKED_NAME:-}") MERCURY_REPO=$(quote "${PICKED_NAME:+$MERCURY_PROJECT_RESOLVED}") MERCURY_CLAUDE_PANE=$(quote "$CLAUDE_PANE") MERCURY_CODEX_PANE=$(quote "$CODEX_PANE") MERCURY_IDENTITY_LINE=$(quote "$IDENTITY_LINE") $(quote "$LIVE_BIN") run"
 submit_pane_command "$LIVE_PANE" "$LIVE_CMD"
 tmux select-pane -t "$CODEX_PANE" 2>/dev/null || true
-tmux set-option -t "$SESSION" mouse on 2>/dev/null || true
+tmux set-option -t "=$SESSION" mouse on 2>/dev/null || true
 trap - ERR
+mercury_wait_coordinator_claim
 
 echo "mercury: launched profile=$LAUNCH_PROFILE claude-code ($CLAUDE_PANE, $CLAUDE_DIR), codex ($CODEX_PANE, $CODEX_DIR), live feed ($LIVE_PANE). Attaching..."
 if [ "$ATTACH" = "0" ]; then
   exit 0
 fi
-exec tmux attach -t "$SESSION"
+exec tmux attach -t "=$SESSION"

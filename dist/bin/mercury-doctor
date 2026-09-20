@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-18T20:56:39-05:00 — protocol_version: 1: explicit operational home boundary; legacy path retirement
 # mercury-doctor - read-only runtime health checks for Mercury live coordination.
 set -euo pipefail
 
@@ -34,16 +35,16 @@ if [ "${MERCURY_DISABLE_LOCAL_PROFILE:-0}" != "1" ] && [ -f "$LOCAL_PROFILE_ENV"
   . "$LOCAL_PROFILE_ENV"
 fi
 
-MERCURY_HOME_RESOLVED="${MERCURY_HOME:-${MERCURY_COLLAB:-$HOME/collab}}"
-COLLAB="$MERCURY_HOME_RESOLVED"
-# The launcher's default/self workspace (menu option 1): $HOME/.mercury when the source root carries the
-# install marker, $HOME/collab otherwise. Used by check_registry_bindings only — COLLAB resolution above
-# is unchanged.
-DEFAULT_MERCURY_HOME="$HOME/collab"
-[ -f "$SOURCE_ROOT/.mercury-install-root" ] && DEFAULT_MERCURY_HOME="$HOME/.mercury"
+# S3a: the shared resolver (APP/ROOT/COLLAB + the launcher's default home) — one policy for every tool.
+. "$SCRIPT_DIR/mercury-resolve.sh"
+mercury_resolve
+DEFAULT_MERCURY_HOME="$MERCURY_DEFAULT_HOME"
 PROFILE="${MERCURY_PROFILE:-generic}"
 DOCTOR_MODE="${MERCURY_DOCTOR_MODE:-generic}"
-LIVE_DIR="${MERCURY_LIVE_DIR:-${TMPDIR:-/tmp}/mercury-live-${USER:-user}}"
+# S1: the coordinator runtime is the collab's own <collab>/state/live (recomputed after --project below).
+LIVE_DIR="${MERCURY_LIVE_DIR:-$COLLAB/state/live}"
+DOCTOR_PROJECT=""
+DOCTOR_ALL=0 # codex — 2026-09-18 — protocol_version: 1: explicit destination inventory
 # Sibling tools next to this script (the tree the doctor itself runs from), never a collab copy.
 MEMORY_BIN="${MERCURY_MEMORY_BIN:-$SCRIPT_DIR/mercury-memory}"
 VERIFY_BIN="${MERCURY_VERIFY_BIN:-$SCRIPT_DIR/mercury-verify}"
@@ -63,7 +64,7 @@ failures=0
 
 usage() {
   cat <<'EOF'
-usage: mercury-doctor [--profile generic] [--help]
+usage: mercury-doctor [--profile generic] [--project <id>|--all] [--help]
 
 Read-only runtime health checks for the local Mercury collaboration state.
 Emits PASS|WARN|FAIL <domain.check> lines and exits non-zero only on FAIL.
@@ -263,6 +264,38 @@ top_level_mercury_live_count() {
   '
 }
 
+# S1 (R3 consumer rule): instance.md is VALID only when its pid equals the pid file's pid AND, when both
+# sides carry a start time, it equals the live process's; otherwise UNKNOWN -> pid-only behaviour.
+process_start() {
+  if [ -n "${MERCURY_DOCTOR_PS_START_FILE:-}" ]; then awk -F '\t' -v p="$1" '$1 == p { print $2; exit }' "$MERCURY_DOCTOR_PS_START_FILE"
+  else ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//' || true; fi
+}
+process_cwd() { # working directory of a pid (Linux /proc, else lsof); empty when unknown
+  if [ -n "${MERCURY_DOCTOR_PS_CWD_FILE:-}" ]; then awk -F '\t' -v p="$1" '$1 == p { print $2; exit }' "$MERCURY_DOCTOR_PS_CWD_FILE"
+  elif [ -d "/proc/$1" ]; then readlink "/proc/$1/cwd" 2>/dev/null || true
+  elif command -v lsof >/dev/null 2>&1; then lsof -a -p "$1" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1
+  fi
+  return 0
+}
+doctor_phys() { ( cd "$1" 2>/dev/null && pwd -P ) || printf '%s\n' "$1"; }
+I_COLLAB=""; I_SESSION=""
+instance_valid() {
+  local f="$LIVE_DIR/instance.md" ipid istart pstart
+  [ -f "$f" ] || return 1
+  ipid="$(sed -n 's/^pid: //p' "$f" | head -n 1)"; [ "$ipid" = "$1" ] || return 1
+  istart="$(sed -n 's/^start: //p' "$f" | head -n 1)"; pstart="$(process_start "$1")"
+  if [ -n "$istart" ] && [ -n "$pstart" ] && [ "$istart" != "$pstart" ]; then return 1; fi
+  I_COLLAB="$(sed -n 's/^collab: //p' "$f" | head -n 1)"; I_SESSION="$(sed -n 's/^session: //p' "$f" | head -n 1)"
+  return 0
+}
+top_level_mercury_live_pids() {
+  process_table | awk '
+    { pid = $1; ppid = $2; cmd = $0; sub(/^[[:space:]]*[0-9]+[[:space:]]+[0-9]+[[:space:]]*/, "", cmd); commands[pid] = cmd; parents[pid] = ppid }
+    END {
+      for (pid in commands) if (commands[pid] ~ /mercury-live[[:space:]]+run/ || commands[pid] ~ /mercury-live.*[[:space:]]run/) live[pid] = 1
+      for (pid in live) { p = parents[pid]; top = 1; while (p in commands) { if (p in live) { top = 0; break }; p = parents[p] }; if (top) print pid }
+    }'
+}
 check_coordinator() {
   local pid_file="$LIVE_DIR/mercury-live.pid" pid command count
   if [ ! -f "$pid_file" ]; then
@@ -282,23 +315,35 @@ check_coordinator() {
     command="$(process_command "$pid")"
     case "$command" in
       *mercury-live*"run"*)
-        emit PASS runtime.coordinator "pid=$pid live_dir=$LIVE_DIR"
+        if instance_valid "$pid" && [ -n "$I_COLLAB" ] && [ "$(doctor_phys "$I_COLLAB")" != "$(doctor_phys "$COLLAB")" ]; then
+          emit FAIL runtime.coordinator "pid=$pid belongs to collab=$I_COLLAB session=$I_SESSION (this collab: $COLLAB) live_dir=$LIVE_DIR"
+        else
+          emit PASS runtime.coordinator "pid=$pid live_dir=$LIVE_DIR${I_SESSION:+ session=$I_SESSION}"
+        fi
         ;;
       *)
         emit FAIL runtime.coordinator "pid=$pid command is not mercury-live run: ${command:-unknown}"
         ;;
     esac
   fi
-  count="$(top_level_mercury_live_count)"
-  case "$count" in
-    ''|*[!0-9]*) count=0 ;;
-  esac
-  if [ "$count" -gt 1 ]; then
-    emit FAIL runtime.duplicate-coordinator "top_level_mercury_live_run=$count live_dir=$LIVE_DIR"
-  elif [ "$count" -eq 1 ]; then
-    emit PASS runtime.duplicate-coordinator "top_level_mercury_live_run=1"
-  else
+  # S1: the duplicate predicate is scoped to THIS collab. Every top-level coordinator is attributed by its
+  # working directory (the live pane runs in the collab); other projects' coordinators are legitimate.
+  local pids same=0 other=0 unknown=0 p cwd mine
+  pids="$(top_level_mercury_live_pids)"; count=0; mine="$(doctor_phys "$COLLAB")"
+  for p in $pids; do
+    count=$((count + 1)); cwd="$(process_cwd "$p")"
+    if [ -z "$cwd" ]; then unknown=$((unknown + 1))
+    elif [ "$(doctor_phys "$cwd")" = "$mine" ]; then same=$((same + 1))
+    else other=$((other + 1)); fi
+  done
+  if [ "$count" -eq 0 ]; then
     emit WARN runtime.duplicate-coordinator "no top-level mercury-live run process found in process table"
+  elif [ "$same" -gt 1 ]; then
+    emit FAIL runtime.duplicate-coordinator "same_collab=$same collab=$COLLAB live_dir=$LIVE_DIR"
+  elif [ "$unknown" -gt 0 ] && [ "$count" -gt 1 ]; then
+    emit WARN runtime.duplicate-coordinator "top_level_mercury_live_run=$count attribution_unknown=$unknown (cannot scope to $COLLAB)"
+  else
+    emit PASS runtime.duplicate-coordinator "top_level_mercury_live_run=$count same_collab=$same other_projects=$other"
   fi
 }
 
@@ -581,7 +626,7 @@ check_memory() {
     return
   fi
   set +e
-  output="$(MERCURY_HOME="$COLLAB" MERCURY_COLLAB="$COLLAB" "$MEMORY_BIN" verify 2>&1)"
+  output="$(MERCURY_HOME="$MERCURY_HOME_RESOLVED" MERCURY_COLLAB="$COLLAB" "$MEMORY_BIN" verify 2>&1)"
   status=$?
   set -e
   if [ "$status" -eq 0 ]; then
@@ -590,7 +635,7 @@ check_memory() {
     emit FAIL memory.verify "$(printf '%s\n' "$output" | first_status_line)"
   fi
   set +e
-  strict_output="$(MERCURY_HOME="$COLLAB" MERCURY_COLLAB="$COLLAB" "$MEMORY_BIN" verify --strict-index 2>&1)"
+  strict_output="$(MERCURY_HOME="$MERCURY_HOME_RESOLVED" MERCURY_COLLAB="$COLLAB" "$MEMORY_BIN" verify --strict-index 2>&1)"
   strict_status=$?
   set -e
   if [ "$strict_status" -eq 0 ]; then
@@ -689,6 +734,46 @@ path_contains() {
   return 1
 }
 
+# S3b: in a v2 home (`.mercury-home` beside the resolved ROOT) every projects/<id>/project.md must validate (FAIL
+# names the reason); a legacy registry with rows beside a v2 home is a WARN (`mercury migrate layout` upgrades it).
+check_project_records() {
+  local home="$MERCURY_HOME_RESOLVED" d id reason n=0 reg rows=0 nm c _rest state repo resolution other other_repo
+  local repo_paths=() repo_ids=() idx
+  mercury_home_is_v2 "$home" || { emit WARN records.layout "legacy home (registry layout) home=$home; migrate explicitly: mercury migrate layout --dry-run"; return; }
+  # S3b r2 (R4): the home boundary itself - marker content, projects/ and the REQUIRED self record - is a check
+  if reason="$(mercury_home_boundary "$home" 2>&1)"; then emit PASS records.home "complete v2 home (marker, projects/, self record) home=$home"
+  else emit FAIL records.home "incomplete v2 home: $(printf '%s' "$reason" | head -n 1) repair=\`mercury init $home --layout v2\` (writes only the missing self record)"; fi
+  for d in "$home"/projects/*/; do
+    d="${d%/}"; [ -d "$d" ] && [ -f "$d/project.md" ] || continue
+    n=$((n + 1)); id="$(basename "$d")"
+    state="$(mercury_record_raw_field "$d/project.md" state)"; repo="$(mercury_project_field "$d/project.md" repo_dir)"
+    resolution=missing; [ ! -d "$repo" ] || resolution=present
+    if reason="$(mercury_project_validate "$d" 2>&1)"; then
+      case "$state" in
+        needs-repo) emit WARN "record.$id" "state=needs-repo repo=$repo resolution=$resolution record=$d/project.md; repair: mercury project set $id repo <path>" ;;
+        *) emit PASS "record.$id" "valid state=$state repo=$repo resolution=$resolution record=$d/project.md" ;;
+      esac
+    elif [ "$DOCTOR_ALL" -eq 1 ] && mercury_project_validate "$d" "$id" "$home" allow-missing-repo >/dev/null 2>&1; then
+      emit WARN "record.$id" "state=$state repo=$repo resolution=missing record=$d/project.md; repair: mercury project set $id repo <path>"
+    else emit FAIL "record.$id" "invalid state=$state repo=$repo record=$d/project.md reason=$(printf '%s' "$reason" | head -n 1)"; fi
+    # Canonical duplicate diagnostics are advisory for migrated legacy duplicates; never rewrite either record.
+    if [ -d "$repo" ]; then
+      other_repo="$(cd "$repo" && pwd -P)"; idx=0
+      while [ "$idx" -lt "${#repo_paths[@]}" ]; do
+        [ "${repo_paths[$idx]}" != "$other_repo" ] || emit WARN records.duplicate "projects=${repo_ids[$idx]},$id repo=$other_repo; repair: mercury project set $id repo <path>"
+        idx=$((idx+1))
+      done
+      repo_paths+=("$other_repo"); repo_ids+=("$id")
+    fi
+  done
+  emit PASS records.layout "v2 home records=$n home=$home"
+  reg="${MERCURY_PROJECTS_FILE:-$HOME/.config/mercury/projects.tsv}"
+  if [ -f "$reg" ]; then
+    while IFS=$'\t' read -r nm c _rest; do nm="${nm%$'\r'}"; c="${c%$'\r'}"; case "$nm" in \#*) case "$c" in /*) ;; *) continue ;; esac ;; esac; [ -n "$nm" ] && [ -n "$c" ] || continue; rows=$((rows + 1)); done < "$reg"
+    [ "$rows" -eq 0 ] || emit WARN registry.legacy "legacy registry rows=$rows beside a v2 home: these projects need \`mercury migrate layout\` file=$reg"
+  fi
+}
+
 check_registry_bindings() {
   # A registry row whose collab dir is the shared self workspace (DEFAULT_MERCURY_HOME) — or nests
   # inside it, or would contain it — mixes cross-project HANDOFF/memory state and starves baton
@@ -784,7 +869,7 @@ check_generic_profile() {
     return
   fi
   set +e
-  output="$(MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_HOME="$COLLAB" MERCURY_COLLAB="$COLLAB" "$VERIFY_BIN" --profile generic 2>&1)"
+  output="$(MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_HOME="$MERCURY_HOME_RESOLVED" MERCURY_COLLAB="$COLLAB" "$VERIFY_BIN" --profile generic 2>&1)"
   status=$?
   set -e
   if [ "$status" -eq 0 ]; then
@@ -835,11 +920,62 @@ while [ $# -gt 0 ]; do
       usage
       exit 0
       ;;
+    --all) DOCTOR_ALL=1; shift ;;
+    --project)
+      [ $# -ge 2 ] || die_usage "--project requires a project name (or mercury)"
+      DOCTOR_PROJECT="$2"
+      shift 2
+      ;;
+    --project=*)
+      DOCTOR_PROJECT="${1#--project=}"
+      shift
+      ;;
     *)
       die_usage "unknown argument: $1"
       ;;
   esac
 done
+
+[ "$DOCTOR_ALL" -eq 0 ] || { [ -z "$DOCTOR_PROJECT" ] || die_usage "--all and --project are mutually exclusive"; DOCTOR_MODE=generic; }
+
+# S1: --project <name|mercury> selects the collab from today's registry (S3 replaces it with records);
+# the runtime follows the collab. An explicit MERCURY_LIVE_DIR still overrides.
+doctor_slug() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-*//; s/-*$//'; }
+if [ -n "$DOCTOR_PROJECT" ]; then
+  # S3b r4 (RD2): a v2 home whose marker has no single supported interpretation resolves no project
+  if mercury_home_is_v2 "$MERCURY_HOME_RESOLVED" && ! mercury_home_marker_supported "$MERCURY_HOME_RESOLVED"; then
+    die_usage "unsupported .mercury-home marker: $(mercury_home_marker_reason "$MERCURY_HOME_RESOLVED")"
+  fi
+  if [ "$DOCTOR_PROJECT" = mercury ]; then
+    # S3b r2 (R4): in a v2 home the self collab is resolved from the EXPLICIT root (MERCURY_HOME_RESOLVED), never the
+    # default; a legacy root keeps the S3a rule (the default self workspace).
+    if mercury_home_is_v2 "$MERCURY_HOME_RESOLVED"; then COLLAB="$MERCURY_HOME_RESOLVED/projects/mercury"
+    else COLLAB="$DEFAULT_MERCURY_HOME"; ! mercury_home_is_v2 "$DEFAULT_MERCURY_HOME" || COLLAB="$DEFAULT_MERCURY_HOME/projects/mercury"; fi
+  elif mercury_home_is_v2 "$MERCURY_HOME_RESOLVED"; then
+    # S3b: a v2 home selects the project by record id or name
+    found=""
+    while IFS=$'\t' read -r _created _id _name _repo _state _dir; do
+      [ -n "$_id" ] || continue
+      if [ "$_id" = "$DOCTOR_PROJECT" ] || [ "$_name" = "$DOCTOR_PROJECT" ] || [ "$(doctor_slug "$_name")" = "$(doctor_slug "$DOCTOR_PROJECT")" ]; then found="$_dir"; break; fi
+    done < <(mercury_record_rows "$MERCURY_HOME_RESOLVED")
+    # S4: a valid record the menu cannot launch (provisional - a project being configured in its live session -,
+    # needs-repo, archived) is still a project with a collab and a runtime; it resolves by id
+    if [ -z "$found" ]; then
+      while IFS=$'\t' read -r _id _state _name _repo; do
+        [ -n "$_id" ] || continue
+        if [ "$_id" = "$DOCTOR_PROJECT" ]; then found="$MERCURY_HOME_RESOLVED/projects/$_id"; break; fi
+      done < <(mercury_record_pending "$MERCURY_HOME_RESOLVED")
+    fi
+    [ -n "$found" ] || die_usage "unknown project: $DOCTOR_PROJECT (no valid record under $MERCURY_HOME_RESOLVED/projects)"
+    COLLAB="$found"
+  else
+    die_usage "project selection requires a v2 home; inspect the legacy home without --project, then use: mercury migrate layout --dry-run"
+
+  fi
+  # S3a: --project changes the SELECTED collab and its runtime; the supplied ROOT (MERCURY_HOME_RESOLVED) stays
+  CURRENT_TASK_FILE="${MERCURY_CURRENT_TASK_FILE:-$COLLAB/state/current-task.md}"
+  LIVE_DIR="${MERCURY_LIVE_DIR:-$COLLAB/state/live}"
+fi
 
 PROFILE_RAW="$PROFILE"
 if ! PROFILE="$(normalize_profile "$PROFILE_RAW")"; then
@@ -853,6 +989,7 @@ if [ "$DOCTOR_MODE" = "generic" ]; then
   check_generic_profile
   check_environment
   check_registry_bindings
+  check_project_records
   check_update_state
   printf 'SUMMARY doctor pass=%s warn=%s fail=%s collab=%s live_dir=%s mode=%s source=%s raw=%s\n' "$passes" "$warnings" "$failures" "$COLLAB" "$LIVE_DIR" "$DOCTOR_MODE" "$PROFILE_SOURCE" "$PROFILE_RAW"
   m_dg=success
@@ -874,6 +1011,7 @@ fi
 check_static_boundary
 check_environment
 check_registry_bindings
+check_project_records
 check_coordinator
 check_panes_log
 check_queues

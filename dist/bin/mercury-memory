@@ -4,8 +4,10 @@ set -euo pipefail
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
 
-MERCURY_HOME_RESOLVED="${MERCURY_HOME:-${MERCURY_COLLAB:-$HOME/collab}}"
-COLLAB="$MERCURY_HOME_RESOLVED"
+# S3a: the shared resolver (located by BASH_SOURCE, symlinks resolved)
+MERCURY_LIB_DIR="$(cd "$(dirname "$(perl -e 'use Cwd "realpath"; print realpath($ARGV[0])' -- "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")")" 2>/dev/null && pwd -P)"
+. "$MERCURY_LIB_DIR/mercury-resolve.sh"
+mercury_resolve
 
 usage() {
   cat <<'EOF'
@@ -501,6 +503,7 @@ sub command_recall {
     $packet_text .= "created: " . strftime("%Y-%m-%dT%H:%M:%S%z", localtime) . "\n";
     $packet_text .= "query: $query\n";
     $packet_text .= "current_baton: " . current_baton_summary() . "\n";
+    $packet_text .= "identity: $ENV{MERCURY_IDENTITY_LINE}\n" if defined $ENV{MERCURY_IDENTITY_LINE} && length $ENV{MERCURY_IDENTITY_LINE};
     $packet_text .= "ownership: generated recall only; HANDOFF.md controls baton ownership.\n\n";
     $packet_text .= "## Top Active Facts\n";
     my $active_count = 0;

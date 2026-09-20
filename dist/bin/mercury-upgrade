@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# codex — 2026-09-20 — protocol_version: 1: portable, explicit manual upgrade.
+# Run from a downloaded release: ./install.sh --upgrade (or this helper in a generic export).
+# Reuse the install/migration transactions; never overwrite a source checkout or project handoff.
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+APP="$(cd "$SCRIPT_DIR/.." && pwd -P)"
+. "$SCRIPT_DIR/mercury-install-state.sh"
+ORIGINAL_ARGS=("$@")
+ROOT="$HOME/.mercury"
+CURRENT="$HOME/.local/share/mercury/current"
+USER_BIN="$HOME/.local/bin"
+DISTRIBUTION=""; DRY=0; VERSION=""; RECOVERY=""
+die() { printf 'UPGRADE STOPPED: %s\n' "$*" >&2; [ -z "$RECOVERY" ] || printf 'Recovery and logs: %s\n' "$RECOVERY" >&2; exit 1; }
+usage() {
+  cat <<'EOF'
+usage: ./install.sh --upgrade [--dry-run] [--home DIR] [--current-link PATH] [--bin-dir DIR]
+       ./bin/mercury-upgrade [same options]   (from a generic application export)
+Close Mercury and run in a separate terminal. Installs this downloaded application, migrates legacy
+project state when necessary, then checks the result. Rerun after resolving a refusal; partial
+migrations require the printed rollback first. Existing source checkouts and project handoffs are
+preserved. Keep independent backups before migration. No downloads, process killing or pruning.
+EOF
+}
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --help|-h) usage; exit 0 ;;
+    --dry-run) DRY=1; shift ;;
+    --home|--workspace|--current-link|--bin-dir|--distribution|--version)
+      [ $# -ge 2 ] && [ -n "$2" ] || die "$1 requires a value"
+      case "$1" in
+        --home|--workspace) ROOT="$2" ;; --current-link) CURRENT="$2" ;; --bin-dir) USER_BIN="$2" ;;
+        --distribution) DISTRIBUTION="$2" ;; --version) VERSION="$2" ;;
+      esac; shift 2 ;;
+    *) die "unknown option: $1 (see --help)" ;;
+  esac
+done
+[ -z "${MERCURY_AGENT:-}" ] && [ -z "${TMUX:-}" ] || die 'Close Mercury; run the upgrade from a separate terminal.'
+for dep in perl tmux ps df; do command -v "$dep" >/dev/null 2>&1 || die "required command missing: $dep"; done
+[ -d "$ROOT" ] && [ ! -L "$ROOT" ] || die 'Existing Mercury home missing or symlinked; use the ordinary installer for a new home.'
+ROOT="$(cd "$ROOT" && pwd -P)"
+CURRENT="$(mercury_physical_path "$(dirname "$CURRENT")")/$(basename "$CURRENT")"
+USER_BIN="$(mercury_physical_path "$USER_BIN")"
+PREFIX="$(dirname "$CURRENT")"
+mercury_paths_overlap "$PREFIX" "$ROOT" && die 'The installation prefix must be outside the Mercury home.'
+REGISTRY="${MERCURY_PROJECTS_FILE:-$HOME/.config/mercury/projects.tsv}"
+BRIEFS="${MERCURY_PROJECT_BRIEF_DIR:-$HOME/.config/mercury/projects}"
+CHILD_ENV=(env -i "HOME=$HOME" "USER=${USER:-mercury}" "PATH=$PATH" "TERM=${TERM:-dumb}"
+  "MERCURY_HOME=$ROOT" "MERCURY_COLLAB=$ROOT" "MERCURY_REPO=$ROOT"
+  "MERCURY_PROJECTS_FILE=$REGISTRY" "MERCURY_PROJECT_BRIEF_DIR=$BRIEFS"
+  MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1)
+child() { mercury_without_lock "${CHILD_ENV[@]}" "$@"; }
+idle() {
+  local runtime pid table line args chain=" " p=$$ sessions
+  # Check current home runtimes, including every v2 project (a rows-only plan does not check them).
+  for runtime in "$ROOT/state/live" "$ROOT"/projects/*/state/live; do
+    for pid in "$(head -n 1 "$runtime/mercury-live.pid" 2>/dev/null || true)" "$(sed -n 's/^pid: //p' "$runtime/launch.claim/claim" 2>/dev/null | head -n 1)"; do
+      case "$pid" in ''|*[!0-9]*) ;; *) ! kill -0 "$pid" 2>/dev/null || die "Mercury is still running (pid $pid). Close its sessions and retry." ;; esac
+    done
+  done
+  if sessions="$(tmux list-sessions -F '#{session_name}' 2>&1)"; then :; else
+    case "$sessions" in *'no server running'*|*'No such file'*|*'no sessions'*) sessions="" ;;
+      *) die "Cannot inspect tmux sessions: $sessions" ;; esac
+  fi
+  while IFS= read -r line; do
+    case "$line" in mercury|mercury-*) die "Close Mercury tmux session $line and retry." ;; esac
+    [ -n "$line" ] || continue
+    for p in MERCURY_COLLAB MERCURY_HOME MERCURY_APP; do
+      args="$(tmux show-environment -t "=$line" "$p" 2>/dev/null || true)"
+      case "$args" in "$p="?*) die "Close Mercury-bound tmux session $line and retry." ;; esac
+    done
+  done <<< "$sessions"
+  p=$$
+  while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null; do chain="$chain$p "; p="$(ps -o ppid= -p "$p" | tr -d ' ')"; done
+  table="$(ps -eo pid=,args=)"; [ -n "$table" ] || die 'Cannot inspect running processes.'
+  while IFS= read -r line; do
+    line="${line#"${line%%[! ]*}"}"; pid="${line%% *}"; args="${line#* }"
+    case "$chain" in *" $pid "*) continue ;; esac
+    case "$args" in *"$PREFIX/versions/"*|*"$PREFIX/current/"*|*"$ROOT/"*)
+      die "Mercury-related work is still running (pid $pid). Close it and retry." ;;
+    esac
+  done <<< "$table"
+}
+idle
+[ ! -e "$PREFIX/pending" ] && [ ! -L "$PREFIX/pending" ] || die 'An update is pending; resolve it with mercury update --activate-pending or --discard-pending first.'
+INSTALL=("$APP/install.sh")
+if [ -n "$DISTRIBUTION" ]; then
+  DISTRIBUTION="$(cd "$DISTRIBUTION" && pwd -P)"
+  [ "$APP" = "$DISTRIBUTION/dist" ] || die 'Distribution does not own this application export.'
+  INSTALL=("$DISTRIBUTION/install.sh")
+fi
+INSTALL+=(--workspace "$ROOT" --project "$ROOT" --current-link "$CURRENT" --bin-dir "$USER_BIN" --defer-if-live)
+[ -z "$VERSION" ] || INSTALL+=(--version "$VERSION")
+PLAN="$(child "$SCRIPT_DIR/mercury-migrate" layout --dry-run)" || die 'Migration preflight refused; resolve its diagnostic before installing. Partial migration requires layout rollback with the new tool first.'
+printf '%s\n' "$PLAN"
+child "${INSTALL[@]}" --dry-run
+if [ "$DRY" -eq 1 ]; then printf 'UPGRADE_DRY_RUN PASS writes=0\n'; exit 0; fi
+# Same-process kernel lock serializes this whole orchestration. Children close its descriptor and
+# use their own established installer/home/runtime locks. Do not unlink kernel lock files.
+mkdir -p "$PREFIX"
+mercury_lock_enter "$PREFIX/.upgrade.lock" "$BASH" "$SCRIPT_DIR/mercury-upgrade" ${ORIGINAL_ARGS[@]+"${ORIGINAL_ARGS[@]}"}
+# Keep evidence private without changing the caller's umask for installer/migrator children.
+RECOVERY="$(umask 077; mktemp -d "$PREFIX/upgrade-$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")"
+OLD=""; [ ! -L "$CURRENT" ] || OLD="$(cd "$CURRENT" && pwd -P)"
+printf '%s\n' "$OLD" > "$RECOVERY/old-current.txt"
+printf '%s\n' "$PLAN" > "$RECOVERY/migration-plan.txt"
+{
+  printf 'Mercury upgrade recovery — codex — protocol_version: 1\nHome: %s\nPrevious application: %s\n\n' "$ROOT" "${OLD:-none}"
+  printf 'Keep this directory, the home .migrate journals and all .migrated-* originals.\nClose all Mercury sessions before recovery. Never roll back the app before a partial layout.\n'
+  if ! printf '%s\n' "$PLAN" | grep -q '^NOTHING to migrate'; then
+    printf '\nIf THIS run started layout migration, inspect its journal and recover layout first:\n'
+    printf '%q ' "${CHILD_ENV[@]}" "$APP/bin/mercury-migrate" layout --rollback; printf '\n'
+    printf 'Stop if rollback fails or reports PASS-RETAINED; inspect retained paths before reopening.\n'
+  fi
+  if [ -n "$OLD" ]; then
+    printf '\nAfter layout recovery, or if this run never started migration, application rollback:\n'
+    printf '%q ' "${CHILD_ENV[@]}" "$APP/bin/mercury-update" --rollback --to "$OLD" --installed "$CURRENT" --workspace "$ROOT" --bin-dir "$USER_BIN"; printf '\n'
+  fi
+  printf '\nSource checkouts are not overwritten. Keep this downloaded release for recovery.\n'
+} > "$RECOVERY/RECOVERY.txt"
+phase() { mercury_journal_set "$RECOVERY" phase "$1"; }
+run() {
+  local label="$1"; shift
+  printf 'Upgrade: %s (log: %s/%s.log)\n' "$label" "$RECOVERY" "$label"
+  if child "$@" > "$RECOVERY/$label.log" 2>&1; then return 0; fi
+  tail -25 "$RECOVERY/$label.log" >&2; die "$label failed; follow RECOVERY.txt. No automatic rollback or deletion."
+}
+phase prepared
+if [ -x "$CURRENT/bin/mercury" ] && child "$SCRIPT_DIR/mercury-package" compare --source "$APP" --reference "$CURRENT" > "$RECOVERY/compare.log" 2>&1; then
+  printf 'Application already matches; installation skipped.\n'
+else
+  run install "${INSTALL[@]}" --install --confirm
+fi
+[ ! -e "$PREFIX/pending" ] && [ ! -L "$PREFIX/pending" ] || die 'Activation was deferred because a session became live. Close it, activate the pending update, then rerun this command.'
+[ -x "$CURRENT/bin/mercury" ] || die 'Installed application is unavailable.'
+run verify-application "$SCRIPT_DIR/mercury-package" compare --source "$APP" --reference "$CURRENT"
+printf '%s\n' "$(cd "$CURRENT" && pwd -P)" > "$RECOVERY/new-current.txt"
+phase installed
+idle
+run migration-plan "$CURRENT/bin/mercury-migrate" layout --dry-run
+if ! grep -q '^NOTHING to migrate' "$RECOVERY/migration-plan.log"; then
+  # Conservative reserve for logical copy input, per-object metadata and 256 MiB overhead.
+  need="$(perl -ne 'if (/^SIZE total .*copy_input_file_bytes=(\d+) copy_input_objects=(\d+).*moved_objects=(\d+)/) { print $1+4096*($2+$3)+268435456; $n++ } END { exit 1 unless $n==1 }' "$RECOVERY/migration-plan.log")" || die 'Missing migration size estimate.'
+  available="$(df -Pk "$ROOT" | awk 'NR==2 {print $4}')"
+  case "$available" in ''|*[!0-9]*) die 'Cannot determine available disk space.' ;; esac
+  [ "$((available * 1024))" -ge "$need" ] || die 'Insufficient space for migration reserve; free space and rerun.'
+  phase migrating
+  run migration "$CURRENT/bin/mercury-migrate" layout --confirm
+fi
+phase migrated
+run doctor "$CURRENT/bin/mercury" doctor --all --profile generic
+phase complete
+printf '\nUPGRADE COMPLETE\nRecovery and logs: %s\nReopen Mercury with fresh conversations. Check each project identity, saved checkpoint and a real handoff/reply.\nFuture manual updates: git pull --ff-only, then ./install.sh --upgrade.\nSource checkouts were preserved; update their source separately before using a source-based updater.\n' "$RECOVERY"

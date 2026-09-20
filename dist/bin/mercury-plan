@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
 # mercury-plan — plan schema, inspection, and control CLI (20260703 slice 2 + control verbs).
 #
 # A PLAN is a durable multi-phase spec the coordinator can walk autonomously (phase 1 -> complete
@@ -12,16 +13,25 @@
 # strings, no host paths. A fresh install has no plans and every read command degrades cleanly.
 set -euo pipefail
 
-SELF="$(cd "$(dirname "$0")" && pwd)"
-SOURCE_ROOT="${MERCURY_SOURCE_ROOT:-$(cd "$SELF/.." && pwd)}"
 # F2: install-root-aware default (parity with bin/mercury) — a dual-workspace installed machine resolves
-# COLLAB to $HOME/.mercury, not $HOME/collab. This whole pre-`case` region is assignment/def-ONLY (the
+# COLLAB to the shared $HOME/.mercury default. This whole pre-`case` region is assignment/def-ONLY (the
 # plan_phases drift guard sources it): NO `die`/`exit`/side-effecting guard here. The LIVE_BIN existence
 # check lives inside delegate_live (a verb-run path), so sourcing this region can never die (F1).
-DEFAULT_MERCURY_HOME="$HOME/collab"
-[ -f "$SOURCE_ROOT/.mercury-install-root" ] && DEFAULT_MERCURY_HOME="$HOME/.mercury"
-MERCURY_HOME_RESOLVED="${MERCURY_HOME:-${MERCURY_COLLAB:-$DEFAULT_MERCURY_HOME}}"
-COLLAB="$MERCURY_HOME_RESOLVED"
+# S3a: the shared resolver with the extraction-harness minimum (the drift guard sources this pre-`case` region).
+MERCURY_LIB_DIR="$(cd "$(dirname "$(perl -e 'use Cwd "realpath"; print realpath($ARGV[0])' -- "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")")" 2>/dev/null && pwd -P)"
+if [ -r "$MERCURY_LIB_DIR/mercury-resolve.sh" ]; then
+  . "$MERCURY_LIB_DIR/mercury-resolve.sh"
+  mercury_resolve
+else
+  # extraction-harness minimum (the function region sourced from a temp file): the explicit binding only
+  MERCURY_HOME_RESOLVED="${MERCURY_HOME:-}"; [ -n "$MERCURY_HOME_RESOLVED" ] || MERCURY_HOME_RESOLVED="${MERCURY_COLLAB:-}"
+  COLLAB="${MERCURY_COLLAB:-}"; [ -n "$COLLAB" ] || COLLAB="$MERCURY_HOME_RESOLVED"
+  if [ -z "$COLLAB" ]; then echo "mercury: no MERCURY_COLLAB/MERCURY_HOME binding and no sibling mercury-resolve.sh next to ${BASH_SOURCE[0]}: refusing to guess a workspace" >&2; return 1 2>/dev/null || exit 1; fi
+fi
+# The tool's own directory is the resolved sibling directory (a symlinked entry point still finds the real
+# template and engine); the drift-guard harness sources this region from a temp file, where SELF is that file's dir.
+SELF="${MERCURY_LIB_DIR:-$(cd "$(dirname "$0")" && pwd)}"
+SOURCE_ROOT="${MERCURY_SOURCE_ROOT:-$(cd "$SELF/.." && pwd)}"
 PLANS_DIR="$COLLAB/plans"
 STATE_DIR="$COLLAB/state/plans"
 ACTIVE_PLAN_FILE="$COLLAB/state/active-plan"
@@ -66,9 +76,9 @@ delegate_live() {
   [ -x "$LIVE_BIN" ] || die "coordinator engine not found or not executable: $LIVE_BIN"
   # Literal assignment prefixes (an expansion-derived VAR=val is treated as a command, not an assignment).
   if [ -n "${MERCURY_LIVE_DIR:-}" ]; then
-    MERCURY_HOME="$COLLAB" MERCURY_COLLAB="$COLLAB" MERCURY_LIVE_DIR="$MERCURY_LIVE_DIR" "$LIVE_BIN" plan-ctl "$@"
+    MERCURY_HOME="$MERCURY_HOME_RESOLVED" MERCURY_COLLAB="$COLLAB" MERCURY_LIVE_DIR="$MERCURY_LIVE_DIR" "$LIVE_BIN" plan-ctl "$@"
   else
-    MERCURY_HOME="$COLLAB" MERCURY_COLLAB="$COLLAB" "$LIVE_BIN" plan-ctl "$@"
+    MERCURY_HOME="$MERCURY_HOME_RESOLVED" MERCURY_COLLAB="$COLLAB" "$LIVE_BIN" plan-ctl "$@"
   fi
 }
 

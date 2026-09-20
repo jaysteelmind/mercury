@@ -33,7 +33,14 @@ mercury_lock_enter() {
     my $path=shift; sysopen(my $f,$path,O_CREAT|O_RDWR|O_NOFOLLOW,0600)
       or die "mercury: cannot open transaction lock $path: $!\n";
     my @s=stat($f); die "mercury: unsafe lock $path\n" unless -f $f && $s[3]==1 && $s[4]==$<;
-    flock($f,LOCK_EX|LOCK_NB) or die "mercury: another operation holds $path\n";
+    # S4: a caller may wait a bounded time for a short transaction (registration, repair) instead of refusing at
+    # once; the default (no wait) keeps every other transaction non-queuing.
+    my $w = $ENV{MERCURY_TRANSACTION_WAIT_SECONDS} // 0; $w = 0 unless $w =~ /^[0-9]+$/;
+    if (!flock($f,LOCK_EX|LOCK_NB)) {
+      die "mercury: another operation holds $path\n" unless $w > 0;
+      local $SIG{ALRM} = sub { die "mercury: another operation holds $path (waited ${w}s)\n" };
+      alarm $w; flock($f,LOCK_EX) or die "mercury: another operation holds $path\n"; alarm 0;
+    }
     fcntl($f,F_SETFD,0) or die "mercury: cannot inherit lock: $!\n";
     $ENV{MERCURY_TRANSACTION_FD}=fileno($f);
     $ENV{MERCURY_TRANSACTION_OWNER}=$$;
@@ -46,7 +53,7 @@ mercury_lock_enter() {
 # command arguments stay in the original positional array and are never evaluated as shell text.
 mercury_without_lock() (
   local fd="${MERCURY_TRANSACTION_FD:-}"
-  unset MERCURY_TRANSACTION_FD MERCURY_TRANSACTION_OWNER
+  unset MERCURY_TRANSACTION_FD MERCURY_TRANSACTION_OWNER MERCURY_TRANSACTION_WAIT_SECONDS
   if [ -n "$fd" ]; then
     case "$fd" in *[!0-9]*) printf 'mercury: invalid transaction descriptor\n' >&2; return 1 ;; esac
     [ "$fd" -gt 2 ] || { printf 'mercury: invalid transaction descriptor\n' >&2; return 1; }

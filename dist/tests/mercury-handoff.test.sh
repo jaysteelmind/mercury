@@ -16,8 +16,16 @@ ok()  { PASS=$((PASS+1)); printf 'PASS %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf 'FAIL %s\n' "$1"; }
 
 # Snapshot anything the real user might have, to prove immutability even if a bug leaks the pin.
-REAL_GUARD="$HOME/.config/mercury/projects.tsv"
-REAL_BEFORE=""; [ -f "$REAL_GUARD" ] && REAL_BEFORE="$(cksum "$REAL_GUARD" 2>/dev/null | awk '{print $1":"$2}')"
+REAL_GUARD="$HOME/.config/mercury/projects.tsv"; REAL_TREE="$HOME/.mercury/projects"   # S3b: records tree too
+real_state() { # legacy registry + the FULL owned record tree: every path (dirs, files, links), file modes/sizes and contents; absence explicit
+  if [ -f "$REAL_GUARD" ]; then cksum "$REAL_GUARD" 2>/dev/null | awk '{print $1":"$2}'; else printf 'registry-absent\n'; fi
+  if [ -d "$REAL_TREE" ]; then
+    (cd "$REAL_TREE" && find . -print0 2>/dev/null | LC_ALL=C sort -z | tr '\0' '\n'
+     find . -type f -print0 2>/dev/null | LC_ALL=C sort -z | xargs -0 cksum 2>/dev/null | awk '{print $1":"$2":"$3}'
+     find . -print0 2>/dev/null | LC_ALL=C sort -z | xargs -0 ls -ld 2>/dev/null | awk '{print $1" "$5" "$NF}')
+  else printf 'tree-absent\n'; fi
+}
+REAL_BEFORE="$(real_state)"
 
 TMP_COLLAB="$(mktemp -d)"; TMP_LIVE="$(mktemp -d)"; TMP_HOME="$TMP_COLLAB/home"
 mkdir -p "$TMP_HOME/.config/mercury" "$TMP_COLLAB/log"
@@ -125,7 +133,7 @@ presence_trigger_content_seen claude-code "❯ same prompt" && ok "dedup-repeat-
 presence_trigger_content_seen claude-code "❯ different prompt" && bad "dedup-new-content-blocked" || ok "dedup-new-content-passes"
 
 # real-state immutability
-REAL_AFTER=""; [ -f "$REAL_GUARD" ] && REAL_AFTER="$(cksum "$REAL_GUARD" 2>/dev/null | awk '{print $1":"$2}')"
+REAL_AFTER="$(real_state)"
 [ "$REAL_BEFORE" = "$REAL_AFTER" ] && ok "real-registry-immutable" || bad "REAL REGISTRY MUTATED"
 
 rm -rf "$TMP_COLLAB" "$TMP_LIVE"
