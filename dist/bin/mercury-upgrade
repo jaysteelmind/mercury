@@ -133,21 +133,26 @@ else
 fi
 [ ! -e "$PREFIX/pending" ] && [ ! -L "$PREFIX/pending" ] || die 'Activation was deferred because a session became live. Close it, activate the pending update, then rerun this command.'
 [ -x "$CURRENT/bin/mercury" ] || die 'Installed application is unavailable.'
-run verify-application "$SCRIPT_DIR/mercury-package" compare --source "$APP" --reference "$CURRENT"
-printf '%s\n' "$(cd "$CURRENT" && pwd -P)" > "$RECOVERY/new-current.txt"
+NEW="$(cd "$CURRENT" && pwd -P)"
+same_current() { [ "$(cd "$CURRENT" 2>/dev/null && pwd -P)" = "$NEW" ] || die 'The active application changed during this upgrade; preserve recovery logs and inspect the concurrent update.'; }
+run verify-application "$SCRIPT_DIR/mercury-package" compare --source "$APP" --reference "$NEW"
+same_current
+printf '%s\n' "$NEW" > "$RECOVERY/new-current.txt"
 phase installed
 idle
-run migration-plan "$CURRENT/bin/mercury-migrate" layout --dry-run
+run migration-plan "$NEW/bin/mercury-migrate" layout --dry-run
 if ! grep -q '^NOTHING to migrate' "$RECOVERY/migration-plan.log"; then
   # Conservative reserve for logical copy input, per-object metadata and 256 MiB overhead.
   need="$(perl -ne 'if (/^SIZE total .*copy_input_file_bytes=(\d+) copy_input_objects=(\d+).*moved_objects=(\d+)/) { print $1+4096*($2+$3)+268435456; $n++ } END { exit 1 unless $n==1 }' "$RECOVERY/migration-plan.log")" || die 'Missing migration size estimate.'
   available="$(df -Pk "$ROOT" | awk 'NR==2 {print $4}')"
   case "$available" in ''|*[!0-9]*) die 'Cannot determine available disk space.' ;; esac
   [ "$((available * 1024))" -ge "$need" ] || die 'Insufficient space for migration reserve; free space and rerun.'
+  same_current
   phase migrating
-  run migration "$CURRENT/bin/mercury-migrate" layout --confirm
+  run migration "$NEW/bin/mercury-migrate" layout --confirm
 fi
 phase migrated
-run doctor "$CURRENT/bin/mercury" doctor --all --profile generic
+run doctor "$NEW/bin/mercury" doctor --all --profile generic
+same_current
 phase complete
 printf '\nUPGRADE COMPLETE\nRecovery and logs: %s\nReopen Mercury with fresh conversations. Check each project identity, saved checkpoint and a real handoff/reply.\nFuture manual updates: git pull --ff-only, then ./install.sh --upgrade.\nSource checkouts were preserved; update their source separately before using a source-based updater.\n' "$RECOVERY"

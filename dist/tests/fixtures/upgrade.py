@@ -50,6 +50,13 @@ echo 'MIGRATE PASS'
 ''')
     write(app/'bin/mercury-package', '''#!/bin/bash
 [ "$1" = compare ] || exit 2
+if [ "$(cat "$HOME/fixture-mode" 2>/dev/null || true)" = switch-current ]; then
+ n=$(cat "$HOME/compare-count" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$HOME/compare-count"
+ if [ "$n" = 2 ]; then
+  prefix="$HOME/.local/share/mercury"; cp -R "$prefix/versions/new" "$prefix/versions/other"
+  rm "$prefix/current"; ln -s "$prefix/versions/other" "$prefix/current"
+ fi
+fi
 if [ -f "$HOME/.local/share/mercury/current/matching" ]; then echo 'COMPARE result=same'; exit 0; fi
 echo 'COMPARE result=different'; exit 1
 ''')
@@ -101,6 +108,9 @@ echo 'INSTALL PASS'
     check('rerun-skips-install-and-migration',rc==0 and snap(root)==before and (home/'calls').read_text().splitlines()==['doctor'],out)
     recovery=list(prefix.glob('upgrade-*/RECOVERY.txt'))
     check('recovery-kept-outside-projects',bool(recovery) and all('rollback' in p.read_text() for p in recovery))
+    write(mode,'switch-current',0o600);(home/'calls').unlink();before=snap(root);rc,out=run()
+    check('concurrent-activation-refused',rc!=0 and 'UPGRADE COMPLETE' not in out and snap(root)==before and not (home/'calls').exists(),out)
+    (prefix/'current').unlink();os.symlink(prefix/'versions/new',prefix/'current')
     write(mode,'doctor-fail',0o600);rc,out=run();check('doctor-failure-not-success',rc!=0 and 'UPGRADE COMPLETE' not in out,out)
 print(f'{passed} passed, {failed} failed')
 sys.exit(bool(failed))
