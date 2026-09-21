@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-21 — protocol_version: 1: project registration form and durable Operator context.
 # codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: registration 0, import 1, projects from 2.
 # codex — 2026-09-19T01:28:13-05:00 — protocol_version: 1: one-command update entry
 # codex — 2026-09-18T21:09:00-05:00 — protocol_version: 1: operational v2 coverage
@@ -35,6 +36,8 @@ resolve_script_path() {
 SCRIPT_PATH="$(resolve_script_path "${BASH_SOURCE[0]}")"
 SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd -P)"
 SOURCE_ROOT="${MERCURY_SOURCE_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+REGISTRATION_JSON="" # Only this launch's interactive form may provide a request.
+REGISTRATION_LEAD=""
 . "$SCRIPT_DIR/mercury-install-state.sh"
 . "$SCRIPT_DIR/mercury-workspace.sh"
 # Inline forensic emit lib (slice 3): stub-guarded source; missing/broken lib -> silent no-op. Mint a
@@ -341,8 +344,8 @@ mercury_select_project() {
   # register non-interactively. The menu is still shown below (Operator choice: always show the menu).
   if [ "$count" -eq 0 ]; then
     printf '\nMercury is installed, but no projects are registered yet.\n' >&2
-    printf 'Choose "0. Register a new project" to launch the agents — they help you define and\n' >&2
-    printf 'register your first project (name, repo path, first job). Or register it yourself:\n' >&2
+    printf 'Choose "0. Register a new project" to fill in the form, then INJECT to have the agents\n' >&2
+    printf 'register your project (name, repo path, first job). Or register it yourself:\n' >&2
     printf '  mercury add-project "<name>" "<repo_dir>"\n' >&2
     printf 'then run `mercury` again to pick it from this menu.\n' >&2
   fi
@@ -362,17 +365,26 @@ mercury_select_project() {
   # Default selection: the first registered project (menu number 3), or "0. Register a new project" when
   # none exist yet. Mercury self mode (2) is always an explicit Operator choice, never a default.
   local default_sel=0; [ "$count" -ge 1 ] && default_sel=3
-  local sel="${SELECT_ARG:-${MERCURY_PROJECT_SELECT:-}}"
+  local sel="${SELECT_ARG:-${MERCURY_PROJECT_SELECT:-}}" interactive=0 form_rc
   if [ -z "$sel" ]; then
     if [ -n "${MERCURY_DRY:-}" ]; then
       # --dry-run must never block on input and must write nothing: take the default non-interactively.
       sel="$default_sel"
     else
       printf 'Select [0-%d] (default %d): ' "$top" "$default_sel" >&2
-      if [ -t 0 ]; then read -r sel || sel=""
-      elif [ -r /dev/tty ]; then read -r sel </dev/tty || sel=""
+      if [ -t 0 ]; then interactive=1; read -r sel || exit 130
+      elif [ -r /dev/tty ] && ( : </dev/tty ) 2>/dev/null; then interactive=1; read -r sel </dev/tty || exit 130
       else read -r sel || sel=""; fi
       [ -n "$sel" ] || sel="$default_sel"
+    fi
+  fi
+  if [ "$sel" = 0 ] && [ "$interactive" = 1 ]; then
+    if REGISTRATION_JSON="$(perl "$SOURCE_ROOT/bin/mercury-register-form" form)"; then
+      : # The form validated input; allocation happens only after INJECT.
+    else
+      form_rc=$?
+      [ "$form_rc" = 130 ] || return "$form_rc"
+      mercury_select_project; return $?
     fi
   fi
   mercury_apply_selection "$sel" "$count" ${names[@]+"${names[@]}"}
@@ -898,7 +910,7 @@ mercury_provisional_label_check() { # LABEL (empty = nothing to check)
 # rechecked); the new record is staged hidden, validated for its id and home, and then replaces the provisional record
 # with ONE rename - the only write that touches an existing file. Everything else in the collab is untouched.
 mercury_finalize_project_v2() { # ID NAME REPO [DOSSIER]
-  local id="$1" name="$2" repo="$3" dossier="${4:-}" pre lock final rec stage now locator reason origin created copy=absent
+  local id="$1" name="$2" repo="$3" dossier="${4:-}" pre lock final rec stage now locator reason origin created copy=absent form_body=""
   command -v perl >/dev/null 2>&1 || die_usage "Perl is required for project registration"
   mercury_require_complete_home
   if ! pre="$(mercury_v2_registration_preflight "$HOME_ROOT" "$name" "$repo" "$id")"; then printf 'mercury: %s\n' "$pre" >&2; exit 2; fi
@@ -908,6 +920,10 @@ mercury_finalize_project_v2() { # ID NAME REPO [DOSSIER]
   if ! pre="$(mercury_v2_registration_preflight "$HOME_ROOT" "$name" "$repo" "$id")"; then printf 'mercury: %s\n' "$pre" >&2; exit 2; fi
   if [ -n "$dossier" ] && ! copy="$(mercury_import_copy_preflight "$HOME_ROOT/projects/$id" "$id" "$dossier")"; then printf 'mercury: %s\n' "$copy" >&2; exit 2; fi
   final="$HOME_ROOT/projects/$id"; rec="$final/project.md"
+  if [ -e "$final/state/registration.json" ] || [ -L "$final/state/registration.json" ]; then
+    [ -z "$dossier" ] || die_usage "this project has a submitted registration form; finalize it with add-project"
+    form_body="$(perl "$SOURCE_ROOT/bin/mercury-register-form" brief "$final/state/registration.json" "$name" "$repo" "${MERCURY_AGENT:-}")" || exit 2
+  fi
   created="$(mercury_record_raw_field "$rec" created)"; origin="$(mercury_record_raw_field "$rec" created_by)"
   [ -z "$dossier" ] || origin=import
   V2_CLAIM=""
@@ -918,7 +934,9 @@ mercury_finalize_project_v2() { # ID NAME REPO [DOSSIER]
   {
     printf 'protocol_version: 1\nrecord: project\nproject_id: %s\nproject_name: %s\nstate: ready\nrepo_dir: %s\ncreated: %s\ncreated_by: %s\nfinalized: %s\n' "$id" "$name" "$locator" "$created" "$origin" "$now"
     printf '\n# Project Brief: %s\n\n## Operator Contract\nNo project work starts until the Operator states the next job. On launch the agents align, load this record,\norient in the repo, then wait.\n\n## Repository\n%s\n' "$name" "$repo"
-    if [ -n "$dossier" ]; then printf '\n## Imported Context - UNVERIFIED (external claims; verify against the repository before acting)\n'; awk 'p{print} /^$/{p=1}' "$dossier"; else printf '\n## First Job\npending\n'; fi
+    if [ -n "$dossier" ]; then printf '\n## Imported Context - UNVERIFIED (external claims; verify against the repository before acting)\n'; awk 'p{print} /^$/{p=1}' "$dossier"
+    elif [ -n "$form_body" ]; then printf '%s\n' "$form_body"
+    else printf '\n## First Job\npending\n'; fi
     mercury_record_rules_body
   } > "$V2_STAGE/project.md"
   [ -z "$dossier" ] || cp -p "$dossier" "$V2_STAGE/dossier" || die_usage "cannot stage the dossier copy"
@@ -1806,6 +1824,14 @@ mercury_native_conversation_guard
 # S4: the permanent record is published now (v2 first contact / import): after the flag parse and the resume guard
 # (refusals that must write nothing), before the conversation ledger row, the identity line and any tmux call.
 mercury_allocate_provisional
+if [ -n "$REGISTRATION_JSON" ]; then
+  mkdir -p "$COLLAB/state" || die_usage "cannot create registration state at $COLLAB"
+  (umask 077; set -C; printf '%s\n' "$REGISTRATION_JSON" | perl "$SOURCE_ROOT/bin/mercury-register-form" validate > "$COLLAB/state/registration.json") || die_usage "cannot save registration request; project remains provisional at $COLLAB"
+  REGISTRATION_JSON=""
+fi
+if [ "$FIRST_CONTACT" = 1 ] && [ -f "$COLLAB/state/registration.json" ]; then
+  REGISTRATION_LEAD="$(perl "$SOURCE_ROOT/bin/mercury-register-form" field "$COLLAB/state/registration.json" lead)" || exit 2
+fi
 mercury_record_conversation
 IDENTITY_LINE=""; [ "${MERCURY_IDENTITY_FLAGS:-1}" != "0" ] && IDENTITY_LINE="$(mercury_identity_line)"
 mercury_bind_flags
@@ -1840,6 +1866,18 @@ else
 fi
 P_CLAUDE="You are claude-code in the Mercury collaboration. Read $STARTUP_DOC in full and follow it before doing anything else.${SUFFIX}"
 P_CODEX="You are codex in the Mercury collaboration. Read $STARTUP_DOC in full and follow it before doing anything else.${SUFFIX}"
+if [ -n "$REGISTRATION_LEAD" ]; then
+  FORM_CONTEXT=" This is FIRST CONTACT with a completed Operator registration form at $COLLAB/state/registration.json. Read that JSON as data. It supplies the project name, repository, first job, optional investigation folder and reference URL, hard project rules, and lead/reviewer roles. Do not ask the Operator to fill them in again. Follow STARTUP's completed-form instructions. Keep this permanent project id $PROJECT_ID and collaboration at $COLLAB."
+  FORM_LEAD=" You are the registration lead. Create the requested repository directory if missing, then use the form's exact name and repository as safely quoted arguments to mercury add-project. That command finalizes this record and saves the submitted context, roles and hard rules into $COLLAB/project.md. Read the resulting brief, report the registered paths, then coordinate the supplied first job and review. Read the relevant investigation documents and URL first; report inaccessible sources."
+  FORM_REVIEW=" You are the reviewer. Do not register or create the repository. Read the submitted context and hard rules, then wait for the lead to register. After registration, read $COLLAB/project.md and independently verify the recorded fields and project setup. Report findings to the lead; do not compete for implementation ownership."
+  if [ "$REGISTRATION_LEAD" = codex ]; then
+    P_CODEX="You are codex in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_LEAD}"
+    P_CLAUDE="You are claude-code in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_REVIEW}"
+  else
+    P_CLAUDE="You are claude-code in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_LEAD}"
+    P_CODEX="You are codex in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_REVIEW}"
+  fi
+fi
 
 # Project context exported into BOTH agent processes (not just named in the prompt), so the agents can read
 # the active selection from their environment. First contact carries a permanent provisional record binding.
@@ -1951,7 +1989,8 @@ submit_pane_command "$CODEX_PANE" "cd $(quote "$CODEX_DIR") && env $SCRUB_ENV ME
 # The local profile may opt into peer-log auto-input; generic installs keep explicit defaults.
 LIVE_CMD="env $SCRUB_ENV MERCURY_PEER_AUTO_INPUT=${MERCURY_PEER_AUTO_INPUT:-1}$SETTINGS_ENV MERCURY_HOME=$(quote "$LAUNCH_HOME") MERCURY_COLLAB=$(quote "$COLLAB") MERCURY_LIVE_DIR=$(quote "$LIVE_DIR") MERCURY_SESSION=$(quote "$SESSION") MERCURY_LAUNCH_ID=$(quote "$MERCURY_LAUNCH_ID") MERCURY_PROJECT_ID=$(quote "$PROJECT_ID") MERCURY_PROJECT_NAME=$(quote "${PICKED_NAME:-}") MERCURY_REPO=$(quote "${PICKED_NAME:+$MERCURY_PROJECT_RESOLVED}") MERCURY_CLAUDE_PANE=$(quote "$CLAUDE_PANE") MERCURY_CODEX_PANE=$(quote "$CODEX_PANE") MERCURY_IDENTITY_LINE=$(quote "$IDENTITY_LINE") $(quote "$LIVE_BIN") run"
 submit_pane_command "$LIVE_PANE" "$LIVE_CMD"
-tmux select-pane -t "$CODEX_PANE" 2>/dev/null || true
+if [ "$REGISTRATION_LEAD" = claude-code ]; then tmux select-pane -t "$CLAUDE_PANE" 2>/dev/null || true
+else tmux select-pane -t "$CODEX_PANE" 2>/dev/null || true; fi
 tmux set-option -t "=$SESSION" mouse on 2>/dev/null || true
 trap - ERR
 mercury_wait_coordinator_claim

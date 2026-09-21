@@ -1,0 +1,231 @@
+# codex — 2026-09-21 — protocol_version: 1
+"""Real PTY form and launcher tests; all state lives in a disposable HOME."""
+import errno
+import fcntl
+import json
+import os
+from pathlib import Path
+import pty
+import select
+import signal
+import shlex
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+
+src = Path(sys.argv[1]).resolve()
+helper = src / 'bin/mercury-register-form'
+passed = 0
+
+def check(name, condition, detail=''):
+    global passed
+    if not condition:
+        raise AssertionError(name + ': ' + str(detail)[-3500:])
+    passed += 1
+    print('PASS ' + name, flush=True)
+
+check('form helper available', helper.is_file())
+with tempfile.TemporaryDirectory(prefix='mercury-form-') as tmp:
+    h = Path(tmp)
+    repo = h / "repo space ' $(touch SHOULD_NOT_EXIST)"
+    repo.mkdir()
+    docs = h / 'investigation docs'
+    docs.mkdir()
+    env = dict(HOME=tmp, PATH='/usr/bin:/bin', TERM='xterm-256color',
+               MERCURY_DISABLE_LOCAL_PROFILE='1', MERCURY_TELEMETRY_DISABLE='1',
+               MERCURY_CLAUDE_BIN='/bin/true', MERCURY_CODEX_BIN='/bin/true',
+               MERCURY_LIVE_BIN='/bin/true', MERCURY_ATTACH='0',
+               MERCURY_LAUNCH_CLAIM_WAIT_SECONDS='0',
+               MERCURY_INITIAL_SEND_SETTLE_SECONDS='0')
+    request = dict(project_name='Café test', repo_dir=str(repo), first_job='Inspect first.\nDo not deploy.',
+                   investigation_dir=str(docs), reference_url='https://example.org/docs?q=a&b=2',
+                   special_instructions='Preserve original files.\nNever upload private documents.',
+                   lead='codex', reviewer='claude-code')
+
+    def call(*args, data=None, extra=None):
+        return subprocess.run(args, input=data, text=True, capture_output=True,
+                              env={**env, **(extra or {})}, cwd=h, timeout=40)
+
+    def validate(value):
+        return call('perl', str(helper), 'validate', data=json.dumps(value))
+
+    p = validate(request)
+    check('valid context round trips literally', p.returncode == 0 and json.loads(p.stdout) == request, p.stderr)
+    for key, value in [('project_name', ''), ('repo_dir', 'relative/path'), ('first_job', '  '),
+                       ('investigation_dir', str(h/'missing')), ('reference_url', 'javascript:alert(1)'),
+                       ('special_instructions', '\x1b[2J'), ('lead', 'other'), ('reviewer', 'codex')]:
+        p = validate({**request, key: value})
+        check('refuse invalid ' + key, p.returncode != 0, p.stdout)
+    p = validate({**request, 'repo_dir': str(h/'not created'), 'investigation_dir': '',
+                  'reference_url': '', 'special_instructions': ''})
+    check('new repo and empty optional fields accepted', p.returncode == 0, p.stderr)
+    p = validate({**request, 'repo_dir': '~/future repo'})
+    check('tilde path expands once using actual home', p.returncode == 0 and json.loads(p.stdout)['repo_dir'] == str(h/'future repo'))
+    for key in ['project_name', 'repo_dir', 'reference_url']:
+        p = validate({**request, key: 'bad\nfield'})
+        check('single line field refuses newline ' + key, p.returncode != 0)
+
+    def terminal(argv):
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 28, 100, 0, 0))
+        before = termios.tcgetattr(slave)
+        proc = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave, env=env, cwd=h)
+        return proc, master, slave, before
+
+    def read_until(proc, fd, needle, seconds=12):
+        out = b''
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if select.select([fd], [], [], .05)[0]:
+                try:
+                    out += os.read(fd, 65536)
+                except OSError as e:
+                    if e.errno == errno.EIO:
+                        break
+                    raise
+                if needle in out:
+                    return out
+            if proc.poll() is not None:
+                break
+        raise AssertionError(f'terminal did not show {needle!r}: {out[-3000:]!r}')
+
+    def finish(proc, fd, slave, before):
+        out = b''
+        end = time.monotonic() + 20
+        while proc.poll() is None and time.monotonic() < end:
+            if select.select([fd], [], [], .05)[0]:
+                out += os.read(fd, 65536)
+        if proc.poll() is None:
+            proc.kill()
+            raise AssertionError('terminal process hung')
+        check('terminal settings restored', termios.tcgetattr(slave) == before)
+        os.close(fd)
+        os.close(slave)
+        return proc.returncode, out
+
+    proc, fd, slave, before = terminal(['perl', str(helper), 'form'])
+    screen = read_until(proc, fd, b'INJECT')
+    check('form shows fields and instructions', all(x in screen for x in
+          [b'Project name', b'Repository', b'First job', b'Investigation', b'URL', b'Special instructions', b'Lead', b'Reviewer', b'Tab']))
+    os.write(fd, b'\x1b')
+    rc, _ = finish(proc, fd, slave, before)
+    check('escape cancels without request', rc == 130)
+    proc, fd, slave, before = terminal(['perl', str(helper), 'form'])
+    read_until(proc, fd, b'INJECT')
+    proc.send_signal(signal.SIGTERM)
+    rc, _ = finish(proc, fd, slave, before)
+    check('termination restores terminal and cancels', rc == 130)
+
+    # Launch through the real menu with a recording tmux stand-in; no live agents.
+    shim = h/'shim'
+    shim.mkdir()
+    (shim/'tmux').write_text('''#!/usr/bin/env python3
+import json, os, sys
+with open(os.environ['CAPTURE'], 'a') as f: f.write(json.dumps(sys.argv[1:])+'\\n')
+if sys.argv[1] in ['has-session','show-environment']: sys.exit(1)
+if sys.argv[1] == 'new-session': print('%0')
+if sys.argv[1] == 'split-window': print('%1' if '-v' in sys.argv else '%2')
+if sys.argv[1] == '-V': print('tmux 3.4')
+''')
+    (shim/'tmux').chmod(0o755)
+    env['PATH'] = str(shim) + ':' + env['PATH']
+    env['CAPTURE'] = str(h/'tmux.jsonl')
+    p = call('bash', str(src/'bin/mercury-init'), '--layout', 'v2', str(h/'.mercury'))
+    check('isolated home initialized', p.returncode == 0, p.stderr)
+    projects = h/'.mercury/projects'
+    baseline = sorted(x.name for x in projects.iterdir())
+    proc, fd, slave, before = terminal(['bash', str(src/'bin/mercury')])
+    read_until(proc, fd, b'Select [')
+    os.write(fd, b'0\n')
+    read_until(proc, fd, b'INJECT')
+    os.write(fd, b'\x1b')
+    read_until(proc, fd, b'Select [')
+    check('cancel returns to menu without allocation or tmux', baseline == sorted(x.name for x in projects.iterdir()) and not (h/'tmux.jsonl').exists())
+    os.write(fd, b'0\n')
+    read_until(proc, fd, b'INJECT')
+    # Empty INJECT validates instead of launching; Shift-Tab returns to name.
+    os.write(fd, b'\t'*7 + b'\r')
+    read_until(proc, fd, b'required')
+    os.write(fd, b'\x1b[Z'*7)
+    def paste(s):
+        os.write(fd, b'\x1b[200~' + s.encode() + b'\x1b[201~')
+    for key in ['project_name','repo_dir','first_job','investigation_dir','reference_url','special_instructions']:
+        paste(request[key])
+        os.write(fd, b'\t')
+    os.write(fd, b' ')  # Claude default -> Codex lead, Claude reviewer
+    os.write(fd, b'\t\r')
+    rc, out = finish(proc, fd, slave, before)
+    check('inject launches successfully', rc == 0, [line for line in out.decode(errors='replace').splitlines() if 'mercury:' in line])
+    new = [x for x in projects.iterdir() if x.name not in baseline and (x/'project.md').is_file()]
+    check('inject allocates exactly one permanent provisional record', len(new) == 1, new)
+    collab = new[0]
+    saved = collab/'state/registration.json'
+    check('all submitted values persisted verbatim', json.loads(saved.read_text()) == request)
+    check('request private permissions', saved.stat().st_mode & 0o777 == 0o600)
+    calls = [json.loads(x) for x in (h/'tmux.jsonl').read_text().splitlines()]
+    cmds = [x[-1] for x in calls if x[0] == 'send-keys' and '-l' in x]
+    panes = {}
+    for cmd in cmds:
+        argv = shlex.split(cmd)
+        if not any(x.startswith('MERCURY_AGENT=') for x in argv): continue
+        bindings = dict(x.split('=',1) for x in argv if x.startswith('MERCURY_') and '=' in x)
+        panes[bindings['MERCURY_AGENT']] = (bindings, argv[-1])
+    check('lead and reviewer have matched prompts', 'registration lead' in panes['codex'][1] and
+          'reviewer' in panes['claude-code'][1] and 'Do not register' in panes['claude-code'][1])
+    check('raw form text never becomes shell commands', not (h/'SHOULD_NOT_EXIST').exists() and
+          all(request['special_instructions'] not in cmd for cmd in cmds))
+    def finalize(agent, name=request['project_name'], path=str(repo)):
+        return call('bash', str(src/'bin/mercury'), 'add-project', name, path, extra=panes[agent][0])
+    old_record = (collab/'project.md').read_bytes()
+    p = finalize('claude-code')
+    check('reviewer cannot race lead registration', p.returncode != 0 and (collab/'project.md').read_bytes() == old_record, p.stderr)
+    p = finalize('codex', name='Different project')
+    check('lead cannot silently substitute form identity', p.returncode != 0 and (collab/'project.md').read_bytes() == old_record, p.stderr)
+    p = finalize('codex')
+    brief = (collab/'project.md').read_text()
+    check('lead finalizes same record with all durable context', p.returncode == 0 and 'state: ready' in brief and
+          all(request[k] in brief for k in ['first_job','investigation_dir','reference_url','special_instructions']) and
+          'Lead: codex' in brief and 'Reviewer: claude-code' in brief and 'hard rules' in brief, p.stderr+brief)
+    check('request survives finalization for evidence', json.loads(saved.read_text()) == request)
+    p = finalize('codex')
+    check('second finalization refuses', p.returncode != 0)
+    # Exercise the opposite real launch routing with a minimal form and Claude as lead.
+    minimal = dict(project_name='Second project', repo_dir=str(h/'new repository'), first_job='Write a plan.',
+                   investigation_dir='', reference_url='', special_instructions='', lead='claude-code', reviewer='codex')
+    (h/'tmux.jsonl').unlink()
+    baseline = sorted(x.name for x in projects.iterdir())
+    proc, fd, slave, before = terminal(['bash', str(src/'bin/mercury')])
+    read_until(proc, fd, b'Select [')
+    os.write(fd, b'0\n')
+    read_until(proc, fd, b'INJECT')
+    for key in ['project_name','repo_dir','first_job','investigation_dir','reference_url','special_instructions']:
+        paste(minimal[key])
+        os.write(fd, b'\t')
+    os.write(fd, b'\t\r')
+    rc, out = finish(proc, fd, slave, before)
+    check('minimal form launches without optional context', rc == 0, out)
+    second = next(x for x in projects.iterdir() if x.name not in baseline and (x/'project.md').is_file())
+    check('opposite roles and absent options saved correctly', json.loads((second/'state/registration.json').read_text()) == minimal)
+    calls = [json.loads(x) for x in (h/'tmux.jsonl').read_text().splitlines()]
+    panes = {}
+    for x in calls:
+        if x[0] != 'send-keys' or '-l' not in x: continue
+        argv = shlex.split(x[-1])
+        bindings = dict(x.split('=',1) for x in argv if x.startswith('MERCURY_') and '=' in x)
+        if 'MERCURY_AGENT' in bindings: panes[bindings['MERCURY_AGENT']] = (bindings, argv[-1])
+    check('Claude lead and Codex reviewer prompts swapped', 'registration lead' in panes['claude-code'][1] and 'Do not register' in panes['codex'][1])
+    p = call('bash', str(src/'bin/mercury'), 'add-project', minimal['project_name'], minimal['repo_dir'], extra=panes['claude-code'][0])
+    check('missing repository still requires lead to create it', p.returncode != 0 and not Path(minimal['repo_dir']).exists())
+    Path(minimal['repo_dir']).mkdir()
+    p = call('bash', str(src/'bin/mercury'), 'add-project', minimal['project_name'], minimal['repo_dir'], extra=panes['claude-code'][0])
+    brief2 = (second/'project.md').read_text()
+    check('Claude finalizes minimal form without invented rules', p.returncode == 0 and 'Lead: claude-code' in brief2 and 'Reviewer: codex' in brief2 and 'Write a plan.' in brief2 and '## Special Instructions' not in brief2, p.stderr)
+    # Returning launches resolve the finished brief; form text is never treated as a new task again.
+    (h/'tmux.jsonl').unlink()
+    p = call('bash', str(src/'bin/mercury'), '--select', '4')
+    commands = (h/'tmux.jsonl').read_text()
+    check('returning launch reads saved brief rather than replaying registration', p.returncode == 0 and str(second/'project.md') in commands and 'registration lead' not in commands, p.stderr)
+print(f'{passed} passed, 0 failed')

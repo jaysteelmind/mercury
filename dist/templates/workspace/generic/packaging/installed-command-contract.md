@@ -686,6 +686,26 @@ artifacts/codex/20260917-s3c-r3-validation/source).
 ### S4 — permanent project binding before launch (finalize in place) (2026-09-17T21:34:31-05:00)
 updated: 2026-09-17T21:34:31-05:00 by claude-code; protocol_version: 1
 
+Registration form extension — codex, 2026-09-21, protocol_version: 1:
+Interactive menu choice 0 opens `bin/mercury-register-form` (core Perl, no additional UI framework).
+Required: project name, absolute repository path (~/ accepted, missing directory allowed), first job.
+Optional: existing readable investigation directory, HTTP(S) reference URL, special instructions.
+Lead defaults to claude-code, reviewer to codex; switching the lead swaps the roles. Tab/Shift-Tab
+navigates, Enter advances/activates the focused button, Ctrl-J inserts a multiline job/rule newline,
+and Escape/CANCEL returns to the menu without allocating a record or touching tmux. Bracketed paste
+is text, never a button press or command. Empty required fields and invalid values keep the form open.
+Only INJECT proceeds to the existing permanent provisional allocation. Before any agent starts,
+the validated request is saved as `<collab>/state/registration.json` (mode 0600). Agent prompts name
+that file instead of interpolating user text into shell commands. The selected lead alone registers;
+the reviewer receives matching wait/verify instructions. A form-backed finalizer checks the exact name,
+canonical repository and selected agent under the home lock, then includes all supplied context,
+roles and Operator hard rules in the same atomic ready-record publication. The submitted request is
+retained as evidence. Import refuses to replace a form-backed project; explicit operator finalization
+outside an agent pane remains available for recovery. Standard registration validation still applies.
+Returning sessions read the roles and rules from the brief; the historical first job is not an implicit
+instruction to restart completed work. Scripted selectors, `mercury new` and dry runs do not open a form.
+Gate: `tests/mercury-registration-form.test.sh` uses a real PTY and an isolated launcher/registration home.
+
 In a v2 home a new project is bound to its permanent location before any agent starts. Menu `0`, `1` and
 `mercury new [label]` allocate the immutable id, the record and the state-only collab `<home>/projects/<id>` before
 the tmux session, the panes and the coordinator exist: a label reserves `slug(label)` (refused before launch when

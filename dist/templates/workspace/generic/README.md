@@ -1,3 +1,4 @@
+<!-- codex — 2026-09-21 — protocol_version: 1: registration form -->
 <!-- codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric project menu. -->
 <!-- codex — 2026-09-19 — protocol_version: 1: canonical state docs and portable upgrade checks -->
 <!-- codex — 2026-09-19 — protocol_version: 1: update alias -->
@@ -444,8 +445,16 @@ ready prompt dispatches normally. Dialog detection for other CLI versions is not
 Running `mercury` with no arguments shows the project menu (inherited `MERCURY_PROJECT`/`MERCURY_COLLAB`
 values never pick a project; `--select <n>` and `MERCURY_PROJECT_SELECT=<n>` are the explicit selectors):
 
-- `0. Register a new project` — FIRST CONTACT: the agents align, then help you define and register the
-  project (name, repo path, first job). Default on a fresh install. v2 home: the project's permanent id,
+- `0. Register a new project` — opens a terminal form for project name, repository folder, and first job.
+  Optional fields add an investigation folder of local documents, a reference URL, and special instructions
+  saved as hard project rules. Choose Claude Code or Codex as lead; the other agent is the reviewer.
+  Tab/Shift-Tab moves between fields and buttons; arrows edit text or switch the lead, Ctrl-J adds a
+  newline in the first job or special instructions, and Enter activates **INJECT** or **CANCEL**.
+  INJECT launches both agents with matching instructions: the lead registers the project and the
+  reviewer checks it. The submitted details, roles, and rules are saved in the project brief for future
+  sessions. Escape or CANCEL returns to the menu without creating a project. Default on a fresh install.
+  Scripted `--select 0`, `MERCURY_PROJECT_SELECT=0`, `mercury new`, and dry runs keep their existing
+  conversation-first behavior and do not open the form. v2 home: the project's permanent id,
   record and collab are allocated before the agents start (`mercury new "<label>"` reserves the id
   `slug(label)`; a bare `0` gets `p-<stamp>`), the session is bound to that collab, and the registration the
   agents run finalizes the same record in place.
