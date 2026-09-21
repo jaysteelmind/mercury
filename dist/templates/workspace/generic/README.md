@@ -1,3 +1,4 @@
+<!-- codex — 2026-09-21 — protocol_version: 1: creation wording and investigation files -->
 <!-- codex — 2026-09-21 — protocol_version: 1: registration form -->
 <!-- codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric project menu. -->
 <!-- codex — 2026-09-19 — protocol_version: 1: canonical state docs and portable upgrade checks -->
@@ -446,7 +447,9 @@ Running `mercury` with no arguments shows the project menu (inherited `MERCURY_P
 values never pick a project; `--select <n>` and `MERCURY_PROJECT_SELECT=<n>` are the explicit selectors):
 
 - `0. Register a new project` — opens a terminal form for project name, repository folder, and first job.
-  Optional fields add an investigation folder of local documents, a reference URL, and special instructions
+  Enter a repository path such as `~/projects/sparkdev`, or `create a new folder ~/projects/sparkdev`;
+  the lead agent creates it if missing. Optional fields add an investigation file or folder (for example
+  `~/sparkqwen38.md`), a reference URL, and special instructions
   saved as hard project rules. Choose Claude Code or Codex as lead; the other agent is the reviewer.
   Tab/Shift-Tab moves between fields and buttons; arrows edit text or switch the lead, Ctrl-J adds a
   newline in the first job or special instructions, and Enter activates **INJECT** or **CANCEL**.

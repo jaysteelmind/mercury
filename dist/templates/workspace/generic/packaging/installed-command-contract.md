@@ -688,8 +688,12 @@ updated: 2026-09-17T21:34:31-05:00 by claude-code; protocol_version: 1
 
 Registration form extension — codex, 2026-09-21, protocol_version: 1:
 Interactive menu choice 0 opens `bin/mercury-register-form` (core Perl, no additional UI framework).
-Required: project name, absolute repository path (~/ accepted, missing directory allowed), first job.
-Optional: existing readable investigation directory, HTTP(S) reference URL, special instructions.
+Required: project name, repository path (~/ accepted, missing directory allowed), first job.
+Creation wording such as `create a new folder ~/projects/sparkdev` is normalized to an absolute
+path without shell evaluation; only the selected lead creates the directory. Quoted paths are accepted.
+Optional: existing readable investigation file or directory, HTTP(S) reference URL, special instructions.
+The compatible JSON field `investigation_dir` may name either a file or a directory. Special files
+are refused. The brief labels this section Investigation Material.
 Lead defaults to claude-code, reviewer to codex; switching the lead swaps the roles. Tab/Shift-Tab
 navigates, Enter advances/activates the focused button, Ctrl-J inserts a multiline job/rule newline,
 and Escape/CANCEL returns to the menu without allocating a record or touching tmux. Bracketed paste
