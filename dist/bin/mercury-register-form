@@ -8,15 +8,14 @@ use warnings;
 use utf8;
 use JSON::PP;
 use Encode qw(decode encode FB_CROAK);
-use Cwd qw(abs_path);
 use POSIX qw(:termios_h);
 use IO::Handle;
 
 my @fields = qw(project_name repo_dir first_job investigation_dir reference_url special_instructions);
-my %multiline = map { $_ => 1 } @fields[2..5];
+my %multiline = map { $_ => 1 } @fields;
 my @labels = ('Project name *', 'Repository folder *', 'First job *',
               'Investigation context (optional)', 'Reference URLs / notes (optional)', 'Special instructions (optional)');
-my @hints = ('A short display name for the project.', 'Path or "create a new folder ~/path"; the lead creates it if missing.',
+my @hints = ('A name or description; the agents interpret your request.', 'A path or instructions; the agents choose or create the folder.',
              'What should the agents do first? Ctrl-J inserts a new line.',
              'Files, folders, commands or notes for the agents. Ctrl-J: newline.',
              'Links or descriptions; multiple lines welcome. Ctrl-J: newline.',
@@ -36,15 +35,8 @@ sub validate {
         $v !~ $controls or fail("$k contains control characters");
     }
     for my $k (qw(project_name repo_dir first_job)) { $r->{$k} =~ /\S/ or fail("$k is required") }
-    length($r->{project_name}) <= 160 or fail('project name must be at most 160 characters');
-    # The required repository identifies the registration destination. Optional fields are
-    # preserved text for the agents: no path expansion, stat, URL parsing, or shell evaluation.
-    $r->{repo_dir} =~ s{\A\h*(?:please\h+)?(?:create|make)\h+(?:(?:(?:a|the)\h+)?(?:new\h+)?(?:folder|directory|repo(?:sitory)?)\h+)?(?:(?:at|in)\h+)?(?=[/~"'])}{}i;
-    $r->{repo_dir} =~ s{\A(["'])(.*)\1\z}{$2};
-    $r->{repo_dir} =~ s{^~(?=/|$)}{$ENV{HOME}};
-    $r->{repo_dir} =~ m{^/} or fail('Repository: enter ~/path, /absolute/path, or create a new folder ~/path');
-    -e $r->{repo_dir} && !-d $r->{repo_dir} and fail('repo_dir is not a directory');
-    -l $r->{repo_dir} && !-e $r->{repo_dir} and fail('repo_dir is a broken symlink');
+    # codex — 2026-09-21 — protocol_version: 1: every field is an agent-interpreted request.
+    # Preserve text without path parsing, filesystem checks, or shell evaluation.
     $r->{lead} =~ /\A(?:codex|claude-code|competition)\z/ or fail('invalid lead');
     $r->{reviewer} eq ($r->{lead} eq 'competition' ? 'unassigned' : $r->{lead} eq 'codex' ? 'claude-code' : 'codex') or fail('reviewer must be the other agent');
     return $r;
@@ -70,7 +62,8 @@ sub read_request {
 sub brief {
     my ($r) = @_;
     my $roles = $r->{lead} eq 'competition' ? 'Initial roles: unassigned (Competition).' : "Initial Lead: $r->{lead}\nInitial Reviewer: $r->{reviewer}";
-    my $out = "\n## Collaboration Roles\n$roles\n\nCurrent authority: run `mercury team status`; `state/team.json` supersedes these initial defaults.\nRun `mercury team guide` for the competition and role-change workflow. Either agent records an\nexplicit Operator role change using `mercury team set`; never silently edit historical defaults.\nCompetition assigns no lead/reviewer until independently scored submissions agree or the Operator\nresolves a tie/disagreement. Then combine both solutions and collaborate under the chosen roles.\n";
+    my $out = "\n## Original Registration Request\n### Project name request\n$r->{project_name}\n\n### Repository request\n$r->{repo_dir}\n\nThese are the Operator's original words. The record header and Repository section give the\nregistered name and resolved directory. Preserve this request when recording clarifications.\n";
+    $out .= "\n## Collaboration Roles\n$roles\n\nCurrent authority: run `mercury team status`; `state/team.json` supersedes these initial defaults.\nRun `mercury team guide` for the competition and role-change workflow. Either agent records an\nexplicit Operator role change using `mercury team set`; never silently edit historical defaults.\nCompetition assigns no lead/reviewer until independently scored submissions agree or the Operator\nresolves a tie/disagreement. Then combine both solutions and collaborate under the chosen roles.\n";
     $out .= "\n## First Job\n$r->{first_job}\n\nThis was supplied by the Operator with INJECT. After registration is reported, follow current team status to\nbegin this job (Competition starts independent blind passes) in the current session. On later launches, read the handoff before resuming;\nthis historical first job does not authorize restarting completed work.\n";
     $out .= "\n## Investigation Material\n$r->{investigation_dir}\n\nInterpret this Operator-provided context: resolve locations and read relevant material for\nthe first job. Keep the original text above; record useful resolved locations alongside it.\nReport missing or inaccessible material and continue where possible. Ask for clarification\nonly when needed to proceed with the work. Do not modify reference material without direction.\n" if $r->{investigation_dir} ne '';
     $out .= "\n## Reference Information\n$r->{reference_url}\n\nInterpret these links or notes and locate useful sources for the first job. Keep the original\ntext above and record resolved links alongside it. Report access problems; incomplete reference\ninformation does not prevent registration or work that can proceed without it.\n" if $r->{reference_url} ne '';
@@ -90,12 +83,8 @@ if ($mode eq 'field') {
 if ($mode eq 'brief') {
     my ($file, $name, $repo, $agent) = @ARGV;
     my $r = read_request($file);
-    $name = decode('UTF-8', $name, FB_CROAK);
-    $repo = decode('UTF-8', $repo, FB_CROAK);
-    $r->{project_name} eq $name or fail('name differs from the submitted form');
-    my $wanted = abs_path(encode('UTF-8', $r->{repo_dir}));
-    my $actual = abs_path(encode('UTF-8', $repo));
-    defined($wanted) && defined($actual) && $wanted eq $actual or fail('repository differs from the submitted form');
+    # add-project validates the resolved identity under its home lock. The submitted
+    # name and repository are prose for the agent, not equality constraints.
     !$agent || $agent eq ($r->{lead} eq 'competition' ? 'claude-code' : $r->{lead}) or fail('only the selected lead (or Claude bootstrap registrar for Competition) may register this project');
     print encode('UTF-8', brief($r)); exit;
 }

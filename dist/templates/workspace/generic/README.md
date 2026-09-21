@@ -463,15 +463,17 @@ values never pick a project; `--select <n>` and `MERCURY_PROJECT_SELECT=<n>` are
   The form matches the menu: burnt-orange Mercury wordmark, tagline, compact separators and a visible
   focus pointer. All fields and role choices fit a standard 24-row terminal; smaller windows scroll
   the fields while keeping INJECT/CANCEL and keyboard guidance visible. `NO_COLOR` is respected.
-  Enter a repository path such as `~/projects/sparkdev`, or `create a new folder ~/projects/sparkdev`;
-  the registering agent creates it if missing. All optional fields accept free-form text: investigation notes,
+  Enter a repository path or describe what you want, such as `create a new project folder ~/projects/test`
+  or `choose a suitable folder`. All text fields accept free-form requests. The registering agent
+  interprets the name and folder, creates the directory if needed, and records the resolved identity.
+  Optional context includes investigation notes,
   files or folders to find, one or more links, descriptions, and special instructions saved as hard
   project rules. Their formatting or availability does not block registration. The agents interpret
   the information and preserve the original text in the project brief. Choose Claude Code or Codex
   as lead; the other agent is the reviewer. Or choose **Competition** to leave both roles unassigned
   while they independently tackle and evaluate the first real task.
   Tab/Shift-Tab moves between fields and buttons; arrows edit text or switch the lead, Ctrl-J adds a
-  newline in the first job or any optional text field, and Enter activates **INJECT** or **CANCEL**.
+  newline in any text field, and Enter activates **INJECT** or **CANCEL**.
   INJECT launches both agents with matching instructions: with fixed roles the lead registers and the
   reviewer checks it; in Competition Claude only registers, then both perform independent blind passes. The submitted details, roles, and rules are saved in the project brief for future
   sessions. Escape or CANCEL returns to the menu without creating a project. Default on a fresh install.

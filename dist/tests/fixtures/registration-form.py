@@ -54,7 +54,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-form-') as tmp:
 
     p = validate(request)
     check('valid context round trips literally', p.returncode == 0 and json.loads(p.stdout) == request, p.stderr)
-    for key, value in [('project_name', ''), ('repo_dir', 'relative/path'), ('first_job', '  '),
+    for key, value in [('project_name', ''), ('repo_dir', ''), ('first_job', '  '),
                        ('special_instructions', '\x1b[2J'), ('lead', 'other'), ('reviewer', 'codex')]:
         p = validate({**request, key: value})
         check('refuse invalid ' + key, p.returncode != 0, p.stdout)
@@ -62,10 +62,10 @@ with tempfile.TemporaryDirectory(prefix='mercury-form-') as tmp:
                   'reference_url': '', 'special_instructions': ''})
     check('new repo and empty optional fields accepted', p.returncode == 0, p.stderr)
     p = validate({**request, 'repo_dir': '~/future repo'})
-    check('tilde path expands once using actual home', p.returncode == 0 and json.loads(p.stdout)['repo_dir'] == str(h/'future repo'))
+    check('tilde path preserved for agent interpretation', p.returncode == 0 and json.loads(p.stdout)['repo_dir'] == '~/future repo')
     for key in ['project_name', 'repo_dir']:
         p = validate({**request, key: 'bad\nfield'})
-        check('single line field refuses newline ' + key, p.returncode != 0)
+        check('multiline requests accepted ' + key, p.returncode == 0 and json.loads(p.stdout)[key] == 'bad\nfield')
 
     flexible = {**request,
                 'investigation_dir': 'Read ~/sparkqwen38.md and ./docs.\nAlso inspect /usr/local/bin/sparky1.\n\tMissing material can be gathered later.',
@@ -80,8 +80,11 @@ with tempfile.TemporaryDirectory(prefix='mercury-form-') as tmp:
     for value in ['example.org/docs', 'https://one.example\nhttps://two.example', 'Search the vendor docs', '']:
         p = validate({**request, 'reference_url': value})
         check('reference context requires no URL validation: ' + value, p.returncode == 0 and json.loads(p.stdout)['reference_url'] == value, p.stderr)
+    p = validate({**request, 'project_name': 'Please choose a name based on this description. ' * 8})
+    check('name description is not constrained to a final display name', p.returncode == 0, p.stderr)
     # Exercise exactly this arbitrary context through terminal launch and finalization below.
-    request = flexible
+    request = {**flexible, 'project_name': 'Call this Café test, or choose a clearer name.\nKeep it short.',
+               'repo_dir': 'create a new project folder ~/projects/test'}
 
     # Operator field report: creation wording and a Markdown investigation document.
     document = h/'sparkqwen38.md'
@@ -92,20 +95,24 @@ with tempfile.TemporaryDirectory(prefix='mercury-form-') as tmp:
               'investigation_dir': '~/sparkqwen38.md', 'reference_url': '',
               'special_instructions': 'we are going to go deep into low level engineering to optimize'}
     p = validate(sample)
-    expected = {**sample, 'repo_dir': str(h/'projects/sparkdev')}
-    check('reported Spark registration accepted and paths resolved', p.returncode == 0 and json.loads(p.stdout) == expected, p.stderr)
+    expected = sample
+    check('reported Spark registration preserved for agents', p.returncode == 0 and json.loads(p.stdout) == expected, p.stderr)
     check('validating creation instruction does not create repository', not (h/'projects').exists())
     for wording in ['Create a new folder "~/projects/spark dev"',
                     "please make a directory at '~/projects/spark dev'",
                     'create ~/projects/spark dev']:
         p = validate({**request, 'repo_dir': wording})
-        check('creation wording resolves literal path: ' + wording, p.returncode == 0 and json.loads(p.stdout)['repo_dir'] == str(h/'projects/spark dev'), p.stderr)
+        check('creation wording preserved: ' + wording, p.returncode == 0 and json.loads(p.stdout)['repo_dir'] == wording, p.stderr)
     p = validate({**request, 'repo_dir': 'create a new folder ' + str(repo)})
-    check('creation wording preserves shell metacharacters as path data', p.returncode == 0 and json.loads(p.stdout)['repo_dir'] == str(repo) and not (h/'SHOULD_NOT_EXIST').exists(), p.stderr)
+    check('creation wording preserves shell metacharacters as path data', p.returncode == 0 and json.loads(p.stdout)['repo_dir'] == 'create a new folder ' + str(repo) and not (h/'SHOULD_NOT_EXIST').exists(), p.stderr)
     p = validate({**request, 'repo_dir': 'create a new folder somewhere suitable'})
-    check('creation instruction still needs a definite path', p.returncode != 0)
+    check('agents may choose a suitable repository path', p.returncode == 0)
     p = validate({**request, 'repo_dir': str(document)})
-    check('repository cannot be an existing file', p.returncode != 0)
+    check('repository request can reference a document', p.returncode == 0 and json.loads(p.stdout)['repo_dir'] == str(document))
+    for value in ['relative/path', 'Use the project next to my existing checkout',
+                  'create a new project folder ~/projects/test', 'Choose somewhere suitable.\nUse a short name.']:
+        p = validate({**request, 'repo_dir': value})
+        check('repository prose round trips: ' + value, p.returncode == 0 and json.loads(p.stdout)['repo_dir'] == value, p.stderr)
     fifo = h/'investigation-pipe'
     os.mkfifo(fifo)
     p = validate({**request, 'investigation_dir': str(fifo)})
@@ -218,20 +225,20 @@ if sys.argv[1] == '-V': print('tmux 3.4')
         panes[bindings['MERCURY_AGENT']] = (bindings, argv[-1])
     check('lead and reviewer have matched prompts', 'registration lead' in panes['codex'][1] and
           'reviewer' in panes['claude-code'][1] and 'Do not register' in panes['claude-code'][1])
-    check('lead instructed to interpret optional context without blocking registration', 'Interpret the optional fields' in panes['codex'][1] and 'Do not delay registration' in panes['codex'][1])
+    check('lead instructed to interpret all context without blocking registration', 'Interpret all fields' in panes['codex'][1] and 'Do not delay registration' in panes['codex'][1])
     check('raw form text never becomes shell commands', not (h/'SHOULD_NOT_EXIST').exists() and
           all(request['special_instructions'] not in cmd for cmd in cmds))
-    def finalize(agent, name=request['project_name'], path=str(repo)):
+    def finalize(agent, name='Café test', path=str(repo)):
         return call('bash', str(src/'bin/mercury'), 'add-project', name, path, extra=panes[agent][0])
     old_record = (collab/'project.md').read_bytes()
     p = finalize('claude-code')
     check('reviewer cannot race lead registration', p.returncode != 0 and (collab/'project.md').read_bytes() == old_record, p.stderr)
-    p = finalize('codex', name='Different project')
-    check('lead cannot silently substitute form identity', p.returncode != 0 and (collab/'project.md').read_bytes() == old_record, p.stderr)
+    p = finalize('codex', path=str(document))
+    check('resolved repository must still be a directory', p.returncode != 0 and (collab/'project.md').read_bytes() == old_record, p.stderr)
     p = finalize('codex')
     brief = (collab/'project.md').read_text()
     check('lead finalizes same record with all durable context', p.returncode == 0 and 'state: ready' in brief and
-          all(request[k] in brief for k in ['first_job','investigation_dir','reference_url','special_instructions']) and
+          all(request[k] in brief for k in ['project_name','repo_dir','first_job','investigation_dir','reference_url','special_instructions']) and
           'Lead: codex' in brief and 'Reviewer: claude-code' in brief and 'hard rules' in brief, p.stderr+brief)
     check('request survives finalization for evidence', json.loads(saved.read_text()) == request)
     p = finalize('codex')
@@ -253,7 +260,7 @@ if sys.argv[1] == '-V': print('tmux 3.4')
     rc, out = finish(proc, fd, slave, before)
     check('form launches with creation wording and investigation document', rc == 0, out)
     second = next(x for x in projects.iterdir() if x.name not in baseline and (x/'project.md').is_file())
-    check('opposite roles and absent options saved correctly', json.loads((second/'state/registration.json').read_text()) == minimal)
+    check('opposite roles and absent options saved correctly', json.loads((second/'state/registration.json').read_text()) == {**minimal, 'repo_dir': 'create a new folder ~/new repository'})
     calls = [json.loads(x) for x in (h/'tmux.jsonl').read_text().splitlines()]
     panes = {}
     for x in calls:
@@ -272,7 +279,8 @@ if sys.argv[1] == '-V': print('tmux 3.4')
     # Competition is a third selection, with registration clerical work separate from team roles.
     (h/'tmux.jsonl').unlink()
     baseline = sorted(x.name for x in projects.iterdir())
-    competition = {**minimal, 'project_name':'Competition project', 'repo_dir':str(h/'competition repo'),
+    competition_repo = h/'competition repo'
+    competition = {**minimal, 'project_name':'Competition project', 'repo_dir':'Choose a suitable folder for the competition project',
                    'lead':'competition', 'reviewer':'unassigned'}
     proc, fd, slave, before = terminal(['bash', str(src/'bin/mercury')])
     read_until(proc, fd, b'Number ['); os.write(fd,b'0\r'); read_until(proc,fd,b'INJECT')
@@ -293,11 +301,11 @@ if sys.argv[1] == '-V': print('tmux 3.4')
         if 'MERCURY_AGENT' in bindings: panes[bindings['MERCURY_AGENT']]=(bindings,argv[-1])
     check('both prompts require competition without assigning lead',all('Neither agent is lead or reviewer' in p[1] and 'mercury team guide' in p[1] for p in panes.values()))
     check('only bootstrap registrar creates repository', 'bootstrap registrar' in panes['claude-code'][1] and 'Do not register' in panes['codex'][1])
-    Path(competition['repo_dir']).mkdir()
-    p=call('bash',str(src/'bin/mercury'),'add-project',competition['project_name'],competition['repo_dir'],extra=panes['codex'][0])
+    competition_repo.mkdir()
+    p=call('bash',str(src/'bin/mercury'),'add-project',competition['project_name'],str(competition_repo),extra=panes['codex'][0])
     check('competitor cannot race bootstrap registration',p.returncode!=0)
-    p=call('bash',str(src/'bin/mercury'),'add-project',competition['project_name'],competition['repo_dir'],extra=panes['claude-code'][0])
-    check('bootstrap finalizes without team assignment',p.returncode==0 and 'Initial roles: unassigned (Competition)' in (third/'project.md').read_text(),p.stderr)
+    p=call('bash',str(src/'bin/mercury'),'add-project',competition['project_name'],str(competition_repo),extra=panes['claude-code'][0])
+    check('bootstrap finalizes interpreted request without team assignment',p.returncode==0 and 'Initial roles: unassigned (Competition)' in (third/'project.md').read_text() and competition['repo_dir'] in (third/'project.md').read_text(),p.stderr)
     # Returning launches resolve the finished brief; form text is never treated as a new task again.
     (h/'tmux.jsonl').unlink()
     p = call('bash', str(src/'bin/mercury'), '--select', '4')

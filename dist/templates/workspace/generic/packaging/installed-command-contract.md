@@ -694,28 +694,28 @@ updated: 2026-09-17T21:34:31-05:00 by claude-code; protocol_version: 1
 
 Registration form extension — codex, 2026-09-21, protocol_version: 1:
 Interactive menu choice 0 opens `bin/mercury-register-form` (core Perl, no additional UI framework).
-Required: project name, repository path (~/ accepted, missing directory allowed), first job.
-Creation wording such as `create a new folder ~/projects/sparkdev` is normalized to an absolute
-path without shell evaluation; only the selected lead creates the directory. Quoted paths are accepted.
-Optional: free-form investigation context, reference links/notes, and special instructions. These
-are preserved text for agents to interpret, with no path/existence/readability/type or URL-format gate,
-no optional path expansion, and no filesystem or network access to resolve optional values. The JSON
-keys `investigation_dir` and `reference_url` remain compatible; both may contain multiline prose,
-multiple references, relative paths, missing locations or bare domains. Pasted tabs are retained;
-line endings normalize to LF. The first job and optional fields allow 12,000 characters each; text
-type, terminal control-character, required-identity and role checks remain. The brief keeps original
+Required: project name request, repository request, first job. Every text field is free-form,
+agent-interpreted text: no path parsing, expansion, existence/type checking or URL-format gate.
+The name and repository may be prose, relative paths, multiline instructions, or a request to
+choose a suitable destination. Original values remain unchanged in registration.json. Agents
+resolve a display name and absolute repository directory and create it if missing. The form
+never evaluates user text as a shell command. All six fields permit 12,000 characters and
+multiline text; pasted tabs are retained and terminal line endings normalize to LF. JSON shape,
+text type, terminal control-character, required-field and role checks remain. The brief keeps the
+original name/repository requests beside the canonical identity, and original optional
 context in Investigation Material and Reference Information; special instructions remain hard rules.
 Agents resolve references after registration, report unavailable material, continue where possible,
 and ask only when ambiguity prevents progress. Interpretation does not silently replace Operator rules.
 Lead defaults to claude-code, reviewer to codex; switching the lead swaps the roles. Tab/Shift-Tab
-navigates, Enter advances/activates the focused button, Ctrl-J inserts a newline in any context field,
+navigates, Enter advances/activates the focused button, Ctrl-J inserts a newline in any text field,
 and Escape/CANCEL returns to the menu without allocating a record or touching tmux. Bracketed paste
 is text, never a button press or command. Empty required fields and invalid values keep the form open.
 Only INJECT proceeds to the existing permanent provisional allocation. Before any agent starts,
 the validated request is saved as `<collab>/state/registration.json` (mode 0600). Agent prompts name
 that file instead of interpolating user text into shell commands. The selected lead alone registers;
-the reviewer receives matching wait/verify instructions. A form-backed finalizer checks the exact name,
-canonical repository and selected agent under the home lock, then includes all supplied context,
+the reviewer receives matching wait/verify instructions. A form-backed finalizer checks the selected agent and validates the resolved name and canonical
+repository under the home lock using standard registration checks. It does not require equality
+with submitted prose. It includes all supplied context,
 roles and Operator hard rules in the same atomic ready-record publication. The submitted request is
 retained as evidence. Import refuses to replace a form-backed project; explicit operator finalization
 outside an agent pane remains available for recovery. Standard registration validation still applies.
