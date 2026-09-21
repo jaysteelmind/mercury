@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# codex — 2026-09-18 — protocol_version: 1
+# codex — 2026-09-21 — protocol_version: 1
 # S6a: source selection and refresh comparisons; all writes are in a disposable HOME.
 set -uo pipefail
 ROOT="${MERCURY_SOURCE_ROOT_UNDER_TEST:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)}"
@@ -117,7 +117,7 @@ out="$(upd --check --from "$WORK/no-channel" 2>&1)"; rc=$?
 # The end-to-end default source chain is exercised only in acceptance runs (fast red controls skip it).
 if [ "${MERCURY_TEST_SKIP_INSTALL:-0}" != 1 ]; then
  base "$TEST_SHELL" "$APP/bin/mercury-package" build --source "$SRC" --output "$WORK/export" > "$WORK/build.log" 2>&1; rc=$?
- [ "$rc" -eq 0 ] || { no S12-package-build "$(tail -n 6 "$WORK/build.log")"; printf 'source-home: %s passed, %s failed\n' "$pass" "$fail"; exit 1; }
+ [ "$rc" -eq 0 ] || { no S12-package-build "$(cat "$WORK/build.log")"; printf 'source-home: %s passed, %s failed\n' "$pass" "$fail"; exit 1; }
  base "$TEST_SHELL" "$WORK/export/install.sh" --install --confirm --source "$WORK/export" --workspace "$SRC" --version initial > "$WORK/install.log" 2>&1; rc=$?
  [ "$rc" -eq 0 ] || { no S12-install "$(tail -n 6 "$WORK/install.log")"; exit 1; }
  before="$(snap "$SRC")"; out="$(upd --check 2>&1)"; rc=$?
@@ -131,8 +131,8 @@ if [ "${MERCURY_TEST_SKIP_INSTALL:-0}" != 1 ]; then
  # Existing live deferral is selected by the same source-role branch for the fallback.
  printf '\n# live update fixture\n' >> "$SRC/bin/mercury-project"
  mkdir -p "$SRC/state/live"; printf '%s\n' "$$" > "$SRC/state/live/mercury-live.pid"
- upd --confirm --version deferred-home > "$WORK/deferred.log" 2>&1; rc=$?
- [ "$rc" -eq 0 ] && [ "$(readlink "$UPROOT/current")" = "$old" ] && [ -f "$UPROOT/pending" ] && ok S15-default-source-live-deferred || no S15-default-source-live-deferred "rc=$rc $(tail -n 8 "$WORK/deferred.log")"
+ upd --confirm --defer --version deferred-home > "$WORK/deferred.log" 2>&1; rc=$?
+ [ "$rc" -eq 0 ] && [ "$(readlink "$UPROOT/current")" = "$old" ] && [ -f "$UPROOT/pending" ] && ok S15-explicit-source-live-deferred || no S15-explicit-source-live-deferred "rc=$rc $(tail -n 8 "$WORK/deferred.log")"
 fi
 printf '\nsource-home: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

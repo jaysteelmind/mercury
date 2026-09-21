@@ -2,6 +2,7 @@
 # codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1
 # Revised by codex at 2026-09-09T19:30:55-05:00; protocol_version: 1
 # Mercury installer. Dry-run prints the plan; real install requires --install --confirm.
+# codex — 2026-09-21 — protocol_version: 1: verified shutdown before updater activation.
 set -euo pipefail
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
@@ -43,6 +44,7 @@ INVENTORY_HASH=""
 RECORD_PENDING=""
 DISCARD_PENDING_OP=0
 DEFER_IF_LIVE=0   # decide stage-vs-publish AFTER candidate verification: a live session gets a pending record
+STOP_SESSIONS=0  # updater policy; direct/manual installs retain their existing behavior
 # Comparison identity for install paths: physical when the path exists, textual tail otherwise.
 norm_path() { mercury_physical_path "$1" 2>/dev/null || printf '%s\n' "$1"; }
 link_identity() { printf '%s/%s\n' "$(norm_path "$(dirname "$1")")" "$(basename "$1")"; }
@@ -401,6 +403,9 @@ run_activate() {
   # Required checks BEFORE the current commit (the target's own tooling, after verification).
   INSTALL_DIR="$target"
   post_install_verify
+  if [ "$STOP_SESSIONS" -eq 1 ]; then
+    mercury_without_lock perl "$SCRIPT_DIR/bin/mercury-update-session" stop "$CURRENT_LINK" "$WORKSPACE_DIR" || die 'session shutdown failed; current version preserved'
+  fi
   if [ "$DEFER_IF_LIVE" -eq 1 ] && installer_session_live; then
     # A session became live: record the intent instead of publishing (the same guarded writer).
     PENDING_HASH="${PENDING_HASH:-$recomputed}"; RELEASE="$(marker_field "$target" release)"; CHANNEL_COMMIT="$(marker_field "$target" channel_commit)"; STATE_SCHEMA="$(marker_field "$target" state_schema)"
@@ -686,6 +691,9 @@ run_install() {
   init_or_reuse_workspace
   verify_installed_tree
   post_install_verify
+  if [ "$STOP_SESSIONS" -eq 1 ] && [ "$STAGE_ONLY" -eq 0 ]; then
+    mercury_without_lock perl "$SCRIPT_DIR/bin/mercury-update-session" stop "$CURRENT_LINK" "$WORKSPACE_DIR" || die 'session shutdown failed; current version preserved'
+  fi
   # R1: the stage-vs-publish decision is taken HERE — after the candidate's own checks, under the install
   # lock — never from a liveness observation made before the build.
   if [ "$STAGE_ONLY" -eq 0 ] && [ "$DEFER_IF_LIVE" -eq 1 ] && installer_session_live; then
@@ -805,6 +813,7 @@ while [ $# -gt 0 ]; do
     --ref) [ $# -ge 2 ] || die "--ref requires a value"; CHANNEL_REF="$2"; shift 2 ;;
     --stage-only) STAGE_ONLY=1; shift ;;
     --defer-if-live) DEFER_IF_LIVE=1; shift ;;
+    --stop-sessions) STOP_SESSIONS=1; shift ;;
     --activate) [ $# -ge 2 ] || die "--activate requires DIR"; ACTIVATE="$2"; INSTALL=1; CONFIRM=1; shift 2 ;;
     --expected-current) [ $# -ge 2 ] || die "--expected-current requires a path"; EXPECTED_CURRENT="$2"; shift 2 ;;
     --pending-hash) [ $# -ge 2 ] || die "--pending-hash requires a hash"; PENDING_HASH="$2"; shift 2 ;;

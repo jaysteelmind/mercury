@@ -131,7 +131,7 @@ mercury_update_notice() {
     esac
   fi
   if [ -f "$MERCURY_INSTALL_ROOT_DIR/pending" ]; then
-    printf 'mercury: update pending: %s staged; it activates at the next idle launch, or now with: mercury update --activate-pending\n' "$(sed -n 's/^candidate=//p' "$MERCURY_INSTALL_ROOT_DIR/pending" | head -n 1)" >&2
+    printf 'mercury: update pending: %s staged; it activates at the next idle launch, or stop Mercury sessions and activate with: mercury update\n' "$(sed -n 's/^candidate=//p' "$MERCURY_INSTALL_ROOT_DIR/pending" | head -n 1)" >&2
   fi
 }
 # Deferred activation at launch: only the INSTALLED launcher, only when no coordinator is alive, local and
@@ -478,7 +478,14 @@ mercury_runtime_coordinator_alive() { # a live coordinator owns $LIVE_DIR right 
 # released PATH | notours | error WHAT.
 mercury_claim_step() {
   perl -MFcntl=:flock,O_CREAT,O_RDWR,O_NOFOLLOW -e '
-    my ($mode,$live,$session,$pid,$launch,$ts,$homelock,$homewait) = @ARGV; $homewait = 0 unless defined $homewait && $homewait =~ /^[0-9]+$/;
+    my ($mode,$live,$session,$pid,$launch,$ts,$homelock,$homewait,$installlock) = @ARGV; $homewait = 0 unless defined $homewait && $homewait =~ /^[0-9]+$/;
+    # codex — 2026-09-21 — protocol_version: 1: reject new admission during an installer transaction.
+    # Keep this shared probe through runtime claim publication; release mode must always be available.
+    my $install_guard;
+    if ($mode ne "release" && defined($installlock) && (-e $installlock || -l $installlock)) {
+      if (-l $installlock || !-f $installlock || !sysopen($install_guard,$installlock,O_RDWR|O_NOFOLLOW)) { print "transaction unsafe-install-lock\n"; exit 0 }
+      if (!flock($install_guard,LOCK_SH|LOCK_NB)) { print "transaction install-lock-held\n"; exit 0 }
+    }
     # S4: a SHORT home transaction (another launch allocating its record, a registration, a repair) is waited for
     # (bounded); a long one (migration, rollback) still refuses the launch once the wait expires.
     sub home_probe { my ($h) = @_; return 1 if flock($h, LOCK_SH|LOCK_NB); return 0 unless $homewait > 0;
@@ -527,7 +534,7 @@ mercury_claim_step() {
       print "released $moved\n"; exit 0;
     }
     print "error mode\n";
-  ' "$1" "$LIVE_DIR" "$SESSION" "$$" "$MERCURY_LAUNCH_ID" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${HOME_ROOT:-}/.mercury-home.lock" "$(mercury_home_lock_wait)"
+  ' "$1" "$LIVE_DIR" "$SESSION" "$$" "$MERCURY_LAUNCH_ID" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${HOME_ROOT:-}/.mercury-home.lock" "$(mercury_home_lock_wait)" "${MERCURY_INSTALL_ROOT_DIR:-}/.install.lock"
 }
 mercury_home_lock_wait() { local w="${MERCURY_LOCK_WAIT_SECONDS:-15}"; case "$w" in ''|*[!0-9]*) w=15 ;; esac; printf '%s\n' "$w"; }
 mercury_discard_parked_claim() { # PATH (a parked, uniquely named claim directory): delete it, then its parent
@@ -543,6 +550,7 @@ mercury_reserve_runtime() {
     out="$(mercury_claim_step inspect)"; kind="${out%% *}"; rest="${out#* }"
     case "$kind" in
       transaction)
+        case "$rest" in *install-lock*) echo "mercury: an install/update transaction holds the installation lock ($rest); retry the launch after it completes" >&2; exit 2;; esac
         echo "mercury: a home transaction is in progress on $HOME_ROOT (migration, rollback, registration or repair holds $HOME_ROOT/.mercury-home.lock; $rest) - launches are refused until it completes" >&2; exit 2 ;;
       live)
         hpid="${rest%% *}"
@@ -555,6 +563,7 @@ mercury_reserve_runtime() {
     case "$kind" in
       acquired) ;;
       transaction)
+        case "$rest" in *install-lock*) echo "mercury: an install/update transaction holds the installation lock ($rest); retry the launch after it completes" >&2; exit 2;; esac
         echo "mercury: a home transaction is in progress on $HOME_ROOT (migration, rollback, registration or repair holds $HOME_ROOT/.mercury-home.lock; $rest) - launches are refused until it completes" >&2; exit 2 ;;
       held)
         hpid="${rest%% *}"

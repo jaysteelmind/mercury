@@ -1,0 +1,180 @@
+#!/usr/bin/env perl
+# codex — 2026-09-21 — protocol_version: 1
+# Verified update shutdown and a terminal-independent worker. Core Perl only.
+use strict;
+use warnings;
+use Cwd qw(abs_path);
+use Fcntl qw(:DEFAULT :mode);
+use POSIX qw(setsid WNOHANG strftime);
+use File::Temp qw(tempdir);
+use IO::Handle;
+use IO::Socket::UNIX;
+use Socket qw(SOCK_STREAM);
+use Errno qw(ECONNREFUSED ENOENT ESRCH);
+use Time::HiRes qw(sleep time);
+sub fail { die "mercury update sessions: $_[0]\n" }
+sub capture {
+    my @cmd=@_;
+    my $pid=open(my $f,'-|'); defined($pid) or fail('cannot start inspection');
+    if (!$pid) { open STDERR,'>', '/dev/null'; exec @cmd; exit 127 }
+    local $/; my $s=<$f>//''; close($f); return ($?==0,$s);
+}
+my $mode=shift(@ARGV)//'';
+if ($mode eq 'run') {
+    my $root=shift @ARGV; @ARGV && -d $root && !-l $root or fail('worker requires a real installation directory and command');
+    umask 0077;
+    my $dir=tempdir('update-run-XXXXXXXX',DIR=>$root,CLEANUP=>0);
+    open(my $log,'> :raw',"$dir/output.log") or fail("worker log: $!"); close $log;
+    print "UPDATE_WORKER log=$dir/output.log status=$dir/status note=Mercury sessions will close after verification; this worker survives session closure\n";
+    STDOUT->flush;
+    my $monitor=fork(); defined($monitor) or fail('cannot fork update monitor');
+    if (!$monitor) {
+        setsid()>=0 or fail('cannot detach update monitor');
+        open STDIN,'<','/dev/null' or exit 1;
+        open STDOUT,'>>',"$dir/output.log" or exit 1;
+        open STDERR,'>&',\*STDOUT or exit 1;
+        STDOUT->autoflush(1); STDERR->autoflush(1);
+        $SIG{HUP}='IGNORE';
+        my $worker=fork(); defined($worker) or exit 1;
+        if (!$worker) {
+            $ENV{MERCURY_UPDATE_WORKER_PID}=$$;
+            $ENV{MERCURY_UPDATE_MONITOR_PID}=getppid();
+            exec @ARGV; exit 127;
+        }
+        waitpid($worker,0);
+        my $status=$?; my $rc=($status & 127) ? 128+($status & 127) : $status>>8;
+        open(my $f,'>',"$dir/.status") or exit 1;
+        print {$f} "$rc\n"; close($f) or exit 1;
+        rename("$dir/.status","$dir/status") or exit 1;
+        exit $rc;
+    }
+    open(my $reader,'< :raw',"$dir/output.log") or fail('cannot follow update log');
+    STDOUT->autoflush(1);
+    while (1) {
+        while (sysread($reader,my $chunk,8192)) { print $chunk }
+        last if waitpid($monitor,WNOHANG)==$monitor;
+        sleep .1;
+    }
+    while (sysread($reader,my $chunk,8192)) { print $chunk }
+    open(my $status,'<',"$dir/status") or fail("worker interrupted; inspect $dir/output.log");
+    my $rc=<$status>; chomp $rc; exit $rc;
+}
+$mode eq 'stop' && @ARGV==2 or fail('usage: mercury-update-session run ROOT COMMAND... | stop CURRENT WORKSPACE');
+my ($current,$workspace)=@ARGV;
+my $root; # Use the containing directory of current, not the target of its symlink.
+$current =~ m{\A(/.*)/[^/]+\z} or fail('current link must be absolute');
+$root=abs_path($1); defined($root) && -d "$root/versions" or fail('invalid installation root');
+sub table {
+    my ($ok,$text)=capture('ps','-eo','uid=,pid=,ppid=,lstart=,stat=,args=');
+    $ok && length($text) or fail('cannot inspect process identities; no shutdown');
+    my %rows;
+    for (split /\n/,$text) {
+        /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d+)\s+(\S+)\s+(.*)$/ or next;
+        next if $1 != $< || $5 =~ /^Z/;
+        my ($uid,$pid,$ppid,$start,$stat,$args)=($1,$2,$3,$4,$5,$6);
+        # Linux boot ticks strengthen the portable ps start-time identity against fast PID reuse.
+        if (open(my $f,'<',"/proc/$pid/stat")) {
+            my $line=<$f>//''; close $f;
+            if ($line =~ /^\d+ \(.*\) (.*)$/) {my @v=split / /,$1; $start.=':'.$v[19] if defined $v[19]}
+        }
+        $rows{$pid}={parent=>$ppid,token=>"$uid|$start|$args",args=>$args};
+    }
+    return \%rows;
+}
+sub owned_app {
+    my ($app)=@_; return 0 unless defined($app) && $app =~ m{\A/} && $app !~ /[\x00-\x1f\x7f]/;
+    my $p=abs_path($app); return 0 unless defined $p;
+    return 0 unless $p =~ m{\A\Q$root\E/versions/[^/]+\z};
+    return 0 if -l "$p/.mercury-install-root";
+    open(my $f,'<',"$p/.mercury-install-root") or return 0;
+    my $link=''; while (<$f>) {chomp; $link=$1 if /^current_link: (.*)$/} close $f;
+    return 0 unless $link =~ m{\A(/.*)/[^/]+\z};
+    return (abs_path($1)//'') eq $root;
+}
+my %sockets;
+if (($ENV{TMUX}//'') =~ /\A(.+),\d+,\d+\z/) {$sockets{$1}=1}
+my $base=($ENV{TMUX_TMPDIR}//'/tmp').'/tmux-'.$<;
+if (opendir(my $d,$base)) {while (my $name=readdir $d) {next if $name =~ /^\./; $sockets{"$base/$name"}=1} closedir $d}
+sub sessions {
+    my @owned;
+    for my $socket (sort keys %sockets) {
+        my @st=lstat($socket); next unless @st && S_ISSOCK($st[2]) && $st[4]==$<;
+        my ($ok,$out)=capture('tmux','-S',$socket,'list-sessions','-F','#{session_id}|#{session_created}|#{session_name}');
+        if (!$ok) {
+            # A server closing its last session can leave its socket behind. Only
+            # connection refusal/absence proves it is gone; other errors refuse.
+            my $probe=IO::Socket::UNIX->new(Type=>SOCK_STREAM,Peer=>$socket);
+            if (!$probe && ($! == ECONNREFUSED || $! == ENOENT)) { next }
+            close $probe if $probe;
+            fail("cannot inspect tmux socket $socket; no guessing");
+        }
+        my @all;
+        for my $line (split /\n/,$out) {
+            my ($id,$created,$name)=split /\|/,$line,3;
+            defined($name) && $id =~ /^\$\d+$/ && $created =~ /^\d+$/ or fail('invalid tmux identity');
+            my ($bound,$value)=capture('tmux','-S',$socket,'show-environment','-t',$id,'MERCURY_APP');
+            my $app=$bound && $value =~ /^MERCURY_APP=(.*)\n?$/ ? $1 : '';
+            my ($panes_ok,$panes)=capture('tmux','-S',$socket,'list-panes','-s','-t',$id,'-F','#{pane_pid}');
+            $panes_ok or fail('session changed during shutdown inspection; retry');
+            my @pids=grep {/^[0-9]+$/} split /\n/,$panes;
+            push @all,{socket=>$socket,id=>$id,created=>$created,name=>$name,app=>$app,owned=>owned_app($app),pids=>\@pids};
+        }
+        my %foreign=map {$_=>1} map {@{$_->{pids}}} grep {!$_->{owned}} @all;
+        for my $s (grep {$_->{owned}} @all) {
+            !grep {$foreign{$_}} @{$s->{pids}} or fail('Mercury shares a tmux window with an unrelated session; separate it before updating');
+            push @owned,$s;
+        }
+    }
+    return @owned;
+}
+sub stopped { my ($before,$pid,$now)=@_; return !exists($now->{$pid}) || $before->{$pid}{token} ne $now->{$pid}{token} }
+STDOUT->autoflush(1);
+for my $round (1..2) {
+    my @sessions=sessions(); my $before=table(); my (%targets,%protected);
+    # Protect this worker, monitor, their ancestors and their descendants, even inside a target pane.
+    my $p=$$; while ($p && exists($before->{$p}) && !$protected{$p}) {$protected{$p}=1; $p=$before->{$p}{parent}}
+    my $monitor=$ENV{MERCURY_UPDATE_MONITOR_PID}//'';
+    my %worker=($$=>1); $worker{$monitor}=1 if $monitor =~ /^\d+$/ && $protected{$monitor};
+    my $changed=1;
+    while ($changed) {$changed=0; for my $pid (keys %$before) {if (!$worker{$pid} && $worker{$before->{$pid}{parent}}) {$worker{$pid}=1; $changed=1}}}
+    @protected{keys %worker}=(1) x keys(%worker);
+    for my $s (@sessions) {$targets{$_}=1 for @{$s->{pids}}}
+    for my $pid (keys %$before) {
+        my $args=$before->{$pid}{args};
+        # Exact coordinator executable position, not any command containing a Mercury-looking string.
+        if ($args =~ m{\A(?:(?:/\S*/)?(?:bash|sh)\s+)?(\Q$root\E/versions/[^/]+/bin/mercury-live)(?:\s+(?:run|daemon))?\s*\z}) {
+            my $app=$1; $app =~ s{/bin/mercury-live$}{};
+            $targets{$pid}=1 if owned_app($app);
+        }
+    }
+    $changed=1;
+    while ($changed) {$changed=0; for my $pid (keys %$before) {if (!$targets{$pid} && $targets{$before->{$pid}{parent}}) {$targets{$pid}=1; $changed=1}}}
+    delete @targets{keys %protected};
+    last unless @sessions || keys %targets;
+    for my $s (@sessions) {
+        my ($ok,$identity)=capture('tmux','-S',$s->{socket},'display-message','-p','-t',$s->{id},'#{session_created}'); chomp $identity;
+        my ($bound,$app)=capture('tmux','-S',$s->{socket},'show-environment','-t',$s->{id},'MERCURY_APP');
+        $ok && $identity eq $s->{created} && $bound && $app eq "MERCURY_APP=$s->{app}\n" or fail('session identity changed before shutdown; retry');
+        print "UPDATE_STOP session=$s->{name} socket=$s->{socket}\n";
+    }
+    # Verify each PID immediately before TERM; never signal based only on a saved PID file.
+    for my $pid (sort {$b<=>$a} keys %targets) {
+        my $now=table(); next if stopped($before,$pid,$now);
+        kill('TERM',$pid) or $! == ESRCH or fail("cannot stop owned process $pid: $!");
+    }
+    for my $s (@sessions) {
+        my ($exists)=capture('tmux','-S',$s->{socket},'has-session','-t',$s->{id}); next unless $exists;
+        my ($bound,$app)=capture('tmux','-S',$s->{socket},'show-environment','-t',$s->{id},'MERCURY_APP');
+        my ($ok,$created)=capture('tmux','-S',$s->{socket},'display-message','-p','-t',$s->{id},'#{session_created}'); chomp $created;
+        $ok && $created eq $s->{created} && $bound && $app eq "MERCURY_APP=$s->{app}\n" or fail('session binding changed before close');
+        capture('tmux','-S',$s->{socket},'kill-session','-t',$s->{id});
+    }
+    my $deadline=time()+8; my @alive;
+    do {
+        my $now=table(); @alive=grep {!stopped($before,$_,$now)} keys %targets;
+        last unless @alive; sleep .1;
+    } while (time()<$deadline);
+    @alive and fail('owned processes did not stop after TERM: '.join(',',@alive).'; current version remains unchanged');
+}
+my @remaining=sessions(); @remaining and fail('Mercury sessions appeared during shutdown; retry');
+print "UPDATE_STOP PASS installation=$root\n";

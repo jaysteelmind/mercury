@@ -1,3 +1,4 @@
+<!-- codex — 2026-09-21 — protocol_version: 1: verified update session shutdown -->
 <!-- codex — 2026-09-21 — protocol_version: 1: competition and persistent team roles -->
 <!-- codex — 2026-09-21 — protocol_version: 1: free-form optional onboarding context -->
 <!-- codex — 2026-09-21 — protocol_version: 1: creation wording and investigation files -->
@@ -572,10 +573,16 @@ into Mercury with its context intact:
 - `mercury --update` (also `mercury update`) — one command on a consumer host: fetch the configured channel into a private,
   push-disabled cache under the install root, verify the fetched commit's exact git objects with the
   INSTALLED tool (nothing fetched runs before that), install the release as `versions/<release>-<sha>`
-  through the unchanged install chain, and repoint `current`. While a Mercury session is live the
-  release is staged and recorded as pending instead (`<install root>/pending`, bound to the expected
-  current and the verified inventory); it activates at the next idle launch, with `--activate-pending`,
-  or immediately with `--activate-now` (running sessions keep their version). `--check` only reports:
+  through the install chain, stop that installation's Mercury sessions after candidate verification,
+  and repoint `current`. Running tasks are interrupted; saved project and conversation files remain.
+  Launch Mercury again after completion. If invoked inside Mercury, its pane closes but a detached
+  worker finishes; the printed `update-run-*/output.log` and `status` paths retain output and exit status
+  (`0` means success). Unrelated tmux sessions and other installations are preserved. A failed candidate
+  check leaves sessions running; a shutdown failure leaves the current version unchanged.
+  `--defer` keeps sessions running and stages a pending release instead (`<install root>/pending`);
+  `--activate-pending` activates only when idle. `--activate-now` publishes immediately while existing
+  sessions keep their version. A normal update also verifies and activates an existing pending release
+  using the shutdown policy. `--check` only reports:
   exit 0 up-to-date, 10 available, 11 fetch failed (the installed app stays usable offline), 3
   unverifiable (tampered, no manifest, or a rewind of the installed commit without `--allow-rewind`),
   12 not installed; it writes the cache and one status line (`update-check.tsv`), nothing else.
@@ -594,7 +601,7 @@ into Mercury with its context intact:
   With no `update.conf` and no explicit channel, a publishing home is selected automatically: it must
   contain `bin/mercury`, `packaging/manifest.tsv` and the source-only `packaging/frozen-repo/install.sh`
   and `pre-push`. The command prints `SOURCE_DEFAULT home=... evidence=...`, uses the existing source
-  update checks and live-session deferral, and writes no configuration. Consumer copies lack those
+  update checks and session shutdown policy, and writes no configuration. Consumer copies lack those
   source-only tools and still need a channel. Any existing configuration (including empty/invalid
   configuration) or explicit channel prevents this fallback; a broken channel never selects local code.
   `--source` with `--from`/`--save` is refused. Existing workspaces and development source files are

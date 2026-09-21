@@ -41,7 +41,7 @@ case "\$1" in
 esac
 STUB
 chmod +x "$SRC/bin/mercury"
-for t in mercury-package mercury-install-state.sh mercury-workspace.sh mercury-resolve.sh mercury-update mercury-doctor mercury-memory mercury-emit.sh; do cp -p "$ROOT/bin/$t" "$SRC/bin/"; done
+for t in mercury-package mercury-install-state.sh mercury-workspace.sh mercury-resolve.sh mercury-update mercury-update-session mercury-doctor mercury-memory mercury-emit.sh; do cp -p "$ROOT/bin/$t" "$SRC/bin/"; done
 printf '#!/usr/bin/env bash\n# fixture static verifier (the real one inspects the real tree; covered by its own suites)\nprintf "ok: verification profile selected: generic (fixture)\\n"\n' > "$SRC/bin/mercury-verify"; chmod +x "$SRC/bin/mercury-verify"
 cp -p "$ROOT/install.sh" "$SRC/install.sh"; cp -p "$ROOT/packaging/frozen-repo/"* "$SRC/packaging/frozen-repo/"
 printf 'local-profile\tprefix\tpackaging/frozen-repo/\tx\nship\tprefix\tbin/\tx\nship\tprefix\ttests/\tx\nship\tprefix\ttemplates/\tx\nship\tprefix\tpackaging/\tx\nship\texact\tinstall.sh\tx\nship\texact\tPROTOCOL_VERSION\tx\nship\texact\t.gitignore\tx\n' > "$SRC/packaging/manifest.tsv"
@@ -108,7 +108,7 @@ rm -f "$H/.local/bin/git"
 # C2: one-command apply -> new version <release>-<sha>, marker fields, current repointed, log row; the fetched code never ran before verification
 printf 'x\n' >> "$SRC/tests/t.sh"   # keep source moving for later releases
 sentinel="$WORK/ran-before-verify"
-out="$(run SENTINEL_ON_EXEC="$sentinel" "$TEST_SHELL" "$CUR/bin/mercury-update" 2>&1)"; rc=$?
+out="$(run SENTINEL_ON_EXEC="$sentinel" "$TEST_SHELL" "$CUR/bin/mercury-update" --defer 2>&1)"; rc=$?
 V2="$(readlink "$CUR")"
 if [ "$rc" -eq 0 ] && [ "$V2" != "$V1" ] && [ -f "$V2/.mercury-install-root" ] && grep -q '^inventory_hash: [0-9a-f]\{64\}$' "$V2/.mercury-install-root" && grep -q "^release: $today" "$V2/.mercury-install-root" && grep -q "^channel_commit: $R2$" "$V2/.mercury-install-root" \
    && case "$(basename "$V2")" in "$today"*-"$(run git -C "$DIST" rev-parse --short HEAD)") true;; *) false;; esac && grep -q 'result=success' "$ROOTDIR/update.log"; then ok C2-one-command-update-installs-release; else no C2-apply "rc=$rc V2=$V2 $(echo "$out" | tail -4)"; fi
@@ -119,7 +119,7 @@ out="$(upd 2>&1)"; rc=$?
 # tampered remote commit (payload changed, manifest stale): refused, nothing executed from it, nothing installed
 TAMPER="$WORK/tamper"; run git clone -q "$REMOTE" "$TAMPER" 2>/dev/null
 ( cd "$TAMPER" && printf 'evil\n' >> dist/bin/mercury && run git commit -q -am 'tamper' && run git push -q origin main 2>/dev/null ) || true
-out="$(run SENTINEL_ON_EXEC="$sentinel" "$TEST_SHELL" "$CUR/bin/mercury-update" 2>&1)"; rc=$?
+out="$(run SENTINEL_ON_EXEC="$sentinel" "$TEST_SHELL" "$CUR/bin/mercury-update" --defer 2>&1)"; rc=$?
 [ "$rc" -eq 3 ] && echo "$out" | grep -q 'result=unverifiable' && [ ! -e "$sentinel" ] && [ "$(readlink "$CUR")" = "$V2" ] && ok C2-tampered-remote-refused-before-execution || no C2-tampered "rc=$rc sentinel=$( [ -e "$sentinel" ] && echo RAN) $(echo "$out" | tail -2)"
 ( cd "$TAMPER" && run git reset -q --hard "$R2" && run git push -q -f origin main 2>/dev/null )
 # rewind: remote reset to the FIRST release -> refused (commit not a descendant of the installed channel_commit)
@@ -142,10 +142,11 @@ out="$(run MERCURY_HOME="$H/.mercury-proj" MERCURY_PROJECT="$WORK/stale" "$TEST_
 [ "$rc" -eq 0 ] && echo "$out" | grep -q "^UPDATE source=$SRC2 " && ! echo "$out" | grep -q 'channel=' && ok A2-source-precedes-channel || no A2-precedence "rc=$rc $(echo "$out" | head -2)"
 [ "$(retained)" = "$before_ret" ] && ok A2-inherited-bindings-change-nothing || no A2-inherited "digest changed"
 
-# C4: live coordinator -> staged + pending; --activate-now publishes; activate-pending when idle; revalidation
+# codex — 2026-09-21 — protocol_version: 1: deferral is now explicit; normal shutdown is tested by mercury-update-stop.
+# C4: live coordinator + --defer -> staged + pending; --activate-now publishes; activate-pending when idle; revalidation
 printf 'r3\n' > "$SRC/tests/t.sh"; release || no C4-third-release "$(tail -3 "$WORK/release.log")"; R3="$(run git -C "$DIST" rev-parse HEAD)"
 LIVE="$WORK/live"; mkdir -p "$LIVE"; sleep 300 & lp=$!; printf '%s\n' "$lp" > "$LIVE/mercury-live.pid"
-out="$(run MERCURY_LIVE_DIR="$LIVE" "$TEST_SHELL" "$CUR/bin/mercury-update" 2>&1)"; rc=$?
+out="$(run MERCURY_LIVE_DIR="$LIVE" "$TEST_SHELL" "$CUR/bin/mercury-update" --defer 2>&1)"; rc=$?
 PEND="$(sed -n 's/^candidate=//p' "$ROOTDIR/pending" 2>/dev/null)"
 if [ "$rc" -eq 0 ] && echo "$out" | grep -q 'result=staged' && [ -f "$ROOTDIR/pending" ] && [ -n "$PEND" ] && [ -f "$PEND/.mercury-install-root" ] && [ "$(readlink "$CUR")" = "$V2" ] \
    && grep -q "^expected_current=$V2$" "$ROOTDIR/pending" && grep -q '^inventory_hash=[0-9a-f]\{64\}$' "$ROOTDIR/pending" && grep -q "^channel_commit=$R3$" "$ROOTDIR/pending"; then ok C4-live-session-stages-and-defers-with-bound-record; else no C4-stage "rc=$rc pend=$PEND $(cat "$ROOTDIR/pending" 2>/dev/null) $(echo "$out" | tail -3)"; fi
@@ -175,7 +176,7 @@ kill $lp 2>/dev/null; wait $lp 2>/dev/null
 # idle activation path: stage again (new release), kill the fake coordinator, activate-pending succeeds
 printf 'r4\n' > "$SRC/tests/t.sh"; release || no C4-fourth-release "$(tail -3 "$WORK/release.log")"
 sleep 300 & lp=$!; printf '%s\n' "$lp" > "$LIVE/mercury-live.pid"
-run MERCURY_LIVE_DIR="$LIVE" "$TEST_SHELL" "$CUR/bin/mercury-update" >/dev/null 2>&1; kill $lp 2>/dev/null; wait $lp 2>/dev/null
+run MERCURY_LIVE_DIR="$LIVE" "$TEST_SHELL" "$CUR/bin/mercury-update" --defer >/dev/null 2>&1; kill $lp 2>/dev/null; wait $lp 2>/dev/null
 out="$(run MERCURY_LIVE_DIR="$LIVE" "$TEST_SHELL" "$CUR/bin/mercury-update" --activate-pending 2>&1)"; rc=$?
 V4="$(readlink "$CUR")"
 [ "$rc" -eq 0 ] && [ "$V4" != "$V3" ] && [ ! -e "$ROOTDIR/pending" ] && ok C4-activate-pending-when-idle || no C4-activate-idle "rc=$rc $out"
@@ -242,7 +243,7 @@ if [ -n "$c1" ] && [ "$c2" != "$c1" ] && [ "$c3" = "$c1" ] && [ "$rc" -eq 0 ] &&
 printf 'r5\n' > "$SRC/tests/t.sh"; release || true; upd --check >/dev/null 2>&1
 out="$(run MERCURY_HOME="$H/.mercury" MERCURY_LIVE_DIR="$LIVE" "$TEST_SHELL" "$CUR/bin/mercury-doctor" --profile generic 2>&1)"
 echo "$out" | grep -q 'WARN update.available' && echo "$out" | grep -q 'WARN install.residue' && ! echo "$out" | grep -q 'WARN update.pending' && ok C7-doctor-warns-available-and-residue || no C7-doctor "$(echo "$out" | grep -E 'update\.|residue' | head -4)"
-rm -rf "$ROOTDIR/versions/.mercury-stage.abc"; sleep 300 & lp=$!; printf '%s\n' "$lp" > "$LIVE/mercury-live.pid"; run MERCURY_LIVE_DIR="$LIVE" "$TEST_SHELL" "$CUR/bin/mercury-update" >/dev/null 2>&1; kill $lp 2>/dev/null; wait $lp 2>/dev/null
+rm -rf "$ROOTDIR/versions/.mercury-stage.abc"; sleep 300 & lp=$!; printf '%s\n' "$lp" > "$LIVE/mercury-live.pid"; run MERCURY_LIVE_DIR="$LIVE" "$TEST_SHELL" "$CUR/bin/mercury-update" --defer >/dev/null 2>&1; kill $lp 2>/dev/null; wait $lp 2>/dev/null
 out="$(run MERCURY_HOME="$H/.mercury" MERCURY_LIVE_DIR="$LIVE" "$TEST_SHELL" "$CUR/bin/mercury-doctor" --profile generic 2>&1)"
 echo "$out" | grep -q 'WARN update.pending' && ok C7-doctor-warns-pending || no C7-doctor-pending "$(echo "$out" | grep -E 'update\.' | head -3)"
 run MERCURY_LIVE_DIR="$LIVE" "$TEST_SHELL" "$CUR/bin/mercury-update" --activate-pending >/dev/null 2>&1
@@ -267,7 +268,7 @@ runh() { local h="$1"; shift; env -i PATH="$PATH" HOME="$h" TMPDIR="$WORK/tmp" M
   GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t "$@"; }
 newhome() { NH="$WORK/$1"; NR="$NH/.local/share/mercury"; mkdir -p "$NH/.local/bin"
   ( cd "$CLONE" && runh "$NH" "$TEST_SHELL" ./install.sh --bin-dir "$NH/.local/bin" --project "$WORK" > "$WORK/$1.install.log" 2>&1 ) || { no "newhome-$1" "$(tail -3 "$WORK/$1.install.log")"; return 1; }; }
-nupd() { runh "$NH" "$TEST_SHELL" "$NR/current/bin/mercury-update" "$@"; }
+nupd() { runh "$NH" "$TEST_SHELL" "$NR/current/bin/mercury-update" --defer "$@"; }
 kill_shim() { # HOME LINK: SIGKILL the installer right after its rename onto LINK (the current commit point)
   printf '#!/usr/bin/env bash\nif [ "${1:-}" = -e ] && [ $# -eq 4 ]; then case "$2" in *"rename("*) if [ "$4" = "%s" ]; then "%s" "$@"; rc=$?; p=$PPID; top=""; while [ "$p" -gt 1 ]; do if ps -o args= -p "$p" | grep -q "install.sh"; then top=$p; p=$(ps -o ppid= -p "$p" | tr -d " "); else break; fi; done; [ -n "$top" ] && kill -KILL "$top"; exit $rc; fi;; esac; fi\nexec "%s" "$@"\n' "$2" "$(command -v perl)" "$(command -v perl)" > "$1/.local/bin/perl"; chmod +x "$1/.local/bin/perl"; }
 LIVE2="$WORK/live2"; mkdir -p "$LIVE2"
@@ -425,7 +426,7 @@ fi
 if newhome rev-b3; then
   v1="$(readlink "$NR/current")"
   sleep 300 & lpb=$!; printf '%s\n' "$lpb" > "$LIVE2/mercury-live.pid"
-  runh "$NH" MERCURY_LIVE_DIR="$LIVE2" "$TEST_SHELL" "$NR/current/bin/mercury-update" >/dev/null 2>&1
+  runh "$NH" MERCURY_LIVE_DIR="$LIVE2" "$TEST_SHELL" "$NR/current/bin/mercury-update" --defer >/dev/null 2>&1
   kill $lpb 2>/dev/null; wait $lpb 2>/dev/null
   cand="$(sed -n 's/^candidate=//p' "$NR/pending" 2>/dev/null)"
   [ -n "$cand" ] || no RB3-setup "no pending staged"
@@ -497,7 +498,7 @@ if newhome rev-race; then
   GATE="$WORK/race-gate"; RESUME="$WORK/race-resume"; rm -f "$GATE" "$RESUME"
   printf '#!/usr/bin/env bash\ncase " $* " in *".update-build."*) : > "%s"; end=$((SECONDS+40)); while [ ! -e "%s" ]; do [ "$SECONDS" -lt "$end" ] || exit 92; sleep 0.05; done;; esac\nexec "%s" "$@"\n' "$GATE" "$RESUME" "$(command -v mktemp)" > "$NH/.local/bin/mktemp"; chmod +x "$NH/.local/bin/mktemp"
   sleep 300 & lpb=$!; printf '%s\n' "$lpb" > "$LIVE2/mercury-live.pid"
-  runh "$NH" MERCURY_LIVE_DIR="$LIVE2" "$TEST_SHELL" "$NR/current/bin/mercury-update" > "$WORK/race-update.log" 2>&1 & up=$!
+  runh "$NH" MERCURY_LIVE_DIR="$LIVE2" "$TEST_SHELL" "$NR/current/bin/mercury-update" --defer > "$WORK/race-update.log" 2>&1 & up=$!
   waited=0; while [ ! -e "$GATE" ] && kill -0 $up 2>/dev/null && [ "$waited" -lt 400 ]; do sleep 0.1; waited=$((waited+1)); done
   out="$(runh "$NH" MERCURY_LIVE_DIR="$LIVE2" "$TEST_SHELL" "$NR/current/bin/mercury-update" --rollback --to "$v1" 2>&1)"; rrc=$?
   before_bytes="$(sha "$NR/pending" 2>/dev/null)"; : > "$RESUME"; wait $up; urc=$?; rm -f "$NH/.local/bin/mktemp"
@@ -507,8 +508,8 @@ if newhome rev-race; then
   [ "$rc" -eq 0 ] && [ "$(readlink "$NR/current")" = "$v1" ] && [ ! -e "$NR/pending" ] && ok RACE-staged-rollback-still-activates || no RACE-activate "rc=$rc cur=$(readlink "$NR/current") $(echo "$out" | tail -1)"
   # ordinary stage-only success and retry are intact
   sleep 300 & lpb=$!; printf '%s\n' "$lpb" > "$LIVE2/mercury-live.pid"
-  out="$(runh "$NH" MERCURY_LIVE_DIR="$LIVE2" "$TEST_SHELL" "$NR/current/bin/mercury-update" 2>&1)"; rc=$?; cand="$(sed -n 's/^candidate=//p' "$NR/pending" 2>/dev/null)"
-  out2="$(runh "$NH" MERCURY_LIVE_DIR="$LIVE2" "$TEST_SHELL" "$NR/current/bin/mercury-update" 2>&1)"; rc2=$?
+  out="$(runh "$NH" MERCURY_LIVE_DIR="$LIVE2" "$TEST_SHELL" "$NR/current/bin/mercury-update" --defer 2>&1)"; rc=$?; cand="$(sed -n 's/^candidate=//p' "$NR/pending" 2>/dev/null)"
+  out2="$(runh "$NH" MERCURY_LIVE_DIR="$LIVE2" "$TEST_SHELL" "$NR/current/bin/mercury-update" --defer 2>&1)"; rc2=$?
   [ "$rc" -eq 0 ] && echo "$out" | grep -q 'result=staged' && [ -n "$cand" ] && [ "$rc2" -eq 0 ] && echo "$out2" | grep -q 'pending-exists' && [ "$(sed -n 's/^candidate=//p' "$NR/pending")" = "$cand" ] && ok RACE-ordinary-stage-only-and-rerun-intact || no RACE-ordinary "rc=$rc rc2=$rc2 $(echo "$out" | tail -1) $(echo "$out2" | tail -1)"
   kill $lpb 2>/dev/null; wait $lpb 2>/dev/null
   out="$(nupd --activate-pending 2>&1)"; rc=$?

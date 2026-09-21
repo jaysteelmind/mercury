@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-21 — protocol_version: 1: default update stops owned sessions.
 # codex — 2026-09-18T20:56:39-05:00 — protocol_version: 1: explicit operational home boundary; legacy path retirement
 # mercury-doctor - read-only runtime health checks for Mercury live coordination.
 set -euo pipefail
@@ -834,7 +835,7 @@ check_update_state() {
     ts="$(printf '%s\n' "$line" | tr '\t' '\n' | sed -n 's/^ts=//p' | head -n 1)"
     cur_hash="$(sed -n 's/^inventory_hash:[[:space:]]*//p' "$cur/.mercury-install-root" 2>/dev/null | head -n 1)"
     if [ "$result" = available ] && [ -n "$hash" ] && [ "$hash" != "$cur_hash" ]; then
-      emit WARN update.available "release=$release installed=$(basename "$cur") checked=$ts next='mercury update' (installs the verified release; a live session defers activation to 'mercury update --activate-pending')"
+      emit WARN update.available "release=$release installed=$(basename "$cur") checked=$ts next='mercury update' (verifies the release, stops this installation's Mercury sessions, then activates; --defer stages instead)"
     else
       emit PASS update.available "installed=$(basename "$cur") last_check=$ts result=$result"
     fi
@@ -843,7 +844,7 @@ check_update_state() {
   fi
   pending="$root/pending"
   if [ -f "$pending" ]; then
-    emit WARN update.pending "candidate=$(sed -n 's/^candidate=//p' "$pending" | head -n 1) next='mercury update --activate-pending' when no session is live (or --activate-now; --discard-pending forgets it)"
+    emit WARN update.pending "candidate=$(sed -n 's/^candidate=//p' "$pending" | head -n 1) next='mercury update' verifies, stops owned sessions and activates (--activate-pending waits for idle; --discard-pending forgets it)"
   else
     emit PASS update.pending "none"
   fi
