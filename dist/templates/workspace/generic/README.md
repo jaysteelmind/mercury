@@ -701,9 +701,19 @@ does and the full agent/Operator I/O — for permanent history and as a future t
   auto-labeled emit hooks). Planned next: agent-native transcript + git commit/diff capture, and a
   training-export CLI.
 
+## Session layout
+
+Claude Code and Codex occupy the top left and right panes. Below them, the management panel
+sits on the left and the live coordination logs on the right. The read-only management panel
+shows MERCURY in burnt orange, the project name, and the repository path. It reads the project
+record and refreshes when registration finishes or the recorded name or repository changes.
+Long repository paths wrap within the available space; enlarge the pane to see more.
+
+This layout applies to newly launched sessions. Attaching to an existing session preserves its layout.
+
 ## Requirements & sizing
 
-- `tmux` on PATH; 3.0+ recommended. The launcher sizes the bottom live pane with `split-window -l N%`
+- `tmux` on PATH; 3.0+ recommended. The launcher sizes the bottom management/logs row with `split-window -l N%`
   and falls back to the deprecated `-p` flag only on pre-3.0 tmux. (tmux 3.4's `-p` handler is broken
   upstream — it fails with `size missing` — which the `-l N%` form avoids.)
 - `bash` 3.2+ — macOS stock `/bin/bash` 3.2.57 works (the launch path is verified under a real
@@ -711,7 +721,7 @@ does and the full agent/Operator I/O — for permanent history and as a future t
   guard those expansions — see the T21 suite family).
 - The two agent CLIs on PATH: `claude` and `codex` (override with `MERCURY_CLAUDE_BIN` /
   `MERCURY_CODEX_BIN`).
-- Set `MERCURY_LIVE_PERCENT` to size the bottom live pane; default is 32 (percent of the window).
+- Set `MERCURY_LIVE_PERCENT` to size the bottom management/logs row; default is 32 (percent of the window).
 
 ## Troubleshooting
 

@@ -772,7 +772,7 @@ uses the current directory and never prompts for project details in the shell.
                        clean git checkout (--dist DIR or MERCURY_DIST_DIR); canonical inventory +
                        PROVENANCE; never pushes (prints the push command)
 
-Launches a tmux session with claude-code, codex, and a live coordination pane.
+Launches a tmux session with claude-code and codex above management and live logs.
 Use MERCURY_CLAUDE_DIR and MERCURY_CODEX_DIR to point at Operator-provisioned worktrees.
 MERCURY_REPO and MERCURY_COLLAB are the canonical repository and collaboration bindings.
 MERCURY_HOME names the home root (ROOT); MERCURY_COLLAB names the selected collaboration workspace.
@@ -781,7 +781,7 @@ Launch profiles follow --profile > MERCURY_PROFILE > local profile > generic def
 normal claude/codex; trusted uses local-profile configured launchers and is unavailable when not configured.
 For --check/doctor health profiles, pass --profile after the subcommand; a launch --profile before a
 read-only subcommand is ignored with a warning.
-Set MERCURY_LIVE_PERCENT to size the bottom live pane; default is 32.
+Set MERCURY_LIVE_PERCENT to size the bottom management/logs row; default is 32.
 EOF
 }
 
@@ -2062,14 +2062,17 @@ SESSION_CREATED=1
 CLAUDE_PANE="${NS_OUT%% *}"
 case "$NS_OUT" in *" "*) CREATED_SESSION_ID="${NS_OUT#* }" ;; *) CREATED_SESSION_ID="" ;; esac
 case "$CREATED_SESSION_ID" in '$'[0-9]*) ;; *) CREATED_SESSION_ID="" ;; esac
-# Size the live pane with -l N% (tmux >= 3.0). The deprecated -p percentage flag is broken on tmux 3.4
+# Size the bottom row with -l N% (tmux >= 3.0). The deprecated -p percentage flag is broken on tmux 3.4
 # (upstream typo: its handler reads -l and errors "size missing"); keep -p only as a fallback for
 # pre-3.0 tmux, where -l takes plain line counts and rejects percentages.
 LIVE_PANE="$(tmux split-window -v -l "${LIVE_PERCENT}%" -t "$CLAUDE_PANE" -c "$COLLAB" -P -F '#{pane_id}' 2>/dev/null)" \
   || LIVE_PANE="$(tmux split-window -v -p "$LIVE_PERCENT" -t "$CLAUDE_PANE" -c "$COLLAB" -P -F '#{pane_id}')"
 CODEX_PANE="$(tmux split-window -h -t "$CLAUDE_PANE" -c "$CODEX_DIR" -P -F '#{pane_id}')"
+PANEL_PANE="$LIVE_PANE"
+LIVE_PANE="$(tmux split-window -h -t "$PANEL_PANE" -c "$COLLAB" -P -F '#{pane_id}')"
 tmux select-pane -t "$CLAUDE_PANE" -T claude-code 2>/dev/null || true
 tmux select-pane -t "$CODEX_PANE" -T codex 2>/dev/null || true
+tmux select-pane -t "$PANEL_PANE" -T mercury-panel 2>/dev/null || true
 tmux select-pane -t "$LIVE_PANE" -T mercury-live 2>/dev/null || true
 # MERCURY_AGENT is the launcher-only pane marker `mercury whoami` fails closed without.
 submit_pane_command "$CLAUDE_PANE" "cd $(quote "$CLAUDE_DIR") && env $SCRUB_ENV MERCURY_AGENT=claude-code $AGENT_ENV$SETTINGS_ENV $(quote "$CLAUDE_BIN")$CLAUDE_FLAGS_Q${BIND_CLAUDE_SESSION:+ $BIND_CLAUDE_SESSION}${BIND_FLAGS_CLAUDE:+ $BIND_FLAGS_CLAUDE} $(quote "$P_CLAUDE")"
@@ -2078,13 +2081,14 @@ submit_pane_command "$CODEX_PANE" "cd $(quote "$CODEX_DIR") && env $SCRUB_ENV ME
 # The local profile may opt into peer-log auto-input; generic installs keep explicit defaults.
 LIVE_CMD="env $SCRUB_ENV MERCURY_PEER_AUTO_INPUT=${MERCURY_PEER_AUTO_INPUT:-1}$SETTINGS_ENV MERCURY_HOME=$(quote "$LAUNCH_HOME") MERCURY_COLLAB=$(quote "$COLLAB") MERCURY_LIVE_DIR=$(quote "$LIVE_DIR") MERCURY_SESSION=$(quote "$SESSION") MERCURY_LAUNCH_ID=$(quote "$MERCURY_LAUNCH_ID") MERCURY_PROJECT_ID=$(quote "$PROJECT_ID") MERCURY_PROJECT_NAME=$(quote "${PICKED_NAME:-}") MERCURY_REPO=$(quote "${PICKED_NAME:+$MERCURY_PROJECT_RESOLVED}") MERCURY_CLAUDE_PANE=$(quote "$CLAUDE_PANE") MERCURY_CODEX_PANE=$(quote "$CODEX_PANE") MERCURY_IDENTITY_LINE=$(quote "$IDENTITY_LINE") $(quote "$LIVE_BIN") run"
 submit_pane_command "$LIVE_PANE" "$LIVE_CMD"
+submit_pane_command "$PANEL_PANE" "env $SCRUB_ENV $(quote "$SOURCE_ROOT/bin/mercury-panel") $(quote "$COLLAB") $(quote "$PROJECT_ID")"
 if [ "$REGISTRATION_LEAD" = claude-code ]; then tmux select-pane -t "$CLAUDE_PANE" 2>/dev/null || true
 else tmux select-pane -t "$CODEX_PANE" 2>/dev/null || true; fi
 tmux set-option -t "=$SESSION" mouse on 2>/dev/null || true
 trap - ERR
 mercury_wait_coordinator_claim
 
-echo "mercury: launched profile=$LAUNCH_PROFILE claude-code ($CLAUDE_PANE, $CLAUDE_DIR), codex ($CODEX_PANE, $CODEX_DIR), live feed ($LIVE_PANE). Attaching..."
+echo "mercury: launched profile=$LAUNCH_PROFILE claude-code ($CLAUDE_PANE, $CLAUDE_DIR), codex ($CODEX_PANE, $CODEX_DIR), management ($PANEL_PANE), live feed ($LIVE_PANE). Attaching..."
 if [ "$ATTACH" = "0" ]; then
   exit 0
 fi
