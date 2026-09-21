@@ -53,7 +53,7 @@ def snapshot(root):
 
 with tempfile.TemporaryDirectory(prefix='mercury-permissions-') as temp:
     w = Path(temp)
-    for case in ('retained', 'interrupted', 'copied-file', 'blocked-directory', 'fifo', 'archive-fifo'):
+    for case in ('retained', 'interrupted', 'copied-file', 'blocked-directory', 'fifo', 'archive-fifo', 'unwritable-home', 'unwritable-moved-directory'):
         h = w / case
         root = h / '.mercury'
         root.mkdir(parents=True)
@@ -85,12 +85,15 @@ with tempfile.TemporaryDirectory(prefix='mercury-permissions-') as temp:
                 cfg = h / '.config/mercury'
                 cfg.mkdir(parents=True)
                 (cfg / 'projects.tsv').write_text(f'External\t{c}\t{h}/repo\t\n')
+            elif case in ('unwritable-home', 'unwritable-moved-directory'):
+                blocked = root if case == 'unwritable-home' else root / 'artifacts'
+                blocked.chmod(0o555)
             elif case == 'blocked-directory':
                 blocked = root / 'artifacts/sealed'
                 blocked.mkdir()
                 (blocked / 'hidden').write_text('must not be skipped\n')
                 blocked.chmod(0)
-            elif case in ('fifo', 'archive-fifo'):
+            elif case in ('fifo', 'archive-fifo', 'unwritable-home', 'unwritable-moved-directory'):
                 parent = root / 'artifacts'
                 if case == 'archive-fifo':
                     parent = root / 'projects/history'

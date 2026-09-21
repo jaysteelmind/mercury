@@ -43,14 +43,14 @@ fi
 printf 'WRAPPER integrity=verified version=%s inventory_hash=%s trust=integrity-only verifier=bundled\n' "$version" "$declared"
 
 # codex — 2026-09-20 — protocol_version: 1: explicit portable transition, after integrity verification.
+sha="$(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || true)"
+label="$version-${sha:-nogit}"
 if [ "${1:-}" = --upgrade ]; then
   shift
-  exec "$HERE/dist/bin/mercury-upgrade" --distribution "$HERE" "$@"
+  exec "$HERE/dist/bin/mercury-upgrade" --distribution "$HERE" --version "$label" "$@"
 fi
 
-sha="$(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || true)"
 full_sha="$(git -C "$HERE" rev-parse HEAD 2>/dev/null || printf 'none')"
-label="$version-${sha:-nogit}"
 WORKSPACE="${MERCURY_HOME:-$HOME/.mercury}"
 # Channel bootstrap (once): the clone's origin and branch become this install root's update channel, so
 # a plain `mercury update` works from the first install on. A copy without an origin saves nothing.

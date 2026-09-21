@@ -43,6 +43,8 @@ with tempfile.TemporaryDirectory(prefix='mercury-upgrade-real-') as temp:
         write(c/'notes/checkpoint.md',f'project {i} next job\n',0o600)
         write(c/'HANDOFF.md',f'Operator job {i}\n')
         write(c/'state/conversations.tsv','historical native binding\n')
+        write(c/'memory/INDEX.codex.md',f'Current checkpoint: `{c}/notes/checkpoint.md`\n')
+        write(repo/'README.md',f'Project evidence: `{c}/notes/checkpoint.md`\n')
         write(c/'projects/archive/manifest.md','session_id: archive\n')
         os.symlink('notes/checkpoint.md',c/'link')
         projects.append((c,repo,snap(c),snap(repo)))
@@ -74,10 +76,15 @@ with tempfile.TemporaryDirectory(prefix='mercury-upgrade-real-') as temp:
     for i,(c,repo,old,repo_before) in enumerate(projects):
         dest=root/'projects'/f'project-{i}';after=snap(dest)
         mapped={('sessions'+k[len('projects'):] if k=='projects' or k.startswith('projects/') else k):v for k,v in old.items()}
+        expected_index=f'Current checkpoint: `{dest}/notes/checkpoint.md`\n'
+        mapped['memory/INDEX.codex.md']=(mapped['memory/INDEX.codex.md'][0],hashlib.sha256(expected_index.encode()).hexdigest())
         assert all(after.get(k)==v for k,v in mapped.items()),(i,mapped,after)
-        assert snap(repo)==repo_before
+        expected_repo=dict(repo_before)
+        expected_readme=f'Project evidence: `{dest}/notes/checkpoint.md`\n'
+        expected_repo['README.md']=(repo_before['README.md'][0],hashlib.sha256(expected_readme.encode()).hexdigest())
+        assert snap(repo)==expected_repo
         backups=list(h.glob(c.name+'.migrated-*'));assert len(backups)==1 and snap(backups[0])==old
-    print('PASS real-upgrade-twelve-projects-bytes-modes-links-archives-and-handoffs',flush=True)
+    print('PASS real-upgrade-twelve-projects-preserves-history-and-repairs-current-links',flush=True)
     current=h/'.local/share/mercury/current'
     assert current.resolve()!=old_current and (old_current/'bin/mercury').exists()
     recoveries=list((h/'.local/share/mercury').glob('upgrade-*/old-current.txt'))
@@ -92,6 +99,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-upgrade-real-') as temp:
     with (dist/'dist/bin/mercury-upgrade').open('a') as f:f.write('\n# tampered\n')
     before=snap(h);p=run([shell,dist/'install.sh','--upgrade'],ok=False);assert p.returncode!=0 and snap(h)==before and 'integrity' in p.stderr
     print('PASS tampered-release-refused-before-upgrade',flush=True)
+    run([current/'bin/mercury-migrate','references','--rollback'],{'MERCURY_HOME':str(root),'MERCURY_COLLAB':str(root)})
     # Exercise the actual layout rollback before application rollback, with exact custom data.
     run([current/'bin/mercury-migrate','layout','--rollback'],{'MERCURY_HOME':str(root),'MERCURY_COLLAB':str(root)})
     assert identity(artifact)==original_artifact

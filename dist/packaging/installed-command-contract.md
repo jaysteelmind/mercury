@@ -1,3 +1,22 @@
+<!-- codex — 2026-09-20 — protocol_version: 1: migration reference and memory continuity -->
+# Current migration continuity boundary
+
+The manual upgrade runs `mercury migrate references --dry-run` and `--confirm` after layout commit,
+including homes already migrated. The explicit reference command uses validated committed layout
+journals, current record headers and an allowlist of current brief bodies, memory indexes, task boards
+and repository READMEs. It changes known references only when their relocated targets exist; linked
+or ambiguous references are reported. Historical facts, raw logs, artifacts and native bindings retain
+original bytes. Neutral generated root indexes become relocation notices. Private reference journals
+retain preimages and after-images; interrupted repairs require `references --rollback`. Rollback refuses
+to overwrite later edits. Layout rollback requires reference rollback first. Missing relocation history
+for migrated records is an error, not proof of clean references. Repairs require no live sessions.
+
+Memory commands reject a layout-2 home root and missing memory directories. An explicit collaboration
+binding selects the search scope, which recall prints. Paths containing spaces retain fact discovery.
+The upgrade distinguishes partial layout recovery, reference recovery and post-commit doctor failure;
+custom prefixes keep their version store beside the current link. Unwritable moved directories refuse
+migration preflight without making unreadable regular files a copy/hash requirement.
+
 <!-- codex — 2026-09-18 — protocol_version: 1: default-v2 initialization and home targeting -->
 # Current initializer boundary — S6b, 2026-09-18
 

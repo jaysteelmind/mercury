@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # codex — 2026-09-20 — protocol_version: 1: portable, explicit manual upgrade.
 # Run from a downloaded release: ./install.sh --upgrade (or this helper in a generic export).
-# Reuse the install/migration transactions; never overwrite a source checkout or project handoff.
+# Reuse the install/migration transactions; reference repair touches only allowlisted current documents.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 APP="$(cd "$SCRIPT_DIR/.." && pwd -P)"
@@ -35,14 +35,18 @@ while [ $# -gt 0 ]; do
     *) die "unknown option: $1 (see --help)" ;;
   esac
 done
+[ -n "$VERSION" ] || { VERSION="upgrade-$(date -u +%Y%m%dT%H%M%SZ)-$$"; ORIGINAL_ARGS+=(--version "$VERSION"); }
+case "$VERSION" in .|..|*[!a-zA-Z0-9._-]*) die 'Invalid version label.' ;; esac
 [ -z "${MERCURY_AGENT:-}" ] && [ -z "${TMUX:-}" ] || die 'Close Mercury; run the upgrade from a separate terminal.'
 for dep in perl tmux ps df; do command -v "$dep" >/dev/null 2>&1 || die "required command missing: $dep"; done
-[ -d "$ROOT" ] && [ ! -L "$ROOT" ] || die 'Existing Mercury home missing or symlinked; use the ordinary installer for a new home.'
+[ ! -L "$ROOT" ] || die 'Mercury home is a symlink; rerun --home with its physical directory path.'
+[ -d "$ROOT" ] || die 'Existing Mercury home missing; use the ordinary installer for a new home.'
 ROOT="$(cd "$ROOT" && pwd -P)"
 CURRENT="$(mercury_physical_path "$(dirname "$CURRENT")")/$(basename "$CURRENT")"
 USER_BIN="$(mercury_physical_path "$USER_BIN")"
 PREFIX="$(dirname "$CURRENT")"
 mercury_paths_overlap "$PREFIX" "$ROOT" && die 'The installation prefix must be outside the Mercury home.'
+mercury_paths_overlap "$APP" "$ROOT" && die 'The downloaded application must be outside the Mercury home.'
 REGISTRY="${MERCURY_PROJECTS_FILE:-$HOME/.config/mercury/projects.tsv}"
 BRIEFS="${MERCURY_PROJECT_BRIEF_DIR:-$HOME/.config/mercury/projects}"
 CHILD_ENV=(env -i "HOME=$HOME" "USER=${USER:-mercury}" "PATH=$PATH" "TERM=${TERM:-dumb}"
@@ -87,12 +91,14 @@ INSTALL=("$APP/install.sh")
 if [ -n "$DISTRIBUTION" ]; then
   DISTRIBUTION="$(cd "$DISTRIBUTION" && pwd -P)"
   [ "$APP" = "$DISTRIBUTION/dist" ] || die 'Distribution does not own this application export.'
+  mercury_paths_overlap "$DISTRIBUTION" "$ROOT" && die 'The distribution checkout must be outside the Mercury home.'
   INSTALL=("$DISTRIBUTION/install.sh")
 fi
 INSTALL+=(--workspace "$ROOT" --project "$ROOT" --current-link "$CURRENT" --bin-dir "$USER_BIN" --defer-if-live)
-[ -z "$VERSION" ] || INSTALL+=(--version "$VERSION")
+INSTALL+=(--version "$VERSION" --install-dir "$PREFIX/versions/$VERSION")
 PLAN="$(child "$SCRIPT_DIR/mercury-migrate" layout --dry-run)" || die 'Migration preflight refused; resolve its diagnostic before installing. Partial migration requires layout rollback with the new tool first.'
 printf '%s\n' "$PLAN"
+if [ -f "$ROOT/.mercury-home" ]; then child "$SCRIPT_DIR/mercury-migrate" references --dry-run; fi
 child "${INSTALL[@]}" --dry-run
 if [ "$DRY" -eq 1 ]; then printf 'UPGRADE_DRY_RUN PASS writes=0\n'; exit 0; fi
 # Same-process kernel lock serializes this whole orchestration. Children close its descriptor and
@@ -106,14 +112,17 @@ printf '%s\n' "$OLD" > "$RECOVERY/old-current.txt"
 printf '%s\n' "$PLAN" > "$RECOVERY/migration-plan.txt"
 {
   printf 'Mercury upgrade recovery — codex — protocol_version: 1\nHome: %s\nPrevious application: %s\n\n' "$ROOT" "${OLD:-none}"
-  printf 'Keep this directory, the home .migrate journals and all .migrated-* originals.\nClose all Mercury sessions before recovery. Never roll back the app before a partial layout.\n'
+  printf 'Keep this directory, the home .migrate journals and all .migrated-* originals.\nClose all Mercury sessions before recovery. Read phase before choosing an action.\n'
+  printf '\nprepared/installed: layout has not started in this attempt; resolve the failing check and rerun.\nmigrating: inspect the layout journal; roll back only an interrupted layout before retrying.\nmigrated/references/referenced/complete: layout is committed; do not roll it back just because a later check failed.\n'
+  printf 'For a doctor failure, resolve the doctor diagnostic and rerun the upgrade.\nFor interrupted reference repair, recover only that repair first:\n'
+  printf '%q ' "${CHILD_ENV[@]}" "$APP/bin/mercury-migrate" references --rollback; printf '\n'
   if ! printf '%s\n' "$PLAN" | grep -q '^NOTHING to migrate'; then
-    printf '\nIf THIS run started layout migration, inspect its journal and recover layout first:\n'
+    printf '\nOnly for an interrupted layout (phase migrating and journal not committed), recover layout:\n'
     printf '%q ' "${CHILD_ENV[@]}" "$APP/bin/mercury-migrate" layout --rollback; printf '\n'
     printf 'Stop if rollback fails or reports PASS-RETAINED; inspect retained paths before reopening.\n'
   fi
   if [ -n "$OLD" ]; then
-    printf '\nAfter layout recovery, or if this run never started migration, application rollback:\n'
+    printf '\nOptional application rollback after resolving any partial transaction (check layout compatibility first):\n'
     printf '%q ' "${CHILD_ENV[@]}" "$APP/bin/mercury-update" --rollback --to "$OLD" --installed "$CURRENT" --workspace "$ROOT" --bin-dir "$USER_BIN"; printf '\n'
   fi
   printf '\nSource checkouts are not overwritten. Keep this downloaded release for recovery.\n'
@@ -123,7 +132,12 @@ run() {
   local label="$1"; shift
   printf 'Upgrade: %s (log: %s/%s.log)\n' "$label" "$RECOVERY" "$label"
   if child "$@" > "$RECOVERY/$label.log" 2>&1; then return 0; fi
-  tail -25 "$RECOVERY/$label.log" >&2; die "$label failed; follow RECOVERY.txt. No automatic rollback or deletion."
+  tail -25 "$RECOVERY/$label.log" >&2
+  case "$label" in
+    doctor) die 'doctor failed; layout is committed. Please resolve the doctor diagnostic and rerun. See RECOVERY.txt.' ;;
+    references|reference-plan) die "$label failed; layout is committed. Inspect reference logs; an interrupted repair requires mercury migrate references --rollback. See RECOVERY.txt." ;;
+    *) die "$label failed; inspect phase and RECOVERY.txt. No automatic rollback or deletion." ;;
+  esac
 }
 phase prepared
 if [ -x "$CURRENT/bin/mercury" ] && child "$SCRIPT_DIR/mercury-package" compare --source "$APP" --reference "$CURRENT" > "$RECOVERY/compare.log" 2>&1; then
@@ -152,7 +166,17 @@ if ! grep -q '^NOTHING to migrate' "$RECOVERY/migration-plan.log"; then
   run migration "$NEW/bin/mercury-migrate" layout --confirm
 fi
 phase migrated
+run reference-plan "$NEW/bin/mercury-migrate" references --dry-run
+cat "$RECOVERY/reference-plan.log"
+same_current
+phase references
+run references "$NEW/bin/mercury-migrate" references --confirm
+cat "$RECOVERY/references.log"
+phase referenced
 run doctor "$NEW/bin/mercury" doctor --all --profile generic
 same_current
 phase complete
-printf '\nUPGRADE COMPLETE\nRecovery and logs: %s\nReopen Mercury with fresh conversations. Check each project identity, saved checkpoint and a real handoff/reply.\nFuture manual updates: git pull --ff-only, then ./install.sh --upgrade.\nSource checkouts were preserved; update their source separately before using a source-based updater.\n' "$RECOVERY"
+printf '\nUPGRADE COMPLETE\nRecovery and logs: %s\nReopen Mercury with fresh conversations. Check each project identity, saved checkpoint and a real handoff/reply.\nFuture manual updates: git pull --ff-only, then ./install.sh --upgrade.\nOnly reported current-document references were repaired; update application source separately before using a source-based updater.\n' "$RECOVERY"
+if grep -q '^UNRESOLVED ' "$RECOVERY/references.log"; then
+  printf 'REFERENCE REVIEW REQUIRED: some references could not be repaired safely; inspect %s/references.log before relying on project instructions.\n' "$RECOVERY"
+fi

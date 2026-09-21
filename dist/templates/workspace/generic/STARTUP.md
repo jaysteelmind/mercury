@@ -1,3 +1,4 @@
+<!-- codex — 2026-09-20 — protocol_version: 1: migrated reference and memory scope guidance -->
 <!-- codex — 2026-09-18 — protocol_version: 1: default-v2 initialization and home targeting -->
 <!-- codex — 2026-09-18T21:22:00-05:00 — protocol_version: 1: operational v2 home requirement -->
 <!-- codex — 2026-09-18T19:13:35-05:00 — protocol_version: 1: canonical repository binding -->
@@ -62,6 +63,10 @@ binding. Existing legacy homes require migration; missing self records require e
 4. **Load context:** read `$MERCURY_COLLAB/memory/INDEX.<you>.md` and the other agent's index, plus the
    tail of BOTH handoff log shards (`$MERCURY_COLLAB/log/handoff.<each-agent>.md`).
    A fresh workspace has a neutral HANDOFF and empty log/index shards; that is normal, so await project direction.
+   - After layout migration, historical documents may retain old absolute paths. Use the current COLLAB
+     binding for memory; a neutral old-root index is not evidence of absent history. `mercury migrate
+     references --dry-run` reports current-document repairs from retained migration journals. Repair
+     runs offline through the Operator's upgrade command; unresolved references need target verification.
 5. **Know where things live:** REPO = `$MERCURY_REPO`; COLLAB = `$MERCURY_COLLAB`; APP = `$MERCURY_APP`.
 
 ## How the agents coordinate (Mercury mechanics)

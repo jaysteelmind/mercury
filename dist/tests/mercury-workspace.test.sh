@@ -81,16 +81,18 @@ if [ "$rc" -eq 0 ] && [ "$(cat "$refresh_target/packaging/frozen-repo/tool" 2>/d
   ok W8-refresh-preserves-owned-files
 else no W8-refresh-preserves-owned-files "rc=$rc $out"; fi
 
+# codex — 2026-09-20 — protocol_version: 1: verify the actual v2 collaboration memory scope.
 # W9: a completed scaffold can follow startup's required reads without fabricating active work.
 baseline_target="$WORK/baseline"
 run env MERCURY_HOME="$baseline_target" "$ROOT/bin/mercury-init" > "$WORK/baseline.log" 2>&1
+baseline_collab="$baseline_target/projects/mercury"
 complete=1
 for rel in HANDOFF.md memory/INDEX.codex.md memory/INDEX.claude-code.md log/handoff.codex.md log/handoff.claude-code.md; do
-  [ -f "$baseline_target/$rel" ] || complete=0
+  [ -f "$baseline_collab/$rel" ] || complete=0
 done
-if [ "$complete" -eq 1 ] && grep -q '^task_id: none$' "$baseline_target/HANDOFF.md" && \
-  grep -q '^to: none$' "$baseline_target/HANDOFF.md" && \
-  run env MERCURY_HOME="$baseline_target" "$ROOT/bin/mercury-memory" verify > "$WORK/memory.log" 2>&1; then
+if [ "$complete" -eq 1 ] && grep -q '^task_id: none$' "$baseline_collab/HANDOFF.md" && \
+  grep -q '^to: none$' "$baseline_collab/HANDOFF.md" && \
+  run env MERCURY_HOME="$baseline_target" MERCURY_COLLAB="$baseline_collab" "$ROOT/bin/mercury-memory" verify > "$WORK/memory.log" 2>&1; then
   ok W9-neutral-complete-startup-state
 else no W9-neutral-complete-startup-state "$(cat "$WORK/baseline.log")"; fi
 

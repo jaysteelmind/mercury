@@ -203,18 +203,37 @@ git pull --ff-only
 
 The downloaded wrapper verifies the release before running the shipped `bin/mercury-upgrade`
 script. It checks the migration plan, installs the application, migrates legacy project state
-when needed, and runs doctor. Repeating it skips an already matching application and a completed
-layout migration. Preview with `./install.sh --upgrade --dry-run` (no writes). Custom installations
+when needed, repairs references in current documents, and runs doctor. Repeating it skips an already
+matching application and a completed layout migration; reference maintenance also covers already-migrated homes. Preview with `./install.sh --upgrade --dry-run` (no writes). Custom installations
 use `--home DIR --current-link PATH --bin-dir DIR`; keep the same values on every run. Run from a
-distribution checkout outside the Mercury home; a source checkout is not overwritten by this flow.
+distribution checkout outside the Mercury home. The application source is preserved; current project
+README links to relocated evidence can be repaired, with originals retained.
 
 The script prints a recovery directory under the installation prefix. Keep it, the previous app,
 all `.migrated-*` originals and migration journals until fresh-project checks pass. Its `RECOVERY.txt`
 contains commands using this machine's actual paths. On interruption, rerun the same command;
-a partial migration refuses further updates until the reported layout rollback is resolved. No
-agents are killed and no project handoff is rewritten. Keep independent backups before migration.
+a partial layout migration requires layout recovery. An interrupted reference repair requires
+`mercury migrate references --rollback` instead. A doctor failure after committed migration calls
+for resolving its diagnostic and rerunning, not automatically rolling back the layout. No agents are killed and no project handoff is rewritten. Keep independent backups before migration.
 After success, reopen Mercury with fresh conversations and verify each project's identity, saved
 checkpoint and handoff/reply. Native conversations bound to the old collaboration path stay historical.
+
+<!-- codex — 2026-09-20 — protocol_version: 1: migrated evidence discovery and reversible reference repair -->
+`mercury migrate references --dry-run|--confirm|--rollback` uses retained committed layout journals
+as its relocation map. It repairs exact known references in project brief bodies, memory indexes,
+task boards and top-level repository READMEs. Historical facts, raw logs, artifacts, native-session
+bindings and retained originals keep their original bytes. Repair never follows linked documents;
+missing targets and linked documents are reported for review. It retains before/after images under
+`.migrate/references-*`; rollback refuses to replace subsequent edits. Do not remove these journals
+while reference or layout recovery may still be needed. Run repair with every Mercury session closed.
+
+Old home-root indexes may be neutral scaffolding from earlier releases. They are not evidence that
+historical memory is empty. Reference repair replaces untouched neutral root indexes with relocation
+notices. Memory commands refuse a layout-2 root or a missing memory scope; select the intended
+collaboration explicitly, for example `MERCURY_COLLAB=/path/to/home/projects/mercury mercury memory recall "camera"`
+for former root history. Recall output identifies the actual collaboration searched. For a project's
+own memory, use that project's collaboration directory. Existing inherited collaboration bindings
+remain authoritative until explicitly overridden.
 
 Normal `mercury --update` replaces the installed application and preserves existing project workspaces.
 The number of registered projects does not change that boundary. Layout migration is a separate,
@@ -234,14 +253,17 @@ copy another machine's recovery bundle or run a host-specific one-time upgrade s
    that every registered project appears and that the reported copy input fits on the destination,
    then run `mercury migrate layout --confirm`. A v2 home without leftover registry rows needs no
    migration. The dry-run and confirm must use the same home and registry bindings.
-4. Run `mercury doctor --all`. Check every project record and repository path, then reopen Mercury
+4. Preview `mercury migrate references --dry-run`, then apply with `mercury migrate references --confirm`.
+   Inspect any `UNRESOLVED` entries; only references with known relocation targets are repaired.
+5. Run `mercury doctor --all`. Check every project record and repository path, then reopen Mercury
    with fresh conversations. In both agent panes check `mercury whoami`: project, repository,
    collaboration directory, application and STARTUP/PROTOCOL paths must agree. Confirm that each
    project's saved checkpoint is available and that a real review handoff reaches the other agent.
    A generic doctor pass alone does not prove live handoff delivery.
 
 If migration fails, keep the reported journal and originals; do not prune or rerun initialization.
-With all sessions closed, use the new application's `mercury migrate layout --rollback`. Only after
+With all sessions closed, first undo any applied reference repairs with `mercury migrate references --rollback`
+(newest first, repeating if needed), then use the new application's `mercury migrate layout --rollback`. Only after
 layout recovery succeeds should you roll the application back with `mercury update --rollback --to`
 and the physical old-version path saved in step 1. Stop on a rollback error; `PASS-RETAINED` means
 newer work was preserved at the reported recovery paths and needs inspection. A failed ordinary

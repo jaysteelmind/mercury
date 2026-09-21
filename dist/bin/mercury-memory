@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # mercury-memory - local memory integrity, active index, recall, promotion, and state pruning.
+# codex — 2026-09-20 — protocol_version: 1: fail closed on obsolete/root memory scopes.
 set -euo pipefail
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
@@ -42,6 +43,19 @@ case "${1:-}" in
     exit 2
     ;;
 esac
+
+# A layout-2 root carries neutral compatibility scaffolding, not project memory. Never
+# search or write it as though it were the former root collaboration, including aliases.
+if [ -e "$COLLAB/.mercury-home" ] || [ -L "$COLLAB/.mercury-home" ]; then
+  printf 'mercury-memory: refused: %s is a home root, not a collaboration memory scope.\n' "$COLLAB" >&2
+  printf 'Select the intended project with MERCURY_COLLAB. Historical root memory moved to %s/projects/mercury.\n' "$COLLAB" >&2
+  printf 'Example: MERCURY_COLLAB=%q mercury memory recall <query>\n' "$COLLAB/projects/mercury" >&2
+  exit 2
+fi
+[ -d "$COLLAB" ] && [ -d "$COLLAB/memory" ] || {
+  printf 'mercury-memory: refused: memory scope is missing: %s/memory; check MERCURY_COLLAB and migration paths.\n' "$COLLAB" >&2
+  exit 2
+}
 
 perl - "$COLLAB" "$command_name" "$@" <<'PERL'
 use strict;
@@ -94,7 +108,11 @@ sub collapse {
 }
 
 sub fact_files {
-  return sort grep { -f $_ && /\.md\z/ } glob("$fact_dir/*.md");
+  return () unless -e $fact_dir;
+  opendir my $dir, $fact_dir or die "mercury-memory: read $fact_dir: $!\n";
+  my @files = map { "$fact_dir/$_" } grep { /\.md\z/ } readdir $dir;
+  closedir $dir or die "mercury-memory: close $fact_dir: $!\n";
+  return sort grep { -f $_ } @files;
 }
 
 sub parse_fact {
@@ -447,6 +465,7 @@ sub format_recall {
   my $out = "# Mercury recall\n";
   $out .= "protocol_version: 1\n";
   $out .= "generated_by: bin/mercury-memory recall\n";
+  $out .= "collab: $collab\n";
   $out .= "created: " . strftime("%Y-%m-%dT%H:%M:%S%z", localtime) . "\n";
   $out .= "query: $query\n\n";
   $out .= "## Results\n";

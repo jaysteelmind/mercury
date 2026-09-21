@@ -3,6 +3,7 @@
 # restartable recovery, validated journal data, complete read-only preflight, shared launch admission)
 # codex — 2026-09-18 — protocol_version: 1: logical migration sizes and early same-filesystem preflight.
 # codex — 2026-09-20T19:23:00-05:00 — protocol_version: 1: validate renamed state without reading file contents.
+# codex — 2026-09-20 — protocol_version: 1: separate reversible reference maintenance.
 # mercury-migrate — explicit, journaled, reversible layout migration of a Mercury home (S3c).
 #
 #   mercury migrate layout --dry-run     read-only plan (no lock, no journal, no scratch, no log); refusals before writes
@@ -31,6 +32,7 @@ say() { printf '%s\n' "$*"; }
 usage() {
   cat <<'EOF'
 usage: mercury-migrate layout (--dry-run | --confirm | --rollback)
+       mercury-migrate references (--dry-run | --confirm | --rollback)
        mercury-migrate status
 The home is MERCURY_HOME (the ROOT). Registry: MERCURY_PROJECTS_FILE (default ~/.config/mercury/projects.tsv);
 briefs: MERCURY_PROJECT_BRIEF_DIR (default ~/.config/mercury/projects).
@@ -125,13 +127,18 @@ measure_plan() {
       return ($bytes, $objects);
     }
     my $device = (info($root))[0];
+    sub writable_directory {
+      my ($p) = @_;
+      die "cannot rename/create migration entries in unwritable directory: $p\n" unless -w $p && -x $p;
+    }
+    writable_directory($root) if $mode eq "legacy" || $n;
     sub same_device {
       my ($p) = @_; my @s = info($p);
       die "cross-filesystem migration rename: $p (home and staging/publication must share a device)\n" if $s[0] != $device;
     }
     for my $p ("$root/.migrate", "$root/projects") {
       my @s = lstat($p);
-      if (@s) { same_device($p) }
+      if (@s) { same_device($p); writable_directory($p) if $mode eq "legacy" || $n }
       elsif ($! != ENOENT) { die "cannot measure $p: $!\n" }
     }
     my ($input_b, $input_o, $keep_b, $keep_o, $move_b, $move_o) = (0) x 6;
@@ -150,7 +157,13 @@ measure_plan() {
     # Self state is renamed, never copied: validate types and traversal without requiring file
     # read access. Existing inodes, contents, ownership and permissions survive the rename.
     # External copies still require the full content manifests in derive_plan/stage_project.
-    for my $p (@ARGV) { same_device($p); my ($b, $o) = walk($p, 1); $move_b += $b; $move_o += $o }
+    for my $p (@ARGV) {
+      same_device($p);
+      # Moving a directory to a different parent updates its parent entry. Its own
+      # write permission is required on supported hosts; unreadable regular files still move.
+      writable_directory($p) if S_ISDIR((info($p))[2]);
+      my ($b, $o) = walk($p, 1); $move_b += $b; $move_o += $o;
+    }
     print "SIZE self moved_file_bytes=$move_b moved_objects=$move_o\n";
     print "SIZE total copy_input_file_bytes=$input_b copy_input_objects=$input_o retained_copy_file_bytes=$keep_b retained_copy_objects=$keep_o moved_file_bytes=$move_b moved_objects=$move_o\n";
     print "SIZE_NOTE logical regular-file bytes and path-object counts; links not followed; not filesystem allocation, not a reservation. Copy input includes temporary clones; retained copy is a subset, not an extra copy. Moved entries use same-filesystem rename. Generated baselines, records, journal and metadata need additional space.\n";
@@ -721,9 +734,37 @@ do_rollback() {
 }
 
 # ---- dispatch ---------------------------------------------------------------------------------------------------------
+references() {
+  local action="$1" d j reason repo
+  local args=()
+  mercury_home_boundary "$ROOT" >/dev/null || refuse 'reference maintenance requires a complete v2 home'
+  ROOT="$(phys "$ROOT")"; JOURNAL_ROOT="$ROOT/.migrate"
+  for d in "$ROOT"/projects/*/; do
+    d="${d%/}"; [ -f "$d/project.md" ] || continue
+    mercury_project_validate "$d" >/dev/null || refuse "invalid project record: $d"
+    repo="$(mercury_project_field "$d/project.md" repo_dir)"
+    args+=(--project "$d" "$repo")
+    if [ "$action" != dry-run ]; then ! collab_live "$d" || refuse "a Mercury session is live in $d"; fi
+  done
+  for j in "$JOURNAL_ROOT"/2*; do
+    [ -e "$j" ] || [ -L "$j" ] || continue
+    validate_journal "$j"
+    case "$(journal_state "$j")" in
+      committed) args+=(--journal "$j") ;;
+      rolled-back|rolled-back-retained) ;;
+      *) refuse "partial layout journal $j; recover layout before reference maintenance" ;;
+    esac
+  done
+  perl "$SOURCE_ROOT/packaging/migration-references.pl" "$ROOT" "$action" ${args[@]+"${args[@]}"}
+}
 [ $# -ge 1 ] || { usage >&2; exit 2; }
 verb="$1"; shift
 case "$verb" in
+  references)
+    [ $# -eq 1 ] || { usage >&2; exit 2; }
+    case "$1" in --dry-run) action=dry-run ;; --confirm) action=confirm ;; --rollback) action=rollback ;; *) usage >&2; exit 2 ;; esac
+    [ "$action" = dry-run ] || mercury_lock_enter "$ROOT/.mercury-home.lock" "$BASH" "${BASH_SOURCE[0]}" ${ORIGINAL_ARGS[@]+"${ORIGINAL_ARGS[@]}"}
+    references "$action"; exit 0 ;;
   status)
     if mercury_home_is_v2 "$ROOT"; then say "LAYOUT v2 home=$ROOT marker=$( mercury_home_marker_supported "$ROOT" && echo supported || echo unsupported)"; else say "LAYOUT legacy home=$ROOT"; fi
     jl="$(latest_journal)"; [ -z "$jl" ] && say "JOURNAL none" || say "JOURNAL $jl state=$(journal_state "$jl")"
@@ -744,6 +785,14 @@ case "$verb" in
       rollback)
         [ -d "$ROOT" ] && [ ! -L "$ROOT" ] || refuse "home missing or a symlink: $ROOT"
         mercury_lock_enter "$ROOT/.mercury-home.lock" "$BASH" "${BASH_SOURCE[0]}" ${ORIGINAL_ARGS[@]+"${ORIGINAL_ARGS[@]}"}
+        # References can only follow a committed layout. Older repairs cannot depend on a
+        # newer interrupted rows-only migration; recover that partial layout first.
+        jl="$(latest_journal)"
+        if [ -n "$jl" ] && [ "$(journal_state "$jl")" = committed ]; then
+          for jr in "$JOURNAL_ROOT"/references-*/state; do
+            [ ! -e "$jr" ] || [ "$(cat "$jr")" = rolled-back ] || refuse 'run mercury migrate references --rollback before layout rollback; retain its preimages'
+          done
+        fi
         do_rollback; exit 0 ;;
     esac ;;
   *) usage >&2; exit 2 ;;

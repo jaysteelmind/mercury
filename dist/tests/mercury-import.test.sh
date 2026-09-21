@@ -190,7 +190,8 @@ job_record="$HOME/.mercury/projects/imported-job/project.md"
 grep -qx 'task_id: none' "$CB/HANDOFF.md" && grep -qx 'to: none' "$CB/HANDOFF.md" \
   && [ ! -d "$CB/state" ] && [ ! -d "$CB/memory/facts" ] \
   && ok TI3-neutral-coordination-only || no TI3-neutral-coordination-only "$(ls -a "$CB")"
-MERCURY_HOME="$CB" "$ROOT/bin/mercury-memory" verify >/dev/null 2>&1
+# codex — 2026-09-20 — protocol_version: 1: verify the imported collab, not an inherited build scope.
+MERCURY_HOME="$HOME/.mercury" MERCURY_COLLAB="$CB" "$ROOT/bin/mercury-memory" verify >/dev/null 2>&1
 rc=$?
 [ "$rc" = "0" ] && ok TI3-memory-verify-green || no TI3-memory-verify-green "rc=$rc"
 
