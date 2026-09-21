@@ -583,12 +583,15 @@ into Mercury with its context intact:
 - `mercury --update` (also `mercury update`) — one command on a consumer host: fetch the configured channel into a private,
   push-disabled cache under the install root, verify the fetched commit's exact git objects with the
   INSTALLED tool (nothing fetched runs before that), install the release as `versions/<release>-<sha>`
-  through the install chain, stop that installation's Mercury sessions after candidate verification,
+  directly from the verified prebuilt package (no rebuild or repeat release test suite), stop that installation's Mercury sessions after candidate verification,
   and repoint `current`. Running tasks are interrupted; saved project and conversation files remain.
   Launch Mercury again after completion. If invoked inside Mercury, its pane closes but a detached
   worker finishes; the printed `update-run-*/output.log` and `status` paths retain output and exit status
   (`0` means success). Unrelated tmux sessions and other installations are preserved. A failed candidate
-  check leaves sessions running; a shutdown failure leaves the current version unchanged.
+  check leaves sessions running; a shutdown failure leaves the current version unchanged. Inventory,
+  source classification, installed checks and doctor still run locally before activation. Developer
+  source updates retain the full packaging suite, with named checks and elapsed times. The first
+  update from an older updater may still run that suite once; later channel updates use this faster path.
   `--defer` keeps sessions running and stages a pending release instead (`<install root>/pending`);
   `--activate-pending` activates only when idle. `--activate-now` publishes immediately while existing
   sessions keep their version. A normal update also verifies and activates an existing pending release

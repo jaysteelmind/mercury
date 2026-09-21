@@ -28,6 +28,7 @@ cat > "$SRC/bin/mercury" <<STUB
 [ -z "\${SENTINEL_ON_EXEC:-}" ] || : > "\$SENTINEL_ON_EXEC"
 case "\$1" in
   package) shift
+    if [ "\${1:-}" = status ] && [ "\${MUTATE_AFTER_STATUS:-}" = 1 ]; then printf 'drift\n' >> "\$(dirname "\$0")/../tests/t.sh"; fi
     if [ "\${1:-}" = build ]; then shift; out=""; src=""
       while [ \$# -gt 0 ]; do case "\$1" in --output) out="\$2"; shift 2;; --source) src="\$2"; shift 2;; *) shift;; esac; done
       mkdir -p "\$out"
@@ -97,6 +98,9 @@ out="$(upd --check --from "$WORK/does-not-exist.git" 2>&1)"; rc=$?
 printf 'r2\n' > "$SRC/tests/t.sh"; release || no C1-second-release "$(tail -3 "$WORK/release.log")"; R2="$(run git -C "$DIST" rev-parse HEAD)"
 out="$(upd --check 2>&1)"; rc=$?
 [ "$rc" -eq 10 ] && echo "$out" | grep -q 'result=available' && echo "$out" | grep -q "commit=$R2" && [ "$(readlink "$CUR")" = "$V1" ] && ok C1-check-available-exit-10 || no C1-available "rc=$rc $out"
+# codex — 2026-09-21 — protocol_version: 1: release updates reuse the verified distribution.
+out="$(upd --dry-run 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && echo "$out" | grep -q 'prebuilt-release' && ! echo "$out" | grep -q 'COMMAND.*package build' && ok FAST-dry-run-plans-prebuilt-install || no FAST-dry-run "rc=$rc $out"
 # C8: launch banner from the cache, no network (git shim that fails on fetch is NOT invoked by dry-run)
 printf '#!/usr/bin/env bash\ncase " $* " in *" fetch "*) echo NETWORK >&2; exit 99;; esac; exec %s "$@"\n' "$(command -v git)" > "$H/.local/bin/git"; chmod +x "$H/.local/bin/git"
 # Inherited bindings never select a launch. Menu 0 plans a provisional record in the complete v2
@@ -105,6 +109,10 @@ out="$(run MERCURY_SOURCE_ROOT="$ROOT" MERCURY_HOME="$H/.mercury" MERCURY_PROJEC
 [ "$rc" -eq 0 ] && echo "$out" | grep -q 'update available' && ! echo "$out" | grep -q NETWORK && ok C8-launch-banner-from-cache-no-fetch || no C8-banner "rc=$rc $(echo "$out" | grep -iE 'update|NETWORK' | head -3)"
 rm -f "$H/.local/bin/git"
 
+# Verified bytes may not change between status and installation.
+out="$(run MUTATE_AFTER_STATUS=1 "$TEST_SHELL" "$CUR/bin/mercury-update" --defer 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && echo "$out" | grep -q 'candidate changed after verification' && [ "$(readlink "$CUR")" = "$V1" ] && ! echo "$out" | grep -q INSTALL_START && ok FAST-drift-after-verification-refused || no FAST-post-verification-drift "rc=$rc $out"
+
 # C2: one-command apply -> new version <release>-<sha>, marker fields, current repointed, log row; the fetched code never ran before verification
 printf 'x\n' >> "$SRC/tests/t.sh"   # keep source moving for later releases
 sentinel="$WORK/ran-before-verify"
@@ -112,6 +120,9 @@ out="$(run SENTINEL_ON_EXEC="$sentinel" "$TEST_SHELL" "$CUR/bin/mercury-update" 
 V2="$(readlink "$CUR")"
 if [ "$rc" -eq 0 ] && [ "$V2" != "$V1" ] && [ -f "$V2/.mercury-install-root" ] && grep -q '^inventory_hash: [0-9a-f]\{64\}$' "$V2/.mercury-install-root" && grep -q "^release: $today" "$V2/.mercury-install-root" && grep -q "^channel_commit: $R2$" "$V2/.mercury-install-root" \
    && case "$(basename "$V2")" in "$today"*-"$(run git -C "$DIST" rev-parse --short HEAD)") true;; *) false;; esac && grep -q 'result=success' "$ROOTDIR/update.log"; then ok C2-one-command-update-installs-release; else no C2-apply "rc=$rc V2=$V2 $(echo "$out" | tail -4)"; fi
+echo "$out" | grep -q 'UPDATE_PACKAGE mode=prebuilt-release' && ! echo "$out" | grep -q 'BUILD PASS' && ok FAST-release-skips-rebuild || no FAST-release-rebuilt "$out"
+echo "$out" | grep -q 'VERIFY source_check' && echo "$out" | grep -q 'VERIFY installed_mercury_sha' && ok FAST-local-install-checks-retained || no FAST-missing-install-checks "$out"
+[ "$(run "$V2/bin/mercury-package" hash --skip-marker "$V2" | sed -n 's/^inventory_hash=//p')" = "$(run git -C "$DIST" show "$R2:RELEASE-MANIFEST.tsv" | shasum -a 256 | awk '{print $1}')" ] && ok FAST-installed-bytes-match-release || no FAST-inventory-mismatch
 [ -f "$sentinel" ] && rm -f "$sentinel"   # the fixture launcher runs AFTER verification (build gates); assert order via the tamper case below
 out="$(upd 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && echo "$out" | grep -q 'result=up-to-date' && [ "$(readlink "$CUR")" = "$V2" ] && ok C2-rerun-is-no-op || no C2-rerun "rc=$rc $out"
@@ -140,6 +151,7 @@ out="$(cd "$ROOTDIR/dist" && run git push origin refs/mercury/candidate:refs/hea
 SRC2="$WORK/src2"; cp -pR "$SRC" "$SRC2"; printf 'local\n' > "$SRC2/tests/t.sh"
 out="$(run MERCURY_HOME="$H/.mercury-proj" MERCURY_PROJECT="$WORK/stale" "$TEST_SHELL" "$CUR/bin/mercury-update" --dry-run --source "$SRC2" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && echo "$out" | grep -q "^UPDATE source=$SRC2 " && ! echo "$out" | grep -q 'channel=' && ok A2-source-precedes-channel || no A2-precedence "rc=$rc $(echo "$out" | head -2)"
+echo "$out" | grep -q 'COMMAND.*package build' && ! echo "$out" | grep -q 'prebuilt-release' && ok FAST-source-keeps-build-gate || no FAST-source-skipped-gates "$out"
 [ "$(retained)" = "$before_ret" ] && ok A2-inherited-bindings-change-nothing || no A2-inherited "digest changed"
 
 # codex — 2026-09-21 — protocol_version: 1: deferral is now explicit; normal shutdown is tested by mercury-update-stop.
@@ -330,7 +342,7 @@ late_live_case() { # NAME MODE(build|doctor) PATH(source|channel)
 FUNCS_INST="$WORK/installer-live.sh"; { awk '/^installer_own_chain\(\)/,/^}/' "$ROOT/install.sh"; awk '/^installer_session_live\(\)/,/^}/' "$ROOT/install.sh"; } > "$FUNCS_INST"
 live_probe() { # TABLE-FILE -> prints live|idle using the installer's helpers with ps replaced by the table
   # (SELFPID in a row stands for the probing shell's own pid, i.e. the installer's own ancestry)
-  bash -c '
+  env -u MERCURY_LIVE_DIR bash -c '
     CURRENT_LINK="$1/current"; WORKSPACE_DIR="$2"; T="$3.self"; sed "s/^SELFPID /$$ /" "$3" > "$T"; source "$4"
     ps() { case " $* " in *" -eo pid=,args= "*) [ "${MTEST_PS_FAIL:-}" = 1 ] && return 1; cat "$T" ;; *" -o ppid= "*) printf "1\n" ;; *) return 1 ;; esac; }
     installer_session_live && echo live || echo idle' _ "$NR" "$NH/.mercury" "$1" "$FUNCS_INST" 2>/dev/null; }
@@ -489,14 +501,14 @@ if newhome rev-n1; then
   [ "$(stat -c %a "$NR/dist")" = 700 ] && ok RN1-fresh-cache-is-private-0700 || no RN1-cache-mode "mode=$(stat -c %a "$NR/dist")"
 fi
 
-# B2 race (codex.slice3.revalidation.md): a stage-only install whose build was gated AFTER the updater's
+# B2 race (codex.slice3.revalidation.md): a stage-only install whose status was gated AFTER the updater's
 # pending preflight must not replace a rollback record staged meanwhile; it fails, preserves that record
 # byte-for-byte, rolls back only its own candidate, and the staged rollback still activates when idle.
 if newhome rev-race; then
   v1="$(readlink "$NR/current")"; nupd >/dev/null 2>&1; v2="$(readlink "$NR/current")"
   printf 'race\n' > "$SRC/tests/t.sh"; release || no RACE-release "$(tail -3 "$WORK/release.log")"
   GATE="$WORK/race-gate"; RESUME="$WORK/race-resume"; rm -f "$GATE" "$RESUME"
-  printf '#!/usr/bin/env bash\ncase " $* " in *".update-build."*) : > "%s"; end=$((SECONDS+40)); while [ ! -e "%s" ]; do [ "$SECONDS" -lt "$end" ] || exit 92; sleep 0.05; done;; esac\nexec "%s" "$@"\n' "$GATE" "$RESUME" "$(command -v mktemp)" > "$NH/.local/bin/mktemp"; chmod +x "$NH/.local/bin/mktemp"
+  printf '#!/usr/bin/env bash\ncase " $* " in *"mercury-status-class."*) : > "%s"; end=$((SECONDS+40)); while [ ! -e "%s" ]; do [ "$SECONDS" -lt "$end" ] || exit 92; sleep 0.05; done;; esac\nexec "%s" "$@"\n' "$GATE" "$RESUME" "$(command -v mktemp)" > "$NH/.local/bin/mktemp"; chmod +x "$NH/.local/bin/mktemp"
   sleep 300 & lpb=$!; printf '%s\n' "$lpb" > "$LIVE2/mercury-live.pid"
   runh "$NH" MERCURY_LIVE_DIR="$LIVE2" "$TEST_SHELL" "$NR/current/bin/mercury-update" --defer > "$WORK/race-update.log" 2>&1 & up=$!
   waited=0; while [ ! -e "$GATE" ] && kill -0 $up 2>/dev/null && [ "$waited" -lt 400 ]; do sleep 0.1; waited=$((waited+1)); done
@@ -518,7 +530,7 @@ fi
 
 # C11 (REAL): the real source tree released into a disposable distribution, bootstrapped by the real wrapper,
 # then a second real release (touched copy) applied by the INSTALLED updater through the unchanged real chain
-# (real build gates on the extracted dist), then a real rollback. Skip with MERCURY_CONSUMER_SKIP_REAL=1.
+# (prebuilt export with local installer gates), then a real rollback. Skip with MERCURY_CONSUMER_SKIP_REAL=1.
 if [ "${MERCURY_CONSUMER_SKIP_REAL:-0}" != 1 ]; then
   RR="$WORK/real-remote.git"; RD="$WORK/real-dist"; run git init -q --bare "$RR"; run git -C "$RR" symbolic-ref HEAD refs/heads/main; run git clone -q "$RR" "$RD" 2>/dev/null
   ( cd "$RD" && printf 'MIT\n' > LICENSE && printf '# real\n' > README.md && run git add -A && run git commit -q -m init && run git branch -q -M main && run git push -q origin main 2>/dev/null )

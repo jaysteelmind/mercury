@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1
+# codex — 2026-09-21 — protocol_version: 1: install verified channel exports without rebuilding.
 # mercury-update - manually update an installed Mercury snapshot through verified export/install.
 # codex — 2026-09-21 — protocol_version: 1: stop owned sessions before normal update activation.
 set -euo pipefail
@@ -775,10 +776,16 @@ esac
 
 if [ "$DRY_RUN" -eq 1 ]; then
   [ "$CONSUMER" -eq 0 ] || printf 'UPDATE_DRY_RUN channel=%s commit=%s release=%s inventory_hash=%s staging=%s\n' "$CHANNEL" "$CANDIDATE_COMMIT" "$CANDIDATE_RELEASE" "$CANDIDATE_HASH" "$( { [ "$STOP_SESSIONS" -eq 0 ] && [ "$ACTIVATE_NOW" -eq 0 ] && session_live; } && printf deferred || printf immediate)"
-  printf 'UPDATE_DRY_RUN planned_export=%s\n' "$INSTALL_ROOT/.update-build-$VERSION/export"
+  if [ "$CONSUMER" -eq 1 ]; then
+    EXPORT_DIR="$SOURCE"
+    printf 'UPDATE_PACKAGE mode=prebuilt-release inventory_hash=%s checks=inventory,install planned=1\n' "$CANDIDATE_HASH"
+  else
+    EXPORT_DIR="$INSTALL_ROOT/.update-build-$VERSION/export"
+    printf 'UPDATE_DRY_RUN planned_export=%s\n' "$EXPORT_DIR"
+    print_command "$SOURCE/bin/mercury" package build --source "$SOURCE" --output "$EXPORT_DIR"
+  fi
   printf 'UPDATE_DRY_RUN planned_install_dir=%s\n' "$INSTALL_DIR"
-  print_command "$SOURCE/bin/mercury" package build --source "$SOURCE" --output "$INSTALL_ROOT/.update-build-$VERSION/export"
-  print_command "$INSTALL_ROOT/.update-build-$VERSION/export/install.sh" --install --confirm --source "$INSTALL_ROOT/.update-build-$VERSION/export" --install-dir "$INSTALL_DIR" --current-link "$CURRENT_LINK" --bin-dir "$BIN_DIR" --workspace "$WORKSPACE_DIR" --project "$PROJECT_DIR" --version "$VERSION"
+  print_command "$EXPORT_DIR/install.sh" --install --confirm --source "$EXPORT_DIR" --install-dir "$INSTALL_DIR" --current-link "$CURRENT_LINK" --bin-dir "$BIN_DIR" --workspace "$WORKSPACE_DIR" --project "$PROJECT_DIR" --version "$VERSION"
   printf 'UPDATE_DRY_RUN PASS writes=%s\n' "$( [ "$CONSUMER" -eq 1 ] && printf cache || printf 0)"
   exit 0
 fi
@@ -790,10 +797,21 @@ trap '[ -z "${BUILD_WORK:-}" ] || rm -rf -- "$BUILD_WORK"; [ -z "${WORK:-}" ] ||
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-BUILD_WORK="$(mktemp -d "$INSTALL_ROOT/.update-build.XXXXXX")"
-EXPORT_DIR="$BUILD_WORK/export"
-if ! run_mercury_env "$SOURCE" "$PROJECT_DIR" "$PROFILE" "$SOURCE/bin/mercury" package build --source "$SOURCE" --output "$EXPORT_DIR"; then
-  fail_update "package build failed"
+if [ "$CONSUMER" -eq 1 ]; then
+  # Release publication already ran the full package gates. Only the verified channel path may
+  # reuse this export; source updates must still build and test. Recheck with the installed tool
+  # after candidate status execution and immediately before handing the bytes to the installer.
+  printf 'UPDATE_PACKAGE mode=prebuilt-release inventory_hash=%s checks=inventory,install\n' "$CANDIDATE_HASH"
+  "$PKG" inventory "$SOURCE" 2>/dev/null | cmp -s - "$WORK/cand/manifest" \
+    || fail_update "candidate changed after verification; nothing installed"
+  EXPORT_DIR="$SOURCE"
+else
+  printf 'UPDATE_PACKAGE mode=source-build checks=full-package-suite\n'
+  BUILD_WORK="$(mktemp -d "$INSTALL_ROOT/.update-build.XXXXXX")"
+  EXPORT_DIR="$BUILD_WORK/export"
+  if ! run_mercury_env "$SOURCE" "$PROJECT_DIR" "$PROFILE" "$SOURCE/bin/mercury" package build --source "$SOURCE" --output "$EXPORT_DIR"; then
+    fail_update "package build failed"
+  fi
 fi
 EXPORT_HASH="$(tree_hash "$EXPORT_DIR")"
 if ! MERCURY_INSTALL_PROFILE="$PROFILE" scrub "$EXPORT_DIR/install.sh" --install --confirm --source "$EXPORT_DIR" \
@@ -807,7 +825,7 @@ if [ "$(readlink "$CURRENT_LINK")" != "$INSTALL_DIR" ]; then
   # its activation decision); anything else is a failed update.
   if [ -f "$PENDING" ] && [ "$(phys_or "$(sed -n 's/^candidate=//p' "$PENDING" | head -n 1)")" = "$(phys_or "$INSTALL_DIR")" ]; then
     append_update_log "staged" ""
-    rm -rf "$BUILD_WORK"
+    [ -z "$BUILD_WORK" ] || rm -rf -- "$BUILD_WORK"
     trap - EXIT INT TERM
     [ -z "$WORK" ] || rm -rf -- "$WORK"
     printf 'UPDATE result=staged candidate=%s pending=%s release=%s next=mercury update --activate-pending\n' "$INSTALL_DIR" "$PENDING" "${CANDIDATE_RELEASE:-none}"
@@ -817,7 +835,7 @@ if [ "$(readlink "$CURRENT_LINK")" != "$INSTALL_DIR" ]; then
 fi
 append_update_log "success" ""
 [ "$CONSUMER" -eq 0 ] || write_cache_line up-to-date "$CANDIDATE_RELEASE" "$CANDIDATE_COMMIT" "$CANDIDATE_HASH"
-rm -rf "$BUILD_WORK"
+[ -z "$BUILD_WORK" ] || rm -rf -- "$BUILD_WORK"
 trap - EXIT INT TERM
 [ -z "$WORK" ] || rm -rf -- "$WORK"
 printf 'UPDATE PASS old_target=%s new_target=%s export_hash=%s log=%s\n' "$OLD_TARGET" "$INSTALL_DIR" "$EXPORT_HASH" "$UPDATE_LOG"

@@ -150,7 +150,12 @@ installed `mercury package verify-commit` (typed roots, `git-hooks == {pre-push 
 `inventory_hash` == sha256 of the manifest blob, furniture hash, `dist/` row-for-row with counts and the
 canonical link rules) before any fetched byte executes; the candidate is extracted from cache objects
 into an owned temporary tree whose inventory must equal the commit's manifest, and only then does the
-unchanged install chain (build gates, `install.sh --install`) run the candidate's own checks. The marker
+install chain (`install.sh --install`) run the candidate's own checks. Channel updates install the
+verified prebuilt export directly; the full package test suite runs at release publication, not again
+on every consumer. The installed packager rechecks the extracted inventory after status and before
+installation. Local source classification, candidate checks and doctor still gate activation. Explicit
+source updates and source-role hosts keep the full package build gates; each smoke step announces its
+name, log path, outcome and elapsed seconds. The marker
 records `inventory_hash`, `release`, `channel_commit`, `state_schema`. A channel commit that does not
 descend from the installed `channel_commit` is refused without `--allow-rewind`.
 

@@ -282,6 +282,16 @@ run_leak_scan() {
   printf 'LEAK_SCAN PASS\n'
 }
 
+# codex — 2026-09-21 — protocol_version: 1: visible, timed source/release build checks.
+smoke_step() {
+  local step="$1" log="$2" started=$SECONDS status=0
+  shift 2
+  printf 'SMOKE_START step=%s log=%s\n' "$step" "$log"
+  "$@" > "$log" 2>&1 || status=$?
+  printf 'SMOKE_DONE step=%s status=%s elapsed_seconds=%s\n' "$step" "$status" "$((SECONDS - started))"
+  return "$status"
+}
+
 run_generic_smoke() {
   local export_dir="$1" smoke_dir="$2" empty_project fake_home handoff_test test_status
   local check_status doctor_status
@@ -294,21 +304,19 @@ run_generic_smoke() {
   mkdir -p "$fake_home/.config/mercury"
   : > "$fake_home/.config/mercury/projects.tsv"   # empty registry = fresh install
   set +e
-  env -u MERCURY_PROFILE -u MERCURY_DEFAULT_PROFILE -u MERCURY_VERIFY_MODE -u MERCURY_DOCTOR_MODE \
+  smoke_step check "$smoke_dir/mercury-check.generic.txt" env -u MERCURY_PROFILE -u MERCURY_DEFAULT_PROFILE -u MERCURY_VERIFY_MODE -u MERCURY_DOCTOR_MODE \
     -u MERCURY_TRUSTED_CLAUDE_BIN -u MERCURY_TRUSTED_CODEX_BIN -u MERCURY_SOURCE_ROOT \
     HOME="$fake_home" MERCURY_PROJECTS_FILE="$fake_home/.config/mercury/projects.tsv" \
     MERCURY_PROJECT_BRIEF_DIR="$fake_home/.config/mercury/projects" \
     MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_VERIFY_STRICT_EXPORT=1 MERCURY_HOME="$export_dir" MERCURY_COLLAB="$export_dir" \
-    MERCURY_PROJECT="$empty_project" MERCURY_REPO="$empty_project" "$export_dir/bin/mercury" --check \
-    > "$smoke_dir/mercury-check.generic.txt" 2>&1
+    MERCURY_PROJECT="$empty_project" MERCURY_REPO="$empty_project" "$export_dir/bin/mercury" --check
   check_status=$?
-  env -u MERCURY_PROFILE -u MERCURY_DEFAULT_PROFILE -u MERCURY_VERIFY_MODE -u MERCURY_DOCTOR_MODE \
+  smoke_step doctor "$smoke_dir/mercury-doctor.generic.txt" env -u MERCURY_PROFILE -u MERCURY_DEFAULT_PROFILE -u MERCURY_VERIFY_MODE -u MERCURY_DOCTOR_MODE \
     -u MERCURY_TRUSTED_CLAUDE_BIN -u MERCURY_TRUSTED_CODEX_BIN -u MERCURY_SOURCE_ROOT \
     HOME="$fake_home" MERCURY_PROJECTS_FILE="$fake_home/.config/mercury/projects.tsv" \
     MERCURY_PROJECT_BRIEF_DIR="$fake_home/.config/mercury/projects" \
     MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_VERIFY_STRICT_EXPORT=1 MERCURY_HOME="$export_dir" MERCURY_COLLAB="$export_dir" \
-    MERCURY_PROJECT="$empty_project" MERCURY_REPO="$empty_project" "$export_dir/bin/mercury" doctor \
-    > "$smoke_dir/mercury-doctor.generic.txt" 2>&1
+    MERCURY_PROJECT="$empty_project" MERCURY_REPO="$empty_project" "$export_dir/bin/mercury" doctor
   doctor_status=$?
   # Shipped hermetic handoff self-test (proves the closed-loop machinery on the CLEAN exported tree +
   # the fresh-install idle proof). It self-pins its own temp HOME; run it from the export bin.
@@ -316,7 +324,7 @@ run_generic_smoke() {
   handoff_test="$export_dir/tests/mercury-handoff.test.sh"
   if [ -f "$handoff_test" ]; then
     MERCURY_LIVE_SRC="$export_dir/bin/mercury-live" MERCURY_DOCTOR_SRC="$export_dir/bin/mercury-doctor" \
-      bash "$handoff_test" > "$smoke_dir/mercury-handoff.test.txt" 2>&1
+      smoke_step mercury-handoff "$smoke_dir/mercury-handoff.test.txt" bash "$handoff_test"
     test_status=$?
   else
     printf 'shipped handoff test missing: %s\n' "$handoff_test" > "$smoke_dir/mercury-handoff.test.txt"
@@ -325,7 +333,7 @@ run_generic_smoke() {
   # Slice 2: also run the shipped plan schema/CLI test on the clean exported tree.
   local plan_test="$export_dir/tests/mercury-plan.test.sh"
   if [ -f "$plan_test" ]; then
-    MERCURY_PLAN_BIN="$export_dir/bin/mercury-plan" bash "$plan_test" > "$smoke_dir/mercury-plan.test.txt" 2>&1 \
+    MERCURY_PLAN_BIN="$export_dir/bin/mercury-plan" smoke_step mercury-plan "$smoke_dir/mercury-plan.test.txt" bash "$plan_test" \
       || test_status=1
   else
     printf 'shipped plan test missing: %s\n' "$plan_test" > "$smoke_dir/mercury-plan.test.txt"
@@ -335,7 +343,7 @@ run_generic_smoke() {
   local walker_test="$export_dir/tests/mercury-walker.test.sh"
   if [ -f "$walker_test" ]; then
     MERCURY_LIVE_SRC="$export_dir/bin/mercury-live" MERCURY_PLAN_BIN="$export_dir/bin/mercury-plan" \
-      bash "$walker_test" > "$smoke_dir/mercury-walker.test.txt" 2>&1 || test_status=1
+      smoke_step mercury-walker "$smoke_dir/mercury-walker.test.txt" bash "$walker_test" || test_status=1
   else
     printf 'shipped walker test missing: %s\n' "$walker_test" > "$smoke_dir/mercury-walker.test.txt"
     test_status=1
@@ -345,7 +353,7 @@ run_generic_smoke() {
   if [ -f "$ctl_test" ]; then
     MERCURY_LIVE_SRC="$export_dir/bin/mercury-live" MERCURY_LIVE_BIN="$export_dir/bin/mercury-live" \
     MERCURY_PLAN_BIN="$export_dir/bin/mercury-plan" MERCURY_DOCTOR_SRC="$export_dir/bin/mercury-doctor" \
-      bash "$ctl_test" > "$smoke_dir/mercury-plan-control.test.txt" 2>&1 || test_status=1
+      smoke_step mercury-plan-control "$smoke_dir/mercury-plan-control.test.txt" bash "$ctl_test" || test_status=1
   else
     printf 'shipped control test missing: %s\n' "$ctl_test" > "$smoke_dir/mercury-plan-control.test.txt"
     test_status=1
@@ -358,9 +366,9 @@ run_generic_smoke() {
   for fx_test in mercury-emit mercury-recorder mercury-ship mercury-forensics; do
     local fx_path="$export_dir/tests/$fx_test.test.sh"
     if [ -f "$fx_path" ]; then
-      env -u MERCURY_TELEMETRY_DISABLE -u MERCURY_FORENSICS MERCURY_RECORDER_BIN="$export_dir/bin/mercury-recorder" MERCURY_SHIP_BIN="$export_dir/bin/mercury-ship" \
+      smoke_step "$fx_test" "$smoke_dir/$fx_test.test.txt" env -u MERCURY_TELEMETRY_DISABLE -u MERCURY_FORENSICS MERCURY_RECORDER_BIN="$export_dir/bin/mercury-recorder" MERCURY_SHIP_BIN="$export_dir/bin/mercury-ship" \
       MERCURY_FORENSICS_BIN="$export_dir/bin/mercury-forensics" MERCURY_LIVE_SRC="$export_dir/bin/mercury-live" \
-        bash "$fx_path" > "$smoke_dir/$fx_test.test.txt" 2>&1 || test_status=1
+        bash "$fx_path" || test_status=1
     else
       printf 'shipped forensics test missing: %s\n' "$fx_path" > "$smoke_dir/$fx_test.test.txt"
       test_status=1
@@ -370,8 +378,8 @@ run_generic_smoke() {
   # mercury-update-chain is intentionally battery-only: it itself invokes this build gate.
   local setup_test
   for setup_test in mercury-workspace mercury-install-update mercury-first-contact mercury-import mercury-package-docs; do
-    env -u MERCURY_INIT_BIN -u MERCURY_INTAKE_BIN MERCURY_SOURCE_ROOT="$export_dir" MERCURY_TELEMETRY_DISABLE=1 \
-      bash "$export_dir/tests/$setup_test.test.sh" > "$smoke_dir/$setup_test.test.txt" 2>&1 || test_status=1
+    smoke_step "$setup_test" "$smoke_dir/$setup_test.test.txt" env -u MERCURY_INIT_BIN -u MERCURY_INTAKE_BIN MERCURY_SOURCE_ROOT="$export_dir" MERCURY_TELEMETRY_DISABLE=1 \
+      bash "$export_dir/tests/$setup_test.test.sh" || test_status=1
   done
   set -e
   if [ "$check_status" -eq 0 ] && [ "$doctor_status" -eq 0 ] && [ "$test_status" -eq 0 ]; then
