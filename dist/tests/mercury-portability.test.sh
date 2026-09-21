@@ -5,7 +5,12 @@
 set -uo pipefail
 ROOT="${MERCURY_SOURCE_ROOT_UNDER_TEST:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)}"
 TEST_SHELL="${MERCURY_TEST_OLDBASH:-bash}"
-WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d)"
+# codex — 2026-09-21 — protocol_version: 1: never inspect the live host tmux server.
+real_tmux="$(command -v tmux)"; mkdir -p "$WORK/tools"
+printf '#!/bin/sh\nexec "%s" -S "%s" "$@"\n' "$real_tmux" "$WORK/tmux.sock" > "$WORK/tools/tmux"
+chmod +x "$WORK/tools/tmux"; export PATH="$WORK/tools:$PATH"
+trap '"$real_tmux" -S "$WORK/tmux.sock" kill-server 2>/dev/null || true; rm -rf "$WORK"' EXIT
 A="$WORK/home A"; B="$WORK/home B"; HA="$A/.mercury"; HB="$B/.mercury"
 mkdir -p "$A/repositories/portable" "$A/repositories/moved" "$B/repositories/portable" "$B/repos/repaired" "$B/repos/other"
 pass=0 fail=0
@@ -134,8 +139,8 @@ if [ "${MERCURY_TEST_SKIP_INSTALL:-0}" != 1 ]; then
  [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q 'record.portable' && ok P16-installed-doctor || no P16-installed-doctor "rc=$rc $out"
  [ ! -e "$B/.local/share/mercury/versions/portable/projects" ] && cmp -s "$HB/projects/moved/state/native-ledger" "$HA/projects/moved/state/native-ledger" && ok P17-installed-app-separate-from-context || no P17-installed-app-separate-from-context
  # Installed fresh launch selection must use the transferred destination without inherited bindings.
- for select in 1 2; do
-  if [ "$select" = 1 ]; then id=mercury; binding=self; else id=portable; binding=project; fi
+ for select in 2 3; do
+  if [ "$select" = 2 ]; then id=mercury; binding=self; else id=portable; binding=project; fi
   out="$(env -i HOME="$B" PATH="$PATH" MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1 "$B/.local/bin/mercury" --select "$select" --dry-run 2>&1)"; rc=$?
   [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -Fx "collab=$HB/projects/$id" && printf '%s\n' "$out" | grep -Fx "binding=$binding" && ok "P17b-installed-launch-$binding" || no "P17b-installed-launch-$binding" "rc=$rc $out"
  done

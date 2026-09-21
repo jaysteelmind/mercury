@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # codex — 2026-09-18 — protocol_version: 1
+# codex — 2026-09-21 — protocol_version: 1: display rename and explicit history deletion.
 # S5 record maintenance. Each publication is atomic; completed preparation is retained on later failure.
 set -euo pipefail
 SCRIPT="$(perl -MCwd=realpath -e 'print realpath($ARGV[0])' -- "${BASH_SOURCE[0]}")"
@@ -13,10 +14,16 @@ STAGE=""
 fail() { printf 'mercury project: %s\n' "$*" >&2; exit 2; }
 cleanup() { [ -z "$STAGE" ] || rm -rf -- "$STAGE"; }
 trap cleanup EXIT
-usage() { printf '%s\n' 'usage: mercury project set <id> repo <absolute-path|$HOME/path|$MERCURY_HOME/path>' 'internal: mercury-project prepare-home --dry-run|--confirm (installer destination preparation)'; }
-MODE="${1:-}"; ID=""; NEW=""; CONFIRM=0
+usage() { printf '%s\n' 'usage: mercury project set <id> repo <absolute-path|$HOME/path|$MERCURY_HOME/path>' '       mercury project rename <id> <display-name> [--expect RECORD_SHA256]' '       mercury project delete <id> --confirm [--expect RECORD_SHA256]' 'internal: mercury-project prepare-home --dry-run|--confirm (installer destination preparation)'; }
+MODE="${1:-}"; ID=""; NEW=""; CONFIRM=0; EXPECT=""
 case "$MODE" in
  set) [ $# -eq 4 ] && [ "$3" = repo ] || { usage; exit 2; }; ID="$2"; NEW="$4"; CONFIRM=1 ;;
+ rename|delete)
+  [ $# -eq 3 ] || [ $# -eq 5 ] || { usage; exit 2; }
+  ID="$2"; NEW="$3"; CONFIRM=1
+  [ "$MODE" != delete ] || [ "$NEW" = --confirm ] || fail 'deletion requires --confirm; repository files are retained'
+  if [ $# -eq 5 ]; then [ "$4" = --expect ] || fail 'unknown option'; EXPECT="$5"; fi
+  ;;
  prepare-home) [ $# -eq 2 ] || { usage; exit 2; }; case "$2" in --confirm) CONFIRM=1;; --dry-run) ;; *) usage; exit 2;; esac ;;
  --help|-h) usage; exit 0 ;;
  *) usage; exit 2 ;;
@@ -26,19 +33,37 @@ case "$ROOT" in *[[:cntrl:]]*) fail 'home path contains control bytes';; esac
 ROOT="$(cd "$ROOT" && pwd -P)"
 mercury_home_marker_supported "$ROOT" || fail 'requires a supported v2 home; use mercury migrate layout for a legacy home'
 [ -f "$ROOT/projects/mercury/project.md" ] || fail 'missing self record; repair with mercury init --layout v2'
-if [ "$MODE" = set ]; then
- case "$ID" in ''|*[!a-z0-9-]*|-*|mercury) fail 'set requires a non-self project id';; esac
+if [ "$MODE" != prepare-home ]; then
+ case "$ID" in ''|*[!a-z0-9-]*|-*|mercury) fail 'operation requires a non-self project id';; esac
  [ "${#ID}" -le 40 ] || fail 'invalid project id'
- case "$NEW" in ''|*[[:cntrl:]]*) fail 'repo path is empty or contains control bytes';; esac
+ case "$NEW" in ''|*[[:cntrl:]]*) fail 'value is empty or contains control bytes';; esac
+fi
+if [ -n "$EXPECT" ]; then
+ case "$EXPECT" in *[!a-f0-9]*) fail 'invalid record checksum';; esac
+ [ "${#EXPECT}" -eq 64 ] || fail 'invalid record checksum'
 fi
 # Entire preflight runs without a lock or scratch; confirmed operation repeats it under the home lock.
 IDS=(); VALUES=(); STATES=()
 plan_record() { # DIR -> candidate changes only
- local d="$1" id old state repo value next owner other why
+ local d="$1" id old state repo value next owner other why actual
  [ ! -L "$d" ] && [ -d "$d" ] && [ ! -L "$d/project.md" ] || fail "linked or missing project: $d"
  id="$(basename "$d")"
  why="$(mercury_project_validate "$d" "$id" "$ROOT" allow-missing-repo 2>&1)" || fail "$id: $why"
  old="$(mercury_record_raw_field "$d/project.md" repo_dir)"; state="$(mercury_record_raw_field "$d/project.md" state)"
+ if [ -n "$EXPECT" ]; then
+  actual="$(perl -MDigest::SHA -e 'open my $f,"<",$ARGV[0] or die $!;binmode $f;print Digest::SHA->new(256)->addfile($f)->hexdigest' "$d/project.md")"
+  [ "$actual" = "$EXPECT" ] || fail 'project changed since the menu was shown; reopen the menu and retry'
+ fi
+ if [ "$MODE" = delete ]; then
+  repo="$(mercury_project_field "$d/project.md" repo_dir)"
+  if [ -n "$repo" ]; then
+   repo="$(mercury_physical_path "$repo")"
+   case "$repo" in "$d"|"$d/"*) fail 'repository lies inside Mercury history; move it outside before deleting';; esac
+  fi
+ fi
+ if [ "$MODE" = rename ] || [ "$MODE" = delete ]; then
+  IDS+=("$id"); VALUES+=("$NEW"); STATES+=("$state"); return
+ fi
  value="$old"; next="$state"
  if [ "$MODE" = prepare-home ]; then
   if [ "$id" = mercury ]; then value='$MERCURY_HOME'
@@ -91,37 +116,72 @@ while [ "$i" -lt "${#IDS[@]}" ]; do
  # A live pane remains bound even if its coordinator has exited. Custom session names carry the
  # same collab binding; a canonical-name-only check would miss them.
  if [ -n "${MERCURY_AGENT:-}" ] && [ "$(mercury_physical_path "$COLLAB")" = "$d" ]; then
-  fail "project $id is bound to this agent session; finish it before changing the repository"
+  fail "project $id is bound to this agent session; finish it before changing this project"
  fi
  if command -v tmux >/dev/null 2>&1; then
-  if tmux has-session -t "=mercury-$id" 2>/dev/null; then fail "project $id has a live session; finish it before changing the repository"; fi
+  if tmux has-session -t "=mercury-$id" 2>/dev/null; then fail "project $id has a live session; finish it before changing this project"; fi
   while IFS= read -r session; do
    [ -n "$session" ] || continue
    bound="$(tmux show-environment -t "=$session" MERCURY_COLLAB 2>/dev/null || true)"
    case "$bound" in MERCURY_COLLAB=*) bound="${bound#MERCURY_COLLAB=}";; *) continue;; esac
-   [ "$(mercury_physical_path "$bound")" != "$d" ] || fail "project $id has live session $session; finish it before changing the repository"
+   [ "$(mercury_physical_path "$bound")" != "$d" ] || fail "project $id has live session $session; finish it before changing this project"
   done < <(tmux list-sessions -F '#{session_name}' 2>/dev/null || true)
  fi
  STAGE="$(mktemp -d "$d/.record.XXXXXX")"
  cp -p "$rec" "$STAGE/original"
  cp -p "$rec" "$STAGE/project.md"
+ if [ "$MODE" = rename ]; then
+  perl -e 'my($p,$name)=@ARGV;open my $f,"<",$p or die $!;local $/;my $s=<$f>;close $f;my($h,$b)=$s=~/\A(.*?)(\r?\n[ \t]*\r?\n.*)\z/s; if(!defined $h){$h=$s;$b=""} if($h !~ s/^project_name:.*$/project_name: $name/m){$h.="\n" unless $h=~/\n\z/;$h.="project_name: $name";}open my $o,">",$p or die $!;print $o "$h$b";close $o or die $!' "$STAGE/project.md" "$NEW"
+ elif [ "$MODE" != delete ]; then
  perl -e 'my($p,$repo,$state)=@ARGV;open my $f,"<",$p or die $!;local $/;my $s=<$f>;close $f;my($h,$b)=$s=~/\A(.*?)(\r?\n[ \t]*\r?\n.*)\z/s; if(!defined $h){$h=$s;$b=""} if($h !~ s/^repo_dir:.*$/repo_dir: $repo/m){$h.="\n" unless $h=~/\n\z/;$h.="repo_dir: $repo";}$h=~s/^state:.*$/state: $state/m;open my $o,">",$p or die $!;print $o "$h$b";close $o or die $!' "$STAGE/project.md" "${VALUES[$i]}" "${STATES[$i]}"
- why="$(mercury_project_validate "$STAGE" "$id" "$ROOT" 2>&1)" || fail "candidate invalid: $why"
+ fi
+ waiver=""; case "$MODE" in rename|delete) waiver=allow-missing-repo;; esac
+ why="$(mercury_project_validate "$STAGE" "$id" "$ROOT" "$waiver" 2>&1)" || fail "candidate invalid: $why"
  # S5 publish: home lock prevents new admission; runtime lock serializes claim steps.
  # Live claim/coordinator PID checks below refuse a launch that has already been admitted.
  # Check original bytes immediately before the atomic record rename. Never remove a public dossier/context path.
- perl -MFcntl=:flock,O_RDWR,O_NOFOLLOW -e '
+ perl -MFcntl=:flock,O_RDWR,O_NOFOLLOW -MFile::Find -MFile::Temp=tempdir -e '
   # S5 publish
-  my($old,$new,$dest,$live)=@ARGV;my $lock;
+  my($old,$new,$dest,$live,$mode,$dir,$root,$id)=@ARGV;my $lock;
   if(-e $live || -l $live){die "linked runtime\n" if -l $live;die "linked runtime parent\n" if -l "$live/..";
    if(-e "$live/launch.lock" || -l "$live/launch.lock") {sysopen($lock,"$live/launch.lock",O_RDWR|O_NOFOLLOW) or die "runtime lock: $!\n";flock($lock,LOCK_EX|LOCK_NB) or die "launch in progress\n"}
    for my $p ("$live/mercury-live.pid","$live/launch.claim/claim") {next unless -f $p;open my $f,"<",$p or die $!;local $/;my $s=<$f>;my($pid)=$s=~/^(?:pid: )?([0-9]+)(?:\n|$)/m;die "live project; finish session first\n" if $pid && kill(0,$pid)}
   }
   sub bytes{open my $f,"<",$_[0] or die $!;binmode $f;local $/;return <$f>}
   die "record changed meanwhile; retry\n" if -l $dest || bytes($old) ne bytes($dest);
-  rename($new,$dest) or die "record publication: $!\n";
- ' "$STAGE/original" "$STAGE/project.md" "$rec" "$d/state/live" || fail "record publication failed for $id; prior completed records retained; retry"
- cleanup; STAGE=""; printf 'PROJECT_UPDATED id=%s state=%s repo=%s\n' "$id" "${STATES[$i]}" "${VALUES[$i]}"
+  if ($mode eq "delete") {
+   # Never descend into a mounted repository or follow a history symlink.
+   my @base=lstat($dir); die "linked project\n" if -l $dir;
+   if (-e "/proc/self/mountinfo") {
+    open my $m,"<","/proc/self/mountinfo" or die "mount inspection: $!\n";
+    while (<$m>) {my @v=split / /;my $p=$v[4];$p =~ s/\\([0-7]{3})/chr(oct($1))/ge;
+     die "mounted content in project; unmount before deleting\n" if $p eq $dir || index($p,"$dir/")==0;}
+   }
+   File::Find::find({no_chdir=>1,follow=>0,wanted=>sub {
+    my @s=lstat($_);die "cannot inspect history: $!\n" unless @s;
+    return if -l _;
+    die "filesystem boundary in history\n" if $s[0]!=$base[0];
+    die "history directory not writable: $_\n" if -d _ && (!-r $_ || !-w $_ || !-x $_);
+   }},$dir);
+   my $trash=tempdir(".delete-$id-XXXXXXXX",DIR=>"$root/projects",CLEANUP=>0);
+   chdir($root) or do {rmdir $trash;die "delete working directory: $!\n"};
+   rename($dir,"$trash/history") or do {rmdir $trash;die "delete staging: $!\n"};
+   # Unlink files without reading/chmod: readonly history and hard links must not
+   # require changing the permissions or contents of an external repository file.
+   eval {File::Find::finddepth({no_chdir=>1,follow=>0,wanted=>sub {
+    my @s=lstat($_);die "history changed: $_: $!\n" unless @s;
+    if (-l _) {unlink($_) or die "unlink $_: $!\n";return;}
+    die "filesystem boundary in history\n" if $s[0]!=$base[0];
+    if (-d _) {rmdir($_) or die "rmdir $_: $!\n";}
+    else {unlink($_) or die "unlink $_: $!\n";}
+   }},$trash);};
+   die "deletion incomplete; remaining Mercury history: $trash; $@\n" if $@ || -e $trash;
+  } else { rename($new,$dest) or die "record publication: $!\n"; }
+ ' "$STAGE/original" "$STAGE/project.md" "$rec" "$d/state/live" "$MODE" "$d" "$ROOT" "$id" || fail "record publication failed for $id; prior completed records retained; retry"
+ cleanup; STAGE=""
+ if [ "$MODE" = rename ]; then printf 'PROJECT_RENAMED id=%s name=%s\n' "$id" "$NEW"
+ elif [ "$MODE" = delete ]; then printf 'PROJECT_DELETED id=%s history=removed repository=untouched\n' "$id"
+ else printf 'PROJECT_UPDATED id=%s state=%s repo=%s\n' "$id" "${STATES[$i]}" "${VALUES[$i]}"; fi
  i=$((i+1))
 done
 printf 'PROJECT_OK changes=%s\n' "${#IDS[@]}"

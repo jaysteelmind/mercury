@@ -40,6 +40,8 @@ SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd -P)"
 SOURCE_ROOT="${MERCURY_SOURCE_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 REGISTRATION_JSON="" # Only this launch's interactive form may provide a request.
 REGISTRATION_LEAD=""
+MENU_NOTICE=""
+MENU_FOCUS_ID=""
 . "$SCRIPT_DIR/mercury-install-state.sh"
 . "$SCRIPT_DIR/mercury-workspace.sh"
 # Inline forensic emit lib (slice 3): stub-guarded source; missing/broken lib -> silent no-op. Mint a
@@ -398,6 +400,12 @@ mercury_select_project() {
   fi
   local top=$((count + 2)) default_sel=0
   [ "$count" -lt 1 ] || default_sel=3
+  local menu_rows=() row hash action action_id action_hash action_value action_out
+  if [ -n "$MENU_FOCUS_ID" ]; then
+    for ((row=0; row<count; row++)); do
+      [ "${rowids[$row]}" != "$MENU_FOCUS_ID" ] || { default_sel=$((row + 3)); break; }
+    done
+  fi
   local sel="${SELECT_ARG:-${MERCURY_PROJECT_SELECT:-}}" interactive=0 form_rc menu_nav=0
   if [ -z "$sel" ] && [ -z "${MERCURY_DRY:-}" ] && [ -t 2 ] && [ "${TERM:-dumb}" != dumb ]; then
     if [ -t 0 ] || ( : </dev/tty ) 2>/dev/null; then menu_nav=1; fi
@@ -434,7 +442,11 @@ mercury_select_project() {
       # --dry-run must never block on input and must write nothing: take the default non-interactively.
       sel="$default_sel"
     elif [ "$menu_nav" = 1 ]; then
-      if sel="$(perl "$SOURCE_ROOT/bin/mercury-menu" select "$default_sel" "$count" ${names[@]+"${names[@]}"} ${unselectable[@]+"${unselectable[@]}"})"; then
+      for ((row=0; row<count; row++)); do
+        hash="$(perl -MDigest::SHA -e 'open my $f,"<",$ARGV[0] or die $!;binmode $f;print Digest::SHA->new(256)->addfile($f)->hexdigest' "${briefs[$row]}")" || return 2
+        menu_rows+=("${names[$row]}" "${rowids[$row]}" "${repos[$row]}" "$hash")
+      done
+      if sel="$(MERCURY_MENU_NOTICE="$MENU_NOTICE" perl "$SOURCE_ROOT/bin/mercury-menu" manage "$default_sel" "$count" ${menu_rows[@]+"${menu_rows[@]}"} ${unselectable[@]+"${unselectable[@]}"})"; then
         interactive=1
       else
         form_rc=$?; return "$form_rc"
@@ -448,6 +460,19 @@ mercury_select_project() {
       [ -n "$sel" ] || sel="$default_sel"
     fi
   fi
+  # Actions use the immutable id and record checksum from the displayed menu, never a re-numbered row.
+  case "$sel" in
+    rename$'\t'*|delete$'\t'*)
+      [ "$menu_nav" = 1 ] && [ "$interactive" = 1 ] || { echo 'mercury: project actions require the interactive menu or mercury project command' >&2; return 2; }
+      IFS=$'\t' read -r action action_id action_hash action_value <<< "$sel"
+      MENU_FOCUS_ID="$action_id"
+      if [ "$action" = delete ]; then action_value=--confirm; fi
+      if action_out="$(MERCURY_HOME="$HOME_ROOT" "$BASH" "$SOURCE_ROOT/bin/mercury-project" "$action" "$action_id" "$action_value" --expect "$action_hash" 2>&1)"; then
+        if [ "$action" = rename ]; then MENU_NOTICE='Project renamed.'; else MENU_NOTICE='Project deleted. Mercury history removed; repository kept.'; fi
+      else MENU_NOTICE="$action_out"; fi
+      mercury_select_project; return $?
+      ;;
+  esac
   if [ "$sel" = 0 ] && [ "$interactive" = 1 ]; then
     if REGISTRATION_JSON="$(perl "$SOURCE_ROOT/bin/mercury-register-form" form)"; then
       : # The form validated input; allocation happens only after INJECT.
@@ -739,6 +764,10 @@ uses the current directory and never prompts for project details in the shell.
                        repairs only a missing self record; --refresh validates read-only and preserves legacy homes
   new [label]          start a NEW project (= mercurynew). v2 home: the label reserves the project's id and the
                        launch allocates its permanent record; legacy/missing homes require migration/init first
+  project rename <id> <name>
+                       rename the display label of an idle user project; keeps its id, repo and history
+  project delete <id> --confirm
+                       permanently remove an idle user project's Mercury history; keeps repository files
   sessions             list archived sessions
   resume <id> [--full] archive current, then restore a parked session over current memory (a parked
                        session of another project id is refused unless --rebind is given)

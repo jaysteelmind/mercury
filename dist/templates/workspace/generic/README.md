@@ -451,6 +451,25 @@ The interactive menu has a compact three-line Mercury wordmark in burnt orange a
 headings with no blank spacer rows. Use Up/Down to move the highlight and Enter to open that choice. You can also type a number and
 press Enter; Backspace corrects it. Home/End and Page Up/Down navigate longer lists, which scroll
 to keep the selection visible. Escape or Ctrl+C exits and restores the terminal.
+
+Highlight one of your projects and press **R** to rename its display label, or **D** to delete it.
+A typed project number also selects the target for R/D. Rename keeps the project id, repository,
+team roles and existing history. Ctrl+U clears the name field; Enter saves and Escape cancels.
+Delete shows the project and repository, then requires typing `DELETE`. It permanently removes that
+project's Mercury record, logs, memory, notes, saved checkpoints and collaboration history under
+`~/.mercury/projects/<id>`. Repository files stay untouched. Mercury itself cannot be renamed or deleted.
+Finish the project's running sessions before either action. The menu refreshes after an action;
+if the project changed while the dialog was open, Mercury refuses the stale action and reloads it.
+Release builds run the menu, project-action, free-form registration, agent-startup and team regression
+tests against the exported application before publication. Verified channel updates keep their fast
+verification path.
+The same operations are available without the TUI:
+
+```sh
+mercury project rename <id> "New display name"
+mercury project delete <id> --confirm
+```
+
 Truecolor terminals use #CC5500; 256-colour terminals use the nearest orange palette colour.
 `NO_COLOR` disables colour. Narrow or non-Unicode terminals use a plain Mercury heading; redirected
 output keeps the plain menu format. Numeric choices and project ordering are unchanged.

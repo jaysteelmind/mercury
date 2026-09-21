@@ -376,9 +376,12 @@ run_generic_smoke() {
   done
   # Installation/registration gates include the complete empty-startup proof (W9).
   # mercury-update-chain is intentionally battery-only: it itself invokes this build gate.
+  # codex — 2026-09-21 — protocol_version: 1: mandatory menu/onboarding regression gates.
+  # These run for publishing/source builds; verified channel updates retain their fast verification path.
   local setup_test
-  for setup_test in mercury-workspace mercury-install-update mercury-first-contact mercury-import mercury-package-docs; do
-    smoke_step "$setup_test" "$smoke_dir/$setup_test.test.txt" env -u MERCURY_INIT_BIN -u MERCURY_INTAKE_BIN MERCURY_SOURCE_ROOT="$export_dir" MERCURY_TELEMETRY_DISABLE=1 \
+  local setup_tests=(mercury-workspace mercury-install-update mercury-first-contact mercury-import mercury-package-docs mercury-project-actions mercury-menu-navigation mercury-registration-form mercury-inject-launch mercury-team)
+  for setup_test in "${setup_tests[@]}"; do
+    smoke_step "$setup_test" "$smoke_dir/$setup_test.test.txt" env -u MERCURY_INIT_BIN -u MERCURY_INTAKE_BIN MERCURY_SOURCE_ROOT="$export_dir" MERCURY_SOURCE_ROOT_UNDER_TEST="$export_dir" MERCURY_TELEMETRY_DISABLE=1 \
       bash "$export_dir/tests/$setup_test.test.sh" || test_status=1
   done
   set -e
@@ -389,7 +392,7 @@ run_generic_smoke() {
   fi
   printf 'GENERIC_SMOKE FAIL empty_project=%s check_status=%s doctor_status=%s test_status=%s check=%s doctor=%s handoff_test=%s plan_test=%s\n' \
     "$empty_project" "$check_status" "$doctor_status" "$test_status" "$smoke_dir/mercury-check.generic.txt" "$smoke_dir/mercury-doctor.generic.txt" "$smoke_dir/mercury-handoff.test.txt" "$smoke_dir/mercury-plan.test.txt"
-  for setup_test in mercury-workspace mercury-install-update mercury-first-contact mercury-import mercury-package-docs; do
+  for setup_test in "${setup_tests[@]}"; do
     [ ! -f "$smoke_dir/$setup_test.test.txt" ] || tail -60 "$smoke_dir/$setup_test.test.txt"
   done
   sed -n '1,120p' "$smoke_dir/mercury-check.generic.txt"

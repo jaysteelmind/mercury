@@ -961,3 +961,34 @@ update; inspection failures do. Unrelated sessions, other installations and save
 `tests/mercury-update-stop.test.sh` uses a disposable HOME and private tmux socket to exercise actual
 shutdown, caller survival, durable failure status, last-session shutdown, stale sockets, retained
 checkpoints, foreign processes, candidate failure, dry-run, launch exclusion and pending retry.
+
+
+Project menu actions — codex, 2026-09-21, protocol_version: 1:
+`mercury-menu manage` retains numeric output for normal selection; R/D on a user project opens a
+rename/delete dialog and returns tab-separated action, immutable id, displayed record SHA256 and
+text. Bracketed paste is text, never a submit key. Escape cancels; deletion requires exact `DELETE`.
+The dialog must fit on screen before Enter can confirm. Mercury's self entry and action entries
+cannot be renamed/deleted. Number-then-R/D and highlighted-row actions share the same mapping.
+The launcher calls `mercury-project rename ID NAME --expect HASH` or `delete ID --confirm --expect
+HASH`, then reloads the menu. Errors remain visible. Scripted numeric selection and registration
+keep their existing behavior; registration fields remain agent-interpreted free-form requests.
+
+Both actions use the home transaction lock, recheck the record fingerprint, refuse bound/live
+sessions (including custom session names), and serialize against an admitted runtime launch.
+Rename changes only the project_name header atomically, retaining mode, id, repo and body.
+Deletion validates the non-self record, refuses linked record roots, mounted content and a repository
+inside its history, checks history directories before removing anything, and moves the collab to a
+unique hidden sibling before recursively removing it without following symlinks. Repository paths
+are never removal targets. On deletion failure, diagnostics name any remaining hidden history;
+success is reported only after removal. Existing set-repo and prepare-home semantics are preserved.
+Project-local Mercury history is removed; external repositories and independent agent CLI stores
+are outside the deletion scope. Tests: mercury-project-actions (real PTY/CLI, cancel, stale snapshot,
+live/concurrent refusal, symlink and repository preservation), project-maintenance, menu-navigation,
+registration-form, registration-style, inject-launch, team and record regression suites.
+
+The publisher/source-build smoke gate requires project-actions, menu-navigation, registration-form,
+inject-launch and team suites on the exported tree (explicit SOURCE_ROOT_UNDER_TEST binding). Missing
+or failing suites stop the build. Verified channel update verification does not rerun this full battery.
+Deletion works when invoked from within the history directory: the remover changes its own working
+directory to the home before detaching/removing history. Unreadable regular history files can be
+unlinked without reading or changing their contents.
