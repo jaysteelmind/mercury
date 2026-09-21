@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-21 — protocol_version: 1: direct tmux startup avoids truncated terminal input.
 # codex — 2026-09-21 — protocol_version: 1: competition team workflow
 # codex — 2026-09-21 — protocol_version: 1: project registration form and durable Operator context.
 # codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: registration 0, import 1, projects from 2.
@@ -1994,12 +1995,22 @@ else
 fi
 
 submit_pane_command() {
-  local pane="$1" command="$2" settle="${MERCURY_INITIAL_SEND_SETTLE_SECONDS:-0.2}"
-  tmux send-keys -t "$pane" -l "$command"
-  if [ -n "$settle" ] && [ "$settle" != "0" ]; then
-    sleep "$settle" 2>/dev/null || sleep 0.2
+  local pane="$1" command="$2" pane_shell
+  # Startup payloads exceed the terminal's canonical input buffer. Typing them into
+  # a pane before its interactive shell is ready silently truncates commands/prompts.
+  # All targets here were just created by this launch; execute through tmux instead.
+  pane_shell="$(tmux show-options -gv default-shell 2>/dev/null || true)"
+  [ -x "$pane_shell" ] || pane_shell="${SHELL:-/bin/sh}"
+  [ -x "$pane_shell" ] || pane_shell=/bin/sh
+  # Use the launching shell's executable search path (including nvm/user binaries).
+  # When the program exits, retain the usual interactive shell in that same pane.
+  if ! tmux respawn-pane -k -t "$pane" "export PATH=$(quote "$PATH")
+$command
+exec $(quote "$pane_shell") -l"; then
+    # ERR is not inherited inside shell functions. Clean up explicitly on failure.
+    cleanup_partial_session
+    exit 1
   fi
-  tmux send-keys -t "$pane" C-m
 }
 
 # A launch that dies mid-setup must not leave a half-built session behind: the next run would see it,

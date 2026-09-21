@@ -209,7 +209,7 @@ if sys.argv[1] == '-V': print('tmux 3.4')
     check('all submitted values persisted verbatim', json.loads(saved.read_text()) == request)
     check('request private permissions', saved.stat().st_mode & 0o777 == 0o600)
     calls = [json.loads(x) for x in (h/'tmux.jsonl').read_text().splitlines()]
-    cmds = [x[-1] for x in calls if x[0] == 'send-keys' and '-l' in x]
+    cmds = [x[-1].splitlines()[1] for x in calls if x[0] == 'respawn-pane']
     panes = {}
     for cmd in cmds:
         argv = shlex.split(cmd)
@@ -257,8 +257,8 @@ if sys.argv[1] == '-V': print('tmux 3.4')
     calls = [json.loads(x) for x in (h/'tmux.jsonl').read_text().splitlines()]
     panes = {}
     for x in calls:
-        if x[0] != 'send-keys' or '-l' not in x: continue
-        argv = shlex.split(x[-1])
+        if x[0] != 'respawn-pane': continue
+        argv = shlex.split(x[-1].splitlines()[1])
         bindings = dict(x.split('=',1) for x in argv if x.startswith('MERCURY_') and '=' in x)
         if 'MERCURY_AGENT' in bindings: panes[bindings['MERCURY_AGENT']] = (bindings, argv[-1])
     check('Claude lead and Codex reviewer prompts swapped', 'registration lead' in panes['claude-code'][1] and 'Do not register' in panes['codex'][1])
@@ -288,8 +288,8 @@ if sys.argv[1] == '-V': print('tmux 3.4')
     calls=[json.loads(x) for x in (h/'tmux.jsonl').read_text().splitlines()]
     panes={}
     for x in calls:
-        if x[0]!='send-keys' or '-l' not in x: continue
-        argv=shlex.split(x[-1]); bindings=dict(x.split('=',1) for x in argv if x.startswith('MERCURY_') and '=' in x)
+        if x[0]!='respawn-pane': continue
+        argv=shlex.split(x[-1].splitlines()[1]); bindings=dict(x.split('=',1) for x in argv if x.startswith('MERCURY_') and '=' in x)
         if 'MERCURY_AGENT' in bindings: panes[bindings['MERCURY_AGENT']]=(bindings,argv[-1])
     check('both prompts require competition without assigning lead',all('Neither agent is lead or reviewer' in p[1] and 'mercury team guide' in p[1] for p in panes.values()))
     check('only bootstrap registrar creates repository', 'bootstrap registrar' in panes['claude-code'][1] and 'Do not register' in panes['codex'][1])

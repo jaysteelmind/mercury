@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-21 — protocol_version: 1: capture direct tmux startup payloads.
 # codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
 # codex — 2026-09-18T21:12:00-05:00 — protocol_version: 1: record fixtures; preserve ownership and runtime race checks
 # codex — 2026-09-18T20:26:51-05:00 — protocol_version: 1: new-project admission and retained recovery coverage
@@ -35,6 +36,10 @@ unbind_all() { rm -f "$SESENV"/*; }
 cat > "$H/.local/bin/tmux" <<'SHIM'
 #!/usr/bin/env bash
 printf 'TMUX %s\n' "$*" >> "${MTEST_TMUX_LOG:-/dev/null}"
+# Capture the actual startup payload, excluding PATH setup and the return-to-shell footer.
+if [ "${1:-}" = respawn-pane ]; then
+  set -- send-keys -t "$4" -l "$(printf '%s\n' "$5" | sed -n '2p')"
+fi
 case "${1:-}" in
   has-session) t="${3:-}"; t="${t#=}"; if [ "${MTEST_HAS_SESSION:-no}" = yes ] || [ -f "${MTEST_SESENV_DIR:-/nonexistent}/$t" ]; then exit 0; fi; exit 1 ;;
   new-session) env | grep '^MERCURY_' | cut -d= -f1 | LC_ALL=C sort > "${MTEST_TMUX_ENV:-/dev/null}"

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-21 — protocol_version: 1: capture direct tmux startup payloads.
 # codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
 # codex — 2026-09-18T21:09:00-05:00 — protocol_version: 1: operational v2 coverage
 # codex — 2026-09-18 — protocol_version: 1: v2 first-contact coverage; legacy launch assertions become refusals
@@ -234,14 +235,13 @@ fi
 
 # T14b: deterministic proof (no real tmux, no pane-shell timing) that the generated agent command carries the
 # selected project context (env + prompt repo). Overrides tmux as a shell function in a copy of the launcher so
-# we can inspect the exact send-keys command string. Complements T14 (real launch), which can be flaky under
-# nested tmux because send-keys races the new pane's shell startup.
+# we can inspect the exact startup command string. Complements the real-tmux INJECT regression,
+# which proves long prompts reach agents without racing interactive shell startup.
 SK="$WORK/sendkeys.txt"; : > "$SK"
 MCOPY="$WORK/mercury-fnshim"
-# The send-keys branch must return 0 for NON-literal calls too (the C-m submits): a bare `[ -l ] && printf`
-# leaves the function nonzero there and `set -e` kills the copied launcher after the FIRST pane command,
-# silently proving only one agent. The if/fi form captures all pane commands (claude, codex, live).
-awk 'NR==3{print; print "tmux(){ case \"$1\" in has-session) return 1;; new-session|split-window) echo \"%1\";; send-keys) if [ \"${4:-}\" = \"-l\" ]; then printf \"%s\\n\" \"$5\" >> \"$MERCURY_TEST_SK\"; fi;; *) return 0;; esac; }"; next} {print}' "$MERC" > "$MCOPY"
+# The wrapper has PATH setup on line 1, the complete %q-quoted payload on line 2,
+# and the interactive-shell fallback on line 3. Inspect the payload without executing it.
+awk 'NR==3{print; print "tmux(){ case \"$1\" in has-session) return 1;; new-session|split-window) echo \"%1\";; respawn-pane) printf \"%s\\n\" \"$5\" | sed -n 2p >> \"$MERCURY_TEST_SK\";; *) return 0;; esac; }"; next} {print}' "$MERC" > "$MCOPY"
 env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME \
   MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" MERCURY_INIT_BIN="$ROOT/bin/mercury-init" \
   MERCURY_PROJECTS_FILE="$REG" MERCURY_PROJECT_SELECT=3 MERCURY_ATTACH=0 \

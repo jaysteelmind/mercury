@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-21 — protocol_version: 1: capture direct tmux startup payloads.
 # codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
 # codex — 2026-09-18T21:15:00-05:00 — protocol_version: 1: retired launch controls refuse with recovery route
 # codex — 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
@@ -25,6 +26,10 @@ mkdir -p "$WORK/tmp" "$WORK/rA" "$WORK/rB" "$WORK/rC" "$WORK/rD"
 tmuxdir="$WORK/shim"; mkdir -p "$tmuxdir"; TSK="$WORK/sendkeys.log"; TENV="$WORK/tmux.env"; TSESS="$WORK/tmux.session"
 cat > "$tmuxdir/tmux" <<'SHIM'
 #!/usr/bin/env bash
+# Capture the actual startup payload, excluding PATH setup and the return-to-shell footer.
+if [ "${1:-}" = respawn-pane ]; then
+  set -- send-keys -t "$4" -l "$(printf '%s\n' "$5" | sed -n '2p')"
+fi
 case "${1:-}" in
   has-session) exit 1 ;;
   new-session) env | grep '^MERCURY_' | LC_ALL=C sort > "${MTEST_TMUX_ENV:-/dev/null}"; printf '%s\n' "$@" > "${MTEST_TMUX_SESSION:-/dev/null}"; echo '%0' ;;

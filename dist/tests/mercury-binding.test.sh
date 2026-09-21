@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-21 — protocol_version: 1: capture direct tmux startup payloads.
 # codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
 # codex — 2026-09-18T21:15:00-05:00 — protocol_version: 1: legacy operation refusal with retention
 # codex — 2026-09-18T20:26:51-05:00 — protocol_version: 1: new-project admission and retained recovery coverage
@@ -36,6 +37,10 @@ cat > "$SHIM/tmux" <<'SHIM'
 #!/usr/bin/env bash
 ids=""; for d in "${MTEST_PROJECTS:-/nonexistent}"/*/; do d="${d%/}"; [ -f "$d/project.md" ] && ids="$ids ${d##*/}"; done
 printf '%s\t%s\n' "${1:-}" "${ids# }" >> "${MTEST_TMUX_CALLS:-/dev/null}"
+# Capture the actual startup payload, excluding PATH setup and the return-to-shell footer.
+if [ "${1:-}" = respawn-pane ]; then
+  set -- send-keys -t "$4" -l "$(printf '%s\n' "$5" | sed -n '2p')"
+fi
 case "${1:-}" in
   has-session) exit 1 ;;
   new-session) if [ "${MTEST_NS_FAIL:-0}" = 1 ]; then echo 'new-session refused (test)' >&2; exit 1; fi
