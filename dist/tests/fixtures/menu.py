@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-menu-') as tmp:
  def terminal(args=('--dry-run',),extra=None,width=80,reply=None):
   master,slave=pty.openpty();fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',30,width,0,0))
   p=subprocess.Popen([str(src/'bin/mercury'),*args],env={**env,**(extra or {}),'COLUMNS':str(width)},stdin=slave,stderr=slave,stdout=subprocess.PIPE)
-  os.close(slave);data=b'';sent=False;end=time.monotonic()+20
+  os.close(slave);data=b'';sent=False;stage=0;stage_start=0;end=time.monotonic()+20
   try:
    while time.monotonic()<end:
     if select.select([master],[],[],.1)[0]:
@@ -26,7 +26,9 @@ with tempfile.TemporaryDirectory(prefix='mercury-menu-') as tmp:
       raise
      if not chunk:break
      data+=chunk
-     if reply is not None and not sent and (b'Choose a number' in data or b'Select [' in data):os.write(master,reply);sent=True
+     if isinstance(reply,list) and stage<len(reply) and reply[stage][0] in data[stage_start:]:
+      os.write(master,reply[stage][1]);stage+=1;stage_start=len(data)
+     if isinstance(reply,bytes) and not sent and (b'Number [' in data or b'Choose a number' in data or b'Select [' in data):os.write(master,reply);sent=True
     if p.poll() is not None:break
    if p.poll() is None:p.wait(timeout=5)
    return p.returncode,data.decode(errors='replace').replace('\r\n','\n'),p.stdout.read().decode()
@@ -47,7 +49,10 @@ with tempfile.TemporaryDirectory(prefix='mercury-menu-') as tmp:
  rc,raw,out=terminal(extra={'NO_COLOR':'1'});check('NO_COLOR removes escape sequences','\x1b' not in raw and '╔╦╗' in raw,raw)
  rc,raw,out=terminal(extra={'TERM':'dumb','LANG':'C'});check('plain terminal fallback','\x1b' not in raw and 'MERCURY' in raw and '╔' not in raw,raw)
  rc,raw,out=terminal(width=24);check('narrow terminal uses compact name','MERCURY' in ansi.sub('',raw) and '╔' not in raw,raw)
- rc,raw,out=terminal(args=(),reply=b'99\n');check('prompt and numeric validation','Choose a number [0-3]' in ansi.sub('',raw) and rc!=0 and 'out of range' in raw,raw)
+ rc,raw,out=terminal(args=(),reply=b'99\r\x03');check('prompt and numeric validation','Number [0-3]' in ansi.sub('',raw) and rc!=0 and 'out of range' in raw,raw)
+ before=set((h/'.mercury/projects').iterdir())
+ rc,raw,out=terminal(args=(),reply=[(b'Number [',b'\x1b[A\x1b[A\x1b[A\r'),(b'Tab / Shift-Tab',b'\x1b'),(b'Number [',b'\x1b')])
+ check('arrows open registration and cancel returns to picker',rc==130 and 'Register a new project' in raw and 'Tab / Shift-Tab' in raw and raw.count('Number [')>=2 and set((h/'.mercury/projects').iterdir())==before,raw)
  rc,raw,out=terminal(args=('--dry-run','--select','2'));check('explicit selector stays menu-free','╔' not in raw and 'START SOMETHING' not in raw and 'binding=self' in out,raw+out)
  p=run('--dry-run');check('redirected output remains plain','\x1b' not in p.stderr and 'Mercury projects:' in p.stderr and p.returncode==0,p.stderr)
  # An invalid record remains visible but unnumbered, including in the new terminal presentation.

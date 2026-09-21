@@ -1,0 +1,64 @@
+# codex — 2026-09-21 — protocol_version: 1
+"""Key-level PTY tests; stdout is the selected number, no agents are launched."""
+from pathlib import Path
+import errno,fcntl,os,pty,re,select,signal,struct,subprocess,sys,tempfile,termios,time
+src=Path(sys.argv[1]);helper=src/'bin/mercury-menu';passed=0
+ansi=re.compile(r'\x1b\[[?0-9;]*[A-Za-z]')
+def check(name,ok,detail=''):
+ global passed
+ assert ok,name+': '+str(detail)[-2000:]
+ passed+=1;print('PASS '+name,flush=True)
+check('navigation helper exists',helper.exists())
+with tempfile.TemporaryDirectory(prefix='mercury-nav-') as tmp:
+ env=dict(HOME=tmp,PATH='/usr/bin:/bin',LANG='C.UTF-8',TERM='xterm-256color',COLORTERM='truecolor')
+ def exercise(keys,default=3,names=('tailcat','video','server-manage'),invalid=(),size=(24,80),extra=None,resize=None,terminate=False):
+  m,s=pty.openpty();fcntl.ioctl(s,termios.TIOCSWINSZ,struct.pack('HHHH',*size,0,0));saved=termios.tcgetattr(s)
+  p=subprocess.Popen(['perl',str(helper),'select',str(default),str(len(names)),*names,*invalid],stdin=s,stderr=s,stdout=subprocess.PIPE,env={**env,**(extra or {})});data=b'';sent=False;end=time.monotonic()+8
+  try:
+   while time.monotonic()<end:
+    if select.select([m],[],[],.05)[0]:
+     try:data+=os.read(m,65536)
+     except OSError as e:
+      if e.errno==errno.EIO:break
+      raise
+    if b'Number [' in data and not sent:
+     if resize:fcntl.ioctl(s,termios.TIOCSWINSZ,struct.pack('HHHH',*resize,0,0));p.send_signal(signal.SIGWINCH);time.sleep(.05)
+     if terminate:p.terminate()
+     else:os.write(m,keys)
+     sent=True
+    if p.poll() is not None:break
+   p.wait(timeout=2)
+   while select.select([m],[],[],0)[0]:
+    try:data+=os.read(m,65536)
+    except OSError:break
+   restored=termios.tcgetattr(s)==saved
+   return p.returncode,p.stdout.read().decode(),data.decode(errors='replace').replace('\r\n','\n'),restored
+  finally:
+   if p.poll() is None:p.kill();p.wait()
+   p.stdout.close();os.close(m);os.close(s)
+ def choose(name,keys,want,**kw):
+  rc,out,raw,restored=exercise(keys,**kw);check(name,rc==0 and out==str(want)+'\n',raw+out);check(name+' restores terminal',restored and '\x1b[?1049l' in raw,raw);return raw
+ raw=choose('Down and Enter',b'\x1b[B\r',4)
+ check('highlight follows arrow','›  4. video' in ansi.sub('',raw),raw)
+ choose('Up and Enter',b'\x1b[A\r',2)
+ choose('application cursor keys',b'\x1bOB\r',4)
+ choose('Enter uses default',b'\r',3)
+ choose('numeric selection',b'5\r',5)
+ choose('multi digit selection',b'12\r',12,names=tuple('project-'+str(i) for i in range(30)))
+ choose('backspace edits number',b'52\x7f\r',5)
+ choose('arrows clear numeric entry',b'99\x1b[B\r',4)
+ choose('registration and import reachable',b'\x1b[H\x1b[B\r',1)
+ choose('fresh Enter registers',b'\r',0,default=0,names=())
+ raw=choose('invalid number stays open for correction',b'99\r\x7f\x7f2\r',2)
+ check('range error visible','out of range' in raw,raw)
+ raw=choose('large list scrolls to last option',b'\x1b[F\r',52,names=tuple('project-'+str(i) for i in range(50)),size=(16,60))
+ check('selected item visible after scrolling','52. project-49' in ansi.sub('',raw),raw)
+ choose('resize retains selection',b'\x1b[B\r',4,resize=(12,40))
+ raw=choose('NO_COLOR retains navigation',b'\x1b[B\r',4,extra={'NO_COLOR':'1'})
+ check('NO_COLOR removes SGR',not re.search(r'\x1b\[[0-9;]*m',raw),raw)
+ choose('invalid records cannot be selected',b'\x1b[F\r',5,invalid=('broken: invalid record',))
+ raw=choose('bracketed numeric paste requires Enter',b'\x1b[200~12\n\x1b[201~\r',12,names=tuple('project-'+str(i) for i in range(15)))
+ for name,keys,opts in [('Escape',b'\x1b',{}),('Ctrl+C',b'\x03',{}),('TERM',b'',{'terminate':True}),('Ctrl+C during paste',b'\x1b[200~12\x03',{})]:
+  rc,out,raw,restored=exercise(keys,**opts);check(name+' cancels and restores terminal',rc==130 and out=='' and restored and '\x1b[?1049l' in raw,raw)
+ check('hints describe arrow and numeric controls','Enter select' in raw and 'Number [' in raw,raw)
+print(f'{passed} passed, 0 failed')

@@ -445,10 +445,12 @@ transport returns without sending (regression fixture tests/fixtures/codex-trust
 ready prompt dispatches normally. Dialog detection for other CLI versions is not guaranteed by that fixture.
 
 ## Launcher project menu
-<!-- codex — 2026-09-21 — protocol_version: 1: compact terminal presentation -->
+<!-- codex — 2026-09-21 — protocol_version: 1: arrow and numeric menu selection -->
 The interactive menu has a compact three-line Mercury wordmark in burnt orange and the tagline
 “For real engineers that code without limits”. Registration/import and existing projects have separate
-headings with no blank spacer rows. The default choice is highlighted; Enter opens that choice.
+headings with no blank spacer rows. Use Up/Down to move the highlight and Enter to open that choice. You can also type a number and
+press Enter; Backspace corrects it. Home/End and Page Up/Down navigate longer lists, which scroll
+to keep the selection visible. Escape or Ctrl+C exits and restores the terminal.
 Truecolor terminals use #CC5500; 256-colour terminals use the nearest orange palette colour.
 `NO_COLOR` disables colour. Narrow or non-Unicode terminals use a plain Mercury heading; redirected
 output keeps the plain menu format. Numeric choices and project ordering are unchanged.
@@ -487,7 +489,7 @@ values never pick a project; `--select <n>` and `MERCURY_PROJECT_SELECT=<n>` are
   `MERCURY_SELF=1` exported. Never the default — always an explicit choice.
 - `3..N+2` — your projects: the valid ready records in creation order. With any project registered, the default selection is `3` (the first).
 
-The menu uses numeric choices only. Since v2026.9.20.4, import is `1`, Mercury is `2`, and saved
+The interactive menu supports arrows and numeric entry; plain terminals use numeric entry. Since v2026.9.20.4, import is `1`, Mercury is `2`, and saved
 project numbers start at `3`; update scripts using older numeric selectors. The old `0a` and `0.a`
 import tokens are rejected.
 
