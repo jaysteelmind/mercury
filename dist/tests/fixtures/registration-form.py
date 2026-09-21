@@ -181,13 +181,13 @@ if sys.argv[1] == '-V': print('tmux 3.4')
     projects = h/'.mercury/projects'
     baseline = sorted(x.name for x in projects.iterdir())
     proc, fd, slave, before = terminal(['bash', str(src/'bin/mercury')])
-    read_until(proc, fd, b'Select [')
-    os.write(fd, b'0\n')
+    read_until(proc, fd, b'Number [')
+    os.write(fd, b'0\r')
     read_until(proc, fd, b'INJECT')
     os.write(fd, b'\x1b')
-    read_until(proc, fd, b'Select [')
+    read_until(proc, fd, b'Number [')
     check('cancel returns to menu without allocation or tmux', baseline == sorted(x.name for x in projects.iterdir()) and not (h/'tmux.jsonl').exists())
-    os.write(fd, b'0\n')
+    os.write(fd, b'0\r')
     read_until(proc, fd, b'INJECT')
     # Empty INJECT validates instead of launching; Shift-Tab returns to name.
     os.write(fd, b'\t'*7 + b'\r')
@@ -242,8 +242,8 @@ if sys.argv[1] == '-V': print('tmux 3.4')
     (h/'tmux.jsonl').unlink()
     baseline = sorted(x.name for x in projects.iterdir())
     proc, fd, slave, before = terminal(['bash', str(src/'bin/mercury')])
-    read_until(proc, fd, b'Select [')
-    os.write(fd, b'0\n')
+    read_until(proc, fd, b'Number [')
+    os.write(fd, b'0\r')
     read_until(proc, fd, b'INJECT')
     for key in ['project_name','repo_dir','first_job','investigation_dir','reference_url','special_instructions']:
         paste('create a new folder ~/new repository' if key == 'repo_dir' else
@@ -275,7 +275,7 @@ if sys.argv[1] == '-V': print('tmux 3.4')
     competition = {**minimal, 'project_name':'Competition project', 'repo_dir':str(h/'competition repo'),
                    'lead':'competition', 'reviewer':'unassigned'}
     proc, fd, slave, before = terminal(['bash', str(src/'bin/mercury')])
-    read_until(proc, fd, b'Select ['); os.write(fd,b'0\n'); read_until(proc,fd,b'INJECT')
+    read_until(proc, fd, b'Number ['); os.write(fd,b'0\r'); read_until(proc,fd,b'INJECT')
     for key in ['project_name','repo_dir','first_job','investigation_dir','reference_url','special_instructions']:
         paste(competition[key]); os.write(fd,b'\t')
     os.write(fd,b'  ')

@@ -460,6 +460,9 @@ Running `mercury` with no arguments shows the project menu (inherited `MERCURY_P
 values never pick a project; `--select <n>` and `MERCURY_PROJECT_SELECT=<n>` are the explicit selectors):
 
 - `0. Register a new project` — opens a terminal form for project name, repository folder, and first job.
+  The form matches the menu: burnt-orange Mercury wordmark, tagline, compact separators and a visible
+  focus pointer. All fields and role choices fit a standard 24-row terminal; smaller windows scroll
+  the fields while keeping INJECT/CANCEL and keyboard guidance visible. `NO_COLOR` is respected.
   Enter a repository path such as `~/projects/sparkdev`, or `create a new folder ~/projects/sparkdev`;
   the registering agent creates it if missing. All optional fields accept free-form text: investigation notes,
   files or folders to find, one or more links, descriptions, and special instructions saved as hard

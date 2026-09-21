@@ -139,35 +139,98 @@ sub dimensions {
 dimensions();
 my $resized = 0;
 $SIG{WINCH} = sub { $resized = 1 };
-sub clipped { my ($text, $n) = @_; return substr($text, 0, $n > 0 ? $n : 1) }
+# codex — 2026-09-21 — protocol_version: 1: match the compact Mercury menu theme.
+my $unicode = ($ENV{LC_ALL} || $ENV{LC_CTYPE} || $ENV{LANG} || '') =~ /utf-?8/i
+              && ($ENV{TERM} || 'dumb') ne 'dumb';
+my ($orange, $muted, $reset) = ('', '', '');
+if (!$ENV{NO_COLOR} && ($ENV{TERM} || 'dumb') ne 'dumb') {
+    my $term = ($ENV{COLORTERM} || '') . ':' . ($ENV{TERM} || '');
+    $orange = $term =~ /truecolor|24bit|-direct/ ? "\e[1;38;2;204;85;0m"
+            : $term =~ /256color/ ? "\e[1;38;5;166m" : "\e[1;33m";
+    ($muted, $reset) = ("\e[2m", "\e[0m");
+}
+my $scroll = 0;
+sub cell_width {
+    my ($text) = @_;
+    my $n = 0;
+    for my $c (split //, $text) {
+        $n += $c =~ /\p{M}/ ? 0 : $c =~ /\p{East_Asian_Width=Wide}|\p{East_Asian_Width=Fullwidth}/ ? 2 : 1;
+    }
+    return $n;
+}
+sub clipped {
+    my ($text, $limit) = @_;
+    $limit = 1 if $limit < 1;
+    my ($out, $n) = ('', 0);
+    for my $c (split //, $text) {
+        my $w = cell_width($c);
+        last if $n + $w > $limit;
+        $out .= $c; $n += $w;
+    }
+    return $out;
+}
+sub row { my ($text, $color) = @_; return ($color // '') . clipped($text, $width - 1) . $reset }
 sub render {
     if ($resized) { dimensions(); $resized = 0 }
-    my $w = $width > 4 ? $width - 4 : 20;
-    my $out = "\e[H\e[2J" . clipped('Register a new project', $w) . "\r\n";
-    $out .= clipped('Fill in the fields, choose roles or Competition, then INJECT.', $w) . "\r\n\r\n";
+    my @header;
+    if ($unicode && $width >= 30 && $height >= 20) {
+        push @header, map { row('  ' . $_, $orange) }
+            ('╔╦╗╔═╗╦═╗╔═╗╦ ╦╦═╗╦ ╦', '║║║║╣ ╠╦╝║  ║ ║╠╦╝╚╦╝', '╩ ╩╚═╝╩╚═╚═╝╚═╝╩╚═ ╩');
+    } else { push @header, row('  MERCURY', $orange) }
+    push @header, row('  For real engineers that code without limits') if $height >= 16;
+    my $rule = '  ' . (($unicode ? '─' : '-') x ($width > 48 ? 46 : $width > 3 ? $width - 3 : 1));
+    push @header, row($rule, $muted) if $height >= 12;
+    push @header, row('  REGISTER A NEW PROJECT', $muted);
+    my @rows;
+    my $pointer = $unicode ? '›' : '>';
     for my $i (0..6) {
-        next if $height < 23 && $focus != $i;
+        my $prefix = $focus == $i ? "  $pointer " : '    ';
+        my $color = $focus == $i ? $orange : '';
         if ($i == 6) {
-            $out .= clipped(($focus == 6 ? '> ' : '  ') . ($r{lead} eq 'competition' ? "Competition: both roles unassigned" : "Lead: $r{lead}   Reviewer: $r{reviewer}"), $w) . "\r\n";
-            $out .= clipped('  Space/arrows: Claude lead / Codex lead / Competition.', $w) . "\r\n";
+            push @rows, row($prefix . ($r{lead} eq 'competition' ? 'Competition: both roles unassigned'
+                : "Lead: $r{lead}   Reviewer: $r{reviewer}"), $color);
+            push @rows, row('    Space/arrows: Claude lead / Codex lead / Competition.', $muted);
             next;
         }
-        $out .= clipped(($focus == $i ? '> ' : '  ') . $labels[$i], $w) . "\r\n";
-        my $v = $r{$fields[$i]}; $v =~ s/\n/↵/g; $v =~ s/\t/⇥/g;
+        push @rows, row($prefix . $labels[$i], $color);
+        my $v = $r{$fields[$i]};
+        $v =~ s/\n/$unicode ? '↵' : '|'/ge; $v =~ s/\t/$unicode ? '⇥' : '>'/ge;
+        my $room = $width > 9 ? $width - 8 : 1;
         if ($focus == $i) {
-            my $start = $cursor >= $w - 6 ? $cursor - $w + 7 : 0;
-            my $shown = substr($v, $start, $w - 4);
+            # Keep the insertion point visible, including wide Unicode input.
+            my $start = $cursor;
+            $start-- while $start > 0 && cell_width(substr($v, $start - 1, $cursor - $start + 1)) < $room;
+            my $shown = clipped(substr($v, $start), $room);
             my $pos = $cursor - $start;
             $shown .= ' ' if $pos >= length($shown);
-            substr($shown, $pos, 1) = "\e[7m" . substr($shown, $pos, 1) . "\e[0m";
-            $out .= "  [$shown]\r\n";
-        } else { $out .= '  [' . clipped($v, $w - 4) . "]\r\n" }
+            substr($shown, $pos, 1) = "\e[7m" . substr($shown, $pos, 1) . "\e[0m" . $orange;
+            push @rows, $orange . '    [' . $shown . ']' . $reset;
+        } else {
+            push @rows, $muted . '    [' . clipped($v, $room) . ']' . $reset;
+        }
     }
-    $out .= "\r\n" . ($focus == 7 ? "\e[7m[ INJECT ]\e[0m" : '[ INJECT ]') . '   ' . ($focus == 8 ? "\e[7m[ CANCEL ]\e[0m" : '[ CANCEL ]') . "\r\n";
-    $out .= clipped('Tab / Shift-Tab: move   Enter: next / button   Esc: cancel', $w) . "\r\n";
-    $out .= clipped($focus < 6 ? $hints[$focus] : 'INJECT starts the selected team workflow.', $w) . "\r\n";
-    $out .= clipped($message, $w);
-    emit($out);
+    my @footer = (row($rule, $muted));
+    my $inject = ($focus == 7 ? "$orange$pointer " : '') . '[ INJECT ]' . $reset;
+    my $cancel = ($focus == 8 ? "$orange$pointer " : '') . '[ CANCEL ]' . $reset;
+    if ($width >= 28) { push @footer, '  ' . $inject . '   ' . $cancel }
+    else { push @footer, '  ' . $inject, '  ' . $cancel }
+    push @footer, row($width >= 62 ? '  Tab / Shift-Tab: move   Enter: next / button   Esc: cancel'
+                                  : '  Tab move / Enter / Esc cancel', $muted);
+    push @footer, row('  ' . ($message ne '' ? $message : $focus < 6 ? $hints[$focus]
+                                : 'INJECT starts the selected team workflow.'), $message ne '' ? $orange : $muted);
+    my $available = $height - @header - @footer;
+    $available = 2 if $available < 2;
+    my $selected = $focus < 7 ? $focus * 2 : 12;
+    $scroll = $selected if $selected < $scroll;
+    $scroll = $selected + 2 - $available if $selected + 2 > $scroll + $available;
+    $scroll = 0 if $scroll < 0;
+    my $last = $scroll + $available - 1;
+    $last = $#rows if $last > $#rows;
+    if ($height < 8 || $width < 18) {
+        emit("\e[H\e[2J" . row('MERCURY', $orange) . "\r\n" . row('Enlarge terminal; Esc cancels'));
+        return;
+    }
+    emit("\e[H\e[2J" . join("\r\n", @header, @rows[$scroll..$last], @footer));
 }
 sub byte {
     my ($wait) = @_;
