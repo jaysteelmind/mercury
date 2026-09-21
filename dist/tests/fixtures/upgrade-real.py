@@ -1,10 +1,19 @@
 # codex — 2026-09-20 — protocol_version: 1: real downloaded wrapper -> installer -> migration -> restart.
+# codex — 2026-09-20T19:25:00-05:00 — protocol_version: 1: permission-denied retained artifact through wrapper.
 from pathlib import Path
 import tempfile, subprocess, shutil, os, sys, hashlib, shlex
 source, export, shell=Path(sys.argv[1]),Path(sys.argv[2]),sys.argv[3]
 shell=shutil.which(shell) or shell
 def snap(root):
-    return {str(p.relative_to(root)): (p.lstat().st_mode,os.readlink(p) if p.is_symlink() else hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else 'dir') for p in root.rglob('*')}
+    def content(p):
+        if p.is_symlink():return os.readlink(p)
+        if not p.is_file():return 'dir'
+        try:return hashlib.sha256(p.read_bytes()).hexdigest()
+        except PermissionError:
+            s=p.lstat();return ('unreadable',s.st_dev,s.st_ino,s.st_size,s.st_uid,s.st_gid)
+    return {str(p.relative_to(root)): (p.lstat().st_mode,content(p)) for p in root.rglob('*')}
+def identity(p):
+    s=p.lstat();return s.st_dev,s.st_ino,s.st_mode,s.st_uid,s.st_gid,s.st_size
 def write(p,text,mode=0o644):
     p.parent.mkdir(parents=True,exist_ok=True);p.write_text(text);p.chmod(mode)
 with tempfile.TemporaryDirectory(prefix='mercury-upgrade-real-') as temp:
@@ -46,10 +55,20 @@ with tempfile.TemporaryDirectory(prefix='mercury-upgrade-real-') as temp:
     man=run([export/'bin/mercury-package','inventory',dist/'dist']).stdout
     write(dist/'RELEASE-MANIFEST.tsv',man)
     write(dist/'PROVENANCE.txt','version: v2026.9.20\ninventory_hash: '+hashlib.sha256(man.encode()).hexdigest()+'\n')
+    artifact=root/'artifacts/codex/broken-media-backup-validation.json'
+    write(artifact,'{"private": "retained original"}\n',0o600)
+    oracle=artifact.open('rb') # close_fds prevents child tools inheriting this independent oracle.
+    artifact.chmod(0)
+    assert not os.access(artifact,os.R_OK),'Run the permission fixture as an unprivileged user'
+    original_artifact=identity(artifact)
     before=snap(h)
     p=run([shell,dist/'install.sh','--upgrade','--dry-run']);assert snap(h)==before and 'UPGRADE_DRY_RUN PASS' in p.stdout
     print('PASS real-wrapper-dry-run-zero-writes',flush=True)
     p=run([shell,dist/'install.sh','--upgrade']);assert 'UPGRADE COMPLETE' in p.stdout
+    moved=root/'projects/mercury/artifacts/codex'/artifact.name
+    assert identity(moved)==original_artifact
+    assert oracle.read()==b'{"private": "retained original"}\n'
+    print('PASS unreadable-artifact-preserved-without-permission-or-owner-changes',flush=True)
     assert (root/'projects/mercury/HANDOFF.md').read_bytes()==original_handoff
     assert snap(root/'projects/mercury/notes')==before_note
     for i,(c,repo,old,repo_before) in enumerate(projects):
@@ -75,9 +94,11 @@ with tempfile.TemporaryDirectory(prefix='mercury-upgrade-real-') as temp:
     print('PASS tampered-release-refused-before-upgrade',flush=True)
     # Exercise the actual layout rollback before application rollback, with exact custom data.
     run([current/'bin/mercury-migrate','layout','--rollback'],{'MERCURY_HOME':str(root),'MERCURY_COLLAB':str(root)})
+    assert identity(artifact)==original_artifact
+    oracle.seek(0);assert oracle.read()==b'{"private": "retained original"}\n';oracle.close()
     assert (root/'HANDOFF.md').read_bytes()==original_handoff and snap(root/'notes')==before_note
     for c,repo,old,repo_before in projects:assert snap(c)==old and snap(repo)==repo_before
     run([current/'bin/mercury-update','--rollback','--to',old_current,'--installed',current,'--workspace',root,'--bin-dir',h/'.local/bin'])
     assert current.resolve()==old_current
     print('PASS real-layout-then-application-rollback',flush=True)
-print('6 passed, 0 failed',flush=True)
+print('7 passed, 0 failed',flush=True)

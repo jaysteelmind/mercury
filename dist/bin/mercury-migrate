@@ -2,6 +2,7 @@
 # claude-code — 2026-09-15 — protocol_version: 1 (S3c revision 2: intent-before-mutation journal, ownership-aware
 # restartable recovery, validated journal data, complete read-only preflight, shared launch admission)
 # codex — 2026-09-18 — protocol_version: 1: logical migration sizes and early same-filesystem preflight.
+# codex — 2026-09-20T19:23:00-05:00 — protocol_version: 1: validate renamed state without reading file contents.
 # mercury-migrate — explicit, journaled, reversible layout migration of a Mercury home (S3c).
 #
 #   mercury migrate layout --dry-run     read-only plan (no lock, no journal, no scratch, no log); refusals before writes
@@ -115,11 +116,12 @@ measure_plan() {
       return @names;
     }
     sub walk {
-      my ($p) = @_; my @s = info($p); my ($bytes, $objects) = (0, 1);
+      my ($p, $moving) = @_; my @s = info($p); my ($bytes, $objects) = (0, 1);
       if (S_ISREG($s[2])) { $bytes = $s[7] }
       elsif (S_ISDIR($s[2])) {
-        for my $name (children($p)) { my ($b, $o) = walk("$p/$name"); $bytes += $b; $objects += $o }
+        for my $name (children($p)) { my ($b, $o) = walk("$p/$name", $moving); $bytes += $b; $objects += $o }
       }
+      elsif ($moving && !S_ISLNK($s[2])) { die "unsupported object type (socket/fifo/device) in moved state: $p\n" }
       return ($bytes, $objects);
     }
     my $device = (info($root))[0];
@@ -145,7 +147,10 @@ measure_plan() {
       print "SIZE project=$id copy_input_file_bytes=$b copy_input_objects=$o retained_copy_file_bytes=$kb retained_copy_objects=$ko\n";
       $input_b += $b; $input_o += $o; $keep_b += $kb; $keep_o += $ko;
     }
-    for my $p (@ARGV) { same_device($p); my ($b, $o) = walk($p); $move_b += $b; $move_o += $o }
+    # Self state is renamed, never copied: validate types and traversal without requiring file
+    # read access. Existing inodes, contents, ownership and permissions survive the rename.
+    # External copies still require the full content manifests in derive_plan/stage_project.
+    for my $p (@ARGV) { same_device($p); my ($b, $o) = walk($p, 1); $move_b += $b; $move_o += $o }
     print "SIZE self moved_file_bytes=$move_b moved_objects=$move_o\n";
     print "SIZE total copy_input_file_bytes=$input_b copy_input_objects=$input_o retained_copy_file_bytes=$keep_b retained_copy_objects=$keep_o moved_file_bytes=$move_b moved_objects=$move_o\n";
     print "SIZE_NOTE logical regular-file bytes and path-object counts; links not followed; not filesystem allocation, not a reservation. Copy input includes temporary clones; retained copy is a subset, not an extra copy. Moved entries use same-filesystem rename. Generated baselines, records, journal and metadata need additional space.\n";
@@ -260,7 +265,7 @@ derive_plan() {
       [ -e "$e" ] || [ -L "$e" ] || continue; e="${e#$ROOT/}"
       if in_list "$e" $STATE_ENTRIES; then
         ROOT_STATE+=("$e")
-        if [ -d "$ROOT/$e" ] && [ ! -L "$ROOT/$e" ]; then u="$(unsupported_objects "$ROOT/$e")" || refuse "cannot read $ROOT/$e completely"; [ -z "$u" ] || refuse "unsupported object type (socket/fifo/device) in $ROOT/$e: $(printf '%s' "$u" | head -n 1)"; fi
+        # measure_plan validates every moved object using metadata; no content read is needed.
       elif in_list "$e" $ROOT_KEEP; then :
       elif [ "$e" = projects ]; then
         [ ! -L "$ROOT/projects" ] || refuse "$ROOT/projects is a symlink"
