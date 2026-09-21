@@ -7,6 +7,7 @@ use utf8;
 use Encode qw(decode);
 use FindBin qw($RealBin);
 use IO::Handle;
+use Sys::Hostname qw(hostname);
 my ($collab,$id)=@ARGV;
 die "usage: mercury-panel COLLAB PROJECT_ID\n" unless @ARGV==2 && $collab =~ m{^/} && $id =~ /^[a-z0-9][a-z0-9-]{0,39}$/;
 binmode STDOUT, ':encoding(UTF-8)'; STDOUT->autoflush(1);
@@ -15,11 +16,18 @@ my ($screen,$dirty,$height,$width)=(0,1,7,40);
 END { print STDOUT "\e[0m\e[?25h\e[?1049l" if $screen; }
 for my $sig (qw(INT TERM HUP QUIT)) { $SIG{$sig}=sub { exit 0 }; }
 $SIG{WINCH}=sub { $dirty=1 };
-my ($orange,$muted,$reset)=('','','');
+my $unicode=($ENV{LC_ALL}||$ENV{LC_CTYPE}||$ENV{LANG}||'') =~ /utf-?8/i;
+sub clean { my $s=shift; $s =~ s/[\x00-\x1f\x7f-\x9f]/ /g; return $s; }
+my $host=clean(decode('UTF-8',hostname()));
+my ($orange,$muted,$reset,$base,$bright,$accent)=('','','','','','');
 if ($interactive && !$ENV{NO_COLOR}) {
  my $term=($ENV{COLORTERM}//'').':'.($ENV{TERM}//'');
- $orange=$term =~ /truecolor|24bit|-direct/ ? "\e[1;38;2;204;85;0m" : $term =~ /256color/ ? "\e[1;38;5;166m" : "\e[1;33m";
- ($muted,$reset)=("\e[2m","\e[0m");
+ if ($term =~ /truecolor|24bit|-direct/) {
+  ($base,$orange,$muted,$bright,$accent)=("\e[48;2;11;17;26m\e[38;2;166;181;199m","\e[1;38;2;204;85;0m","\e[22;38;2;102;122;145m","\e[1;38;2;241;245;249m","\e[22;38;2;77;214;208m");
+ } elsif ($term =~ /256color/ || $ENV{TMUX}) {
+  ($base,$orange,$muted,$bright,$accent)=("\e[48;5;234m\e[38;5;250m","\e[1;38;5;166m","\e[22;38;5;245m","\e[1;38;5;255m","\e[22;38;5;80m");
+ } else { ($base,$orange,$muted,$bright,$accent)=("\e[40;37m","\e[1;33m","\e[22;37m","\e[1;37m","\e[22;36m"); }
+ $reset="\e[0m".$base;
 }
 sub dimensions {
  my $pid=open my $size,'-|';
@@ -51,8 +59,10 @@ mercury_record_raw_field "$2/project.md" state}, 'mercury-panel', "$RealBin/merc
  @v=map { chomp; my $s=decode('UTF-8',$_); $s =~ s/[\x00-\x1f\x7f-\x9f]/ /g; $s } @v;
  return ($v[0] || 'New project', $v[1] || ($v[2] eq 'provisional' ? 'Awaiting registration' : 'Not configured'));
 }
+sub cellwidth { my $n=0; for (split //,shift) { $n+=/\p{M}/?0:/\p{East_Asian_Width=Wide}|\p{East_Asian_Width=Fullwidth}/?2:1; } return $n; }
 sub wrap {
- my ($text)=@_; my @lines; my ($s,$cells)=('',0); my $limit=$width>2?$width-2:1;
+ my ($text,$limit)=@_; $limit//=($width>2?$width-2:1); $limit=1 if $limit<1;
+ my @lines; my ($s,$cells)=('',0);
  for my $c (split //,$text) {
   my $n=$c =~ /\p{M}/ ? 0 : $c =~ /\p{East_Asian_Width=Wide}|\p{East_Asian_Width=Fullwidth}/ ? 2 : 1;
   if ($cells+$n>$limit) { push @lines,$s; ($s,$cells)=('',0); }
@@ -62,7 +72,132 @@ sub wrap {
  push @lines,$s;
  return @lines;
 }
+sub clip {
+ my ($s,$n)=@_; return $s if cellwidth($s)<=$n;
+ my $mark=$unicode?'…':'~'; return $mark if $n<=1; return (wrap($s,$n-1))[0].$mark;
+}
+# Five-pixel glyphs become three terminal rows. Use a plain headline when the project
+# contains unsupported characters or the complete wordmark cannot fit; never crop a logo.
+my %font;
+my @letters=split //,'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789- ';
+my @pixels=qw(
+ 01110/10001/11111/10001/10001 11110/10001/11110/10001/11110
+ 01111/10000/10000/10000/01111 11110/10001/10001/10001/11110
+ 11111/10000/11110/10000/11111 11111/10000/11110/10000/10000
+ 01111/10000/10111/10001/01111 10001/10001/11111/10001/10001
+ 11111/00100/00100/00100/11111 00111/00010/00010/10010/01100
+ 10001/10010/11100/10010/10001 10000/10000/10000/10000/11111
+ 10001/11011/10101/10001/10001 10001/11001/10101/10011/10001
+ 01110/10001/10001/10001/01110 11110/10001/11110/10000/10000
+ 01110/10001/10101/10010/01101 11110/10001/11110/10010/10001
+ 01111/10000/01110/00001/11110 11111/00100/00100/00100/00100
+ 10001/10001/10001/10001/01110 10001/10001/10001/01010/00100
+ 10001/10001/10101/11011/10001 10001/01010/00100/01010/10001
+ 10001/01010/00100/00100/00100 11111/00010/00100/01000/11111
+ 01110/10011/10101/11001/01110 00100/01100/00100/00100/01110
+ 11110/00001/01110/10000/11111 11110/00001/00110/00001/11110
+ 10010/10010/11111/00010/00010 11111/10000/11110/00001/11110
+ 01111/10000/11110/10001/01110 11111/00010/00100/01000/01000
+ 01110/10001/01110/10001/01110 01110/10001/01111/00001/11110
+ 00000/00000/11111/00000/00000 00000/00000/00000/00000/00000
+);
+@font{@letters}=@pixels;
+my %narrow;
+@narrow{@letters}=qw(
+ 010/101/111/101/101 110/101/110/101/110 011/100/100/100/011
+ 110/101/101/101/110 111/100/110/100/111 111/100/110/100/100
+ 011/100/101/101/011 101/101/111/101/101 111/010/010/010/111
+ 001/001/001/101/010 101/101/110/101/101 100/100/100/100/111
+ 101/111/111/101/101 101/111/111/111/101 010/101/101/101/010
+ 110/101/110/100/100 010/101/101/111/011 110/101/110/101/101
+ 011/100/010/001/110 111/010/010/010/010 101/101/101/101/111
+ 101/101/101/101/010 101/101/111/111/101 101/101/010/101/101
+ 101/101/010/010/010 111/001/010/100/111 111/101/101/101/111
+ 010/110/010/010/111 110/001/010/100/111 110/001/010/001/110
+ 101/101/111/001/001 111/100/110/001/110 011/100/111/101/111
+ 111/001/010/010/010 111/101/111/101/111 111/101/111/001/110
+ 000/000/111/000/000 000/000/000/000/000
+);
+sub wordmark {
+ my ($name,$limit)=@_; my @chars=split //,uc($name);
+ return () unless $unicode && @chars && @chars*4-1<=$limit && !grep {!exists $font{$_}} @chars;
+ my $pixels=@chars*6-1<=$limit?5:3;
+ my @out=('','','');
+ for my $c (@chars) {
+  my @rows=(split(m{/},$pixels==5?$font{$c}:$narrow{$c}),'00000');
+  for my $y (0..2) {
+   for my $x (0..$pixels-1) { my $bits=substr($rows[$y*2],$x,1)*2+substr($rows[$y*2+1],$x,1); $out[$y].=(' ','▄','▀','█')[$bits]; }
+   $out[$y].=' ';
+  }
+ }
+ chop for @out; return @out;
+}
+sub handoff {
+ my %v; my $f="$collab/HANDOFF.md";
+ return ('','No handoff recorded','missing') if -l $f || !-f $f;
+ open my $in,'<',$f or return ('','Handoff unavailable','unavailable');
+ my $s=''; read($in,$s,65536); close $in;
+ for my $line (split /\n/,$s) {
+  last if $line =~ /^\s*$/;
+  $v{$1}=clean(decode('UTF-8',$2)) if $line =~ /^(task|task_id|status|to):\s*(.*?)\s*$/;
+ }
+ return ('','No handoff recorded',$s) unless $v{status};
+ my $status=uc($v{status}); $status =~ tr/-/ /;
+ my $to=uc($v{to}//''); $to =~ tr/-/ /;
+ return ($v{task}||$v{task_id}||'', $status.($to?($unicode?' → ':' > ').$to:''), $s);
+}
+sub dashboard {
+ my ($name,$repo,$task,$status)=@_;
+ if ($width<28 || $height<6) {
+  my @out=($bright.clip($name,$width-1).$reset,$muted.clip('powered by MERCURY',$width-1).$reset,$accent.clip($host,$width-1).$reset,clip($repo,$width-1),$muted.clip($status,$width-1).$reset);
+  splice @out,$height if @out>$height; return @out;
+ }
+ my $inner=$width-3; my $limit=$inner-2;
+ my ($tl,$tr,$bl,$br,$bar,$rule)=$unicode?('╭','╮','╰','╯','│','─'):('+','+','+','+','|','-');
+ my $edge=sub { my ($left,$right,$label)=@_; $label=clip($label,$inner-3); return $orange.$left.$muted.$rule.' '.$accent.$label.' '.$reset.$muted.($rule x ($inner-3-cellwidth($label))).$orange.$right.$reset; };
+ my $row=sub { my ($s,$style)=@_; $s=clip($s,$limit); return $muted.$bar.$reset.' '.($style//'').$s.$reset.(' ' x ($inner-1-cellwidth($s))).$muted.$bar.$reset; };
+ my $signature=sub {
+  return $muted.$bar.$reset.' '.$muted.'powered by '.$orange.'MERCURY'.$reset.(' ' x ($inner-19)).$muted.$bar.$reset;
+ };
+ my @logo=$height>=7?wordmark($name,$limit):();
+ if (@logo && $height<10) {
+  # A standard bottom pane still gets the project wordmark. The header carries the
+  # literal name and hostname; the footer carries the recorded handoff status.
+  my @out=($edge->($tl,$tr,$host.' / '.$name),map {$row->($_,$bright)} @logo);
+  push @out,$signature->();
+  my @path=wrap($repo,$limit);
+  for my $i (0..$height-7) {
+   my $text=$path[$i]//'';
+   $text=clip($text.' '.($unicode?'…':'~'),$limit) if $i==$height-7 && @path>$height-6;
+   push @out,$row->($text);
+  }
+  push @out,$edge->($bl,$br,$status); return @out;
+ }
+ my @out=($edge->($tl,$tr,$host.' / WORKSPACE'));
+ push @out,$row->($name,$bright);
+ push @out,map {$row->($_,$bright)} @logo;
+ push @out,$signature->();
+ # Keep the repository and handoff status visible before spending rows on decoration/details.
+ my $available=$height-@out-2;
+ if ($available>=4) { push @out,$edge->($unicode?'├':'+',$unicode?'┤':'+','REPOSITORY'); $available--; }
+ my @path=wrap($repo,$limit); my $pathrows=@path;
+ $pathrows=$available if $pathrows>$available;
+ $pathrows=2 if $pathrows>2 && $task && $available>=4;
+ for my $i (0..$pathrows-1) {
+  my $text=$path[$i];
+  $text=clip($text.' '.($unicode?'…':'~'),$limit) if $i==$pathrows-1 && @path>$pathrows;
+  push @out,$row->($text); $available--;
+ }
+ if ($available>=2 && $task) {
+  push @out,$edge->($unicode?'├':'+',$unicode?'┤':'+','RECORDED HANDOFF'); $available--;
+  for my $line (wrap($task,$limit)) { last unless $available>0; push @out,$row->($line); $available--; }
+ }
+ push @out,$row->('') while @out<$height-2;
+ push @out,$row->($status,$accent),$edge->($bl,$br,'MERCURY / COLLABORATION');
+ return @out;
+}
 my ($last,$name,$repo,$retry)=('', 'Project record unavailable','',1);
+my $last_handoff='';
 if ($interactive) { $screen=1; print "\e[?1049h\e[?25l"; }
 while (1) {
  my $h=header(); my $fingerprint=defined($h)?"valid:$h":'missing';
@@ -71,15 +206,12 @@ while (1) {
   # Retry invalid/transient records. A concurrent replacement is read again next tick.
   $retry=$name eq 'Project record unavailable'; $last=$fingerprint; $dirty=1;
  }
- if (!$interactive) { print "MERCURY\nProject: $name\nRepository: $repo\n"; last; }
+ my ($task,$status,$handoff_fingerprint)=handoff();
+ if ($handoff_fingerprint ne $last_handoff) { $dirty=1; $last_handoff=$handoff_fingerprint; }
+ if (!$interactive) { print "$name\npowered by MERCURY\nHost: $host\nRepository: $repo\nHandoff: $status\n"; last; }
  if ($dirty) {
   dimensions();
-  my @lines=($orange.(wrap('MERCURY'))[0].$reset);
-  if ($height>=5) {
-   push @lines,$muted.(wrap('Project'))[0].$reset,(wrap($name))[0],$muted.(wrap('Repository'))[0].$reset,wrap($repo);
-  } else { push @lines,(wrap("Project: $name"))[0],(wrap("Repository: $repo"))[0]; }
-  splice @lines,$height if @lines>$height;
-  print "\e[H\e[2J",join("\r\n",@lines); $dirty=0;
+  print $base,"\e[H\e[2J",join("\r\n",dashboard($name,$repo,$task,$status)); $dirty=0;
  }
  select undef,undef,undef,1;
 }

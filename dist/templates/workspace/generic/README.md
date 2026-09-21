@@ -704,10 +704,16 @@ does and the full agent/Operator I/O — for permanent history and as a future t
 ## Session layout
 
 Claude Code and Codex occupy the top left and right panes. Below them, the management panel
-sits on the left and the live coordination logs on the right. The read-only management panel
-shows MERCURY in burnt orange, the project name, and the repository path. It reads the project
-record and refreshes when registration finishes or the recorded name or repository changes.
-Long repository paths wrap within the available space; enlarge the pane to see more.
+sits on the left and the live coordination logs on the right. The dashboard makes the project
+name the headline, with a three-row wordmark when space allows and a burnt-orange **powered by
+MERCURY** signature. The hostname distinguishes sessions across machines. Repository details
+and the latest recorded handoff show the workspace, task, status, and recipient at a glance.
+
+The dashboard is read-only: project identity comes from the project record, and handoff details
+come from `$MERCURY_COLLAB/HANDOFF.md`. These are recorded coordination facts, not claims that an agent is currently
+running. Changes refresh automatically. Small panes use a compact headline; long paths wrap and
+show an ellipsis when space runs out. Enlarge the pane to see more. NO_COLOR and ASCII terminal
+fallbacks are supported.
 
 This layout applies to newly launched sessions. Attaching to an existing session preserves its layout.
 

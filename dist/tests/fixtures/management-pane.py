@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-panel-') as temp:
         check('record recovers without relaunch', wait_for(lambda: 'Renamed' in capture(c['id'])))
         before = hashlib.sha256(record.read_bytes()).hexdigest()
         tx('resize-window','-t','=panel-test','-x','60','-y','24')
-        check('small pane redraw retains branding and labels', wait_for(lambda: all(s in capture(c['id']) for s in ('MERCURY','Project','Repository'))))
+        check('small pane redraw retains project headline and signature', wait_for(lambda: all(s in capture(c['id']) for s in ('Renamed','powered by MERCURY'))))
         check('panel preserves project record', before==hashlib.sha256(record.read_bytes()).hexdigest())
         p = mercury('add-project','--provisional','New idea'); assert p.returncode==0, p.stderr
         provisional = next(p for p in (home/'.mercury/projects').glob('*/project.md') if 'state: provisional\n' in p.read_text())
