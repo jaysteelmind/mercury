@@ -1,3 +1,4 @@
+<!-- codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric project menu. -->
 <!-- codex — 2026-09-19 — protocol_version: 1: canonical state docs and portable upgrade checks -->
 <!-- codex — 2026-09-19 — protocol_version: 1: update alias -->
 <!-- codex — 2026-09-18 — protocol_version: 1: migration size accounting -->
@@ -68,23 +69,23 @@ doc clone) and the self record `projects/mercury`. A home without the marker is 
 file `~/.config/mercury/projects.tsv`, brief files, one collab directory per project that you name); its files are retained, but launch, registration and import require migration. Convert it only with
 the explicit, journaled, reversible `mercury migrate layout`
 (`--dry-run` first). Every project has an immutable **id** (a name slug for direct registration/import or named creation;
-`p-<YYYYMMDD-HHMMSS>` for an unnamed creation or menu 0.a import, with a collision suffix when needed).
+`p-<YYYYMMDD-HHMMSS>` for an unnamed creation or menu 1 import, with a collision suffix when needed).
 Registration/import within a preallocated session keeps that id unchanged. Each project has its collab
 `<home>/projects/<id>`, a tmux session `mercury-<id>` and a runtime `<collab>/state/live`; the display name
 (`project_name`) and the repository (`repo_dir`) live in the record and are read at use time.
 
 What a launch does in a v2 home:
-- `mercury` shows the menu: `0. Create a new project`, `0.a New Project Import`, `1. Mercury` (the application
+- `mercury` shows the menu: `0. Register a new project`, `1. Import a project`, `2. Mercury` (the application
   itself), then the ready projects in creation order; records the menu cannot launch (provisional, needs-repo,
   archived, invalid) are listed unnumbered with the way forward.
-- `0`, `0.a` and `mercury new [label]` allocate the new project's permanent id, record (`state: provisional`)
+- `0`, `1` and `mercury new [label]` allocate the new project's permanent id, record (`state: provisional`)
   and collab BEFORE the agents start (a label reserves `slug(label)`), then launch both agents and the
   coordinator bound to that collab. In that session `mercury add-project "<name>" "<repo_dir>"` (first contact)
   or `mercury import <dossier.md>` (import) finalizes THAT record in place — name, repo and state are written
   into it; nothing moves, no restart, the coordination files stay where they are. Either agent may run it; a
   second attempt is refused as already finalized. A native `--resume`/`--fork-session` is refused for such a
   launch (a new project has no prior conversation).
-- `2..N+1` launch an existing project; inside a pane `mercury whoami` prints the binding, the record and its
+- `3..N+2` launch an existing project; inside a pane `mercury whoami` prints the binding, the record and its
   `record_state`.
 - From any shell: `mercury add-project "<name>" "<repo_dir>"` registers a new project; `mercury add-project
   --finalize <id> "<name>" "<repo_dir>"` and `mercury import --finalize <id> <dossier.md>` complete a provisional
@@ -101,7 +102,7 @@ A home that carries the `.mercury-home` marker is a **v2 home**: its projects ar
 each holding ONE record, `project.md` — a strict header (`protocol_version`, `record`, `project_id` = the
 directory name, `project_name`, `state`, `repo_dir`, `created`, ...) read by one parser that never looks past
 the first blank line, followed by the editable brief. The menu lists the valid active records in `created`
-order (2..N; ties by id); directories without a record (session archives, interrupted claims) are skipped,
+order (3..N+2; ties by id); directories without a record (session archives, interrupted claims) are skipped,
 invalid records and legacy registry rows are shown unnumbered and are never selectable; menu 1 (Mercury)
 binds the self record `projects/mercury`; first contact and import bind a permanent provisional record (S4, below). Registration is
 `mercury add-project "<name>" "<repo>"` (two arguments; the collab is Mercury's decision): under the home lock
@@ -337,11 +338,11 @@ home are copied by rsync, so keep those outside it. Historical native ledger/arc
 not rebound to the new computer: launch fresh native conversations after a move.
 
 ## Permanent project binding before launch (S4)
-In a v2 home a new project is bound to its permanent location from the first moment. Menu `0`, `0.a` and
+In a v2 home a new project is bound to its permanent location from the first moment. Menu `0`, `1` and
 `mercury new [label]` allocate the project's immutable id, its record and its state-only collab
 `<home>/projects/<id>` BEFORE the tmux session, the agents or the coordinator exist: a named creation
 (`mercury new "<label>"`) reserves `slug(label)` as the id (refused before launch when that id is registered,
-claimed or reserved), a bare `0` / `0.a` mints `p-<YYYYMMDD-HHMMSS>` (a same-second collision takes `-2` ..
+claimed or reserved), a bare `0` / `1` mints `p-<YYYYMMDD-HHMMSS>` (a same-second collision takes `-2` ..
 `-9`). The allocation is `mercury add-project --provisional [label]` in a child under the home lock (a short
 critical section; the launcher never holds the home lock across tmux work), after every side-effect-free
 refusal (flag parse, native-resume guard) and before the conversation ledger row, the identity line and any
@@ -371,7 +372,7 @@ own admission probe wait a bounded time (`MERCURY_LOCK_WAIT_SECONDS`, default 15
 for a SHORT home transaction instead of refusing immediately; a long one (migration, rollback) still
 refuses. A launch that fails after the allocation (tmux) leaves the provisional record in place and
 understandable. A new project has no prior native conversation: a native `--resume`/`--fork-session` in
-`MERCURY_CLAUDE_FLAGS` is refused for menu `0` / `0.a` / `mercury new` before the allocation and before any tmux call (a
+`MERCURY_CLAUDE_FLAGS` is refused for menu `0` / `1` / `mercury new` before the allocation and before any tmux call (a
 returning project's same-record resume is unchanged). An import's provenance copy `imports/<id>-dossier.md` is
 checked read-only by the plan and the confirm alike (absent: placed; identical: reused; different: a conflict, never
 overwritten); a record publication that fails after the copy was placed leaves that copy in place (the cleanup never
@@ -443,27 +444,29 @@ ready prompt dispatches normally. Dialog detection for other CLI versions is not
 Running `mercury` with no arguments shows the project menu (inherited `MERCURY_PROJECT`/`MERCURY_COLLAB`
 values never pick a project; `--select <n>` and `MERCURY_PROJECT_SELECT=<n>` are the explicit selectors):
 
-- `0. Create a new project` — FIRST CONTACT: the agents align, then help you define and register the
+- `0. Register a new project` — FIRST CONTACT: the agents align, then help you define and register the
   project (name, repo path, first job). Default on a fresh install. v2 home: the project's permanent id,
   record and collab are allocated before the agents start (`mercury new "<label>"` reserves the id
   `slug(label)`; a bare `0` gets `p-<stamp>`), the session is bound to that collab, and the registration the
   agents run finalizes the same record in place.
-- `0.a New Project Import` — STATIC sub-option of 0 (deliberately lettered so existing numbers
-  never shift): transfer a project from an external Claude session. The agents launch with
+- `1. Import a project` — transfer a project from an external Claude session. The agents launch with
   `MERCURY_IMPORT_MODE=1`, offer you the transfer sheet (`templates/transfer/TRANSFER-SHEET.md`)
   if you still need to produce the dossier, then wait — drag-and-drop your completed
   `MERCURY-DOSSIER.md` into either agent pane and that agent validates and runs `mercury import`,
   then continues the work in-session (v2 home: the import finalizes the session's own record in place).
   Never the default — always an explicit choice.
-- `1. Mercury` — STATIC self mode, backed by `projects/mercury/project.md` in a v2 home and
+- `2. Mercury` — STATIC self mode, backed by `projects/mercury/project.md` in a v2 home and
   never an ordinary project menu row or legacy registry entry: work on the Mercury application
   itself. Both agents launch knowing the Operator intends to modify or learn about Mercury, with
   `MERCURY_SELF=1` exported. Never the default — always an explicit choice.
-- `2..N+1` — your projects: the valid ready records in creation order. With any project registered, the default selection is `2` (the first).
+- `3..N+2` — your projects: the valid ready records in creation order. With any project registered, the default selection is `3` (the first).
+
+The menu uses numeric choices only. Since v2026.9.20.4, import is `1`, Mercury is `2`, and saved
+project numbers start at `3`; update scripts using older numeric selectors. The old `0a` and `0.a`
+import tokens are rejected.
 
 `MERCURY_PROJECT_SELECT=<n>` pre-answers the menu with the same numbering for scripting and `--dry-run`
-(note: `1` selects Mercury self mode, not the first project; the exact tokens `0a` / `0.a` select New
-Project Import; `--dry-run` also prints `binding=provisional|self|project`). The ids `mercury`,
+(note: `1` selects import, `2` selects Mercury self mode, and `3` selects the first registered project; `--dry-run` also prints `binding=provisional|self|project`). The ids `mercury`,
 `bootstrap` and the `p-<stamp>` form are reserved: `mercury add-project` refuses a name whose slug is one of
 them, so a project can never shadow a static option. Create the repository directory before registering.
 v2 home: `mercury add-project "<name>" "<repo_dir>"` — the collab is Mercury's decision
@@ -484,7 +487,7 @@ into Mercury with its context intact:
    record at `<home>/projects/<id>`), mission, a concrete First Job, repo state, completed and
    in-flight work, decisions with rejected alternatives, risks, verification commands, references.
    No secrets — the sheet forbids them.
-2. Run `mercury`, choose `0.a New Project Import`, and drag-and-drop the dossier into either agent
+2. Run `mercury`, choose `1. Import a project`, and drag-and-drop the dossier into either agent
    pane (the agents offer to copy the sheet out for you first if you still need it, then wait).
    The receiving agent runs `mercury import --dry-run` to show the plan, then `mercury import`, and
    continues the work in the same session (v2 home: the import finalizes the session's own record in
@@ -505,7 +508,7 @@ into Mercury with its context intact:
 - `mercury add-project "<name>" "<repo_dir>"` (v2 home) — register a project: its record and state-only
   collab at `<home>/projects/<slug>`. Inside a first-contact/import session it finalizes the session's own
   provisional record in place instead. `add-project --provisional [label]` allocates a provisional record
-  (the launcher's own route for menu 0 / 0.a / `mercury new`); `add-project --finalize <id> "<name>"
+  (the launcher's own route for menu 0 / 1 / `mercury new`); `add-project --finalize <id> "<name>"
   "<repo_dir>"` completes one from any shell. Legacy homes require explicit migration first.
 - `mercury import <dossier.md> [--dry-run] [--finalize <id>]` — register (or, inside a first-contact/import
   session, finalize in place) a project from a completed Mercury Transfer Dossier (an external Claude
@@ -536,7 +539,7 @@ into Mercury with its context intact:
   for a registered or provisional project), with coordinator runtime at `<collab>/state/live`.
   A live session is joined only under its own name; another live session on the same runtime or a
   coordinator from a pre-S1 layout is named and the launch refused. Inherited `MERCURY_HOME` (legacy alias), `MERCURY_PROJECT` and `MERCURY_SESSION` never choose a launch: the menu shows with a notice.
-  `--select <0|0.a|1|N>` and `MERCURY_PROJECT_SELECT` are explicit selectors; `--session NAME` chooses
+  `--select <0|1|2|N>` and `MERCURY_PROJECT_SELECT` are explicit selectors; `--session NAME` chooses
   the session name. Record ids are unique and permanent; a session is joined only when its binding
   equals the selection. The runtime is reserved
   atomically from the launch preflight until the coordinator owns it, so competing launches on one

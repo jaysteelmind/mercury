@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-21T04:02:56.908653+00:00 — protocol_version: 1: fresh homes retain migration support.
 # codex — 2026-09-18 — protocol_version: 1: default-v2 home and explicit state-only baseline.
 set -uo pipefail
 ROOT="${MERCURY_SOURCE_ROOT_UNDER_TEST:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)}"
@@ -16,6 +17,10 @@ before="$(snap "$H")"; out="$(base "$SH" "$ROOT/bin/mercury" init --dry-run 2>&1
 [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q 'layout=v2' && printf '%s' "$out" | grep -q 'CREATE projects/mercury/project.md' && [ "$(snap "$H")" = "$before" ] && ok I1-default-plan-v2-zero-write || no I1-default-plan-v2-zero-write "$out"
 out="$(base "$SH" "$ROOT/bin/mercury" init 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && boundary "$H/.mercury" >/dev/null 2>&1 && ok I2-plain-init-usable-home || no I2-plain-init-usable-home "$out"
+cmp -s "$ROOT/packaging/migration-references.pl" "$H/.mercury/packaging/migration-references.pl" \
+  && ok I2-reference-helper-preserved || no I2-reference-helper-preserved
+cmp -s "$ROOT/packaging/manifest.tsv" "$H/.mercury/packaging/manifest.tsv" \
+  && ok I2-source-manifest-preserved || no I2-source-manifest-preserved
 out="$(base "$SH" "$ROOT/bin/mercury" --select 0 --dry-run 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && ok I3-immediate-launch || no I3-immediate-launch "$out"
 for entry in mercury mercury-init; do

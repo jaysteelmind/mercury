@@ -1,4 +1,5 @@
 # codex — 2026-09-19 — protocol_version: 1: state READMEs ship only through canonical templates.
+# codex — 2026-09-19T01:28:13-05:00 — protocol_version: 1: one-command update entry
 # protocol_version: 1
 # codex — 2026-09-09T19:03:27-05:00
 # Mercury package export manifest.
@@ -20,6 +21,7 @@ local-state	exact	HANDOFF.md	active baton for the live collaboration instance
 local-profile	exact	verification/BASELINE.md	local repository baseline, not generic Mercury
 local-profile	exact	MERCURY-SYSTEM.md	local Mercury two-tree/install system notes (machine-specific paths)
 local-state	exact	SESSION-HANDOFF.md	live session cold-resume brief
+local-state	exact	update.sh	one-time local host transition helper; never exported
 local-profile	prefix	local-profile/	trusted local profile overlay
 local-profile	prefix	packaging/frozen-repo/	SOURCE-ONLY frozen-repo publish tooling + operator policy + furniture; MUST NOT ship (rule precedes the broad packaging/ ship prefix; still classified so COVERAGE stays fail-closed)
 ship	prefix	bin/	generic Mercury executable tooling

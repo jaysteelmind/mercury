@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
+# codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
 # codex — 2026-09-18T21:15:00-05:00 — protocol_version: 1: legacy operation refusal with retention
 # codex — 2026-09-18T20:26:51-05:00 — protocol_version: 1: new-project admission and retained recovery coverage
 # codex — 2026-09-18T18:20:56-05:00 — protocol_version: 1: F2 remaining default fixtures.
 # codex — 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
 # claude-code — 2026-09-18 — protocol_version: 1
 # S4 (20260827-project-home-layout decision 3; task 20260909-easy-updates; reviews/.../codex.s4.blind.md): permanent
-# project binding BEFORE agent launch. In a v2 home, menu 0 / 0.a / `mercury new [label]` allocate the project's
+# project binding BEFORE agent launch. In a v2 home, menu 0 / 1 / `mercury new [label]` allocate the project's
 # permanent id, record (`state: provisional`) and state-only collab under the home lock before the first tmux
 # side effect; both agents, the tmux session, the runtime, the coordinator and the identity line bind there;
 # `mercury add-project` / `mercury import` inside that session finalize the SAME record in place (name, repo,
@@ -153,8 +154,8 @@ out="$(in_pane b1 1 "$TEST_SHELL" "$MERC" whoami 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ "$(field "$out" mode)" = first-contact ] && [ "$(field "$out" record)" = "$C/project.md" ] && [ "$(field "$out" record_source)" = record ] && [ "$(field "$out" record_project_id)" = "$id" ] && [ "$(field "$out" record_state)" = provisional ] && [ "$(field "$out" collab)" = "$C" ] && [ -z "$(field "$out" repo)" ] \
   && ok B1-whoami-reports-the-record-being-configured || no B1-whoami-reports-the-record-being-configured "rc=$rc $(printf '%s' "$out" | grep '^mode=\|^record' | tr '\n' ' ')"
 
-# ---- B2: menu 0.a (import) binds the same way, in import mode ----
-launch b2 --select 0.a; rc=$?
+# ---- B2: menu 1 (import) binds the same way, in import mode ----
+launch b2 --select 1; rc=$?
 id2="$(pane_env b2 1 MERCURY_PROJECT_ID)"; C2="$P/$id2"
 [ "$rc" -eq 0 ] && is_pid "$id2" && [ "$id2" != "$id" ] && [ "$(rf "$C2" state)" = provisional ] && [ "$(pane_env b2 1 MERCURY_IMPORT_MODE)" = 1 ] && [ -z "$(pane_env b2 1 MERCURY_FIRST_CONTACT)" ] && [ "$(pane_env b2 2 MERCURY_COLLAB)" = "$C2" ] && [ -n "$(pane_env b2 1 MERCURY_TRANSFER_SHEET)" ] \
   && ok B2-import-mode-binds-its-own-provisional-record || no B2-import-mode-binds-its-own-provisional-record "rc=$rc id2=[$id2] $(tail -n 1 "$WORK/b2.out" | cut -c1-160)"
@@ -193,7 +194,7 @@ out="$(in_pane b1 1 "$TEST_SHELL" "$MERC" add-project "Gamma Project" "$WORK/rNe
 [ "$(vt "$C")" = 0 ] && [ "$(rf "$C" project_id)" = "$id" ] && [ "$(rf "$C" created)" = "$created_before" ] && [ "$(rf "$C" state)" = ready ] && [ "$(rf "$C" project_name)" = "Gamma Project" ] && [ "$(rf "$C" repo_dir)" = "$WORK/rNew" ] && [ -n "$(rf "$C" finalized)" ] && [ "$(rf "$C" created_by)" = add-project ] \
   && ok B5-same-id-created-and-directory-name-repo-state-written || no B5-same-id-created-and-directory-name-repo-state-written "$(head -n 9 "$C/project.md" | tr '\n' '|')"
 [ "$(snap_x "$C")" = "$state_before" ] && [ "$(ids_of)" = "$ids_before" ] && ok B5-logs-memory-ledger-runtime-retained-no-new-record || no B5-logs-memory-ledger-runtime-retained-no-new-record "$(diff <(printf '%s\n' "$state_before") <(snap_x "$C") | head -n 4 | tr '\n' ' ')"
-out="$(dry 3)"; [ "$(field "$out" project_id)" = "$id" ] && [ "$(field "$out" project_name)" = "Gamma Project" ] && [ "$(field "$out" collab)" = "$C" ] && [ "$(field "$out" codex_dir)" = "$WORK/rNew" ] \
+out="$(dry 4)"; [ "$(field "$out" project_id)" = "$id" ] && [ "$(field "$out" project_name)" = "Gamma Project" ] && [ "$(field "$out" collab)" = "$C" ] && [ "$(field "$out" codex_dir)" = "$WORK/rNew" ] \
   && ok B5-finalized-record-selectable-from-menu-at-its-created-position || no B5-finalized-record-selectable-from-menu-at-its-created-position "$(printf '%s' "$out" | grep '^project_id=\|^project_name=' | tr '\n' ' ')"
 out="$(in_pane b1 2 "$TEST_SHELL" "$MERC" whoami 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ "$(field "$out" mode)" = first-contact ] && [ "$(field "$out" project_name)" = "Gamma Project" ] && [ "$(field "$out" repo)" = "$WORK/rNew" ] && [ "$(field "$out" record_state)" = ready ] && [ "$(field "$out" record_project_id)" = "$id" ] \
@@ -295,11 +296,11 @@ before="$(snapshot "$P")"
 out="$(dry 0)"; pid0="$(field "$out" project_id)"
 [ "$(field "$out" first_contact)" = 1 ] && [ "$(field "$out" binding)" = provisional ] && is_pid "$pid0" && [ "$(field "$out" collab)" = "$P/$pid0" ] && [ "$(field "$out" session)" = "mercury-$pid0" ] && [ "$(field "$out" live_dir)" = "$P/$pid0/state/live" ] && [ "$(snapshot "$P")" = "$before" ] \
   && ok B13-dry-run-plans-provisional-binding-zero-writes || no B13-dry-run-plans-provisional-binding-zero-writes "$(printf '%s' "$out" | grep '^project_id=\|^binding=\|^collab=' | tr '\n' ' ')"
-out="$(dry 0.a)"; [ "$(field "$out" import_mode)" = 1 ] && [ "$(field "$out" binding)" = provisional ] && is_pid "$(field "$out" project_id)" && ok B13-dry-run-import-plans-provisional || no B13-dry-run-import-plans-provisional "$(printf '%s' "$out" | grep '^binding=\|^project_id=' | tr '\n' ' ')"
+out="$(dry 1)"; [ "$(field "$out" import_mode)" = 1 ] && [ "$(field "$out" binding)" = provisional ] && is_pid "$(field "$out" project_id)" && ok B13-dry-run-import-plans-provisional || no B13-dry-run-import-plans-provisional "$(printf '%s' "$out" | grep '^binding=\|^project_id=' | tr '\n' ' ')"
 out="$(base env MERCURY_NEW_PROJECT=1 "MERCURY_PROJECT_LABEL=Planned Name" "$TEST_SHELL" "$MERC" --select 0 --dry-run 2>/dev/null)"
 [ "$(field "$out" project_id)" = planned-name ] && [ "$(field "$out" collab)" = "$P/planned-name" ] && [ ! -e "$P/planned-name" ] && ok B13-dry-run-named-plans-slug-zero-writes || no B13-dry-run-named-plans-slug-zero-writes "$(printf '%s' "$out" | grep '^project_id=' )"
-out="$(dry 1)"; [ "$(field "$out" project_id)" = mercury ] && [ "$(field "$out" collab)" = "$P/mercury" ] && [ "$(field "$out" binding)" = self ] && ok B13-self-mode-unchanged || no B13-self-mode-unchanged "$(printf '%s' "$out" | grep '^project_id=\|^binding=' | tr '\n' ' ')"
-out="$(dry 2)"; [ "$(field "$out" project_id)" = alpha ] && [ "$(field "$out" collab)" = "$P/alpha" ] && [ "$(field "$out" binding)" = project ] && ok B13-ready-project-unchanged || no B13-ready-project-unchanged "$(printf '%s' "$out" | grep '^project_id=\|^binding=' | tr '\n' ' ')"
+out="$(dry 2)"; [ "$(field "$out" project_id)" = mercury ] && [ "$(field "$out" collab)" = "$P/mercury" ] && [ "$(field "$out" binding)" = self ] && ok B13-self-mode-unchanged || no B13-self-mode-unchanged "$(printf '%s' "$out" | grep '^project_id=\|^binding=' | tr '\n' ' ')"
+out="$(dry 3)"; [ "$(field "$out" project_id)" = alpha ] && [ "$(field "$out" collab)" = "$P/alpha" ] && [ "$(field "$out" binding)" = project ] && ok B13-ready-project-unchanged || no B13-ready-project-unchanged "$(printf '%s' "$out" | grep '^project_id=\|^binding=' | tr '\n' ' ')"
 menu="$(base "$TEST_SHELL" "$MERC" --dry-run 2>&1 >/dev/null)"; printf '%s' "$menu" | grep -q -- '-  needsrepo (needs repo' && ok B13-needs-repo-row-unchanged || no B13-needs-repo-row-unchanged "$(printf '%s' "$menu" | grep needsrepo | cut -c1-120)"
 
 # ---- B14: `mercury new [label]` in a v2 home launches the named creation without archiving or resetting anything ----
@@ -403,7 +404,7 @@ LENV=("PATH=$DSHIM:$SHIM:$PATH" "MERCURY_CLAUDE_FLAGS=--resume $U1"); launch b21
   && ok B21-resume-into-a-new-project-refused-before-allocation || no B21-resume-into-a-new-project-refused-before-allocation "rc=$rc calls=$(wc -l < "$WORK/b21b.calls" | tr -d ' ') ids=[$(ids_of)] $(tail -n 1 "$WORK/b21b.out" | cut -c1-160)"
 LENV=("PATH=$DSHIM:$SHIM:$PATH" "MERCURY_CLAUDE_FLAGS=--resume $U1 --fork-session"); launch b21c --select 0; rc=$?; LENV=()
 [ "$rc" -eq 2 ] && [ ! -s "$WORK/b21c.calls" ] && [ "$(snapshot "$P")" = "$before" ] && ok B21-fork-into-a-new-project-refused || no B21-fork-into-a-new-project-refused "rc=$rc $(tail -n 1 "$WORK/b21c.out" | cut -c1-140)"
-LENV=("PATH=$DSHIM:$SHIM:$PATH" "MERCURY_CLAUDE_FLAGS=--resume $U1"); launch b21d --select 0.a; rc=$?; LENV=()
+LENV=("PATH=$DSHIM:$SHIM:$PATH" "MERCURY_CLAUDE_FLAGS=--resume $U1"); launch b21d --select 1; rc=$?; LENV=()
 [ "$rc" -eq 2 ] && [ ! -s "$WORK/b21d.calls" ] && [ "$(snapshot "$P")" = "$before" ] && ok B21-resume-into-an-import-session-refused || no B21-resume-into-an-import-session-refused "rc=$rc $(tail -n 1 "$WORK/b21d.out" | cut -c1-140)"
 LENV=(MERCURY_NEW_PROJECT=1 "MERCURY_PROJECT_LABEL=Twenty One" "MERCURY_CLAUDE_FLAGS=--resume $U1"); launch b21e --select 0; rc=$?; LENV=()
 [ "$rc" -eq 2 ] && [ ! -s "$WORK/b21e.calls" ] && [ ! -e "$P/twenty-one" ] && ok B21-resume-into-a-named-creation-refused || no B21-resume-into-a-named-creation-refused "rc=$rc $(tail -n 1 "$WORK/b21e.out" | cut -c1-140)"
@@ -411,8 +412,8 @@ LENV=("PATH=$DSHIM:$SHIM:$PATH"); launch b21f --select 0; rc=$?; LENV=()
 [ "$rc" -eq 0 ] && [ "$(pane_env b21f 1 MERCURY_PROJECT_ID)" = p-20300101-010101-2 ] && [ "$(vt "$P/p-20300101-010101-2")" = 0 ] && ! pane_argv b21f 1 | grep -qx -- "$U1" \
   && ok B21-bare-collision-still-allocates-the-next-id-without-history || no B21-bare-collision-still-allocates-the-next-id-without-history "rc=$rc id=$(pane_env b21f 1 MERCURY_PROJECT_ID) $(tail -n 1 "$WORK/b21f.out" | cut -c1-120)"
 U2='4c1f9d2e-7b3a-4e5d-9a8b-2f6c1d0e9b7a'
-LENV=("MERCURY_CLAUDE_FLAGS=--session-id $U2"); launch b21g --select 2; rc=$?; LENV=()
-LENV=("MERCURY_CLAUDE_FLAGS=--resume $U2"); launch b21h --select 2; rc2=$?; LENV=()
+LENV=("MERCURY_CLAUDE_FLAGS=--session-id $U2"); launch b21g --select 3; rc=$?; LENV=()
+LENV=("MERCURY_CLAUDE_FLAGS=--resume $U2"); launch b21h --select 3; rc2=$?; LENV=()
 [ "$rc" -eq 0 ] && [ "$rc2" -eq 0 ] && pane_argv b21h 1 | grep -qx -- "$U2" && [ "$(pane_env b21h 1 MERCURY_PROJECT_ID)" = alpha ] \
   && ok B21-returning-project-same-record-resume-still-proceeds || no B21-returning-project-same-record-resume-still-proceeds "rc=$rc rc2=$rc2 $(tail -n 1 "$WORK/b21h.out" | cut -c1-140)"
 
@@ -447,7 +448,7 @@ out="$(base env "PATH=$PSHIM:$SHIM:$PATH" MTEST_GATE_HIT="$WORK/gate25" "$TEST_S
 [ -f "$WORK/gate25" ] && [ "$rc" -ne 0 ] && [ "$(snapshot "$C25")" = "$before" ] && [ -f "$C25/imports/two-five-dossier.md" ] && [ -f "$C25/imports/other.md" ] \
   && ok B25-failed-publication-keeps-pre-existing-provenance || no B25-failed-publication-keeps-pre-existing-provenance "rc=$rc $(diff <(printf '%s\n' "$before") <(snapshot "$C25") | head -n 3 | tr '\n' ' ')"
 # the bound-session import path shares the recovery: a failed publication inside a new-project session is retryable
-launch b26 --select 0.a; id26="$(pane_env b26 1 MERCURY_PROJECT_ID)"; C26="$P/$id26"; mkdos "$WORK/d-26.md" "Two Six Imported" "$WORK/r26"; mkdir -p "$WORK/r26"
+launch b26 --select 1; id26="$(pane_env b26 1 MERCURY_PROJECT_ID)"; C26="$P/$id26"; mkdos "$WORK/d-26.md" "Two Six Imported" "$WORK/r26"; mkdir -p "$WORK/r26"
 before="$(snapshot "$C26")"; rm -f "$WORK/gate26"
 out="$(in_pane b26 1 env "PATH=$PSHIM:$SHIM:$PATH" MTEST_GATE_HIT="$WORK/gate26" "$TEST_SHELL" "$MERC" import "$WORK/d-26.md" 2>&1)"; rc=$?
 out2="$(in_pane b26 2 "$TEST_SHELL" "$MERC" import "$WORK/d-26.md" 2>&1)"; rc2=$?

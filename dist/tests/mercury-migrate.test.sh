@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
 # codex — 2026-09-19 — protocol_version: 1: fixture state READMEs come from canonical templates.
 # codex — 2026-09-18T21:48:52-05:00 — protocol_version: 1: reviewer F1, launch lock controls use migrated v2 fixture
 # codex — 2026-09-18T21:15:00-05:00 — protocol_version: 1: retained migration history and legacy parser coverage
@@ -98,7 +99,7 @@ rows="$(lib "$H1" mercury_record_rows "$H1/.mercury" 2>/dev/null | cut -f2 | tr 
 allok=1; for id in alpha bravo charlie delta mercury; do r="$(lib "$H1" mercury_project_validate "$H1/.mercury/projects/$id" 2>&1)" || { allok=0; echo "  record $id: $r"; }; done; [ "$allok" = 1 ] && ok M2-records-validated || no M2-records-validated "see the record lines above"
 grep -q '^created_by: migrate$' "$H1/.mercury/projects/alpha/project.md" && grep -q 'build the alpha widget' "$H1/.mercury/projects/alpha/project.md" && grep -q '^## Rules$' "$H1/.mercury/projects/alpha/project.md" && grep -q '^## Migrated$' "$H1/.mercury/projects/bravo/project.md" && ok M2-record-body-from-brief-plus-rules || no M2-record-body-from-brief-plus-rules
 menu="$(base "$H1" "$TEST_SHELL" "$MERC" --dry-run 2>&1 >/dev/null)"
-printf '%s' "$menu" | grep -q '^  2\. Alpha$' && printf '%s' "$menu" | grep -q '^  3\. Charlie$' && printf '%s' "$menu" | grep -q '^  4\. Delta$' && printf '%s' "$menu" | grep -q 'bravo (needs repo' && ! printf '%s' "$menu" | grep -q 'needs upgrade' && ok M2-menu-reads-the-records || no M2-menu-reads-the-records "$(printf '%s' "$menu" | grep '^  ' | tr '\n' '|' | cut -c1-200)"
+printf '%s' "$menu" | grep -q '^  3\. Alpha$' && printf '%s' "$menu" | grep -q '^  4\. Charlie$' && printf '%s' "$menu" | grep -q '^  5\. Delta$' && printf '%s' "$menu" | grep -q 'bravo (needs repo' && ! printf '%s' "$menu" | grep -q 'needs upgrade' && ok M2-menu-reads-the-records || no M2-menu-reads-the-records "$(printf '%s' "$menu" | grep '^  ' | tr '\n' '|' | cut -c1-200)"
 
 # ---- M3: objects moved faithfully; clones excluded; originals retained ----
 A="$H1/.mercury/projects/alpha"
@@ -168,7 +169,7 @@ printf '# Mercury projects\nEcho\t%s\t%s\t%s\n' "$H9/echo" "$H9/repos/e" "$H9/.c
 selfsha="$(cksum < "$H9/.mercury/projects/mercury/project.md")"; menu="$(base "$H9" "$TEST_SHELL" "$MERC" --dry-run 2>&1 >/dev/null)"; printf '%s' "$menu" | grep -q 'needs upgrade' || no M9-precondition-needs-upgrade-row "$(printf '%s' "$menu" | grep '^  ' | tr '\n' '|')"
 out="$(mig "$H9" layout --dry-run 2>&1)"; printf '%s' "$out" | grep -q 'mode=rows-only' && printf '%s' "$out" | grep -q '^PROJECT id=echo' && ! printf '%s' "$out" | grep -q '^SELF\|^MARKER' && ok M9-rows-only-plan || no M9-rows-only-plan "$(printf '%s' "$out" | head -n 3 | tr '\n' '|' | cut -c1-200)"
 out="$(mig "$H9" layout --confirm 2>&1)"; rc=$?; menu="$(base "$H9" "$TEST_SHELL" "$MERC" --dry-run 2>&1 >/dev/null)"
-[ "$rc" -eq 0 ] && [ -f "$H9/.mercury/projects/echo/project.md" ] && [ "$(cksum < "$H9/.mercury/projects/mercury/project.md")" = "$selfsha" ] && [ "$(cat "$H9/.mercury/.mercury-home")" = "$(printf 'protocol_version: 1\nlayout: 2')" ] && [ ! -e "$H9/.config/mercury/projects.tsv" ] && printf '%s' "$menu" | grep -q '^  2\. Echo$' && ! printf '%s' "$menu" | grep -q 'needs upgrade' && ok M9-rows-only-confirm-self-and-marker-untouched || no M9-rows-only-confirm-self-and-marker-untouched "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-160)"
+[ "$rc" -eq 0 ] && [ -f "$H9/.mercury/projects/echo/project.md" ] && [ "$(cksum < "$H9/.mercury/projects/mercury/project.md")" = "$selfsha" ] && [ "$(cat "$H9/.mercury/.mercury-home")" = "$(printf 'protocol_version: 1\nlayout: 2')" ] && [ ! -e "$H9/.config/mercury/projects.tsv" ] && printf '%s' "$menu" | grep -q '^  3\. Echo$' && ! printf '%s' "$menu" | grep -q 'needs upgrade' && ok M9-rows-only-confirm-self-and-marker-untouched || no M9-rows-only-confirm-self-and-marker-untouched "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-160)"
 
 # ---- M10: rollback after a destination changed retains the changed record with a recovery path ----
 H10="$WORK/h10"; mklegacy "$H10"; pre10="$(snapshot "$H10")"; mig "$H10" layout --confirm >/dev/null 2>&1 || no M10-precondition-confirm
@@ -181,12 +182,12 @@ out="$(mig "$H10" layout --rollback 2>&1)"; rc=$?; J10="$(ls -d "$H10/.mercury/.
 H11="$WORK/h11"; mklegacy "$H11"
 # The old launch path is retired. Seeded ledger is the actual pre-migration identity history.
 mint=11111111-2222-4333-8444-555555555555; before11="$(snapshot "$H11")"
-reset_launch; out="$(base "$H11" env MERCURY_CLAUDE_FLAGS="--resume $mint" "$TEST_SHELL" "$MERC" --select 2 2>&1)"; rc=$?
+reset_launch; out="$(base "$H11" env MERCURY_CLAUDE_FLAGS="--resume $mint" "$TEST_SHELL" "$MERC" --select 3 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && [ ! -s "$TSK" ] && printf '%s' "$out" | grep -q 'mercury migrate layout --dry-run' && [ "$(snapshot "$H11")" = "$before11" ] && ok M11-legacy-resume-refused-history-preserved || no M11-legacy-resume-refused-history-preserved "rc=$rc $out"
 rm -rf "$H11/collabs/alpha/state/live"; mig "$H11" layout --confirm >/dev/null 2>&1 || no M11-precondition-confirm
-reset_launch; out="$(base "$H11" env MERCURY_CLAUDE_FLAGS="--resume $mint" "$TEST_SHELL" "$MERC" --select 2 2>&1)"; rc=$?
+reset_launch; out="$(base "$H11" env MERCURY_CLAUDE_FLAGS="--resume $mint" "$TEST_SHELL" "$MERC" --select 3 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && [ ! -s "$TSK" ] && printf '%s' "$out" | grep -qi 'refusing native' && grep -q "$mint" "$H11/.mercury/projects/alpha/state/conversations.tsv" && ok M11-old-native-id-refused-after-move-ledger-retained || no M11-old-native-id-refused-after-move-ledger-retained "rc=$rc sendkeys=$(wc -l < "$TSK") $(printf '%s' "$out" | tail -n 1 | cut -c1-140)"
-reset_launch; out="$(base "$H11" "$TEST_SHELL" "$MERC" --select 2 2>&1)"; rc=$?; mint2="$(pane_argv 1 | word_after --session-id)"
+reset_launch; out="$(base "$H11" "$TEST_SHELL" "$MERC" --select 3 2>&1)"; rc=$?; mint2="$(pane_argv 1 | word_after --session-id)"
 [ "$rc" -eq 0 ] && [ -n "$mint2" ] && awk -F'\t' -v i="$mint2" -v c="$H11/.mercury/projects/alpha" '$1==i && $4==c {f=1} END{exit f?0:1}' "$H11/.mercury/projects/alpha/state/conversations.tsv" && [ "$(pane_argv 1 | awk -v k="MERCURY_HOME=" 'index($0,k)==1{v=substr($0,length(k)+1)} END{print v}')" = "$H11/.mercury" ] && ok M11-fresh-launch-on-migrated-project-appends-and-binds-root || no M11-fresh-launch-on-migrated-project-appends-and-binds-root "rc=$rc mint2=[$mint2] $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
 
 # ---- M12: the installer: a fresh home is v2; a legacy home is preserved byte-for-byte; a v2 home is validated ----
@@ -195,7 +196,7 @@ inst() { local h="$1" ws="$2"; shift 2; base "$h" env MERCURY_INSTALL_WORKSPACE=
 H12="$WORK/h12"; mkdir -p "$H12/repo"; out="$(inst "$H12" "$H12/.mercury" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q "^WORKSPACE init=$H12/.mercury layout=v2" && [ -f "$H12/.mercury/.mercury-home" ] && [ "$(lib "$H12" mercury_home_boundary "$H12/.mercury" 2>&1)" = "" ] && grep -q "^repo_dir: $H12/.mercury$" "$H12/.mercury/projects/mercury/project.md" && grep -qxF "working_tree: $H12/.mercury" "$H12/.mercury/HANDOFF.md" && ok M12-fresh-install-creates-a-v2-home-named-by-its-final-path || no M12-fresh-install-creates-a-v2-home-named-by-its-final-path "rc=$rc $(printf '%s' "$out" | grep -i 'WORKSPACE\|FAIL\|error' | head -n 3 | tr '\n' '|' | cut -c1-240)"
 menu="$(base "$H12" "$TEST_SHELL" "$H12/prefix/current/bin/mercury" --dry-run 2>&1 >/dev/null)"
-printf '%s' "$menu" | grep -q 'mercury add-project "<name>" "<repo_dir>"' && printf '%s' "$menu" | grep -q '^  1\. Mercury$' && ! printf '%s' "$menu" | grep -q '^  2\.' && ok M12-installed-launcher-first-run-menu-v2 || no M12-installed-launcher-first-run-menu-v2 "$(printf '%s' "$menu" | grep 'add-project\|^  ' | head -n 4 | tr '\n' '|' | cut -c1-200)"
+printf '%s' "$menu" | grep -q 'mercury add-project "<name>" "<repo_dir>"' && printf '%s' "$menu" | grep -q '^  2\. Mercury$' && ! printf '%s' "$menu" | grep -q '^  3\.' && ok M12-installed-launcher-first-run-menu-v2 || no M12-installed-launcher-first-run-menu-v2 "$(printf '%s' "$menu" | grep 'add-project\|^  ' | head -n 4 | tr '\n' '|' | cut -c1-200)"
 H13="$WORK/h13"; mkdir -p "$H13/repo"; base "$H13" env MERCURY_HOME="$H13/.mercury" MERCURY_COLLAB="$H13/.mercury" "$TEST_SHELL" "$LEGACY_INIT" >/dev/null 2>&1; printf 'legacy baton\n' >> "$H13/.mercury/HANDOFF.md"; pre13="$(snapshot "$H13/.mercury")"
 out="$(inst "$H13" "$H13/.mercury" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q '^WORKSPACE legacy-preserved=1' && [ "$(snapshot "$H13/.mercury")" = "$pre13" ] && ok M12-legacy-home-preserved-byte-for-byte || no M12-legacy-home-preserved-byte-for-byte "rc=$rc $(printf '%s' "$out" | grep -i 'WORKSPACE\|FAIL' | head -n 3 | tr '\n' '|' | cut -c1-200)"
@@ -273,7 +274,7 @@ SHIM
 chmod +x "$H26/gate-tmux"; mkdir -p "$H26/shim"; cp "$H26/gate-tmux" "$H26/shim/tmux"
 gatefile "$H26/shim" <<'GATE'
 for a in "$@"; do case "$a" in *"migrate retain collab alpha:"*)
-  env -i HOME="$MTEST_HOME" PATH="$MTEST_PATH" USER=tester MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1 MERCURY_CLAUDE_BIN=/bin/true MERCURY_CODEX_BIN=/bin/true MERCURY_LIVE_BIN=/bin/true MERCURY_ATTACH=0 MERCURY_LAUNCH_CLAIM_WAIT_SECONDS=0 MTEST_TMUX_CALLS="$MTEST_TMUX_CALLS" MTEST_FIX_LIVE="$MTEST_FIX_LIVE" MTEST_ALIVE_PID="$MTEST_ALIVE_PID" "$MTEST_SHELL" "$MTEST_LAUNCHER" --select 2 > "$MTEST_LAUNCH_LOG" 2>&1; printf '%s\n' "$?" > "$MTEST_LAUNCH_RC" ;; esac; done
+  env -i HOME="$MTEST_HOME" PATH="$MTEST_PATH" USER=tester MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1 MERCURY_CLAUDE_BIN=/bin/true MERCURY_CODEX_BIN=/bin/true MERCURY_LIVE_BIN=/bin/true MERCURY_ATTACH=0 MERCURY_LAUNCH_CLAIM_WAIT_SECONDS=0 MTEST_TMUX_CALLS="$MTEST_TMUX_CALLS" MTEST_FIX_LIVE="$MTEST_FIX_LIVE" MTEST_ALIVE_PID="$MTEST_ALIVE_PID" "$MTEST_SHELL" "$MTEST_LAUNCHER" --select 3 > "$MTEST_LAUNCH_LOG" 2>&1; printf '%s\n' "$?" > "$MTEST_LAUNCH_RC" ;; esac; done
 exec /usr/bin/perl "$@"
 GATE
 rm -f "$WORK/tmux26.calls" "$WORK/launch26.log" "$WORK/launch26.rc"
@@ -289,9 +290,9 @@ rm -rf "$H27/collabs/alpha/state/live"
 # Otherwise "migration" in the legacy-home refusal could falsely satisfy the held-lock assertion.
 out="$(mig "$H27" layout --confirm 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ "$(lib "$H27" mercury_home_boundary "$H27/.mercury" 2>&1)" = "" ] && ok R3-admission-controls-use-complete-v2-home || no R3-admission-controls-use-complete-v2-home "rc=$rc $out"
-mkdir -p "$H27/rNew"; perl -MFcntl=:flock,F_SETFD -e 'open(my $f,">>",$ARGV[0]) or die; flock($f,LOCK_EX) or die; fcntl($f,F_SETFD,0) or die; exec(@ARGV[1..$#ARGV])' "$H27/.mercury/.mercury-home.lock" "$TEST_SHELL" -c 'exec "$@"' _ env HOME="$H27" PATH="$tmuxdir:$PATH" TMPDIR="$WORK/tmp" USER=tester MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_CLAUDE_BIN=/bin/true MERCURY_CODEX_BIN=/bin/true MERCURY_LIVE_BIN=/bin/true MERCURY_LAUNCH_CLAIM_WAIT_SECONDS=0 "$TEST_SHELL" "$MERC" --select 2 > "$WORK/launch27.out" 2>&1; rc=$?
+mkdir -p "$H27/rNew"; perl -MFcntl=:flock,F_SETFD -e 'open(my $f,">>",$ARGV[0]) or die; flock($f,LOCK_EX) or die; fcntl($f,F_SETFD,0) or die; exec(@ARGV[1..$#ARGV])' "$H27/.mercury/.mercury-home.lock" "$TEST_SHELL" -c 'exec "$@"' _ env HOME="$H27" PATH="$tmuxdir:$PATH" TMPDIR="$WORK/tmp" USER=tester MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_CLAUDE_BIN=/bin/true MERCURY_CODEX_BIN=/bin/true MERCURY_LIVE_BIN=/bin/true MERCURY_LAUNCH_CLAIM_WAIT_SECONDS=0 "$TEST_SHELL" "$MERC" --select 3 > "$WORK/launch27.out" 2>&1; rc=$?
 [ "$rc" -ne 0 ] && grep -qi 'home lock\|in progress' "$WORK/launch27.out" && ok R3-launch-refused-while-home-lock-held || no R3-launch-refused-while-home-lock-held "rc=$rc $(tail -n 1 "$WORK/launch27.out" | cut -c1-140)"
-out="$(base "$H27" "$TEST_SHELL" "$MERC" --select 2 2>&1)"; rc=$?; [ "$rc" -eq 0 ] && ok R3-launch-proceeds-when-no-transaction || no R3-launch-proceeds-when-no-transaction "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
+out="$(base "$H27" "$TEST_SHELL" "$MERC" --select 3 2>&1)"; rc=$?; [ "$rc" -eq 0 ] && ok R3-launch-proceeds-when-no-transaction || no R3-launch-proceeds-when-no-transaction "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
 
 # ---- R4: baseline never writes through links (copied collab with a linked memory/, dangling file link) ----
 H28="$WORK/h28"; mklegacy "$H28"; mkdir -p "$WORK/outside28"; rm -rf "$H28/collabs/alpha/memory"; ln -s "$WORK/outside28" "$H28/collabs/alpha/memory"; rm -f "$H28/collabs/alpha/HANDOFF.md"; ln -s "$WORK/missing-target" "$H28/collabs/alpha/HANDOFF.md"; rm -rf "$H28/collabs/bravo/log"; ln -s ../../rel-target "$H28/collabs/bravo/log"; mkdir -p "$H28/rel-target"
@@ -476,7 +477,7 @@ exec '/usr/bin/perl', @a;
 GATE
 chmod +x "$H52/shim/perl"
 rm -f "$WORK/ready52" "$WORK/release52"; reset_launch
-( PATH="$H52/shim:$PATH" base "$H52" env RACE_READY="$WORK/ready52" RACE_RELEASE="$WORK/release52" "$TEST_SHELL" "$MERC" --select 2 > "$WORK/launch52.log" 2>&1; printf '%s\n' "$?" > "$WORK/launch52.rc" ) &
+( PATH="$H52/shim:$PATH" base "$H52" env RACE_READY="$WORK/ready52" RACE_RELEASE="$WORK/release52" "$TEST_SHELL" "$MERC" --select 3 > "$WORK/launch52.log" 2>&1; printf '%s\n' "$?" > "$WORK/launch52.rc" ) &
 lp=$!; for i in $(seq 1 100); do [ -f "$WORK/ready52" ] && break; kill -0 "$lp" 2>/dev/null || break; sleep 0.05; done
 if [ -f "$WORK/ready52" ]; then
   out="$(mig "$H52" layout --rollback 2>&1)"; rc=$?; : > "$WORK/release52"; wait "$lp" 2>/dev/null; lrc="$(cat "$WORK/launch52.rc" 2>/dev/null)"

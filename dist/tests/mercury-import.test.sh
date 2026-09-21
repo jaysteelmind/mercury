@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
+# codex — 2026-09-21T03:56:08.204703+00:00 — protocol_version: 1: sequential numeric menu contract.
 # codex — 2026-09-18 — protocol_version: 1: record import; parser/retention/continuity checks retained
 # codex — 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
 # Falsification battery for the Claude → Mercury transfer intake (task 20260805-claude-transfer-intake):
-# `mercury import <dossier.md> [--dry-run]`, the static "0.a New Project Import" menu sub-option, and the
+# `mercury import <dossier.md> [--dry-run]`, the "1. Import a project" menu option, and the
 # shipped transfer sheet / docs. Hermetic: temp registry + temp brief dir + temp HOME + local profile
 # disabled. Run from anywhere; targets the source launcher at $MERCURY_SOURCE_ROOT (default: repo root).
 set -uo pipefail
@@ -91,58 +92,57 @@ snap_briefs() { find "$HOME/.mercury/projects" -type d | LC_ALL=C sort; }
 mkdir -p "$WORK/repoA" "$WORK/repoB" "$WORK/repoC"
 
 # ---------------------------------------------------------------------------------------------------
-# TM: menu — static 0.a sub-option, numbering stability, token parsing, dry-run defaults.
+# TM: menu — numeric import option, sequential numbering, token parsing, dry-run defaults.
 # ---------------------------------------------------------------------------------------------------
 
-# TM1: menu renders "0.a New Project Import" between option 0 and option 1; existing lines unchanged.
+# TM1: menu renders "1. Import a project" between registration (0) and Mercury (2).
 menu="$(run --dry-run 2>&1 >/dev/null)"
-echo "$menu" | grep -q '0\. Create a new project' \
-  && echo "$menu" | grep -q '0\.a New Project Import' \
-  && echo "$menu" | grep -q '1\. Mercury' \
-  && ok TM1-menu-renders-0a-import || no TM1-menu-renders-0a-import "$menu"
-zero="$(echo "$menu" | grep -n '0\. Create a new project' | cut -d: -f1 | head -1)"
-imp="$(echo "$menu" | grep -n '0\.a New Project Import' | cut -d: -f1 | head -1)"
-merc="$(echo "$menu" | grep -n '1\. Mercury' | cut -d: -f1 | head -1)"
+echo "$menu" | grep -q '0\. Register a new project' \
+  && echo "$menu" | grep -q '1\. Import a project' \
+  && echo "$menu" | grep -q '2\. Mercury' \
+  && ok TM1-menu-renders-numeric-import || no TM1-menu-renders-numeric-import "$menu"
+zero="$(echo "$menu" | grep -n '0\. Register a new project' | cut -d: -f1 | head -1)"
+imp="$(echo "$menu" | grep -n '1\. Import a project' | cut -d: -f1 | head -1)"
+merc="$(echo "$menu" | grep -n '2\. Mercury' | cut -d: -f1 | head -1)"
 [ -n "$zero" ] && [ -n "$imp" ] && [ -n "$merc" ] && [ "$zero" -lt "$imp" ] && [ "$imp" -lt "$merc" ] \
-  && ok TM1-order-0-0a-1 || no TM1-order-0-0a-1 "zero=$zero imp=$imp merc=$merc"
+  && ok TM1-order-0-1-2 || no TM1-order-0-1-2 "zero=$zero imp=$imp merc=$merc"
 
 # TM2: dry-run default is UNCHANGED — empty registry defaults to first contact, never import mode.
 out="$(run --dry-run 2>/dev/null)"
 echo "$out" | grep -q '^first_contact=1$' && echo "$out" | grep -q '^import_mode=0$' \
   && ok TM2-default-never-import || no TM2-default-never-import "$out"
 
-# TM3: MERCURY_PROJECT_SELECT=0a resolves to import mode (dry-run reports it; nothing written).
+# TM3: MERCURY_PROJECT_SELECT=1 resolves to import mode (dry-run reports it; nothing written).
 before_reg="$(snap_reg)"
-out="$(MERCURY_PROJECT_SELECT=0a run --dry-run 2>/dev/null)"
+out="$(MERCURY_PROJECT_SELECT=1 run --dry-run 2>/dev/null)"
 echo "$out" | grep -q '^import_mode=1$' && echo "$out" | grep -q '^first_contact=0$' \
-  && ok TM3-select-0a-import-mode || no TM3-select-0a-import-mode "$out"
+  && ok TM3-select-1-import-mode || no TM3-select-1-import-mode "$out"
 [ "$(snap_reg)" = "$before_reg" ] && ok TM3-no-writes || no TM3-no-writes "$(snap_reg)"
 
-# TM4: the dotted token 0.a is accepted identically.
-out="$(MERCURY_PROJECT_SELECT=0.a run --dry-run 2>/dev/null)"
-echo "$out" | grep -q '^import_mode=1$' && ok TM4-select-0.a-import-mode || no TM4-select-0.a-import-mode "$out"
+# TM4: the argv selector selects import identically.
+out="$(run --select 1 --dry-run 2>/dev/null)"
+echo "$out" | grep -q '^import_mode=1$' && ok TM4-argv-select-1-import-mode || no TM4-argv-select-1-import-mode "$out"
 
 # TM5: near-miss tokens are still refused by the numeric validation (no silent fallthrough).
-for tok in 0b 1a 0.b a0 00a; do
+for tok in 0a 0.a 0b 1a 0.b a0 00a; do
   MERCURY_PROJECT_SELECT="$tok" run --dry-run >/dev/null 2>&1
   rc=$?
   [ "$rc" != "0" ] || break
 done
 [ "${rc:-1}" != "0" ] && ok TM5-near-miss-tokens-refused || no TM5-near-miss-tokens-refused "token '$tok' accepted"
 
-# TM6: numeric semantics byte-stable — with one registered project: 1 = Mercury self, 2 = the project,
-# default = 2, and 3 is out of range (no renumbering).
+# TM6: one registered project: 2 = Mercury self, 3 = the project, default = 3; 4 is out of range.
 run add-project "Alpha" "$WORK/repoA" >/dev/null 2>&1
+out="$(MERCURY_PROJECT_SELECT=3 run --dry-run 2>/dev/null)"
+echo "$out" | grep -q '^project_name=Alpha$' && ok TM6-select-3-first-project || no TM6-select-3-first-project "$out"
 out="$(MERCURY_PROJECT_SELECT=2 run --dry-run 2>/dev/null)"
-echo "$out" | grep -q '^project_name=Alpha$' && ok TM6-select-2-first-project || no TM6-select-2-first-project "$out"
-out="$(MERCURY_PROJECT_SELECT=1 run --dry-run 2>/dev/null)"
-echo "$out" | grep -q '^mercury_self=1$' && ok TM6-select-1-mercury-self || no TM6-select-1-mercury-self "$out"
+echo "$out" | grep -q '^mercury_self=1$' && ok TM6-select-2-mercury-self || no TM6-select-2-mercury-self "$out"
 out="$(run --dry-run 2>/dev/null)"
 echo "$out" | grep -q '^project_name=Alpha$' && echo "$out" | grep -q '^import_mode=0$' \
   && ok TM6-default-still-first-project || no TM6-default-still-first-project "$out"
-MERCURY_PROJECT_SELECT=3 run --dry-run >/dev/null 2>&1
+MERCURY_PROJECT_SELECT=4 run --dry-run >/dev/null 2>&1
 rc=$?
-[ "$rc" != "0" ] && ok TM6-select-3-out-of-range || no TM6-select-3-out-of-range "rc=$rc"
+[ "$rc" != "0" ] && ok TM6-select-4-out-of-range || no TM6-select-4-out-of-range "rc=$rc"
 
 # ---------------------------------------------------------------------------------------------------
 # TI: import command — fail-closed parsing, guard parity, staged commit, provenance, continuity.
@@ -317,8 +317,8 @@ else
     && ok TD3-template-pairs-identical || no TD3-template-pairs-identical "workspace STARTUP/README templates missing"
 fi
 
-# TD4: README documents the import command and the 0.a menu entry; launcher usage() mentions both.
-grep -q 'mercury import' "$DOC_README" && grep -qF '0.a' "$DOC_README" \
+# TD4: README documents the import command and the numeric import menu entry; launcher usage() mentions both.
+grep -q 'mercury import' "$DOC_README" && grep -qF '1. Import a project' "$DOC_README" \
   && ok TD4-readme-documents-import || no TD4-readme-documents-import ""
 
 # TD5: mercury-init carries the intake helper through scaffold AND refresh. Regression pin for the
@@ -334,7 +334,7 @@ MERCURY_HOME="$INITWORK" MERCURY_COLLAB="$INITWORK" "$ROOT/bin/mercury-init" --r
 [ -x "$INITWORK/bin/mercury-intake" ] \
   && ok TD5-refresh-keeps-intake || no TD5-refresh-keeps-intake "$(ls "$INITWORK/bin" 2>/dev/null | tr '\n' ' ')"
 use="$(run --help 2>&1)"
-echo "$use" | grep -q 'import' && echo "$use" | grep -qF '0.a' \
+echo "$use" | grep -q 'import' && echo "$use" | grep -qF '1. Import a project' \
   && ok TD4-usage-documents-import || no TD4-usage-documents-import "$use"
 
 printf '\n%d passed, %d failed, %d skipped\n' "$pass" "$fail" "$skipn"

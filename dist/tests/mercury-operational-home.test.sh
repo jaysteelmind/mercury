@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
 # codex — 2026-09-18 — protocol_version: 1: operational legacy retirement boundary.
 set -uo pipefail
 ROOT="${MERCURY_SOURCE_ROOT_UNDER_TEST:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)}"
@@ -20,7 +21,7 @@ for kind in missing legacy file broken-link; do
  esac
  for mode in launch first-contact import-menu dry register old-register import new; do
   case "$mode" in
-   launch) args=(--select 1);; first-contact) args=(--select 0);; import-menu) args=(--select 0.a);;
+   launch) args=(--select 2);; first-contact) args=(--select 0);; import-menu) args=(--select 1);;
    dry) args=(--select 0 --dry-run);; register) args=(add-project Alpha "$WORK/repo");;
    old-register) args=(add-project Alpha "$WORK/external-collab" "$WORK/repo");;
    import) args=(import --dry-run "$WORK/missing-dossier");; new) args=(new --no-launch);;

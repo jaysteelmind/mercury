@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
 # codex — 2026-09-18 — protocol_version: 1
 # S6b first step: one default home regardless of source/installed entry point. Disposable HOME only.
 set -uo pipefail
@@ -26,7 +27,7 @@ out="$(base "$SH" "$ROOT/bin/mercury-init" --dry-run 2>&1)"; rc=$?
 out="$(base "$SH" "$ROOT/bin/mercury-init" --layout v2 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ -f "$H/.mercury/projects/mercury/project.md" ] && ok D5-default-init-creates-one-home || no D5-default-init-creates-one-home "rc=$rc $out"
 [ "$(cat "$H/collab/canary")" = 'retained legacy home' ] && [ "$(find "$H/collab" -type f | wc -l | tr -d ' ')" = 1 ] && ok D6-old-default-left-alone || no D6-old-default-left-alone
-out="$(base env MERCURY_HOME="$WORK/poison" MERCURY_COLLAB="$WORK/poison" MERCURY_CLAUDE_BIN=/bin/true MERCURY_CODEX_BIN=/bin/true "$SH" "$ROOT/bin/mercury" --select 1 --dry-run 2>&1)"; rc=$?
+out="$(base env MERCURY_HOME="$WORK/poison" MERCURY_COLLAB="$WORK/poison" MERCURY_CLAUDE_BIN=/bin/true MERCURY_CODEX_BIN=/bin/true "$SH" "$ROOT/bin/mercury" --select 2 --dry-run 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -Fxq "collab=$H/.mercury/projects/mercury" && ok D7-source-launch-selects-same-home || no D7-source-launch-selects-same-home "rc=$rc $out"
 ln -s "$ROOT/bin/mercury-init" "$WORK/init-link"
 mkdir -p "$WORK/symlink-home"

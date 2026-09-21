@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
 # codex — 2026-09-18 — protocol_version: 1
 # S6b: canonical launch bindings; stale aliases scrubbed in agents, coordinator and new windows.
 set -uo pipefail
@@ -28,7 +29,7 @@ base "$TS" "$ROOT/bin/mercury" add-project Alpha "$WORK/repo" > "$WORK/add.log" 
 argv() { local c="$1"; case "$c" in *'&& env '*) c="${c#*&& env }";; 'env '*) c="${c#env }";; esac; eval "set -- $c"; printf '%s\n' "$@"; }
 value() { awk -v k="$1=" 'index($0,k)==1{v=substr($0,length(k)+1)} END{print v}'; }
 for mode in self project new import; do
- case "$mode" in self) sel=1; expected="$HR";; project) sel=2; expected="$WORK/repo";; new) sel=0; expected="";; import) sel=0.a; expected="";; esac
+ case "$mode" in self) sel=2; expected="$HR";; project) sel=3; expected="$WORK/repo";; new) sel=0; expected="";; import) sel=1; expected="";; esac
  cap="$WORK/$mode"; mkdir -p "$cap"; : > "$cap/commands"
  base env CAP="$cap" MERCURY_PROJECT=/stale/shell-repo MERCURY_PROJECT_BRIEF=/stale/shell-brief MERCURY_CLAUDE_BIN=/bin/true MERCURY_CODEX_BIN=/bin/true MERCURY_LIVE_BIN=/bin/true MERCURY_CLAUDE_FLAGS= MERCURY_CODEX_FLAGS= MERCURY_ATTACH=0 MERCURY_INITIAL_SEND_SETTLE_SECONDS=0 "$TS" "$ROOT/bin/mercury" --select "$sel" > "$cap/out" 2>&1; rc=$?
  [ "$rc" -eq 0 ] && [ "$(wc -l < "$cap/commands" | tr -d ' ')" -eq 3 ] && ok "A1-$mode-launch" || { no "A1-$mode-launch" "rc=$rc $(tail -n 2 "$cap/out")"; continue; }

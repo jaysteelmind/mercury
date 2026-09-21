@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
 # codex — 2026-09-18 — protocol_version: 1: record-based operational fixtures
 # codex — 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
 # claude-code — 2026-09-11 — protocol_version: 1 (revision 2 after codex.s2.validation.md B1-B4)
@@ -140,8 +141,8 @@ launch_id_of() { pane_argv 1 | assignment MERCURY_LAUNCH_ID; }
 UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
 
 # ---- S2-1: both pane commands carry the identity line; the line equals the binding; LIVE_CMD + panes carry it ----
-for sel in 1 2 0 0.a; do
-  case "$sel" in 1) tag=self ;; 2) tag=project ;; 0) tag=first-contact ;; 0.a) tag=import ;; esac
+for sel in 2 3 0 1; do
+  case "$sel" in 2) tag=self ;; 3) tag=project ;; 0) tag=first-contact ;; 1) tag=import ;; esac
   export MERCURY_PROJECT_LABEL="identity-$tag"
   rep="$(dry "$sel")"; reset_logs; run "$MERC" --select "$sel" >"$WORK/launch.out" 2>&1; rc=$?
   if [ "$rc" -ne 0 ] || [ "$(wc -l < "$TSK")" -lt 3 ]; then no "S2-1-$tag-launch" "rc=$rc $(tail -n 2 "$WORK/launch.out" | tr '\n' ' ')"; continue; fi
@@ -158,24 +159,24 @@ for sel in 1 2 0 0.a; do
 done
 unset MERCURY_PROJECT_LABEL
 grep -q 'debug prompt-input' "$CXLOG" && ok S2-1-resolver-consulted-codex || no S2-1-resolver-consulted-codex "$(head -n 3 "$CXLOG")"
-reset_logs; MERCURY_IDENTITY_LINE='STALE inherited line' run "$MERC" --select 2 >/dev/null 2>&1
-rep="$(dry 2)"; want="$(expected_line "$rep" "$(launch_id_of)")"
+reset_logs; MERCURY_IDENTITY_LINE='STALE inherited line' run "$MERC" --select 3 >/dev/null 2>&1
+rep="$(dry 3)"; want="$(expected_line "$rep" "$(launch_id_of)")"
 { [ "$(pane_argv 1 | last_word_after --append-system-prompt)" = "$want" ] && ! grep -q 'STALE inherited' "$TSK" && ! grep -q '^MERCURY_IDENTITY_LINE$' "$TENV"; } \
   && ok S2-1-inherited-line-never-leaks || no S2-1-inherited-line-never-leaks "$(grep -c STALE "$TSK") stale; env: $(tr '\n' ' ' < "$TENV")"
 
 # ---- S2-2: kill switch; explicit autonomy-flag overrides keep the identity; the launch phrase is intact ----
-reset_logs; MERCURY_IDENTITY_FLAGS=0 run "$MERC" --select 2 >/dev/null 2>&1
+reset_logs; MERCURY_IDENTITY_FLAGS=0 run "$MERC" --select 3 >/dev/null 2>&1
 { ! pane_argv 1 | grep -q -- '^--append-system-prompt$'; } && { ! pane_argv 2 | grep -q '^developer_instructions='; } \
   && ok S2-2-kill-switch-removes-both-flags || no S2-2-kill-switch-removes-both-flags "$(cut -c1-160 "$TSK")"
 { ! grep -q 'debug prompt-input' "$CXLOG"; } && ok S2-2-kill-switch-skips-resolver || no S2-2-kill-switch-skips-resolver "$(head -n 2 "$CXLOG")"
 [ "$(live_argv | assignment MERCURY_IDENTITY_LINE)" = "" ] && ok S2-2-kill-switch-empty-live-line || no S2-2-kill-switch-empty-live-line
-reset_logs; MERCURY_CLAUDE_FLAGS='--model fixture-model' MERCURY_CODEX_FLAGS='--search' run "$MERC" --select 2 >/dev/null 2>&1
-rep="$(dry 2)"; want="$(expected_line "$rep" "$(launch_id_of)")"
+reset_logs; MERCURY_CLAUDE_FLAGS='--model fixture-model' MERCURY_CODEX_FLAGS='--search' run "$MERC" --select 3 >/dev/null 2>&1
+rep="$(dry 3)"; want="$(expected_line "$rep" "$(launch_id_of)")"
 { pane_argv 1 | grep -q '^--model$' && [ "$(pane_argv 1 | last_word_after --append-system-prompt)" = "$want" ] && ! pane_argv 1 | grep -q 'dangerously-skip-permissions'; } \
   && ok S2-2-claude-override-keeps-identity || no S2-2-claude-override-keeps-identity "$(sed -n 1p "$TSK" | cut -c1-220)"
 { pane_argv 2 | grep -q '^--search$' && [ "$(pane_argv 2 | codex_di | toml_decode)" = "$want" ] && ! pane_argv 2 | grep -q 'dangerously-bypass'; } \
   && ok S2-2-codex-override-keeps-identity || no S2-2-codex-override-keeps-identity "$(sed -n 2p "$TSK" | cut -c1-220)"
-reset_logs; run "$MERC" --select 2 >/dev/null 2>&1
+reset_logs; run "$MERC" --select 3 >/dev/null 2>&1
 lastc="$(pane_argv 1 | tail -n 1)"; lastx="$(pane_argv 2 | tail -n 1)"
 case "$lastc" in "You are claude-code in the Mercury collaboration. Read "*" in full and follow it before doing anything else."*) c_ok=1 ;; *) c_ok=0 ;; esac
 case "$lastx" in "You are codex in the Mercury collaboration. Read "*" in full and follow it before doing anything else."*) x_ok=1 ;; *) x_ok=0 ;; esac
@@ -183,44 +184,44 @@ case "$lastx" in "You are codex in the Mercury collaboration. Read "*" in full a
 
 # ---- S2-3: the Operator's EFFECTIVE instructions are preserved and Mercury's line is appended ONCE ----
 cfg=$'CONFIGURED "quoted" back\\slash\nsecond line'
-reset_logs; MTEST_CODEX_CONFIGURED="$cfg" run "$MERC" --select 2 >/dev/null 2>&1
-rep="$(dry 2)"; want="$(expected_line "$rep" "$(launch_id_of)")"; raw="$(pane_argv 2 | codex_di)"
+reset_logs; MTEST_CODEX_CONFIGURED="$cfg" run "$MERC" --select 3 >/dev/null 2>&1
+rep="$(dry 3)"; want="$(expected_line "$rep" "$(launch_id_of)")"; raw="$(pane_argv 2 | codex_di)"
 [ "$(printf '%s' "$raw" | toml_decode)" = "$cfg"$'\n'"$want" ] && ok S2-3-configured-plus-identity-one-toml-string || no S2-3-configured-plus-identity-one-toml-string "raw=[$raw]"
 [ "$(pane_argv 2 | grep -c '^developer_instructions=')" = 1 ] && ok S2-3-single-developer-instructions-flag || no S2-3-single-developer-instructions-flag
 # (B1) an explicit -c developer_instructions in the Operator's pane flags is the effective value: it must survive
 # as the FIRST part of the LAST effective developer_instructions, and appear at most once more than the Operator wrote it
-reset_logs; MERCURY_CODEX_FLAGS='-c developer_instructions="CLI-ONLY-INSTRUCTIONS"' run "$MERC" --select 2 >"$WORK/cli.out" 2>&1; rc=$?
-rep="$(dry 2)"; want="$(expected_line "$rep" "$(launch_id_of)")"
+reset_logs; MERCURY_CODEX_FLAGS='-c developer_instructions="CLI-ONLY-INSTRUCTIONS"' run "$MERC" --select 3 >"$WORK/cli.out" 2>&1; rc=$?
+rep="$(dry 3)"; want="$(expected_line "$rep" "$(launch_id_of)")"
 [ "$rc" -eq 0 ] && [ "$(pane_argv 2 | codex_di | toml_decode)" = "CLI-ONLY-INSTRUCTIONS"$'\n'"$want" ] && ok S2-3-cli-override-preserved-then-identity || no S2-3-cli-override-preserved-then-identity "rc=$rc last=[$(pane_argv 2 | codex_di)]"
-reset_logs; MTEST_CODEX_CONFIGURED="CONFIGURED" MERCURY_CODEX_FLAGS='-c developer_instructions="CLI-WINS"' run "$MERC" --select 2 >/dev/null 2>&1
-rep="$(dry 2)"; want="$(expected_line "$rep" "$(launch_id_of)")"
+reset_logs; MTEST_CODEX_CONFIGURED="CONFIGURED" MERCURY_CODEX_FLAGS='-c developer_instructions="CLI-WINS"' run "$MERC" --select 3 >/dev/null 2>&1
+rep="$(dry 3)"; want="$(expected_line "$rep" "$(launch_id_of)")"
 [ "$(pane_argv 2 | codex_di | toml_decode)" = "CLI-WINS"$'\n'"$want" ] && ok S2-3-cli-override-beats-configured || no S2-3-cli-override-beats-configured "last=[$(pane_argv 2 | codex_di)]"
 # (B1) the renderer is invoked with the pane's exact argument vector (default autonomy flag, quoted profile as ONE
 # argv element, the Operator's -c) and from the SELECTED working directory, never the launcher's cwd
-reset_logs; MERCURY_CODEX_FLAGS='--profile "fixture profile" -c model="fixture-model"' run "$MERC" --select 2 >/dev/null 2>&1
+reset_logs; MERCURY_CODEX_FLAGS='--profile "fixture profile" -c model="fixture-model"' run "$MERC" --select 3 >/dev/null 2>&1
 { grep -q '^ARG:fixture profile$' "$CXLOG" && grep -q '^ARG:model=fixture-model$' "$CXLOG"; } && ok S2-3-renderer-gets-pane-argv-verbatim || no S2-3-renderer-gets-pane-argv-verbatim "$(grep '^ARG:' "$CXLOG" | head -8 | tr '\n' '|')"
-reset_logs; run "$MERC" --select 2 >/dev/null 2>&1
+reset_logs; run "$MERC" --select 3 >/dev/null 2>&1
 grep -q '^ARG:--dangerously-bypass-approvals-and-sandbox$' "$CXLOG" && ok S2-3-renderer-gets-default-autonomy-flag || no S2-3-renderer-gets-default-autonomy-flag "$(grep '^ARG:' "$CXLOG" | head -5 | tr '\n' '|')"
-for sel in 2 1; do
+for sel in 3 2; do
   reset_logs; MTEST_CODEX_CWD_TEXT=1 run "$MERC" --select "$sel" >/dev/null 2>&1
   rep="$(dry "$sel")"; want="$(expected_line "$rep" "$(launch_id_of)")"; cdir="$(field "$rep" codex_dir)"
   { [ "$(pane_argv 2 | codex_di | toml_decode)" = "FROM-CWD:$cdir"$'\n'"$want" ] && grep -q "^CWD:$cdir$" "$CXLOG"; } \
     && ok "S2-3-renderer-runs-in-selected-cwd-select$sel" || no "S2-3-renderer-runs-in-selected-cwd-select$sel" "cwd=$(grep '^CWD:' "$CXLOG" | head -1) last=[$(pane_argv 2 | codex_di | cut -c1-80)]"
 done
 # (B1) an empty configured value composes to the line alone; a failed renderer omits the codex flag with a notice
-reset_logs; MTEST_CODEX_CONFIGURED="" run "$MERC" --select 2 >/dev/null 2>&1
-rep="$(dry 2)"; want="$(expected_line "$rep" "$(launch_id_of)")"
+reset_logs; MTEST_CODEX_CONFIGURED="" run "$MERC" --select 3 >/dev/null 2>&1
+rep="$(dry 3)"; want="$(expected_line "$rep" "$(launch_id_of)")"
 [ "$(pane_argv 2 | codex_di | toml_decode)" = "$want" ] && ok S2-3-empty-configured-identity-alone || no S2-3-empty-configured-identity-alone "$(pane_argv 2 | codex_di)"
-reset_logs; MTEST_CODEX_DEBUG_FAIL=1 run "$MERC" --select 2 >"$WORK/fail.out" 2>&1; rc=$?
+reset_logs; MTEST_CODEX_DEBUG_FAIL=1 run "$MERC" --select 3 >"$WORK/fail.out" 2>&1; rc=$?
 { [ "$rc" -eq 0 ] && ! pane_argv 2 | grep -q '^developer_instructions=' && pane_argv 1 | grep -q -- '^--append-system-prompt$' && grep -qi 'identity flag omitted' "$WORK/fail.out"; } \
   && ok S2-3-resolver-failure-omits-codex-flag-with-notice || no S2-3-resolver-failure-omits-codex-flag-with-notice "rc=$rc $(grep -i 'identity' "$WORK/fail.out" | head -2 | tr '\n' ' ')"
 # (B1) the renderer is time-bounded: a stalled renderer cannot hold the launch (or a runtime claim); scratch is cleaned
-reset_logs; t0=$SECONDS; MTEST_CODEX_SLEEP=30 MERCURY_IDENTITY_RENDER_TIMEOUT=2 run "$MERC" --select 2 >"$WORK/slow.out" 2>&1; rc=$?; el=$((SECONDS-t0))
+reset_logs; t0=$SECONDS; MTEST_CODEX_SLEEP=30 MERCURY_IDENTITY_RENDER_TIMEOUT=2 run "$MERC" --select 3 >"$WORK/slow.out" 2>&1; rc=$?; el=$((SECONDS-t0))
 { [ "$rc" -eq 0 ] && [ "$el" -lt 20 ] && ! pane_argv 2 | grep -q '^developer_instructions=' && grep -qi 'identity flag omitted' "$WORK/slow.out" && [ -z "$(ls "$WORK/tmp" 2>/dev/null | grep 'mercury-cx')" ]; } \
   && ok S2-3-renderer-time-bounded-and-scratch-cleaned || no S2-3-renderer-time-bounded-and-scratch-cleaned "rc=$rc elapsed=${el}s scratch=[$(ls "$WORK/tmp" 2>/dev/null | tr '\n' ' ')]"
 # (B1) the Operator's own --append-system-prompt for Claude is preserved the same way
-reset_logs; MERCURY_CLAUDE_FLAGS='--append-system-prompt USER-APPEND' run "$MERC" --select 2 >/dev/null 2>&1
-rep="$(dry 2)"; want="$(expected_line "$rep" "$(launch_id_of)")"
+reset_logs; MERCURY_CLAUDE_FLAGS='--append-system-prompt USER-APPEND' run "$MERC" --select 3 >/dev/null 2>&1
+rep="$(dry 3)"; want="$(expected_line "$rep" "$(launch_id_of)")"
 # the composed value spans two lines, so decode the LAST %q-quoted flag word of the pane command itself
 lastword="$(sed -n 1p "$TSK" | grep -o -- "--append-system-prompt \$'[^']*'" | tail -n 1 | sed 's/^--append-system-prompt //')"
 val=""; eval "val=$lastword" 2>/dev/null
@@ -230,8 +231,8 @@ val=""; eval "val=$lastword" 2>/dev/null
 REALCX="$(command -v codex 2>/dev/null || true)"; CXH="$WORK/cxhome"; mkdir -p "$CXH"
 if [ -n "$REALCX" ] && CODEX_HOME="$CXH" "$REALCX" debug prompt-input </dev/null >/dev/null 2>&1; then
   printf 'developer_instructions = "REAL-CONFIGURED"\n[projects."%s"]\ntrust_level = "trusted"\n' "$WORK/rA" > "$CXH/config.toml"
-  reset_logs; CODEX_HOME="$CXH" MERCURY_CODEX_BIN="$REALCX" run "$MERC" --select 2 >"$WORK/real.out" 2>&1; rc=$?
-  rep="$(dry 2)"; want="$(expected_line "$rep" "$(launch_id_of)")"; raw="$(pane_argv 2 | codex_di)"
+  reset_logs; CODEX_HOME="$CXH" MERCURY_CODEX_BIN="$REALCX" run "$MERC" --select 3 >"$WORK/real.out" 2>&1; rc=$?
+  rep="$(dry 3)"; want="$(expected_line "$rep" "$(launch_id_of)")"; raw="$(pane_argv 2 | codex_di)"
   got="$(cd "$WORK/rA" && CODEX_HOME="$CXH" "$REALCX" -c "developer_instructions=$raw" debug prompt-input </dev/null 2>/dev/null \
     | python3 -c 'import sys,json; d=json.load(sys.stdin); print([m for m in d if m.get("role")=="developer"][0]["content"][0]["text"], end="")' 2>/dev/null)"
   [ "$rc" -eq 0 ] && [ "$got" = "REAL-CONFIGURED"$'\n'"$want" ] && ok S2-3-real-codex-round-trip || no S2-3-real-codex-round-trip "rc=$rc raw=[$raw] got=[$got] $(tail -n 2 "$WORK/real.out" | tr '\n' ' ')"
@@ -242,8 +243,8 @@ if [ -n "$REALCX" ] && CODEX_HOME="$CXH" "$REALCX" debug prompt-input </dev/null
   printf 'developer_instructions = "CALLER-INSTRUCTIONS"\n' > "$CALLER/.codex/config.toml"
   printf 'developer_instructions = "SELECTED-INSTRUCTIONS"\n' > "$WORK/rA/.codex/config.toml"
   printf 'developer_instructions = "GLOBAL-INSTRUCTIONS"\n[projects."%s"]\ntrust_level = "trusted"\n[projects."%s"]\ntrust_level = "trusted"\n' "$CALLER" "$WORK/rA" > "$CXH/config.toml"
-  reset_logs; ( cd "$CALLER" && CODEX_HOME="$CXH" MERCURY_CODEX_BIN="$REALCX" run "$MERC" --select 2 >"$WORK/real2.out" 2>&1 ); rc=$?
-  rep="$(dry 2)"; want="$(expected_line "$rep" "$(launch_id_of)")"; got="$(pane_argv 2 | codex_di | toml_decode)"
+  reset_logs; ( cd "$CALLER" && CODEX_HOME="$CXH" MERCURY_CODEX_BIN="$REALCX" run "$MERC" --select 3 >"$WORK/real2.out" 2>&1 ); rc=$?
+  rep="$(dry 3)"; want="$(expected_line "$rep" "$(launch_id_of)")"; got="$(pane_argv 2 | codex_di | toml_decode)"
   [ "$rc" -eq 0 ] && [ "$got" = "SELECTED-INSTRUCTIONS"$'\n'"$want" ] && ok S2-3-real-codex-selected-project-local-config || no S2-3-real-codex-selected-project-local-config "rc=$rc got=[$(printf '%s' "$got" | head -c 60)]"
   rm -rf "$WORK/rA/.git" "$WORK/rA/.codex"
 else
@@ -315,38 +316,38 @@ fi
 
 # ---- S2-9b (B2): NATIVE Claude conversations are minted and recorded; a native --resume is guarded at the launcher ----
 CONV="$H/.mercury/projects/alpha/state/conversations.tsv"
-reset_logs; run "$MERC" --select 2 >/dev/null 2>&1; rep="$(dry 2)"; pid="$(field "$rep" project_id)"
+reset_logs; run "$MERC" --select 3 >/dev/null 2>&1; rep="$(dry 3)"; pid="$(field "$rep" project_id)"
 mint="$(pane_argv 1 | word_after --session-id)"; lid="$(launch_id_of)"
 { printf '%s' "$mint" | grep -Eq "$UUID_RE" && [ -f "$CONV" ] && awk -F'\t' -v i="$mint" -v p="$pid" -v c="$H/.mercury/projects/alpha" -v l="$lid" '$1==i && $2=="claude-code" && $3==p && $4==c && $5==l {f=1} END{exit f?0:1}' "$CONV"; } \
   && ok S2-9b-claude-conversation-minted-and-recorded || no S2-9b-claude-conversation-minted-and-recorded "mint=[$mint] $(cat "$CONV" 2>/dev/null | tail -n 2)"
 { ! pane_argv 2 | grep -q '^--session-id$'; } && ok S2-9b-codex-pane-not-given-claude-flag || no S2-9b-codex-pane-not-given-claude-flag
-reset_logs; run "$MERC" --select 2 >/dev/null 2>&1; mint2="$(pane_argv 1 | word_after --session-id)"
+reset_logs; run "$MERC" --select 3 >/dev/null 2>&1; mint2="$(pane_argv 1 | word_after --session-id)"
 [ -n "$mint2" ] && [ "$mint2" != "$mint" ] && ok S2-9b-every-launch-mints-a-new-conversation || no S2-9b-every-launch-mints-a-new-conversation "$mint / $mint2"
 # same project: a recorded conversation resumes (no second mint; the resume flag is forwarded)
-reset_logs; MERCURY_CLAUDE_FLAGS="--resume $mint" run "$MERC" --select 2 >"$WORK/rs1.out" 2>&1; rc=$?
+reset_logs; MERCURY_CLAUDE_FLAGS="--resume $mint" run "$MERC" --select 3 >"$WORK/rs1.out" 2>&1; rc=$?
 { [ "$rc" -eq 0 ] && [ "$(pane_argv 1 | word_after --resume)" = "$mint" ] && ! pane_argv 1 | grep -q '^--session-id$'; } \
   && ok S2-9b-resume-recorded-same-project-proceeds || no S2-9b-resume-recorded-same-project-proceeds "rc=$rc $(tail -n 2 "$WORK/rs1.out" | tr '\n' ' ')"
 # different project: a conversation minted for Bravo (cB) is not recorded for Alpha -> refused before any tmux work
-reset_logs; run "$MERC" --select 3 >/dev/null 2>&1; mintB="$(pane_argv 1 | word_after --session-id)"
-reset_logs; out="$(MERCURY_CLAUDE_FLAGS="--resume $mintB" run "$MERC" --select 2 2>&1)"; rc=$?
+reset_logs; run "$MERC" --select 4 >/dev/null 2>&1; mintB="$(pane_argv 1 | word_after --session-id)"
+reset_logs; out="$(MERCURY_CLAUDE_FLAGS="--resume $mintB" run "$MERC" --select 3 2>&1)"; rc=$?
 { [ "$rc" -eq 2 ] && [ ! -s "$TLOG" ] && printf '%s' "$out" | grep -q "$mintB" && printf '%s' "$out" | grep -qi 'not recorded'; } \
   && ok S2-9b-resume-other-project-refused-before-tmux || no S2-9b-resume-other-project-refused-before-tmux "rc=$rc tmux=$(wc -l < "$TLOG") $(printf '%s' "$out" | tail -n 2 | tr '\n' ' ')"
 # unknown id, interactive picker, --continue/-c, and codex native resume: refused; legacy collab without records: refused
 for spec in "unknown|--resume 11111111-2222-4333-8444-555555555555" "picker|--resume" "picker-short|-r" "continue|--continue" "continue-short|-c"; do
-  reset_logs; out="$(MERCURY_CLAUDE_FLAGS="${spec#*|}" run "$MERC" --select 2 2>&1)"; rc=$?
+  reset_logs; out="$(MERCURY_CLAUDE_FLAGS="${spec#*|}" run "$MERC" --select 3 2>&1)"; rc=$?
   [ "$rc" -eq 2 ] && [ ! -s "$TLOG" ] && ok "S2-9b-native-resume-${spec%%|*}-refused" || no "S2-9b-native-resume-${spec%%|*}-refused" "rc=$rc tmux=$(wc -l < "$TLOG") $(printf '%s' "$out" | tail -n 1)"
 done
-reset_logs; out="$(MERCURY_CODEX_FLAGS='resume --last' run "$MERC" --select 2 2>&1)"; rc=$?
+reset_logs; out="$(MERCURY_CODEX_FLAGS='resume --last' run "$MERC" --select 3 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && [ ! -s "$TLOG" ] && printf '%s' "$out" | grep -qi 'codex' && ok S2-9b-codex-native-resume-refused || no S2-9b-codex-native-resume-refused "rc=$rc $(printf '%s' "$out" | tail -n 1)"
-mv "$CONV" "$CONV.parked"; reset_logs; out="$(MERCURY_CLAUDE_FLAGS="--resume $mint" run "$MERC" --select 2 2>&1)"; rc=$?; mv "$CONV.parked" "$CONV"
+mv "$CONV" "$CONV.parked"; reset_logs; out="$(MERCURY_CLAUDE_FLAGS="--resume $mint" run "$MERC" --select 3 2>&1)"; rc=$?; mv "$CONV.parked" "$CONV"
 [ "$rc" -eq 2 ] && [ ! -s "$TLOG" ] && printf '%s' "$out" | grep -qi 'not recorded' && ok S2-9b-legacy-collab-without-records-refused || no S2-9b-legacy-collab-without-records-refused "rc=$rc"
 # an Operator-supplied --session-id is honoured and recorded (no second mint); the kill switch does not disable provenance
-U="0f0f0f0f-1111-4222-8333-444444444444"; reset_logs; run_out="$(MERCURY_CLAUDE_FLAGS="--session-id $U" run "$MERC" --select 2 2>&1)"; rc=$?
+U="0f0f0f0f-1111-4222-8333-444444444444"; reset_logs; run_out="$(MERCURY_CLAUDE_FLAGS="--session-id $U" run "$MERC" --select 3 2>&1)"; rc=$?
 { [ "$rc" -eq 0 ] && [ "$(pane_argv 1 | grep -c '^--session-id$')" = 1 ] && [ "$(pane_argv 1 | word_after --session-id)" = "$U" ] && grep -q "^$U	claude-code	$pid	" "$CONV"; } \
   && ok S2-9b-operator-session-id-honoured-and-recorded || no S2-9b-operator-session-id-honoured-and-recorded "rc=$rc ids=$(pane_argv 1 | grep -A1 '^--session-id$' | tr '\n' ' ')"
-reset_logs; MERCURY_IDENTITY_FLAGS=0 run "$MERC" --select 2 >/dev/null 2>&1
+reset_logs; MERCURY_IDENTITY_FLAGS=0 run "$MERC" --select 3 >/dev/null 2>&1
 pane_argv 1 | word_after --session-id | grep -Eq "$UUID_RE" && ok S2-9b-kill-switch-keeps-provenance-mint || no S2-9b-kill-switch-keeps-provenance-mint
-reset_logs; out="$(MERCURY_IDENTITY_FLAGS=0 MERCURY_CLAUDE_FLAGS="--resume $mintB" run "$MERC" --select 2 2>&1)"; rc=$?
+reset_logs; out="$(MERCURY_IDENTITY_FLAGS=0 MERCURY_CLAUDE_FLAGS="--resume $mintB" run "$MERC" --select 3 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && [ ! -s "$TLOG" ] && ok S2-9b-kill-switch-keeps-resume-guard || no S2-9b-kill-switch-keeps-resume-guard "rc=$rc"
 
 # ---- S2-11 (B3): the coordinator never types into codex's native trust dialog; a ready prompt is dispatched ----
@@ -419,7 +420,7 @@ if [ "$rc" -eq 0 ] && [ -f "$REC" ]; then
   [ "$rc" -eq 2 ] && ok S2-12-whoami-missing-record-refused || no S2-12-whoami-missing-record-refused "$out"
   mv "$REC.saved" "$REC"; sed -i.bak 's/^project_id:.*/project_id: original/' "$REC"; rm -f "$REC.bak"
   # Ready records only are numbered; provisional identity records remain unnumbered.
-  reset_logs; run "$MERC" --select 4 >/dev/null 2>&1
+  reset_logs; run "$MERC" --select 5 >/dev/null 2>&1
   pane_argv 1 | last_word_after --append-system-prompt | grep -q " record=$REC " && ok S2-12-identity-line-carries-record-locator || no S2-12-identity-line-carries-record-locator "$(pane_argv 1 | last_word_after --append-system-prompt | cut -c1-200)"
 else
   no S2-12-registration "rc=$rc $(tail -n 2 "$WORK/reg.out" | tr '\n' ' ')"
@@ -428,15 +429,15 @@ fi
 # ---- S2-13 (R1): ONE argument interpretation for the pane, the renderer and the guard ----
 # a quoted flag value containing a NEWLINE is one argument everywhere: the pane receives it intact, and the
 # composed LAST append flag starts with the whole two-line Operator value
-reset_logs; MERCURY_CLAUDE_FLAGS=$'--append-system-prompt "FIRST-LINE\nSECOND-LINE"' run "$MERC" --select 2 >"$WORK/ml.out" 2>&1; rc=$?
-rep="$(dry 2)"; want="$(expected_line "$rep" "$(launch_id_of)")"
+reset_logs; MERCURY_CLAUDE_FLAGS=$'--append-system-prompt "FIRST-LINE\nSECOND-LINE"' run "$MERC" --select 3 >"$WORK/ml.out" 2>&1; rc=$?
+rep="$(dry 3)"; want="$(expected_line "$rep" "$(launch_id_of)")"
 ml="$(pane_argv0 1 | python3 -c '
 import sys; a=sys.stdin.buffer.read().decode().split("\0")[:-1]
 vals=[a[i+1] for i,x in enumerate(a[:-1]) if x=="--append-system-prompt"]
 print("n=%d first_ok=%s last_ok=%s" % (len(vals), vals[0]=="FIRST-LINE\nSECOND-LINE" if vals else False, vals[-1].startswith("FIRST-LINE\nSECOND-LINE\nMERCURY identity: ") if vals else False))')"
 { [ "$rc" -eq 0 ] && [ "$ml" = "n=2 first_ok=True last_ok=True" ]; } && ok S2-13-multiline-flag-value-is-one-argument-everywhere || no S2-13-multiline-flag-value-is-one-argument-everywhere "rc=$rc $ml"
 # the renderer's plain query argv == the pane's codex argv (between the launcher and Mercury's own trailing -c)
-reset_logs; MERCURY_CODEX_FLAGS=$'--profile "fixture profile" -c developer_instructions="LINE-A\nLINE-B" --search' run "$MERC" --select 2 >/dev/null 2>&1
+reset_logs; MERCURY_CODEX_FLAGS=$'--profile "fixture profile" -c developer_instructions="LINE-A\nLINE-B" --search' run "$MERC" --select 3 >/dev/null 2>&1
 agree="$(pane_argv0 2 | python3 -c '
 import sys
 pane=sys.stdin.buffer.read().decode().split("\0")[:-1]
@@ -453,32 +454,32 @@ printf '%s' "$agree" | grep -q '^agree=True' && ok S2-13-renderer-argv-equals-pa
 # shell expansion syntax cannot be interpreted identically by the launcher and the pane shell without evaluating
 # the Operator s text twice: such flags are REFUSED before any side effect with guidance (never silently changed)
 for spec in 'dollar|-c developer_instructions="$HOME"' 'backtick|-c developer_instructions="`id`"' 'tilde|--add-dir ~/repo' 'unbalanced|-c developer_instructions="open'; do
-  reset_logs; out="$(MERCURY_CODEX_FLAGS="${spec#*|}" run "$MERC" --select 2 2>&1)"; rc=$?
+  reset_logs; out="$(MERCURY_CODEX_FLAGS="${spec#*|}" run "$MERC" --select 3 2>&1)"; rc=$?
   { [ "$rc" -eq 2 ] && [ ! -s "$TLOG" ] && [ ! -s "$CXLOG" ] && printf '%s' "$out" | grep -q 'MERCURY_CODEX_FLAGS'; } && ok "S2-13-${spec%%|*}-in-flags-refused-before-side-effects" || no "S2-13-${spec%%|*}-in-flags-refused-before-side-effects" "rc=$rc tmux=$(wc -l < "$TLOG") codex=$(wc -l < "$CXLOG") $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
 done
-reset_logs; out="$(MERCURY_CLAUDE_FLAGS='--append-system-prompt "$HOME"' run "$MERC" --select 2 2>&1)"; rc=$?
+reset_logs; out="$(MERCURY_CLAUDE_FLAGS='--append-system-prompt "$HOME"' run "$MERC" --select 3 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && [ ! -s "$TLOG" ] && printf '%s' "$out" | grep -q 'MERCURY_CLAUDE_FLAGS' && ok S2-13-dollar-in-claude-flags-refused || no S2-13-dollar-in-claude-flags-refused "rc=$rc"
 # a literal dollar sign the Operator escaped for the pane shell is fine: it is one argument with the literal character
-reset_logs; MERCURY_CODEX_FLAGS="-c developer_instructions='costs \\\$5'" run "$MERC" --select 2 >/dev/null 2>&1; rc=$?
-rep="$(dry 2)"; want="$(expected_line "$rep" "$(launch_id_of)")"
+reset_logs; MERCURY_CODEX_FLAGS="-c developer_instructions='costs \\\$5'" run "$MERC" --select 3 >/dev/null 2>&1; rc=$?
+rep="$(dry 3)"; want="$(expected_line "$rep" "$(launch_id_of)")"
 [ "$rc" -eq 0 ] && [ "$(pane_argv 2 | codex_di | toml_decode)" = 'costs \$5'$'\n'"$want" ] && ok S2-13-escaped-literal-dollar-accepted || no S2-13-escaped-literal-dollar-accepted "rc=$rc last=[$(pane_argv 2 | codex_di | cut -c1-60)]"
 
 # ---- S2-14 (R2): every supported native history entry is checked at the launcher; the ledger validates the whole binding ----
-reset_logs; run "$MERC" --select 2 >/dev/null 2>&1; rec_id="$(pane_argv 1 | word_after --session-id)"
+reset_logs; run "$MERC" --select 3 >/dev/null 2>&1; rec_id="$(pane_argv 1 | word_after --session-id)"
 for spec in "attached-short-unknown-fork|-r11111111-1111-4111-8111-111111111111 --fork-session" "attached-short-unknown|-r11111111-1111-4111-8111-111111111111" "from-pr|--from-pr 123" "from-pr-bare|--from-pr" "teleport|--teleport foreign-session" "teleport-bare|--teleport" "resume-eq-unknown|--resume=11111111-1111-4111-8111-111111111111" "continue-attached|-cr"; do
-  reset_logs; out="$(MERCURY_CLAUDE_FLAGS="${spec#*|}" run "$MERC" --select 2 2>&1)"; rc=$?
+  reset_logs; out="$(MERCURY_CLAUDE_FLAGS="${spec#*|}" run "$MERC" --select 3 2>&1)"; rc=$?
   [ "$rc" -eq 2 ] && [ ! -s "$TLOG" ] && ok "S2-14-claude-${spec%%|*}-refused-before-tmux" || no "S2-14-claude-${spec%%|*}-refused-before-tmux" "rc=$rc tmux=$(wc -l < "$TLOG") $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
 done
 for spec in "fork-last|fork --last" "resume-after-option-value|-c model=fixture resume --last" "resume-after-profile|--profile fixture resume"; do
-  reset_logs; out="$(MERCURY_CODEX_FLAGS="${spec#*|}" run "$MERC" --select 2 2>&1)"; rc=$?
+  reset_logs; out="$(MERCURY_CODEX_FLAGS="${spec#*|}" run "$MERC" --select 3 2>&1)"; rc=$?
   [ "$rc" -eq 2 ] && [ ! -s "$TLOG" ] && ok "S2-14-codex-${spec%%|*}-refused-before-tmux" || no "S2-14-codex-${spec%%|*}-refused-before-tmux" "rc=$rc tmux=$(wc -l < "$TLOG") $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
 done
 # option VALUES that merely spell a native verb are not entries (positional context, not word scanning)
-reset_logs; MERCURY_CODEX_FLAGS='-c model=resume --enable fork' MERCURY_CLAUDE_FLAGS='--append-system-prompt resume --name fork' run "$MERC" --select 2 >/dev/null 2>&1; rc=$?
+reset_logs; MERCURY_CODEX_FLAGS='-c model=resume --enable fork' MERCURY_CLAUDE_FLAGS='--append-system-prompt resume --name fork' run "$MERC" --select 3 >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 0 ] && [ "$(wc -l < "$TSK")" -ge 3 ] && ok S2-14-verbs-as-option-values-are-not-entries || no S2-14-verbs-as-option-values-are-not-entries "rc=$rc"
 # recorded id, attached short form and --resume=<id> forms; a recorded resume with --fork-session is a same-project fork
 for spec in "attached-short-recorded|-r$rec_id" "resume-eq-recorded|--resume=$rec_id"; do
-  reset_logs; out="$(MERCURY_CLAUDE_FLAGS="${spec#*|}" run "$MERC" --select 2 2>&1)"; rc=$?
+  reset_logs; out="$(MERCURY_CLAUDE_FLAGS="${spec#*|}" run "$MERC" --select 3 2>&1)"; rc=$?
   { [ "$rc" -eq 0 ] && [ "$(wc -l < "$TSK")" -ge 3 ] && ! pane_argv 1 | grep -q '^--session-id$'; } && ok "S2-14-claude-${spec%%|*}-proceeds-without-mint" || no "S2-14-claude-${spec%%|*}-proceeds-without-mint" "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
 done
 # the ledger check validates id + agent + project + COLLAB: a genuine alpha row bound to a foreign collab is refused;
@@ -486,13 +487,13 @@ done
 CONV="$H/.mercury/projects/alpha/state/conversations.tsv"; cp "$CONV" "$CONV.keep"
 fid=22222222-2222-4222-8222-222222222222
 printf '%s\tclaude-code\talpha\t%s\told-launch\t2026-09-11\n' "$fid" "$H/foreign" > "$CONV"
-reset_logs; out="$(MERCURY_CLAUDE_FLAGS="--resume $fid" run "$MERC" --select 2 2>&1)"; rc=$?
+reset_logs; out="$(MERCURY_CLAUDE_FLAGS="--resume $fid" run "$MERC" --select 3 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && [ ! -s "$TLOG" ] && printf '%s' "$out" | grep -q "$H/foreign" && ok S2-14-foreign-collab-ledger-row-refused || no S2-14-foreign-collab-ledger-row-refused "rc=$rc tmux=$(wc -l < "$TLOG") $(printf '%s' "$out" | tail -n 1 | cut -c1-140)"
 printf '%s\tclaude-code\talpha\t%s\tl-1\t2026-09-11\n%s\tclaude-code\tbravo\t%s\tl-2\t2026-09-11\n' "$fid" "$H/.mercury/projects/alpha" "$fid" "$H/.mercury/projects/alpha" > "$CONV"
-reset_logs; out="$(MERCURY_CLAUDE_FLAGS="--resume $fid" run "$MERC" --select 2 2>&1)"; rc=$?
+reset_logs; out="$(MERCURY_CLAUDE_FLAGS="--resume $fid" run "$MERC" --select 3 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && [ ! -s "$TLOG" ] && ok S2-14-conflicting-ledger-rows-refused || no S2-14-conflicting-ledger-rows-refused "rc=$rc"
 printf '%s\tclaude-code\talpha\t%s\tl-1\t2026-09-11\n' "$fid" "$H/.mercury/projects/alpha" > "$CONV"
-reset_logs; out="$(MERCURY_CLAUDE_FLAGS="--resume $fid" run "$MERC" --select 2 2>&1)"; rc=$?
+reset_logs; out="$(MERCURY_CLAUDE_FLAGS="--resume $fid" run "$MERC" --select 3 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ "$(pane_argv 1 | word_after --resume)" = "$fid" ] && ok S2-14-same-binding-row-positive-control || no S2-14-same-binding-row-positive-control "rc=$rc"
 mv "$CONV.keep" "$CONV"
 
@@ -506,7 +507,7 @@ chmod +x "$WORK/stubs/claim-renderer"; : > "$WORK/claims"
 # earlier launches in this suite left reservations that no (stub) coordinator ever claimed: start this collab's
 # runtime clean so the only claim that could be observed is the one THIS launch would take
 rm -rf "$H/.mercury/projects/alpha/state/live"
-reset_logs; MTEST_CLAIM_CAPTURE="$WORK/claims" MTEST_BASE_RENDERER="$CODEX_STUB" MERCURY_CODEX_BIN="$WORK/stubs/claim-renderer" run "$MERC" --select 2 >/dev/null 2>&1; rc=$?
+reset_logs; MTEST_CLAIM_CAPTURE="$WORK/claims" MTEST_BASE_RENDERER="$CODEX_STUB" MERCURY_CODEX_BIN="$WORK/stubs/claim-renderer" run "$MERC" --select 3 >/dev/null 2>&1; rc=$?
 { [ "$rc" -eq 0 ] && grep -q 'tmux-calls=0' "$WORK/claims" && ! grep -q 'projects/alpha/state/live/launch.claim' "$WORK/claims" && [ -d "$H/.mercury/projects/alpha/state/live/launch.claim" ] && [ "$(grep -c 'tmux-calls=' "$WORK/claims")" -ge 2 ]; } \
   && ok S2-15-renderer-runs-before-claim-and-tmux || no S2-15-renderer-runs-before-claim-and-tmux "rc=$rc $(tr '\n' '|' < "$WORK/claims")"
 
@@ -516,15 +517,15 @@ rid=22222222-2222-4222-8222-222222222222; unk=11111111-1111-4111-8111-1111111111
 printf '%s\tclaude-code\talpha\t%s\told\t2026-09-11\n' "$rid" "$H/.mercury/projects/alpha" > "$CONV"
 # a short cluster is read like commander does: -p (boolean) then -r<id>; native Claude selects the UNKNOWN id here
 for spec in "cluster-pr-unknown|--resume $rid -pr$unk" "cluster-pc|--resume $rid -pc" "cluster-unknown-letter|-px" "cloud-session|--cloud foreign-session" "cloud-bare|--cloud"; do
-  reset_logs; out="$(MERCURY_CLAUDE_FLAGS="${spec#*|}" run "$MERC" --select 2 2>&1)"; rc=$?
+  reset_logs; out="$(MERCURY_CLAUDE_FLAGS="${spec#*|}" run "$MERC" --select 3 2>&1)"; rc=$?
   [ "$rc" -eq 2 ] && [ ! -s "$TLOG" ] && ok "S2-16-claude-${spec%%|*}-refused-before-tmux" || no "S2-16-claude-${spec%%|*}-refused-before-tmux" "rc=$rc tmux=$(wc -l < "$TLOG") $(printf '%s' "$out" | tail -n 1 | cut -c1-140)"
 done
 # the cluster resolving to the RECORDED id is the positive control (-p then -r<recorded>)
-reset_logs; out="$(MERCURY_CLAUDE_FLAGS="-pr$rid" run "$MERC" --select 2 2>&1)"; rc=$?
+reset_logs; out="$(MERCURY_CLAUDE_FLAGS="-pr$rid" run "$MERC" --select 3 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ "$(wc -l < "$TSK")" -ge 3 ] && ok S2-16-claude-cluster-pr-recorded-proceeds || no S2-16-claude-cluster-pr-recorded-proceeds "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-140)"
 # a MANDATORY option value is data even when it looks like a flag (native: --append-system-prompt consumes --continue)
-reset_logs; out="$(MERCURY_CLAUDE_FLAGS='--append-system-prompt "--continue" --name --resume' run "$MERC" --select 2 2>&1)"; rc=$?
-rep="$(dry 2)"; want="$(expected_line "$rep" "$(launch_id_of)")"
+reset_logs; out="$(MERCURY_CLAUDE_FLAGS='--append-system-prompt "--continue" --name --resume' run "$MERC" --select 3 2>&1)"; rc=$?
+rep="$(dry 3)"; want="$(expected_line "$rep" "$(launch_id_of)")"
 mv="$(pane_argv0 1 | python3 -c '
 import sys; a=sys.stdin.buffer.read().decode().split("\0")[:-1]
 vals=[a[i+1] for i,x in enumerate(a[:-1]) if x=="--append-system-prompt"]; names=[a[i+1] for i,x in enumerate(a[:-1]) if x=="--name"]
@@ -533,18 +534,18 @@ print("first=%s name=%s last_ok=%s" % (vals[0] if vals else None, names[0] if na
 mv "$CONV.keep" "$CONV"
 
 # ---- S2-17 (R2 round 3): a verified same-binding fork gets a NEW recorded id that can be resumed later ----
-reset_logs; run "$MERC" --select 2 >/dev/null 2>&1; parent="$(pane_argv 1 | word_after --session-id)"
-reset_logs; out="$(MERCURY_CLAUDE_FLAGS="--resume $parent --fork-session" run "$MERC" --select 2 2>&1)"; rc=$?
-child="$(pane_argv 1 | word_after --session-id)"; pid="$(field "$(dry 2)" project_id)"
+reset_logs; run "$MERC" --select 3 >/dev/null 2>&1; parent="$(pane_argv 1 | word_after --session-id)"
+reset_logs; out="$(MERCURY_CLAUDE_FLAGS="--resume $parent --fork-session" run "$MERC" --select 3 2>&1)"; rc=$?
+child="$(pane_argv 1 | word_after --session-id)"; pid="$(field "$(dry 3)" project_id)"
 { [ "$rc" -eq 0 ] && [ "$(pane_argv 1 | grep -c '^--session-id$')" = 1 ] && printf '%s' "$child" | grep -Eq "$UUID_RE" && [ "$child" != "$parent" ] \
   && [ "$(pane_argv 1 | word_after --resume)" = "$parent" ] && pane_argv 1 | grep -q '^--fork-session$' && grep -q "^$child	claude-code	$pid	$H/.mercury/projects/alpha	" "$CONV"; } \
   && ok S2-17-fork-mints-and-records-new-id || no S2-17-fork-mints-and-records-new-id "rc=$rc child=[$child] parent=[$parent] $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
-reset_logs; out="$(MERCURY_CLAUDE_FLAGS="--resume $child" run "$MERC" --select 2 2>&1)"; rc=$?
+reset_logs; out="$(MERCURY_CLAUDE_FLAGS="--resume $child" run "$MERC" --select 3 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ "$(pane_argv 1 | word_after --resume)" = "$child" ] && ! pane_argv 1 | grep -q '^--session-id$' && ok S2-17-forked-conversation-resumes-later || no S2-17-forked-conversation-resumes-later "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
-U2="0e0e0e0e-2222-4333-8444-555555555555"; reset_logs; out="$(MERCURY_CLAUDE_FLAGS="--resume $parent --fork-session --session-id $U2" run "$MERC" --select 2 2>&1)"; rc=$?
+U2="0e0e0e0e-2222-4333-8444-555555555555"; reset_logs; out="$(MERCURY_CLAUDE_FLAGS="--resume $parent --fork-session --session-id $U2" run "$MERC" --select 3 2>&1)"; rc=$?
 { [ "$rc" -eq 0 ] && [ "$(pane_argv 1 | grep -c '^--session-id$')" = 1 ] && [ "$(pane_argv 1 | word_after --session-id)" = "$U2" ] && grep -q "^$U2	claude-code	$pid	" "$CONV"; } \
   && ok S2-17-fork-with-operator-session-id-honoured || no S2-17-fork-with-operator-session-id-honoured "rc=$rc $(pane_argv 1 | grep -A1 '^--session-id$' | tr '\n' ' ')"
-reset_logs; out="$(MERCURY_CLAUDE_FLAGS="--resume $parent --session-id $U2" run "$MERC" --select 2 2>&1)"; rc=$?
+reset_logs; out="$(MERCURY_CLAUDE_FLAGS="--resume $parent --session-id $U2" run "$MERC" --select 3 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && [ ! -s "$TLOG" ] && printf '%s' "$out" | grep -q 'fork-session' && ok S2-17-session-id-with-resume-needs-fork-refused || no S2-17-session-id-with-resume-needs-fork-refused "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
 
 # ---- S2-18 (N1 round 3): the tokenizer agrees with bash on the supported backslash boundaries (fixed literals only) ----
@@ -561,8 +562,8 @@ done
 # S2-19: composition uses semantic option values, never strings belonging to another option.
 check_append_data() {
   local flags="$1" expected="$2" label="$3" out rc want got
-  reset_logs; out="$(MERCURY_CLAUDE_FLAGS="$flags" run "$MERC" --select 2 2>&1)"; rc=$?
-  want="$(expected_line "$(dry 2)" "$(launch_id_of)")"
+  reset_logs; out="$(MERCURY_CLAUDE_FLAGS="$flags" run "$MERC" --select 3 2>&1)"; rc=$?
+  want="$(expected_line "$(dry 3)" "$(launch_id_of)")"
   got="$(pane_argv0 1 | python3 -c '
 import sys
 a=sys.stdin.buffer.read().decode().split("\0")[:-1]

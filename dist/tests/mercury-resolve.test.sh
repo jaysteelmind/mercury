@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
 # codex — 2026-09-19 — protocol_version: 1: fixture state READMEs come from canonical templates.
 # codex — 2026-09-18T21:09:00-05:00 — protocol_version: 1: operational v2 coverage
 # codex — 2026-09-18 — protocol_version: 1: record-based operational fixtures
@@ -64,7 +65,7 @@ out="$(cd "$WORK/elsewhere" && base MERCURY_HOME="$H/root" MERCURY_COLLAB="$H/.m
 printf '%s' "$out" | grep -q "^ARM_ROUTED mercury-memory HOME=$H/root COLLAB=$H/.mercury/projects/alpha " && ok R2-launcher-arm-passes-root-and-collab-explicitly || no R2-launcher-arm-passes-root-and-collab-explicitly "$(printf '%s' "$out" | head -n 1)"
 
 # ---- R3: bound command vs new selection: inherited env routes a bound helper, never picks the menu project ----
-out="$(base MERCURY_HOME="$H/.mercury/projects/bravo" MERCURY_COLLAB="$H/.mercury/projects/bravo" MERCURY_SOURCE_ROOT="$FAKE" MERCURY_ATTACH=0 "$TEST_SHELL" "$FAKE/bin/mercury" --select 2 --dry-run 2>/dev/null)"
+out="$(base MERCURY_HOME="$H/.mercury/projects/bravo" MERCURY_COLLAB="$H/.mercury/projects/bravo" MERCURY_SOURCE_ROOT="$FAKE" MERCURY_ATTACH=0 "$TEST_SHELL" "$FAKE/bin/mercury" --select 3 --dry-run 2>/dev/null)"
 printf '%s\n' "$out" | grep -q "^collab=$H/.mercury/projects/alpha$" && ok R3-new-selection-ignores-inherited-binding || no R3-new-selection-ignores-inherited-binding "$(printf '%s\n' "$out" | grep '^collab=')"
 out="$(base MERCURY_HOME="$H/.mercury/projects/bravo" MERCURY_COLLAB="$H/.mercury/projects/bravo" MERCURY_SOURCE_ROOT="$FAKE" "$TEST_SHELL" "$FAKE/bin/mercury" sessions 2>&1)"
 printf '%s' "$out" | grep -q "^ARM_ROUTED mercury-session HOME=$H/.mercury/projects/bravo COLLAB=$H/.mercury/projects/bravo " && ok R3-bound-command-follows-inherited-binding || no R3-bound-command-follows-inherited-binding "$(printf '%s' "$out" | head -n 1)"
@@ -95,7 +96,7 @@ printf '%s\n' "$aout" | grep -q "ARM_ROUTED mercury-memory HOME=$H/root COLLAB=$
 [ "$t_ok" = 1 ] && ok R4-transitive-delegations-pass-both-names || no R4-transitive-delegations-pass-both-names "$t_out"
 
 # ---- R5: spaces in the app path and symlinked entry points resolve the real app tree ----
-out="$(base MERCURY_ATTACH=0 "$TEST_SHELL" "$LINKS/mercury" --select 2 --dry-run 2>/dev/null)"
+out="$(base MERCURY_ATTACH=0 "$TEST_SHELL" "$LINKS/mercury" --select 3 --dry-run 2>/dev/null)"
 printf '%s\n' "$out" | grep -q "^app=$APP$" && ok R5-symlinked-launcher-resolves-app-with-spaces || no R5-symlinked-launcher-resolves-app-with-spaces "$(printf '%s\n' "$out" | grep '^app=')"
 out="$(base MERCURY_HOME="$H/.mercury/projects/alpha" MERCURY_COLLAB="$H/.mercury/projects/alpha" "$TEST_SHELL" "$LINKS/mercury-doctor" 2>&1)"; rc=$?
 { [ "$rc" -eq 0 ] && ! printf '%s' "$out" | grep -qi 'missing'; } && ok R5-symlinked-doctor-finds-siblings || no R5-symlinked-doctor-finds-siblings "rc=$rc $(printf '%s' "$out" | grep -i 'FAIL\|missing' | head -n 2 | tr '\n' ' ')"
@@ -113,7 +114,7 @@ out="$(cd "$WORK" && env -i HOME="$H" PATH="$PATH" bash -c 'source "$1" >/dev/nu
 
 # ---- R7: resolving never writes; the recorder stays unbound without an explicit binding ----
 before_home="$(snapshot "$H")"; before_app="$(snapshot "$APP")"
-base MERCURY_ATTACH=0 "$TEST_SHELL" "$APP/bin/mercury" --select 2 --dry-run >/dev/null 2>&1
+base MERCURY_ATTACH=0 "$TEST_SHELL" "$APP/bin/mercury" --select 3 --dry-run >/dev/null 2>&1
 base MERCURY_HOME="$H/.mercury/projects/alpha" MERCURY_COLLAB="$H/.mercury/projects/alpha" "$TEST_SHELL" "$APP/bin/mercury-session" --dry-run archive >/dev/null 2>&1
 base MERCURY_AGENT=codex MERCURY_HOME="$H/.mercury/projects/alpha" MERCURY_COLLAB="$H/.mercury/projects/alpha" "$TEST_SHELL" "$APP/bin/mercury" whoami >/dev/null 2>&1
 { [ "$(snapshot "$H")" = "$before_home" ] && [ "$(snapshot "$APP")" = "$before_app" ]; } && ok R7-resolving-writes-nothing || no R7-resolving-writes-nothing "$(diff <(printf '%s\n' "$before_home") <(snapshot "$H") | head -n 4 | tr '\n' ' ')"

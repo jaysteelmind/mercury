@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
 # codex — 2026-09-18T21:15:00-05:00 — protocol_version: 1: retired launch controls refuse with recovery route
 # codex — 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
 # codex — 2026-09-18 — protocol_version: 1: default-root fixtures use .mercury; explicit project collabs unchanged.
@@ -87,18 +88,18 @@ else
 fi
 
 # ---- V2: the layout boundary — a legacy home keeps the registry; a v2 home reads records (created order; skips non-records) ----
-before="$(snapshot "$H1")"; out="$(dry "$H1" 2)"; rc=$?; [ "$rc" -eq 2 ] && grep -q "mercury migrate layout --dry-run" "$WORK/dry.err" && [ "$(snapshot "$H1")" = "$before" ] && ok V2-legacy-home-routes-to-migration || no V2-legacy-home-routes-to-migration "rc=$rc $(cat "$WORK/dry.err")"
-out="$(dry "$H2" 2)"; { [ "$(field "$out" collab)" = "$V2/projects/alpha" ] && [ "$(field "$out" project_id)" = alpha ] && [ "$(field "$out" project_name)" = Alpha ] && [ "$(field "$out" codex_dir)" = "$WORK/rA" ]; } && ok V2-v2-home-row-2-is-oldest-record || no V2-v2-home-row-2-is-oldest-record "$(printf '%s' "$out" | grep -E '^(collab|project_id|project_name|codex_dir)=' | tr '\n' ' ')"
-out="$(dry "$H2" 3)"; [ "$(field "$out" project_id)" = bravo ] && [ "$(field "$out" collab)" = "$V2/projects/bravo" ] && ok V2-v2-home-row-3-by-created-order || no V2-v2-home-row-3-by-created-order "$(field "$out" project_id)"
+before="$(snapshot "$H1")"; out="$(dry "$H1" 3)"; rc=$?; [ "$rc" -eq 2 ] && grep -q "mercury migrate layout --dry-run" "$WORK/dry.err" && [ "$(snapshot "$H1")" = "$before" ] && ok V2-legacy-home-routes-to-migration || no V2-legacy-home-routes-to-migration "rc=$rc $(cat "$WORK/dry.err")"
+out="$(dry "$H2" 3)"; { [ "$(field "$out" collab)" = "$V2/projects/alpha" ] && [ "$(field "$out" project_id)" = alpha ] && [ "$(field "$out" project_name)" = Alpha ] && [ "$(field "$out" codex_dir)" = "$WORK/rA" ]; } && ok V2-v2-home-row-3-is-oldest-record || no V2-v2-home-row-3-is-oldest-record "$(printf '%s' "$out" | grep -E '^(collab|project_id|project_name|codex_dir)=' | tr '\n' ' ')"
+out="$(dry "$H2" 4)"; [ "$(field "$out" project_id)" = bravo ] && [ "$(field "$out" collab)" = "$V2/projects/bravo" ] && ok V2-v2-home-row-4-by-created-order || no V2-v2-home-row-4-by-created-order "$(field "$out" project_id)"
 menu="$(base "$H2" "$TEST_SHELL" "$MERC" --dry-run 2>&1 >/dev/null)"   # the menu text renders only without an argv selector
-{ printf '%s' "$menu" | grep -q '  2\. Alpha' && printf '%s' "$menu" | grep -q '  3\. Bravo' && ! printf '%s' "$menu" | grep -qi 'oldarchive\|zulu\|empty-claim' && printf '%s' "$menu" | grep -qi 'broken'; } && ok V2-menu-lists-records-skips-archives-staging-claims-reports-invalid || no V2-menu-lists-records-skips-archives-staging-claims-reports-invalid "$(printf '%s' "$menu" | grep -E '^  ' | tr '\n' '|')"
-out="$(dry "$H2" 4 2>/dev/null)"; rc=$?; [ "$rc" -ne 0 ] && ok V2-invalid-record-not-selectable || no V2-invalid-record-not-selectable "rc=$rc $(field "$out" project_id)"
-out="$(dry "$H2" 1)"; [ "$(field "$out" collab)" = "$V2/projects/mercury" ] && [ "$(field "$out" project_id)" = mercury ] && ok V2-self-mode-binds-self-record-in-v2 || no V2-self-mode-binds-self-record-in-v2 "$(field "$out" collab)"
+{ printf '%s' "$menu" | grep -q '  3\. Alpha' && printf '%s' "$menu" | grep -q '  4\. Bravo' && ! printf '%s' "$menu" | grep -qi 'oldarchive\|zulu\|empty-claim' && printf '%s' "$menu" | grep -qi 'broken'; } && ok V2-menu-lists-records-skips-archives-staging-claims-reports-invalid || no V2-menu-lists-records-skips-archives-staging-claims-reports-invalid "$(printf '%s' "$menu" | grep -E '^  ' | tr '\n' '|')"
+out="$(dry "$H2" 5 2>/dev/null)"; rc=$?; [ "$rc" -ne 0 ] && ok V2-invalid-record-not-selectable || no V2-invalid-record-not-selectable "rc=$rc $(field "$out" project_id)"
+out="$(dry "$H2" 2)"; [ "$(field "$out" collab)" = "$V2/projects/mercury" ] && [ "$(field "$out" project_id)" = mercury ] && ok V2-self-mode-binds-self-record-in-v2 || no V2-self-mode-binds-self-record-in-v2 "$(field "$out" collab)"
 # S4: in a v2 home a new project is bound to its own permanent record (dry-run plans it; the binding suite proves it)
 out="$(dry "$H2" 0)"; case "$(field "$out" project_id)" in p-[0-9]*) pidok=1 ;; *) pidok=0 ;; esac
 [ "$pidok" = 1 ] && [ "$(field "$out" collab)" = "$V2/projects/$(field "$out" project_id)" ] && [ "$(field "$out" binding)" = provisional ] && [ ! -e "$V2/projects/$(field "$out" project_id)" ] && ok V2-new-project-plans-its-permanent-record-in-v2 || no V2-new-project-plans-its-permanent-record-in-v2 "$(field "$out" project_id) $(field "$out" collab) $(field "$out" binding)"
 mkdir -p "$H2/.config/mercury"; printf '# mercury projects\nLegacy Row\t%s\t%s\t\n' "$H2/legacy-collab" "$WORK/rC" > "$H2/.config/mercury/projects.tsv"
-before="$(snapshot "$H2")"; menu="$(base "$H2" "$TEST_SHELL" "$MERC" --dry-run 2>&1 >/dev/null)"; out="$(dry "$H2" 4 2>/dev/null)"; rc=$?
+before="$(snapshot "$H2")"; menu="$(base "$H2" "$TEST_SHELL" "$MERC" --dry-run 2>&1 >/dev/null)"; out="$(dry "$H2" 5 2>/dev/null)"; rc=$?
 { [ "$rc" -eq 2 ] && printf '%s' "$menu" | grep -qi 'needs upgrade' && printf '%s' "$menu" | grep -q 'Legacy Row' && [ "$(snapshot "$H2")" = "$before" ]; } && ok V2-legacy-registry-in-v2-home-banner-unselectable-zero-writes || no V2-legacy-registry-in-v2-home-banner-unselectable-zero-writes "rc=$rc $(printf '%s' "$menu" | grep -i 'legacy\|upgrade' | head -n 2 | tr '\n' '|')"
 rm -f "$H2/.config/mercury/projects.tsv"
 
@@ -109,7 +110,7 @@ REC="$V2/projects/new-project/project.md"
 { [ "$rc" -eq 0 ] && [ -f "$REC" ] && grep -q '^project_id: new-project$' "$REC" && grep -q "^repo_dir: $WORK/rNew$" "$REC" && [ -f "$V2/projects/new-project/HANDOFF.md" ] && [ -f "$V2/projects/new-project/memory/INDEX.codex.md" ] && [ ! -e "$V2/projects/new-project/bin" ] && [ ! -e "$V2/projects/new-project/tests" ] && [ "$(snapshot "$H2/.config")" = "$before_cfg" ]; } \
   && ok V3-add-project-2-args-writes-record-and-baseline-only || no V3-add-project-2-args-writes-record-and-baseline-only "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-140) $(ls "$V2/projects/new-project" 2>/dev/null | tr '\n' ' ')"
 printf '%s' "$out" | grep -q "$V2/projects/new-project" && ok V3-registration-reports-actual-collab || no V3-registration-reports-actual-collab "$(printf '%s' "$out" | head -n 1 | cut -c1-140)"
-out="$(dry "$H2" 4)"; [ "$(field "$out" project_id)" = new-project ] && [ "$(field "$out" collab)" = "$V2/projects/new-project" ] && ok V3-new-record-selectable-from-menu || no V3-new-record-selectable-from-menu "$(field "$out" project_id)"
+out="$(dry "$H2" 5)"; [ "$(field "$out" project_id)" = new-project ] && [ "$(field "$out" collab)" = "$V2/projects/new-project" ] && ok V3-new-record-selectable-from-menu || no V3-new-record-selectable-from-menu "$(field "$out" project_id)"
 out="$(base "$H2" "$TEST_SHELL" "$MERC" add-project "Three Args" "$V2/x" "$WORK/rNew2" 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && [ ! -e "$V2/projects/three-args" ] && printf '%s' "$out" | grep -qi 'two arguments\|add-project "<name>" "<repo>"' && ok V3-third-argument-refused-in-v2 || no V3-third-argument-refused-in-v2 "rc=$rc $(printf '%s' "$out" | head -n 1 | cut -c1-120)"
 before="$(snapshot "$V2")"; out="$(base "$H2" "$TEST_SHELL" "$MERC" add-project "Other Name" "$WORK/rNew" 2>&1)"; rc=$?
@@ -194,7 +195,7 @@ before="$(snapshot "$H3/.mercury")"; out="$(base "$H3" "$TEST_SHELL" "$INIT" "$H
 [ "$rc" -eq 0 ] && [ "$(snapshot "$H3/.mercury")" = "$before" ] && printf '%s' "$out" | grep -qi 'validate' && ok V6-refresh-on-v2-home-validates-only-zero-writes || no V6-refresh-on-v2-home-validates-only-zero-writes "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
 H4="$WORK/home4"; mkdir -p "$H4"; base "$H4" "$TEST_SHELL" "$INIT" "$H4/.mercury" >/dev/null 2>&1
 [ -f "$H4/.mercury/.mercury-home" ] && [ -f "$H4/.mercury/projects/mercury/project.md" ] && ok V6-ordinary-init-defaults-v2 || no V6-ordinary-init-defaults-v2
-out="$(dry "$H3" 1)"; [ "$(field "$out" collab)" = "$H3/.mercury/projects/mercury" ] && ok V6-fresh-v2-home-self-mode-binds-self-record || no V6-fresh-v2-home-self-mode-binds-self-record "$(field "$out" collab)"
+out="$(dry "$H3" 2)"; [ "$(field "$out" collab)" = "$H3/.mercury/projects/mercury" ] && ok V6-fresh-v2-home-self-mode-binds-self-record || no V6-fresh-v2-home-self-mode-binds-self-record "$(field "$out" collab)"
 
 # ---- V7: doctor on a v2 home validates records; a legacy registry beside a v2 home is a WARN ----
 out="$(base "$H2" env MERCURY_HOME="$V2" MERCURY_COLLAB="$V2" "$TEST_SHELL" "$DOC" 2>&1)"
@@ -250,7 +251,7 @@ out="$(base "$H2" env MERCURY_HOME="$V2" MERCURY_COLLAB="$V2" MERCURY_DOCTOR_MOD
 grep -q '^created_by: import$' "$V2/projects/imported-one/project.md" && grep -q '^## Rules$' "$V2/projects/imported-one/project.md" && grep -q '^## Rules$' "$V2/projects/new-project/project.md" && ok V9-record-origin-and-rules-contract || no V9-record-origin-and-rules-contract "$(grep '^created_by' "$V2/projects/imported-one/project.md")"
 
 # ---- V10 (codex R3): a v2 launch binds ROOT and COLLAB separately; the docs route resolves; registration guidance is layout-aware ----
-reset_launch; out="$(base "$H2" "$TEST_SHELL" "$MERC" --select 2 2>&1)"; rc=$?
+reset_launch; out="$(base "$H2" "$TEST_SHELL" "$MERC" --select 3 2>&1)"; rc=$?
 { [ "$rc" -eq 0 ] && [ "$(pane_argv 1 | assignment MERCURY_HOME)" = "$V2" ] && [ "$(pane_argv 1 | assignment MERCURY_COLLAB)" = "$V2/projects/alpha" ] && [ "$(pane_argv 2 | assignment MERCURY_HOME)" = "$V2" ] && [ "$(live_argv | assignment MERCURY_HOME)" = "$V2" ] && [ "$(live_argv | assignment MERCURY_COLLAB)" = "$V2/projects/alpha" ] && grep -qx "MERCURY_HOME=$V2" "$TSESS" && grep -qx "MERCURY_COLLAB=$V2/projects/alpha" "$TSESS"; } \
   && ok V10-v2-launch-emits-root-and-collab-split || no V10-v2-launch-emits-root-and-collab-split "rc=$rc pane HOME=$(pane_argv 1 | assignment MERCURY_HOME) COLLAB=$(pane_argv 1 | assignment MERCURY_COLLAB) live HOME=$(live_argv | assignment MERCURY_HOME)"
 pdoc="$(pane_argv 1 | assignment MERCURY_PROTOCOL_DOC)"; sdoc="$(pane_argv 1 | assignment MERCURY_STARTUP_DOC)"
@@ -263,7 +264,7 @@ reset_launch; base "$H2" "$TEST_SHELL" "$MERC" --select 0 >/dev/null 2>&1; p0="$
 printf '%s' "$p0" | grep -q 'mercury add-project "<name>" "<repo_dir>"' && ! printf '%s' "$p0" | grep -q '<collab_dir>' && ok V10-v2-first-contact-prompt-teaches-2-arg-form || no V10-v2-first-contact-prompt-teaches-2-arg-form "$(printf '%s' "$p0" | grep -o 'mercury add-project[^.]*' | head -n 1)"
 reset_launch; out="$(base "$H1" "$TEST_SHELL" "$MERC" --select 0 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && [ ! -s "$TSK" ] && printf "%s" "$out" | grep -q "mercury migrate layout --dry-run" && ok V10-legacy-first-contact-refused-before-panes || no V10-legacy-first-contact-refused-before-panes "rc=$rc $out"
-reset_launch; out="$(base "$H1" "$TEST_SHELL" "$MERC" --select 2 2>&1)"; rc=$?
+reset_launch; out="$(base "$H1" "$TEST_SHELL" "$MERC" --select 3 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && [ ! -s "$TSK" ] && [ ! -s "$TSESS" ] && ok V10-legacy-project-launch-refused-before-tmux || no V10-legacy-project-launch-refused-before-tmux "rc=$rc $out"
 
 # ---- V11 (codex R4): supported non-selectable states are visible; the home boundary and self record are validated; doctor self from the explicit ROOT ----
@@ -345,7 +346,7 @@ rm -rf "$V2/projects/stuck" "$V2/projects/.stage-stuck.AbCdEf"
 
 # ---- V14 (codex RC1): the document routes are BINDINGS - inherited or stale-server values never win, selected values do ----
 mkdir -p "$WORK/foreign"; printf 'Foreign operating document\n' > "$WORK/foreign/startup.md"; printf 'Foreign protocol\n' > "$WORK/foreign/protocol.md"
-reset_launch; out="$(base "$H2" env MERCURY_STARTUP_DOC="$WORK/foreign/startup.md" MERCURY_PROTOCOL_DOC="$WORK/foreign/protocol.md" MERCURY_FORENSICS=0 "$TEST_SHELL" "$MERC" --select 2 2>&1)"; rc=$?
+reset_launch; out="$(base "$H2" env MERCURY_STARTUP_DOC="$WORK/foreign/startup.md" MERCURY_PROTOCOL_DOC="$WORK/foreign/protocol.md" MERCURY_FORENSICS=0 "$TEST_SHELL" "$MERC" --select 3 2>&1)"; rc=$?
 want_s="$ROOT/templates/workspace/generic/STARTUP.md"; want_p="$ROOT/templates/workspace/generic/PROTOCOL.md"
 { [ "$rc" -eq 0 ] && [ "$(pane_argv 1 | effective MERCURY_STARTUP_DOC)" = "$want_s" ] && [ "$(pane_argv 1 | effective MERCURY_PROTOCOL_DOC)" = "$want_p" ] && [ "$(pane_argv 2 | effective MERCURY_STARTUP_DOC)" = "$want_s" ] && [ "$(pane_argv 2 | effective MERCURY_PROTOCOL_DOC)" = "$want_p" ] && [ "$(pane_argv 1 | effective MERCURY_FORENSICS)" = 0 ]; } \
   && ok V14-inherited-doc-routes-never-win-selected-do-settings-still-forwarded || no V14-inherited-doc-routes-never-win-selected-do-settings-still-forwarded "rc=$rc claude STARTUP=$(pane_argv 1 | effective MERCURY_STARTUP_DOC) PROTOCOL=$(pane_argv 1 | effective MERCURY_PROTOCOL_DOC) FORENSICS=$(pane_argv 1 | effective MERCURY_FORENSICS)"
@@ -354,7 +355,7 @@ want_s="$ROOT/templates/workspace/generic/STARTUP.md"; want_p="$ROOT/templates/w
   && ok V14-doc-routes-in-the-scrub-list || no V14-doc-routes-in-the-scrub-list "$(pane_argv 1 | sed -n '/^-u$/{n;p;}' | tr '\n' ' ' | cut -c1-200)"
 # a new selection from an already bound pane (every binding name inherited) plus stale server globals
 printf 'MERCURY_STARTUP_DOC=%s\nMERCURY_PROTOCOL_DOC=%s\nMERCURY_COLLAB=%s\n' "$WORK/foreign/startup.md" "$WORK/foreign/protocol.md" "$WORK/foreign" > "$WORK/tmux.globals"
-reset_launch; out="$(base "$H2" env MTEST_TMUX_GLOBALS="$WORK/tmux.globals" MERCURY_STARTUP_DOC="$WORK/foreign/startup.md" MERCURY_PROTOCOL_DOC="$WORK/foreign/protocol.md" MERCURY_HOME="$WORK/foreign" MERCURY_COLLAB="$WORK/foreign" MERCURY_PROJECT_ID=foreign MERCURY_PROJECT_NAME=Foreign MERCURY_AGENT=codex MERCURY_SELF=1 "$TEST_SHELL" "$MERC" --select 2 2>&1)"; rc=$?
+reset_launch; out="$(base "$H2" env MTEST_TMUX_GLOBALS="$WORK/tmux.globals" MERCURY_STARTUP_DOC="$WORK/foreign/startup.md" MERCURY_PROTOCOL_DOC="$WORK/foreign/protocol.md" MERCURY_HOME="$WORK/foreign" MERCURY_COLLAB="$WORK/foreign" MERCURY_PROJECT_ID=foreign MERCURY_PROJECT_NAME=Foreign MERCURY_AGENT=codex MERCURY_SELF=1 "$TEST_SHELL" "$MERC" --select 3 2>&1)"; rc=$?
 { [ "$rc" -eq 0 ] && [ "$(pane_argv 1 | effective MERCURY_STARTUP_DOC)" = "$want_s" ] && [ "$(pane_argv 2 | effective MERCURY_PROTOCOL_DOC)" = "$want_p" ] && [ "$(pane_argv 1 | effective MERCURY_HOME)" = "$V2" ] && [ "$(pane_argv 1 | effective MERCURY_COLLAB)" = "$V2/projects/alpha" ] && [ "$(pane_argv 2 | effective MERCURY_SELF)" = "" ] && grep -qx "MERCURY_STARTUP_DOC=$want_s" "$TSESS" && grep -qx "MERCURY_PROTOCOL_DOC=$want_p" "$TSESS"; } \
   && ok V14-new-selection-from-bound-pane-with-stale-server-binds-selected-docs || no V14-new-selection-from-bound-pane-with-stale-server-binds-selected-docs "rc=$rc STARTUP=$(pane_argv 1 | effective MERCURY_STARTUP_DOC) HOME=$(pane_argv 1 | effective MERCURY_HOME) SELF=[$(pane_argv 2 | effective MERCURY_SELF)]"
 rm -f "$WORK/tmux.globals"
@@ -408,7 +409,7 @@ out="$(base "$H2" "$TEST_SHELL" "$MERC" add-project "Unknown Layout" "$WORK/rUnk
 [ "$rc" -eq 2 ] && [ "$(snapshot "$V2")" = "$before" ] && printf '%s' "$out" | grep -qi 'unsupported\|marker' && ok V16-registration-refused-under-unsupported-marker-zero-writes || no V16-registration-refused-under-unsupported-marker-zero-writes "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
 mkdos "$WORK/d-unk.md" "Unknown Import" "$WORK/rUnknown"; out="$(base "$H2" "$TEST_SHELL" "$MERC" import "$WORK/d-unk.md" 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && [ "$(snapshot "$V2")" = "$before" ] && ok V16-import-refused-under-unsupported-marker-zero-writes || no V16-import-refused-under-unsupported-marker-zero-writes "rc=$rc"
-out="$(base "$H2" "$TEST_SHELL" "$MERC" --select 2 --dry-run 2>&1)"; rc=$?
+out="$(base "$H2" "$TEST_SHELL" "$MERC" --select 3 --dry-run 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qi 'unsupported\|marker' && ok V16-selection-refused-under-unsupported-marker || no V16-selection-refused-under-unsupported-marker "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
 printf '%s\n' "$marker_saved" > "$V2/.mercury-home"
 rm -f "$V2/projects/mercury/project.md"; before="$(snapshot "$V2")"; mkdir -p "$WORK/rNoSelf"
@@ -558,7 +559,7 @@ check_marker_refused() { # NAME MARKER-CONTENT
   printf '%s' "$2" > "$V2/.mercury-home"; before="$(snapshot "$V2")"
   out="$(base "$H2" "$TEST_SHELL" "$MERC" add-project "Ambiguous $name" "$WORK/rAmb" 2>&1)"; rc=$?
   if [ "$rc" -eq 2 ] && [ "$(snapshot "$V2")" = "$before" ] && printf '%s' "$out" | grep -qi 'marker'; then ok "V18-registration-refused-$name"; else no "V18-registration-refused-$name" "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"; fi
-  out="$(base "$H2" "$TEST_SHELL" "$MERC" --select 2 --dry-run 2>&1)"; rc=$?
+  out="$(base "$H2" "$TEST_SHELL" "$MERC" --select 3 --dry-run 2>&1)"; rc=$?
   [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qi 'marker' && ok "V18-selection-refused-$name" || no "V18-selection-refused-$name" "rc=$rc"
   out="$(base "$H2" "$TEST_SHELL" "$INIT" "$V2" --refresh 2>&1)"; rc=$?
   [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qi 'marker' && [ "$(snapshot "$V2")" = "$before" ] && ok "V18-refresh-fails-$name" || no "V18-refresh-fails-$name" "rc=$rc $(printf '%s' "$out" | grep -i marker | head -n 1 | cut -c1-120)"
@@ -585,7 +586,7 @@ out="$(base "$H2" env MERCURY_HOME="$V2" MERCURY_COLLAB="$V2" "$TEST_SHELL" "$DO
 printf '%s\n' "$marker_saved" > "$V2/.mercury-home"; mkrecord "$V2/projects/mercury" mercury Mercury "$V2" 2026-08-01T00:00:00Z; sed -i 's/^created_by: add-project$/created_by: init/' "$V2/projects/mercury/project.md"
 out="$(base "$H2" "$TEST_SHELL" "$MERC" add-project "Ambiguous control" "$WORK/rAmb" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ -f "$V2/projects/ambiguous-control/project.md" ] && ok V18-correct-marker-control-registers || no V18-correct-marker-control-registers "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
-out="$(base "$H1" env MERCURY_PROJECTS_FILE="$H1/.config/mercury/projects.tsv" "$TEST_SHELL" "$MERC" --select 2 --dry-run 2>&1)"; rc=$?
+out="$(base "$H1" env MERCURY_PROJECTS_FILE="$H1/.config/mercury/projects.tsv" "$TEST_SHELL" "$MERC" --select 3 --dry-run 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && printf "%s" "$out" | grep -q "mercury migrate layout --dry-run" && ok V18-legacy-home-without-marker-routes-migration || no V18-legacy-home-without-marker-routes-migration "rc=$rc $out"
 
 # ---- V13 (codex R6): the retention/canary evidence detects structure and content changes, not only record files ----

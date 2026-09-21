@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
 # codex — 2026-09-18T21:12:00-05:00 — protocol_version: 1: record fixtures; preserve ownership and runtime race checks
 # codex — 2026-09-18T20:26:51-05:00 — protocol_version: 1: new-project admission and retained recovery coverage
 # codex — 2026-09-18T19:13:35-05:00 — protocol_version: 1: canonical REPO plus real-tmux retired-alias checks.
@@ -62,13 +63,13 @@ reset_logs() { : > "$TLOG"; : > "$TENV"; : > "$TSK"; }
 # ---- S1-5: provisional dry-run identity fields, no allocation ----
 out="$(MERCURY_PROJECT_LABEL=planned run "$MERC" --select 0 --dry-run 2>/dev/null)"; rc=$?
 echo "$out" | grep -q '^first_contact=1$' && echo "$out" | grep -q '^project_id=planned$' && echo "$out" | grep -q '^session=mercury-planned$' && echo "$out" | grep -q "^live_dir=$P/planned/state/live$" && [ ! -e "$P/planned" ] && ok S1-5-provisional-dry-run-fields-zero-write || no S1-5-provisional "$out"
-out="$(MERCURY_PROJECT_LABEL=planned-import run "$MERC" --select 0.a --dry-run 2>/dev/null)"
+out="$(MERCURY_PROJECT_LABEL=planned-import run "$MERC" --select 1 --dry-run 2>/dev/null)"
 echo "$out" | grep -q '^import_mode=1$' && echo "$out" | grep -q '^project_id=planned-import$' && echo "$out" | grep -q '^session=mercury-planned-import$' && [ ! -e "$P/planned-import" ] && ok S1-5-import-plans-distinct-provisional || no S1-5-import "$out"
-out="$(run "$MERC" --select 1 --dry-run 2>/dev/null)"
-echo "$out" | grep -q '^mercury_self=1$' && echo "$out" | grep -q '^project_id=mercury$' && echo "$out" | grep -q '^session=mercury-mercury$' && echo "$out" | grep -q "^live_dir=$SELF/state/live$" && ok S1-5-self-mode-identity || no S1-5-self "$(echo "$out" | grep -E 'project_id|session|live_dir')"
 out="$(run "$MERC" --select 2 --dry-run 2>/dev/null)"
+echo "$out" | grep -q '^mercury_self=1$' && echo "$out" | grep -q '^project_id=mercury$' && echo "$out" | grep -q '^session=mercury-mercury$' && echo "$out" | grep -q "^live_dir=$SELF/state/live$" && ok S1-5-self-mode-identity || no S1-5-self "$(echo "$out" | grep -E 'project_id|session|live_dir')"
+out="$(run "$MERC" --select 3 --dry-run 2>/dev/null)"
 echo "$out" | grep -q '^project_name=Alpha Beta$' && echo "$out" | grep -q '^project_id=alpha-beta$' && echo "$out" | grep -q '^session=mercury-alpha-beta$' && echo "$out" | grep -q "^live_dir=$P/alpha-beta/state/live$" && [ ! -e "$P/alpha-beta/state/live" ] && ok S1-5-registered-row-slug-identity || no S1-5-row "$(echo "$out" | grep -E 'project_id|session|live_dir|project_name')"
-out="$(MERCURY_PROJECT_SELECT=3 run "$MERC" --dry-run 2>/dev/null)"
+out="$(MERCURY_PROJECT_SELECT=4 run "$MERC" --dry-run 2>/dev/null)"
 echo "$out" | grep -q '^project_id=bravo$' && ok S1-5-env-selector-still-works || no S1-5-env-selector "$(echo "$out" | grep project_id)"
 
 # ---- S1-6: inherited bindings show the menu + notice; explicit selectors stay menu-less ----
@@ -85,7 +86,7 @@ echo "$nout" | grep -q '^MERCURY_STUB .*--select 0' && ok S1-6-mercurynew-passes
 
 # ---- S1-3: a real (shimmed) launch: no exported MERCURY_* at new-session, -e session env, exact targets,
 #            explicit bindings on LIVE_CMD and the panes, launcher-written session file ----
-reset_logs; out="$(run "$MERC" --select 1 2>&1)"; rc=$?
+reset_logs; out="$(run "$MERC" --select 2 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ ! -s "$TENV" ] && ok S1-3-no-exported-mercury-vars-reach-tmux-server || no S1-3-server-env "rc=$rc names=$(tr '\n' ' ' < "$TENV") $(echo "$out" | tail -2)"
 grep -q '^TMUX new-session .*-s mercury-mercury' "$TLOG" && grep -q -- '-e MERCURY_LIVE_DIR=' "$TLOG" && grep -q -- '-e MERCURY_SESSION=mercury-mercury' "$TLOG" && grep -q -- '-e MERCURY_LAUNCH_ID=l-' "$TLOG" && ok S1-3-session-env-via-new-session-e || no S1-3-e "$(grep new-session "$TLOG" | head -1)"
 grep -q '^TMUX has-session -t =mercury-mercury' "$TLOG" && grep -q '^ATTACH attach -t =mercury-mercury' "$TLOG" && grep -q 'set-option -t =mercury-mercury' "$TLOG" && ! grep -qE '^TMUX (has-session|kill-session|set-option) -t mercury' "$TLOG" && ok S1-3-exact-session-targets || no S1-3-targets "$(grep -E '^(TMUX (has-session|kill-session|set-option)|ATTACH)' "$TLOG" | tr '\n' ' ' | cut -c1-300) | launcher: $(echo "$out" | tail -1 | cut -c1-160)"
@@ -98,18 +99,18 @@ echo "$pane_cmd" | grep -q 'MERCURY_PROJECT_ID=mercury' && echo "$pane_cmd" | gr
 # ---- S1-4: alive pid + session file -> attach; different session -> refuse (both directions); legacy refuse ----
 sleep 300 & lp=$!; mkdir -p "$SELF/state/live"; printf '%s\n' "$lp" > "$SELF/state/live/mercury-live.pid"; printf 'mercury-mercury\n' > "$SELF/state/live/session"
 bind_session mercury-mercury "$SELF" mercury; bind_session mercury-alternate "$SELF" mercury
-reset_logs; out="$(MTEST_HAS_SESSION=yes run "$MERC" --select 1 2>&1)"; rc=$?
+reset_logs; out="$(MTEST_HAS_SESSION=yes run "$MERC" --select 2 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && grep -q '^ATTACH attach -t =mercury-mercury' "$TLOG" && ! grep -q 'new-session' "$TLOG" && ok S1-4-alive-pid-same-session-attaches || no S1-4-attach "rc=$rc $(cat "$TLOG" | head -3) $(echo "$out" | tail -1)"
-reset_logs; out="$(MTEST_HAS_SESSION=yes run "$MERC" --select 1 --session mercury-alternate 2>&1)"; rc=$?
+reset_logs; out="$(MTEST_HAS_SESSION=yes run "$MERC" --select 2 --session mercury-alternate 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && echo "$out" | grep -q 'mercury-mercury' && ! grep -q 'new-session\|ATTACH' "$TLOG" && [ "$(cat "$SELF/state/live/session")" = mercury-mercury ] && ok S1-4-cross-session-live-refused-alternate || no S1-4-cross0 "rc=$rc $(echo "$out" | tail -1)"
 printf 'mercury-alternate\n' > "$SELF/state/live/session"
-reset_logs; out="$(MTEST_HAS_SESSION=yes run "$MERC" --select 1 2>&1)"; rc=$?
+reset_logs; out="$(MTEST_HAS_SESSION=yes run "$MERC" --select 2 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && echo "$out" | grep -q 'mercury-alternate' && ! grep -q 'new-session\|ATTACH' "$TLOG" && ok S1-4-cross-session-live-refused-select-1 || no S1-4-cross1 "rc=$rc $(echo "$out" | tail -1)"
-reset_logs; out="$(MTEST_HAS_SESSION=yes run "$MERC" --select 1 --session mercury-alternate 2>&1)"; rc=$?
+reset_logs; out="$(MTEST_HAS_SESSION=yes run "$MERC" --select 2 --session mercury-alternate 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && grep -q '^ATTACH attach -t =mercury-alternate' "$TLOG" && ok S1-4-bootstrap-live-alternate-attaches || no S1-4-boot-attach "rc=$rc $(head -3 "$TLOG")"
 kill $lp 2>/dev/null; wait $lp 2>/dev/null; rm -f "$SELF/state/live/mercury-live.pid" "$SELF/state/live/session"; unbind_all
 sleep 300 & lp=$!; mkdir -p "$WORK/tmp/mercury-live-tester"; printf '%s\n' "$lp" > "$WORK/tmp/mercury-live-tester/mercury-live.pid"
-reset_logs; out="$(run "$MERC" --select 1 2>&1)"; rc=$?
+reset_logs; out="$(run "$MERC" --select 2 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && echo "$out" | grep -q "$lp" && ! grep -q 'new-session' "$TLOG" && ok S1-4-legacy-runtime-alive-refused || no S1-4-legacy "rc=$rc $(echo "$out" | tail -1)"
 kill $lp 2>/dev/null; wait $lp 2>/dev/null; rm -rf "$WORK/tmp/mercury-live-tester"
 
@@ -186,28 +187,28 @@ runi() { env -u MERCURY_LIVE_DIR -u MERCURY_LAUNCH_ID -u TMUX \
   MTEST_TMUX_LOG="$TLOG" MTEST_TMUX_ENV="$TENV" MTEST_SK="$TSK" "$TEST_SHELL" "$@"; }
 rm -rf "$SELF/state/live" "$P/alpha-beta/state/live" "$P/bravo/state/live"
 # --- B1: inherited MERCURY_SESSION never overrides an explicit selection; ownership gates every attach
-out="$(MERCURY_SESSION=mercury-alpha-beta runi "$MERC" --select 3 --dry-run 2>/dev/null)"
+out="$(MERCURY_SESSION=mercury-alpha-beta runi "$MERC" --select 4 --dry-run 2>/dev/null)"
 echo "$out" | grep -q '^session=mercury-bravo$' && echo "$out" | grep -q '^project_id=bravo$' && ok RB1-inherited-session-does-not-override-selection || no RB1-inherited-dry "$(echo "$out" | grep -E 'session=|project_id=')"
 reset_logs; unbind_all; bind_session mercury-alpha-beta "$P/alpha-beta" alpha-beta; bind_session mercury-bravo "$P/bravo" bravo
-out="$(MERCURY_SESSION=mercury-alpha-beta runi "$MERC" --select 3 2>&1)"; rc=$?
+out="$(MERCURY_SESSION=mercury-alpha-beta runi "$MERC" --select 4 2>&1)"; rc=$?
 ! grep -q 'ATTACH attach -t =mercury-alpha-beta$' "$TLOG" && grep -q 'ATTACH attach -t =mercury-bravo$' "$TLOG" && ok RB1-inherited-session-cannot-attach-another-project || no RB1-inherited-attach "rc=$rc $(grep -E 'ATTACH|new-session' "$TLOG" | head -2) $(echo "$out" | tail -1)"
 reset_logs; unbind_all; bind_session mercury-alpha-beta "$P/bravo" bravo   # a session under OUR name bound to another collab
-out="$(runi "$MERC" --select 2 2>&1)"; rc=$?
+out="$(runi "$MERC" --select 3 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && ! grep -q 'ATTACH' "$TLOG" && ! grep -q 'new-session' "$TLOG" && echo "$out" | grep -q "$P/bravo" && ok RB1-foreign-bound-session-refused-named || no RB1-foreign "rc=$rc $(grep -E 'ATTACH|new-session' "$TLOG" | head -1) $(echo "$out" | tail -1)"
 reset_logs; unbind_all; bind_session mercury-alpha-beta "$P/alpha-beta" alpha-beta
-out="$(runi "$MERC" --select 2 2>&1)"; rc=$?
+out="$(runi "$MERC" --select 3 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && grep -q 'ATTACH attach -t =mercury-alpha-beta' "$TLOG" && ok RB1-own-bound-session-attaches || no RB1-own "rc=$rc $(tail -1 "$TLOG")"
 reset_logs; unbind_all; printf 'MERCURY_HOME=%s\n' "$P/alpha-beta" > "$SESENV/mercury-alpha-beta"   # a pre-S1 style session: no ownership binding
-out="$(runi "$MERC" --select 2 2>&1)"; rc=$?
+out="$(runi "$MERC" --select 3 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && ! grep -q 'ATTACH' "$TLOG" && ok RB1-unbound-existing-session-refused || no RB1-unbound "rc=$rc $(tail -1 "$TLOG")"
 # explicit --session escape hatch, still ownership-validated
-out="$(runi "$MERC" --select 2 --session custom --dry-run 2>/dev/null)"
+out="$(runi "$MERC" --select 3 --session custom --dry-run 2>/dev/null)"
 echo "$out" | grep -q '^session=custom$' && ok RB1-explicit-session-flag || no RB1-session-flag "$(echo "$out" | grep session=)"
 reset_logs; unbind_all; bind_session custom "$P/alpha-beta" alpha-beta
-out="$(runi "$MERC" --select 2 --session custom 2>&1)"; rc=$?
+out="$(runi "$MERC" --select 3 --session custom 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && grep -q 'ATTACH attach -t =custom' "$TLOG" && ok RB1-explicit-session-attaches-own || no RB1-session-own "rc=$rc $(tail -1 "$TLOG")"
 reset_logs; unbind_all; bind_session custom "$P/bravo" bravo
-out="$(runi "$MERC" --select 2 --session custom 2>&1)"; rc=$?
+out="$(runi "$MERC" --select 3 --session custom 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && ! grep -q 'ATTACH' "$TLOG" && ok RB1-explicit-session-foreign-refused || no RB1-session-foreign "rc=$rc $(tail -1 "$TLOG")"
 # Historical display names can collide while stable record ids remain distinct (as after migration).
 mkdir -p "$WORK/rC" "$WORK/rD"
@@ -215,10 +216,10 @@ runi "$MERC" add-project Alpha-Beta-2 "$WORK/rC" >/dev/null 2>&1
 runi "$MERC" add-project Bootstrap-2 "$WORK/rD" >/dev/null 2>&1
 sed -i 's/^project_name: .*/project_name: Alpha-Beta/; s/^created: .*/created: 2099-01-01T00:00:00Z/' "$P/alpha-beta-2/project.md"
 sed -i 's/^project_name: .*/project_name: Bootstrap/; s/^created: .*/created: 2099-01-02T00:00:00Z/' "$P/bootstrap-2/project.md"
-out="$(runi "$MERC" --select 4 --dry-run 2>/dev/null)"; out2="$(runi "$MERC" --select 2 --dry-run 2>/dev/null)"; out5="$(runi "$MERC" --select 5 --dry-run 2>/dev/null)"
+out="$(runi "$MERC" --select 5 --dry-run 2>/dev/null)"; out2="$(runi "$MERC" --select 3 --dry-run 2>/dev/null)"; out5="$(runi "$MERC" --select 6 --dry-run 2>/dev/null)"
 echo "$out" | grep -q '^project_id=alpha-beta-2$' && echo "$out" | grep -q '^session=mercury-alpha-beta-2$' && echo "$out2" | grep -q '^project_id=alpha-beta$' && echo "$out5" | grep -q '^project_id=bootstrap-2$' && echo "$out5" | grep -q '^session=mercury-bootstrap-2$' && ok RB1-historical-colliding-names-keep-distinct-record-ids || no RB1-ids "$out | $out5"
 reset_logs; unbind_all; bind_session mercury-alpha-beta "$P/alpha-beta" alpha-beta
-out="$(runi "$MERC" --select 4 2>&1)"; rc=$?
+out="$(runi "$MERC" --select 5 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && ! grep -q 'ATTACH attach -t =mercury-alpha-beta$' "$TLOG" && ok RB1-colliding-slug-cannot-attach-other-project || no RB1-collide-attach "rc=$rc $(grep ATTACH "$TLOG" | head -1)"
 reset_logs; unbind_all; bind_session mercury-foreign-pending "$P/bootstrap-2" bootstrap-2
 out="$(MERCURY_PROJECT_LABEL=foreign-pending runi "$MERC" --select 0 2>&1)"; rc=$?
@@ -236,25 +237,25 @@ race() { # GATE_SESSION first-args... | second-args... -> first_rc second_rc (fi
   runi "$MERC" $second > "$WORK/race-second.log" 2>&1; RACE_SECOND=$?
   : > "$R"; wait $fp; RACE_FIRST=$?
 }
-rm -rf "$SELF/state/live"; race mercury-mercury "--select 1" "--select 1 --session mercury-alternate"
+rm -rf "$SELF/state/live"; race mercury-mercury "--select 2" "--select 2 --session mercury-alternate"
 [ "$RACE_FIRST" -eq 0 ] && [ "$RACE_SECOND" -ne 0 ] && [ "$(cat "$SELF/state/live/session" 2>/dev/null)" = mercury-mercury ] && grep -qi 'in progress\|reserved' "$WORK/race-second.log" && ok RB3-self-then-alternate-loser-refused || no RB3-self-first "first=$RACE_FIRST second=$RACE_SECOND session=$(cat "$SELF/state/live/session" 2>/dev/null) $(tail -1 "$WORK/race-second.log")"
-rm -rf "$SELF/state/live"; race mercury-alternate "--select 1 --session mercury-alternate" "--select 1"
+rm -rf "$SELF/state/live"; race mercury-alternate "--select 2 --session mercury-alternate" "--select 2"
 [ "$RACE_FIRST" -eq 0 ] && [ "$RACE_SECOND" -ne 0 ] && [ "$(cat "$SELF/state/live/session" 2>/dev/null)" = mercury-alternate ] && ok RB3-alternate-then-self-loser-refused || no RB3-alternate-first "first=$RACE_FIRST second=$RACE_SECOND session=$(cat "$SELF/state/live/session" 2>/dev/null)"
-rm -rf "$SELF/state/live"; race mercury-mercury "--select 1" "--select 1"
+rm -rf "$SELF/state/live"; race mercury-mercury "--select 2" "--select 2"
 [ "$RACE_FIRST" -eq 0 ] && [ "$RACE_SECOND" -ne 0 ] && ok RB3-same-project-concurrent-launch-refused || no RB3-same "first=$RACE_FIRST second=$RACE_SECOND $(tail -1 "$WORK/race-second.log")"
-rm -rf "$P/alpha-beta/state/live" "$P/bravo/state/live"; race mercury-alpha-beta "--select 2" "--select 3"
+rm -rf "$P/alpha-beta/state/live" "$P/bravo/state/live"; race mercury-alpha-beta "--select 3" "--select 4"
 [ "$RACE_FIRST" -eq 0 ] && [ "$RACE_SECOND" -eq 0 ] && [ "$(cat "$P/alpha-beta/state/live/session")" = mercury-alpha-beta ] && [ "$(cat "$P/bravo/state/live/session")" = mercury-bravo ] && ok RB3-two-collabs-launch-concurrently || no RB3-two-collabs "first=$RACE_FIRST second=$RACE_SECOND"
 # the reservation is released once the coordinator owns the runtime; a stale reservation (dead launcher) is reclaimed
 rm -rf "$SELF/state/live"; sleep 300 & fake=$!
-reset_logs; MTEST_FAKE_COORD_PID=$fake runi "$MERC" --select 1 >/dev/null 2>&1; rc=$?
+reset_logs; MTEST_FAKE_COORD_PID=$fake runi "$MERC" --select 2 >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 0 ] && [ ! -e "$SELF/state/live/launch.claim" ] && [ "$(cat "$SELF/state/live/mercury-live.pid")" = "$fake" ] && ok RB3-reservation-released-after-coordinator-claims || no RB3-release "rc=$rc $(ls -a "$SELF/state/live" 2>/dev/null | tr '\n' ' ')"
 kill $fake 2>/dev/null; wait $fake 2>/dev/null; rm -rf "$SELF/state/live"
 mkdir -p "$SELF/state/live/launch.claim"; printf 'session: mercury-alternate\npid: 999999\nlaunch_id: l-dead\n' > "$SELF/state/live/launch.claim/claim"
-reset_logs; runi "$MERC" --select 1 >/dev/null 2>&1; rc=$?
+reset_logs; runi "$MERC" --select 2 >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 0 ] && [ "$(cat "$SELF/state/live/session" 2>/dev/null)" = mercury-mercury ] && ok RB3-stale-reservation-reclaimed || no RB3-stale "rc=$rc $(cat "$SELF/state/live/session" 2>/dev/null)"
 rm -rf "$SELF/state/live"
 # failed setup: only the launch's own resources are cleaned (its tmux session, its reservation, its session file)
-reset_logs; MTEST_SPLIT_FAIL=yes runi "$MERC" --select 1 >/dev/null 2>&1; rc=$?
+reset_logs; MTEST_SPLIT_FAIL=yes runi "$MERC" --select 2 >/dev/null 2>&1; rc=$?
 [ "$rc" -ne 0 ] && grep -q 'KILL kill-session -t =mercury-mercury' "$TLOG" && [ ! -e "$SELF/state/live/launch.claim" ] && [ ! -e "$SELF/state/live/session" ] && ok RB3-failed-setup-cleans-only-own-resources || no RB3-cleanup "rc=$rc $(grep KILL "$TLOG" | head -1) $(ls -a "$SELF/state/live" 2>/dev/null | tr '\n' ' ')"
 # RB3a (codex.s1.revalidation.md): the runtime is rechecked AFTER the reservation is acquired. A (alternate)
 # is gated right before its acquisition step (after its pid preflight and inspection); B (self) reserves,
@@ -263,18 +264,18 @@ reset_logs; MTEST_SPLIT_FAIL=yes runi "$MERC" --select 1 >/dev/null 2>&1; rc=$?
 rm -rf "$SELF/state/live"; sleep 300 & fakeB=$!
 GATE="$WORK/mkdir-gate"; RESUME="$WORK/mkdir-resume"; rm -f "$GATE" "$RESUME"
 printf '#!/usr/bin/env bash\nif [ "${MTEST_ACQUIRE_GATE:-}" = 1 ] && [ ! -e "%s" ]; then case " $* " in *" acquire "*) : > "%s"; end=$((SECONDS+30)); while [ ! -e "%s" ]; do [ "$SECONDS" -lt "$end" ] || exit 92; sleep 0.05; done;; esac; fi\nexec "%s" "$@"\n' "$GATE" "$GATE" "$RESUME" "$(command -v perl)" > "$H/.local/bin/perl"; chmod +x "$H/.local/bin/perl"
-reset_logs; MTEST_ACQUIRE_GATE=1 runi "$MERC" --select 1 --session mercury-alternate > "$WORK/rb3a-first.log" 2>&1 & fa=$!
+reset_logs; MTEST_ACQUIRE_GATE=1 runi "$MERC" --select 2 --session mercury-alternate > "$WORK/rb3a-first.log" 2>&1 & fa=$!
 w=0; while [ ! -e "$GATE" ] && kill -0 $fa 2>/dev/null && [ "$w" -lt 300 ]; do sleep 0.05; w=$((w+1)); done
-MTEST_FAKE_COORD_PID=$fakeB runi "$MERC" --select 1 > "$WORK/rb3a-second.log" 2>&1; brc=$?
+MTEST_FAKE_COORD_PID=$fakeB runi "$MERC" --select 2 > "$WORK/rb3a-second.log" 2>&1; brc=$?
 : > "$RESUME"; wait $fa; arc=$?; rm -f "$H/.local/bin/perl"
 [ -e "$GATE" ] && [ "$brc" -eq 0 ] && [ "$arc" -ne 0 ] && [ "$(cat "$SELF/state/live/session" 2>/dev/null)" = mercury-mercury ] && [ "$(cat "$SELF/state/live/mercury-live.pid" 2>/dev/null)" = "$fakeB" ] && [ ! -e "$SELF/state/live/launch.claim" ] && [ "$(grep -c 'new-session' "$TLOG")" = 1 ] && grep -q 'mercury-mercury' "$WORK/rb3a-first.log" && ok RB3a-runtime-rechecked-after-reservation || no RB3a-recheck "gate=$( [ -e "$GATE" ] && echo hit || echo MISSED) brc=$brc arc=$arc session=$(cat "$SELF/state/live/session" 2>/dev/null) pid=$(cat "$SELF/state/live/mercury-live.pid" 2>/dev/null) claim=$( [ -e "$SELF/state/live/launch.claim" ] && echo present) $(tail -1 "$WORK/rb3a-first.log")"
 kill $fakeB 2>/dev/null; wait $fakeB 2>/dev/null; rm -rf "$SELF/state/live"
 # the same recheck governs a stale-claim reclaim: a stale claim exists, A gated in its (second) mkdir, B wins meanwhile
 sleep 300 & fakeB=$!; mkdir -p "$SELF/state/live/launch.claim"; printf 'session: mercury-alternate\npid: 999999\nlaunch_id: l-dead\n' > "$SELF/state/live/launch.claim/claim"
 rm -f "$GATE" "$RESUME"; printf '#!/usr/bin/env bash\nif [ "${MTEST_ACQUIRE_GATE:-}" = 1 ] && [ ! -e "%s" ]; then case " $* " in *" acquire "*) : > "%s"; end=$((SECONDS+30)); while [ ! -e "%s" ]; do [ "$SECONDS" -lt "$end" ] || exit 92; sleep 0.05; done;; esac; fi\nexec "%s" "$@"\n' "$GATE" "$GATE" "$RESUME" "$(command -v perl)" > "$H/.local/bin/perl"; chmod +x "$H/.local/bin/perl"
-reset_logs; MTEST_ACQUIRE_GATE=1 runi "$MERC" --select 1 --session mercury-alternate > "$WORK/rb3a2-first.log" 2>&1 & fa=$!
+reset_logs; MTEST_ACQUIRE_GATE=1 runi "$MERC" --select 2 --session mercury-alternate > "$WORK/rb3a2-first.log" 2>&1 & fa=$!
 w=0; while [ ! -e "$GATE" ] && kill -0 $fa 2>/dev/null && [ "$w" -lt 300 ]; do sleep 0.05; w=$((w+1)); done
-MTEST_FAKE_COORD_PID=$fakeB runi "$MERC" --select 1 > "$WORK/rb3a2-second.log" 2>&1; brc=$?
+MTEST_FAKE_COORD_PID=$fakeB runi "$MERC" --select 2 > "$WORK/rb3a2-second.log" 2>&1; brc=$?
 : > "$RESUME"; wait $fa; arc=$?; rm -f "$H/.local/bin/perl"
 [ "$arc" -ne 0 ] && [ "$(cat "$SELF/state/live/session" 2>/dev/null)" = mercury-mercury ] && [ "$(cat "$SELF/state/live/mercury-live.pid" 2>/dev/null)" = "$fakeB" ] && ok RB3a-stale-reclaim-rechecks-live-runtime || no RB3a-stale-recheck "brc=$brc arc=$arc session=$(cat "$SELF/state/live/session" 2>/dev/null) $(tail -1 "$WORK/rb3a2-first.log")"
 kill $fakeB 2>/dev/null; wait $fakeB 2>/dev/null; rm -rf "$SELF/state/live"
@@ -287,10 +288,10 @@ RMG="$WORK/rm-gate"; RMR="$WORK/rm-resume"
 printf '#!/usr/bin/env bash\nif [ "${MTEST_RM_GATE:-}" = 1 ] && [ ! -e "%s" ]; then case " $* " in *"/launch.claim "*) : > "%s"; end=$((SECONDS+30)); while [ ! -e "%s" ]; do [ "$SECONDS" -lt "$end" ] || exit 92; sleep 0.05; done;; esac; fi\nexec "%s" "$@"\n' "$RMG" "$RMG" "$RMR" "$(command -v rm)" > "$H/.local/bin/rm"; chmod +x "$H/.local/bin/rm"
 kill -0 99999999 2>/dev/null && no RSR-precondition "pid 99999999 exists"
 seed_stale; rm -f "$RMG" "$RMR"; reset_logs
-MTEST_RM_GATE=1 runi "$MERC" --select 1 --session mercury-alternate > "$WORK/rsr-a.log" 2>&1 & pa=$!
+MTEST_RM_GATE=1 runi "$MERC" --select 2 --session mercury-alternate > "$WORK/rsr-a.log" 2>&1 & pa=$!
 w=0; while [ ! -e "$RMG" ] && kill -0 $pa 2>/dev/null && [ "$w" -lt 300 ]; do sleep 0.05; w=$((w+1)); done
 GB="$WORK/gate-b"; RB="$WORK/resume-b"; rm -f "$GB" "$RB"
-MTEST_GATE="$GB" MTEST_RESUME="$RB" MTEST_GATE_SESSION=mercury-mercury runi "$MERC" --select 1 > "$WORK/rsr-b.log" 2>&1 & pb=$!
+MTEST_GATE="$GB" MTEST_RESUME="$RB" MTEST_GATE_SESSION=mercury-mercury runi "$MERC" --select 2 > "$WORK/rsr-b.log" 2>&1 & pb=$!
 w=0; while [ ! -e "$GB" ] && kill -0 $pb 2>/dev/null && [ "$w" -lt 300 ]; do sleep 0.05; w=$((w+1)); done
 cp "$SELF/state/live/launch.claim/claim" "$WORK/b-claim-before" 2>/dev/null
 : > "$RMR"; wait $pa; arc=$?
@@ -301,15 +302,15 @@ kept=0; cmp -s "$SELF/state/live/launch.claim/claim" "$WORK/b-claim-before" 2>/d
 ! grep -q 'MERCURY_TRANSACTION' "$TSK" && [ ! -s "$TENV" ] && ok RSR-no-guard-fd-or-owner-leaks-into-panes || no RSR-leak "$(grep -o 'MERCURY_TRANSACTION[A-Z_]*=[^ ]*' "$TSK" | head -2 | tr '\n' ' ')"
 # two dead-claim reclaimers: A paused in its stale rm, B reclaims and COMPLETES (its coordinator claims); A must refuse
 seed_stale; rm -f "$RMG" "$RMR"; reset_logs; sleep 300 & fakeC=$!
-MTEST_RM_GATE=1 runi "$MERC" --select 1 --session mercury-alternate > "$WORK/rsr2-a.log" 2>&1 & pa=$!
+MTEST_RM_GATE=1 runi "$MERC" --select 2 --session mercury-alternate > "$WORK/rsr2-a.log" 2>&1 & pa=$!
 w=0; while [ ! -e "$RMG" ] && kill -0 $pa 2>/dev/null && [ "$w" -lt 300 ]; do sleep 0.05; w=$((w+1)); done
-MTEST_FAKE_COORD_PID=$fakeC runi "$MERC" --select 1 > "$WORK/rsr2-b.log" 2>&1; brc=$?
+MTEST_FAKE_COORD_PID=$fakeC runi "$MERC" --select 2 > "$WORK/rsr2-b.log" 2>&1; brc=$?
 : > "$RMR"; wait $pa; arc=$?
 [ "$brc" -eq 0 ] && [ "$arc" -ne 0 ] && [ "$(cat "$SELF/state/live/mercury-live.pid" 2>/dev/null)" = "$fakeC" ] && [ "$(cat "$SELF/state/live/session" 2>/dev/null)" = mercury-mercury ] && [ ! -e "$SELF/state/live/launch.claim" ] && ok RSR-two-reclaimers-late-one-refuses-after-winner-owns || no RSR-two-reclaimers "arc=$arc brc=$brc claim=$( [ -e "$SELF/state/live/launch.claim" ] && echo present) $(tail -1 "$WORK/rsr2-a.log")"
 kill $fakeC 2>/dev/null; wait $fakeC 2>/dev/null
 # plain acquisition with no stale claim and a stale reclaim with no competitor both still work; no .stale residue
-rm -rf "$SELF/state/live"; reset_logs; runi "$MERC" --select 1 >/dev/null 2>&1; r1=$?; s1="$(cat "$SELF/state/live/session" 2>/dev/null)"
-seed_stale; reset_logs; runi "$MERC" --select 1 --session mercury-alternate >/dev/null 2>&1; r2=$?; s2="$(cat "$SELF/state/live/session" 2>/dev/null)"
+rm -rf "$SELF/state/live"; reset_logs; runi "$MERC" --select 2 >/dev/null 2>&1; r1=$?; s1="$(cat "$SELF/state/live/session" 2>/dev/null)"
+seed_stale; reset_logs; runi "$MERC" --select 2 --session mercury-alternate >/dev/null 2>&1; r2=$?; s2="$(cat "$SELF/state/live/session" 2>/dev/null)"
 [ "$r1" -eq 0 ] && [ "$s1" = mercury-mercury ] && [ "$r2" -eq 0 ] && [ "$s2" = mercury-alternate ] && [ -z "$(ls -d "$SELF"/state/live/.stale.* 2>/dev/null)" ] && ok RSR-plain-and-uncontended-stale-reclaim-work || no RSR-plain "r1=$r1 s1=$s1 r2=$r2 s2=$s2 $(ls -a "$SELF/state/live" | tr '\n' ' ')"
 rm -f "$H/.local/bin/rm"; rm -rf "$SELF/state/live"
 
@@ -332,7 +333,7 @@ if command -v tmux >/dev/null 2>&1; then
   wait_caps() { local w=0; while [ "$w" -lt 200 ]; do [ -f "$RT/cap/claude-code.env" ] && [ -f "$RT/cap/codex.env" ] && [ -f "$RT/cap/live.env" ] && return 0; sleep 0.05; w=$((w+1)); done; return 1; }
   # a pre-existing server holding stale bindings from an older first-contact / import session
   env $UNSET_MERCURY MERCURY_FIRST_CONTACT=1 MERCURY_IMPORT_MODE=1 MERCURY_PROJECT=/stale/repo MERCURY_PROJECT_BRIEF=/stale/brief "$REAL_TMUX" -S "$SOCK" -f /dev/null new-session -d -s unrelated -c "$RT" 'sleep 60'
-  rlaunch --select 2 > "$RT/launch-alpha.log" 2>&1; rc=$?
+  rlaunch --select 3 > "$RT/launch-alpha.log" 2>&1; rc=$?
   if [ "$rc" -eq 0 ] && wait_caps; then
     ! grep -q '^MERCURY_FIRST_CONTACT=.' "$RT/cap/claude-code.env" && ! grep -q '^MERCURY_IMPORT_MODE=.' "$RT/cap/claude-code.env" && ! grep -q '^MERCURY_FIRST_CONTACT=.' "$RT/cap/codex.env" && grep -q "^MERCURY_REPO=$RT/repo$" "$RT/cap/claude-code.env" && grep -q "^MERCURY_REPO=$RT/repo$" "$RT/cap/codex.env" && ! grep -Eq "^MERCURY_PROJECT=|^MERCURY_PROJECT_BRIEF=" "$RT/cap/claude-code.env" "$RT/cap/codex.env" && ok RB2-stale-server-modes-do-not-reach-agents || no RB2-agents "$(grep -E 'FIRST_CONTACT|IMPORT_MODE|^MERCURY_PROJECT=' "$RT/cap/claude-code.env" | tr '\n' ' ')"
     grep -q '^MERCURY_FORENSICS=0$' "$RT/cap/live.env" && grep -q '^MERCURY_LIVE_POLL_SECONDS=7$' "$RT/cap/live.env" && grep -q "^MERCURY_LIVE_DIR=$RH/.mercury/projects/alpha/state/live$" "$RT/cap/live.env" && ok RB2-explicit-settings-reach-coordinator || no RB2-settings "$(grep -E 'FORENSICS|POLL|LIVE_DIR' "$RT/cap/live.env" | tr '\n' ' ')"
@@ -351,15 +352,15 @@ if command -v tmux >/dev/null 2>&1; then
   GATE2="$RT/ns-gate"; RESUME2="$RT/ns-resume"; rm -f "$GATE2" "$RESUME2"
   printf '#!/usr/bin/env bash\nif [ "${1:-}" = new-session ] && [ "${MTEST_GATE_FIRST:-}" = 1 ] && [ ! -e "%s" ]; then : > "%s"; end=$((SECONDS+30)); while [ ! -e "%s" ]; do [ "$SECONDS" -lt "$end" ] || exit 92; sleep 0.05; done; fi\nexec %s -S %s -f /dev/null "$@"\n' "$GATE2" "$GATE2" "$RESUME2" "$REAL_TMUX" "$SOCK" > "$RH/.local/bin/tmux"; chmod +x "$RH/.local/bin/tmux"
   rm -rf "$RH/.mercury/projects/alpha/state/live" "$RH/.mercury/projects/bravo/state/live"
-  MTEST_GATE_FIRST=1 rlaunch --select 2 --session shared > "$RT/rb3b-loser.log" 2>&1 & la=$!
+  MTEST_GATE_FIRST=1 rlaunch --select 3 --session shared > "$RT/rb3b-loser.log" 2>&1 & la=$!
   w=0; while [ ! -e "$GATE2" ] && kill -0 $la 2>/dev/null && [ "$w" -lt 200 ]; do sleep 0.05; w=$((w+1)); done
-  rlaunch --select 3 --session shared > "$RT/rb3b-winner.log" 2>&1; wrc=$?; before=1; tm has-session -t '=shared' 2>/dev/null && before=0
+  rlaunch --select 4 --session shared > "$RT/rb3b-winner.log" 2>&1; wrc=$?; before=1; tm has-session -t '=shared' 2>/dev/null && before=0
   : > "$RESUME2"; wait $la; lrc=$?; after=1; tm has-session -t '=shared' 2>/dev/null && after=0
   wcollab="$(tm show-environment -t '=shared' MERCURY_COLLAB 2>/dev/null | sed 's/^MERCURY_COLLAB=//')"
   [ -e "$GATE2" ] && [ "$wrc" -eq 0 ] && [ "$before" -eq 0 ] && [ "$lrc" -ne 0 ] && [ "$after" -eq 0 ] && [ "$wcollab" = "$RH/.mercury/projects/bravo" ] && [ ! -e "$RH/.mercury/projects/alpha/state/live/launch.claim" ] && ok RB3b-failed-creation-never-kills-another-owner || no RB3b-cleanup-race "gate=$( [ -e "$GATE2" ] && echo hit || echo MISSED) wrc=$wrc lrc=$lrc before=$before after=$after collab=$wcollab $(tail -1 "$RT/rb3b-loser.log")"
   # an owned partial setup (creation succeeded, a later split failed) is still cleaned up — exact identity only
   printf '#!/usr/bin/env bash\nif [ "${1:-}" = split-window ] && [ "${MTEST_SPLIT_FAIL:-}" = 1 ]; then echo "size missing" >&2; exit 1; fi\nexec %s -S %s -f /dev/null "$@"\n' "$REAL_TMUX" "$SOCK" > "$RH/.local/bin/tmux"; chmod +x "$RH/.local/bin/tmux"
-  MTEST_SPLIT_FAIL=1 rlaunch --select 2 --session own-partial > "$RT/rb3b-partial.log" 2>&1; prc=$?; gone=1; tm has-session -t '=own-partial' 2>/dev/null || gone=0
+  MTEST_SPLIT_FAIL=1 rlaunch --select 3 --session own-partial > "$RT/rb3b-partial.log" 2>&1; prc=$?; gone=1; tm has-session -t '=own-partial' 2>/dev/null || gone=0
   [ "$prc" -ne 0 ] && [ "$gone" -eq 0 ] && tm has-session -t '=shared' 2>/dev/null && ok RB3b-owned-partial-setup-still-cleaned || no RB3b-owned-partial "prc=$prc gone=$gone $(tail -1 "$RT/rb3b-partial.log")"
   tm kill-server 2>/dev/null; rm -f "$SOCK"
 else echo "SKIP RB2 (no tmux on PATH)"; fi

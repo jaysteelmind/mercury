@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: registration 0, import 1, projects from 2.
 # codex — 2026-09-19T01:28:13-05:00 — protocol_version: 1: one-command update entry
 # codex — 2026-09-18T21:09:00-05:00 — protocol_version: 1: operational v2 coverage
 # codex — 2026-09-18T20:56:39-05:00 — protocol_version: 1: explicit operational home boundary; legacy path retirement
@@ -162,11 +163,11 @@ LAUNCH_PROFILE_KIND=""
 # lets the launcher pick a project from a menu instead of inferring it from $(pwd). This makes `mercury`
 # pwd-independent: run it from anywhere and choose the project. An explicit MERCURY_PROJECT/COLLAB/HOME (env or
 # local-profile) overrides the menu. `MERCURY_PROJECT_SELECT=<n>` pre-answers the menu (0 = create new,
-# 1 = Mercury self mode, 2..N+1 = registered projects; scripting / --dry-run). Option 1 "Mercury" is STATIC —
+# 1 = import, 2 = Mercury self mode, 3..N+2 = registered projects; scripting / --dry-run). Option 2 "Mercury" is STATIC —
 # always rendered, never persisted to the registry: it selects the Mercury application itself (the collab
 # workspace, which mercury-init guarantees carries the editable app source) so both agents launch knowing the
 # Operator intends to modify or learn about Mercury. The menu ALWAYS renders when no explicit binding is set:
-# with no registry / no valid rows it shows "0. Create a new project" and "1. Mercury" plus first-run guidance
+# with no registry / no valid rows it shows "0. Register a new project" and "2. Mercury" plus first-run guidance
 # (default 0), so a fresh install is never a silent launch. FIRST CONTACT: no registry, no valid rows, or
 # selection 0 launches agent-driven onboarding (NO pwd
 # fallback, NO bash prompt for project DETAILS — registration stays agent-driven via `add-project`) — the agents
@@ -264,29 +265,27 @@ mercury_load_rows() {
 
 }
 
-# Apply a selection token: 0 / 0.a / 1 / 2..N. Rows are re-read through the ONE loader so an argv selector and
+# Apply a selection token: 0 / 1 / 2 / 3..N. Rows are re-read through the ONE loader so an argv selector and
 # the interactive path share exactly one binding rule.
 mercury_apply_selection() {
   local sel="$1" count="$2"; shift 2
   local names=() collabs=() repos=() briefs=() rowids=() unselectable=()
   mercury_load_rows
   count="${#names[@]}"
-  local top=$((count + 1))
-  # 0a / 0.a = New Project Import (exact tokens, checked BEFORE the digits-only validation below,
-  # which rejects every other non-numeric input). Import mode launches the agents to receive a
-  # Mercury Transfer Dossier — agent-driven, like first contact; the registry is NOT mutated here.
-  case "$sel" in
-    0a|0.a) IMPORT_MODE=1; return 0 ;;
-  esac
+  local top=$((count + 2))
   case "$sel" in *[!0-9]*) echo "mercury: invalid selection '$sel'" >&2; exit 2 ;; esac
   # 0 = create a new project -> agent-driven first contact; the registry is NOT mutated here.
   if [ "$sel" -eq 0 ]; then
     FIRST_CONTACT=1; return 0
   fi
-  # 1 = Mercury self mode: the project IS the Mercury application. Bind to the collab workspace — the
+  # 1 = import a project: agent-driven dossier intake.
+  if [ "$sel" -eq 1 ]; then
+    IMPORT_MODE=1; return 0
+  fi
+  # 2 = Mercury self mode: the project IS the Mercury application. Bind to the collab workspace — the
   # editable app source lives there (mercury-init guarantees bin/, templates/, tests/); the installed
   # snapshot under ~/.local/share/mercury is immutable and must never become the working tree.
-  if [ "$sel" -eq 1 ]; then
+  if [ "$sel" -eq 2 ]; then
     MERCURY_SELF_SELECTED=1
     MERCURY_COLLAB="$SELF_COLLAB"
     MERCURY_PROJECT="$SELF_COLLAB"
@@ -309,7 +308,7 @@ mercury_apply_selection() {
     fi
     echo "mercury: selection out of range (0-$top)" >&2; exit 2
   fi
-  local idx=$((sel - 2))
+  local idx=$((sel - 3))
   MERCURY_COLLAB="${collabs[$idx]}"
   MERCURY_PROJECT="${repos[$idx]}"
   PICKED_NAME="${names[$idx]}"
@@ -331,49 +330,45 @@ mercury_select_project() {
   local names=() collabs=() repos=() briefs=() rowids=() unselectable=()
   # Load the selectable rows through the ONE loader (records in a v2 home, the registry otherwise). A missing
   # registry / empty record tree is NOT an early exit: the menu still renders so first-run users get
-  # "0. Create a new project" plus guidance. Selection 0 still means FIRST CONTACT — never $(pwd).
+  # "0. Register a new project" plus guidance. Selection 0 still means FIRST CONTACT — never $(pwd).
   mercury_load_rows
   local count="${#names[@]}"
   # An argv selector (--select) is a scripted, menu-less pick (mercury new); the menu text is skipped.
   if [ -n "$SELECT_ARG" ]; then
     mercury_apply_selection "$SELECT_ARG" "$count" ${names[@]+"${names[@]}"}; return $?
   fi
-  # First-run guidance: when nothing is registered yet, explain what "0. Create a new project" does and how to
+  # First-run guidance: when nothing is registered yet, explain what "0. Register a new project" does and how to
   # register non-interactively. The menu is still shown below (Operator choice: always show the menu).
   if [ "$count" -eq 0 ]; then
     printf '\nMercury is installed, but no projects are registered yet.\n' >&2
-    printf 'Choose "0. Create a new project" to launch the agents — they help you define and\n' >&2
+    printf 'Choose "0. Register a new project" to launch the agents — they help you define and\n' >&2
     printf 'register your first project (name, repo path, first job). Or register it yourself:\n' >&2
     printf '  mercury add-project "<name>" "<repo_dir>"\n' >&2
     printf 'then run `mercury` again to pick it from this menu.\n' >&2
   fi
   printf '\nMercury projects:\n' >&2
-  printf '  0. Create a new project\n' >&2
-  # 0.a is STATIC: import a project from a completed Mercury Transfer Dossier (MERCURY-DOSSIER.md).
-  # Deliberately a sub-option of 0 so EXISTING numbers never shift: 1 stays Mercury, projects stay 2..N
-  # (Operator decision 2026-08-05 — a renumbering would silently change MERCURY_PROJECT_SELECT scripts).
-  printf '  0.a New Project Import\n' >&2
-  # Option 1 is STATIC (never a registry row): the Mercury application itself. Registered projects
-  # therefore render and select from 2.
-  printf '  1. Mercury\n' >&2
-  local i=2 nm
+  printf '  0. Register a new project\n' >&2
+  printf '  1. Import a project\n' >&2
+  # Mercury is the first project; registered projects follow in creation order.
+  printf '  2. Mercury\n' >&2
+  local i=3 nm
   # ${names[@]+...} guard: bash < 4.4 (notably macOS stock 3.2.57, which `#!/usr/bin/env bash`
   # resolves to on a stock Mac) treats expanding an EMPTY array under `set -u` as a fatal
   # unbound-variable error, killing a fresh install at menu render. 4.4+ exempts empty arrays.
   for nm in ${names[@]+"${names[@]}"}; do printf '  %d. %s\n' "$i" "$nm" >&2; i=$((i + 1)); done
   # v2: invalid records and legacy registry rows are shown unnumbered (never selectable, never silently hidden)
   for nm in ${unselectable[@]+"${unselectable[@]}"}; do printf '  -  %s\n' "$nm" >&2; done
-  local top=$((count + 1))
-  # Default selection: the first registered project (menu number 2), or "0. Create a new project" when
-  # none exist yet. Mercury self mode (1) is always an explicit Operator choice, never a default.
-  local default_sel=0; [ "$count" -ge 1 ] && default_sel=2
+  local top=$((count + 2))
+  # Default selection: the first registered project (menu number 3), or "0. Register a new project" when
+  # none exist yet. Mercury self mode (2) is always an explicit Operator choice, never a default.
+  local default_sel=0; [ "$count" -ge 1 ] && default_sel=3
   local sel="${SELECT_ARG:-${MERCURY_PROJECT_SELECT:-}}"
   if [ -z "$sel" ]; then
     if [ -n "${MERCURY_DRY:-}" ]; then
       # --dry-run must never block on input and must write nothing: take the default non-interactively.
       sel="$default_sel"
     else
-      printf 'Select [0-%d or 0.a] (default %d): ' "$top" "$default_sel" >&2
+      printf 'Select [0-%d] (default %d): ' "$top" "$default_sel" >&2
       if [ -t 0 ]; then read -r sel || sel=""
       elif [ -r /dev/tty ]; then read -r sel </dev/tty || sel=""
       else read -r sel || sel=""; fi
@@ -618,18 +613,16 @@ usage() {
   cat <<'EOF'
 usage: mercury [--profile generic|trusted] [add-project <name> <repo> | add-project --provisional [label] | add-project --finalize <id> <name> <repo>|import <dossier.md> [--dry-run] [--finalize <id>]|init [DIR] [--dry-run] [--layout v2] [--refresh]|migrate layout (--dry-run|--confirm|--rollback)|migrate status|new [label]|sessions|resume <id> [--full]|plan <command>|doctor [--profile live|generic]|whoami|forensics <command>|package ...|update ...|release ...|--check [--profile live|generic]|--dry-run|--help]
 
-With no arguments, shows the PROJECT MENU: option 0 creates a new project (agent-driven onboarding), option
-0.a "New Project Import" is STATIC and launches the agents to receive a completed Mercury Transfer Dossier
-(exports MERCURY_IMPORT_MODE=1; existing numbers never shift), option 1 "Mercury" is STATIC and selects the
-Mercury application itself (self mode: both agents launch knowing the Operator intends to modify or learn
-about Mercury; exports MERCURY_SELF=1), and 2..N+1 continue a registered project, regardless of the directory
-you launched from. Launch, registration and import require a complete v2 home. Missing homes name explicit
-init; legacy homes name migrate layout --dry-run; incomplete homes name repair, with no writes.
-An explicit MERCURY_REPO/MERCURY_COLLAB routes bound helper commands, never a new launch.
-MERCURY_PROJECT is also accepted as an older input alias for bound commands. With no ready project records the menu still renders,
-listing options 0, 0.a and 1 (default 0; with ready projects default 2 — self mode and import are never defaults).
-MERCURY_PROJECT_SELECT pre-answers the menu with the same numbering (note: 1 selects Mercury, not the first
-registered project; the exact tokens 0a / 0.a select import). Menu option 0 (or a fresh install) starts FIRST
+With no arguments, shows the PROJECT MENU: 0. Register a new project (agent-driven onboarding),
+1. Import a project (agents receive a completed Mercury Transfer Dossier; MERCURY_IMPORT_MODE=1),
+2. Mercury (work on the application itself; MERCURY_SELF=1), then registered projects from 3 onward,
+regardless of the directory you launched from. Launch, registration and import require a complete v2 home.
+Missing homes name explicit init; legacy homes name migrate layout --dry-run; incomplete homes name repair,
+with no writes. An explicit MERCURY_REPO/MERCURY_COLLAB routes bound helper commands, never a new launch.
+MERCURY_PROJECT is also accepted as an older input alias for bound commands. With no ready project records
+the menu still renders options 0, 1 and 2 (default 0; with ready projects default 3).
+Self mode and import are never defaults. MERCURY_PROJECT_SELECT and --select use the same numbering.
+Menu option 0 (or a fresh install) starts FIRST
 CONTACT: it launches the agents to align and then wait for you to define the first project — it never silently
 uses the current directory and never prompts for project details in the shell.
 
@@ -637,7 +630,7 @@ uses the current directory and never prompts for project details in the shell.
                        register a project record and state-only collab at <home>/projects/<id>.
                        Refuses reserved/taken ids, duplicate repositories, missing repositories and paths
                        inside the record tree or equal to the home. A third argument is refused. Inside a
-                       new-project session (menu 0 / 0.a / mercury new) it finalizes the session's own
+                       new-project session (menu 0 / 1 / mercury new) it finalizes the session's own
                        provisional record in place; add-project --provisional [label] allocates such a record
                        (the launcher's route), add-project --finalize <id> <name> <repo> completes one from any
                        shell; import --finalize <id> <dossier.md> does the same from a dossier.
@@ -834,7 +827,7 @@ mercury_v2_stage_collab() { # STAGE REPO FINAL
 
 # ---- S4 permanent project binding before launch (claude-code - 2026-09-18 - protocol_version: 1) -------------------
 # A new project's id, record and collab are allocated BEFORE the agents start and never move: a named creation
-# (`mercury new <label>`) reserves slug(label); a bare menu 0 / 0.a mints p-<YYYYMMDD-HHMMSS> (a same-second
+# (`mercury new <label>`) reserves slug(label); a bare menu 0 / 1 mints p-<YYYYMMDD-HHMMSS> (a same-second
 # collision takes -2 .. -9). The record is published with `state: provisional` (no name needed, no repo) together with
 # the state-only baseline, under the home lock, through the same staged claim-and-rename path as registration.
 # `mercury add-project` / `mercury import` then FINALIZE that record in place (name, repo, state, finalized) - the
@@ -1588,7 +1581,7 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     --select)
-      [ $# -ge 2 ] || die_usage "--select requires 0, 0.a, 1 or a menu number"
+      [ $# -ge 2 ] || die_usage "--select requires a menu number (0=register, 1=import, 2=Mercury)"
       SELECT_ARG="$2"
       shift 2
       ;;
@@ -1705,7 +1698,7 @@ case "${1:-}" in
     shift
     mercury_require_supported_layout
     # S4: `--provisional [label]` allocates a permanent record before the project is defined (the launcher's own
-    # route for menu 0 / 0.a / `mercury new`); `--finalize <id>` completes a provisional record from any shell;
+    # route for menu 0 / 1 / `mercury new`); `--finalize <id>` completes a provisional record from any shell;
     # inside a bound new-project session the two-argument form finalizes THAT record in place; otherwise it
     # registers a new project.
     case "${1:-}" in
@@ -1741,7 +1734,7 @@ case "${1:-}" in
           shift
           ;;
         --select)
-          [ $# -ge 2 ] || die_usage "--select requires 0, 0.a, 1 or a menu number"
+          [ $# -ge 2 ] || die_usage "--select requires a menu number (0=register, 1=import, 2=Mercury)"
           SELECT_ARG="$2"
           shift 2
           ;;
@@ -1828,7 +1821,7 @@ mercury_update_notice
 # means align + wait for the Operator to define the project; a selected project means load its brief first;
 # in all cases STARTUP governs whether an active baton resumes or the agents align/report/wait.
 if [ "$IMPORT_MODE" = "1" ]; then
-  SUFFIX=" This is PROJECT IMPORT (menu option 0.a): the Operator wants to transfer a project from an external Claude session. Do NOT modify code, pick up a baton, or start work yet. Follow STARTUP's \"Project import\" section: ask the Operator to drag their completed MERCURY-DOSSIER.md into your pane — or, if they need the template first, copy the transfer sheet to a visible path for them and WAIT for the completed file. When a dossier path arrives, run 'mercury import --dry-run <file>', show the plan, then 'mercury import <file>', report the result, and continue the project work NOW in this session against the imported repo path."
+  SUFFIX=" This is PROJECT IMPORT (menu option 1): the Operator wants to transfer a project from an external Claude session. Do NOT modify code, pick up a baton, or start work yet. Follow STARTUP's \"Project import\" section: ask the Operator to drag their completed MERCURY-DOSSIER.md into your pane — or, if they need the template first, copy the transfer sheet to a visible path for them and WAIT for the completed file. When a dossier path arrives, run 'mercury import --dry-run <file>', show the plan, then 'mercury import <file>', report the result, and continue the project work NOW in this session against the imported repo path."
   # S4: the session is already bound to the new project's permanent record; the import finalizes it in place
   [ "${PROVISIONAL_PLAN:-0}" = 1 ] && SUFFIX="$SUFFIX This session is already bound to the new project's permanent record ${COLLAB}/project.md (id ${PROJECT_ID}, state provisional - being configured): 'mercury import <file>' finalizes THIS record in place (name, repo, state); the id and this collab never change, so every coordination file stays here."
 elif [ "$FIRST_CONTACT" = "1" ] || [ "${MERCURY_NEW_PROJECT:-0}" = "1" ]; then

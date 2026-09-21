@@ -1,3 +1,4 @@
+<!-- codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric project menu. -->
 <!-- codex — 2026-09-20 — protocol_version: 1: migrated reference and memory scope guidance -->
 <!-- codex — 2026-09-18 — protocol_version: 1: default-v2 initialization and home targeting -->
 <!-- codex — 2026-09-18T21:22:00-05:00 — protocol_version: 1: operational v2 home requirement -->
@@ -123,8 +124,8 @@ record, see step 3), do ONLY this, in order, and nothing else:
    in the CURRENT `$MERCURY_COLLAB`: it is the project's permanent collab, now and on future launches.
 This OVERRIDES the "If no baton" path below.
 
-## Project import — menu option 0.a
-If your launch prompt says THIS IS PROJECT IMPORT (menu option `0.a`, env `MERCURY_IMPORT_MODE=1`), the
+## Project import — menu option 1
+If your launch prompt says THIS IS PROJECT IMPORT (menu option `1`, env `MERCURY_IMPORT_MODE=1`), the
 Operator wants to transfer a project from an external Claude session. Do ONLY this, in order:
 1. **Align — no repo work, no baton.** As with first contact, do not read or modify any project repo.
 2. **Ask the Operator** for their completed transfer dossier (`MERCURY-DOSSIER.md`) — they can

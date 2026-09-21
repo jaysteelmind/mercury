@@ -1,3 +1,4 @@
+<!-- codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric project menu. -->
 <!-- codex — 2026-09-20 — protocol_version: 1: migration reference and memory continuity -->
 # Current migration continuity boundary
 
@@ -214,7 +215,7 @@ session name is attached; under another name (self vs bootstrap) it is named and
 coordinator alive in the pre-S1 per-user /tmp runtime is refused the same way. The launcher writes
 `<runtime>/session` at launch; the coordinator writes best-effort `instance.md` (pid, collab, session,
 launch_id, start, app) that consumers accept only when pid and start match the live process. Menu 0 /
-0.a / `mercury new` bind the reserved id `bootstrap` to the self collab's runtime until S4 mints ids.
+1 / `mercury new` bind the reserved id `bootstrap` to the self collab's runtime until S4 mints ids.
 Inherited MERCURY_* paths never select a launch; the launcher un-exports every MERCURY_* name before
 spawning tmux and binds the session with `-e` (set-environment fallback). The doctor's duplicate
 predicate is scoped per collab (attribution by the coordinator's working directory; unattributable
@@ -440,7 +441,7 @@ active/ready/archived a `repo_dir` that is absolute after expanding the literal 
 eval), not under `<home>/projects/`, and equal to the home only for id mercury. Enumeration
 (`mercury_record_rows`): valid active/ready non-self records sorted by created then id; hidden entries,
 record-less directories (claims, legacy session archives) are skipped; invalid records are reported
-(`mercury_record_invalid`). Menu (v2): 0 / 0.a / 1 (self record projects/mercury) / 2..N records in created
+(`mercury_record_invalid`). Menu (v2): 0 / 1 / 2 (self record projects/mercury) / 3..N+2 records in created
 order; unselectable rows rendered unnumbered (`-  <id> (record invalid: ...)`, `-  <name> (needs upgrade: legacy
 registry row ...)`); selecting one exits 2 with zero writes. First contact / import bind the self collab of the
 layout (bootstrap compatibility until S4). Registration (v2): `mercury add-project "<name>" "<repo>"` — a third
@@ -685,10 +686,10 @@ artifacts/codex/20260917-s3c-r3-validation/source).
 ### S4 — permanent project binding before launch (finalize in place) (2026-09-17T21:34:31-05:00)
 updated: 2026-09-17T21:34:31-05:00 by claude-code; protocol_version: 1
 
-In a v2 home a new project is bound to its permanent location before any agent starts. Menu `0`, `0.a` and
+In a v2 home a new project is bound to its permanent location before any agent starts. Menu `0`, `1` and
 `mercury new [label]` allocate the immutable id, the record and the state-only collab `<home>/projects/<id>` before
 the tmux session, the panes and the coordinator exist: a label reserves `slug(label)` (refused before launch when
-that id is registered, claimed or reserved); a bare `0` / `0.a` mints `p-<YYYYMMDD-HHMMSS>` (`-2` .. `-9` on a
+that id is registered, claimed or reserved); a bare `0` / `1` mints `p-<YYYYMMDD-HHMMSS>` (`-2` .. `-9` on a
 same-second collision). The allocation is `mercury add-project --provisional [label]`, run by the launcher in a child
 under `<home>/.mercury-home.lock` (a short critical section; the launcher itself never holds the home lock), after the
 flag parse and the native-resume guard and before the conversation ledger row, the identity line and any tmux call;
@@ -740,7 +741,7 @@ contact / import steps rewritten for the bound record; README S4 section).
 ### S4 revision 2 — after codex R1/R2 (2026-09-17T22:50:42-05:00)
 updated: 2026-09-17T22:50:42-05:00 by claude-code; protocol_version: 1
 
-R1 A NEW project (a provisional record this launch allocates: menu `0`, `0.a`, `mercury new`) has no prior native
+R1 A NEW project (a provisional record this launch allocates: menu `0`, `1`, `mercury new`) has no prior native
 conversation of its own; the binding that will actually launch does not exist yet and the planned generated id may
 collide with an existing record whose ledger must never approve a resume into the new project. The native conversation
 guard therefore refuses every `--resume <id>` / `--fork-session` in `MERCURY_CLAUDE_FLAGS` for such a launch BEFORE the

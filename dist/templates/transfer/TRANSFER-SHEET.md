@@ -1,10 +1,11 @@
+<!-- codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric project menu. -->
 <!-- codex — 2026-09-18T21:22:00-05:00 — protocol_version: 1: operational v2 home requirement -->
 # Claude → Mercury Transfer Sheet
 <!-- protocol_version: 1 · mercury_transfer_sheet_version: 1
      Give this ENTIRE file to the Claude session (claude.ai, Claude Code, etc.) that holds the
      project context you want to transfer into Mercury. That session follows the instructions and
      produces ONE file — the Mercury Transfer Dossier — which you then hand to Mercury via the
-     "0.a New Project Import" menu option (drag-and-drop into an agent pane) or `mercury import`. -->
+     "1. Import a project" menu option (drag-and-drop into an agent pane) or `mercury import`. -->
 
 ## Instructions for the Claude session (read all of this before writing anything)
 
