@@ -691,11 +691,18 @@ Interactive menu choice 0 opens `bin/mercury-register-form` (core Perl, no addit
 Required: project name, repository path (~/ accepted, missing directory allowed), first job.
 Creation wording such as `create a new folder ~/projects/sparkdev` is normalized to an absolute
 path without shell evaluation; only the selected lead creates the directory. Quoted paths are accepted.
-Optional: existing readable investigation file or directory, HTTP(S) reference URL, special instructions.
-The compatible JSON field `investigation_dir` may name either a file or a directory. Special files
-are refused. The brief labels this section Investigation Material.
+Optional: free-form investigation context, reference links/notes, and special instructions. These
+are preserved text for agents to interpret, with no path/existence/readability/type or URL-format gate,
+no optional path expansion, and no filesystem or network access to resolve optional values. The JSON
+keys `investigation_dir` and `reference_url` remain compatible; both may contain multiline prose,
+multiple references, relative paths, missing locations or bare domains. Pasted tabs are retained;
+line endings normalize to LF. The first job and optional fields allow 12,000 characters each; text
+type, terminal control-character, required-identity and role checks remain. The brief keeps original
+context in Investigation Material and Reference Information; special instructions remain hard rules.
+Agents resolve references after registration, report unavailable material, continue where possible,
+and ask only when ambiguity prevents progress. Interpretation does not silently replace Operator rules.
 Lead defaults to claude-code, reviewer to codex; switching the lead swaps the roles. Tab/Shift-Tab
-navigates, Enter advances/activates the focused button, Ctrl-J inserts a multiline job/rule newline,
+navigates, Enter advances/activates the focused button, Ctrl-J inserts a newline in any context field,
 and Escape/CANCEL returns to the menu without allocating a record or touching tmux. Bracketed paste
 is text, never a button press or command. Empty required fields and invalid values keep the form open.
 Only INJECT proceeds to the existing permanent provisional allocation. Before any agent starts,

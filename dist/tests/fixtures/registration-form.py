@@ -55,7 +55,6 @@ with tempfile.TemporaryDirectory(prefix='mercury-form-') as tmp:
     p = validate(request)
     check('valid context round trips literally', p.returncode == 0 and json.loads(p.stdout) == request, p.stderr)
     for key, value in [('project_name', ''), ('repo_dir', 'relative/path'), ('first_job', '  '),
-                       ('investigation_dir', str(h/'missing')), ('reference_url', 'javascript:alert(1)'),
                        ('special_instructions', '\x1b[2J'), ('lead', 'other'), ('reviewer', 'codex')]:
         p = validate({**request, key: value})
         check('refuse invalid ' + key, p.returncode != 0, p.stdout)
@@ -64,9 +63,25 @@ with tempfile.TemporaryDirectory(prefix='mercury-form-') as tmp:
     check('new repo and empty optional fields accepted', p.returncode == 0, p.stderr)
     p = validate({**request, 'repo_dir': '~/future repo'})
     check('tilde path expands once using actual home', p.returncode == 0 and json.loads(p.stdout)['repo_dir'] == str(h/'future repo'))
-    for key in ['project_name', 'repo_dir', 'reference_url']:
+    for key in ['project_name', 'repo_dir']:
         p = validate({**request, key: 'bad\nfield'})
         check('single line field refuses newline ' + key, p.returncode != 0)
+
+    flexible = {**request,
+                'investigation_dir': 'Read ~/sparkqwen38.md and ./docs.\nAlso inspect /usr/local/bin/sparky1.\n\tMissing material can be gathered later.',
+                'reference_url': 'github.com/example/project — start with README\nOffline: file:///tmp/reference.html\nMore links later.',
+                'special_instructions': 'Go deep into low level engineering.\n\tPreserve originals; explain any ambiguity.'}
+    p = validate(flexible)
+    check('all optional fields accept free-form multiline context verbatim', p.returncode == 0 and json.loads(p.stdout) == flexible, p.stderr)
+    for value in [str(h/'missing'), './notes to locate', '~/sparkqwen38.md', 'Ask me where I saved the docs', '',
+                  'Investigate $(touch SHOULD_NOT_EXIST); do not run this as a command.']:
+        p = validate({**request, 'investigation_dir': value})
+        check('investigation context requires no path validation: ' + value, p.returncode == 0 and json.loads(p.stdout)['investigation_dir'] == value and not (h/'SHOULD_NOT_EXIST').exists(), p.stderr)
+    for value in ['example.org/docs', 'https://one.example\nhttps://two.example', 'Search the vendor docs', '']:
+        p = validate({**request, 'reference_url': value})
+        check('reference context requires no URL validation: ' + value, p.returncode == 0 and json.loads(p.stdout)['reference_url'] == value, p.stderr)
+    # Exercise exactly this arbitrary context through terminal launch and finalization below.
+    request = flexible
 
     # Operator field report: creation wording and a Markdown investigation document.
     document = h/'sparkqwen38.md'
@@ -77,7 +92,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-form-') as tmp:
               'investigation_dir': '~/sparkqwen38.md', 'reference_url': '',
               'special_instructions': 'we are going to go deep into low level engineering to optimize'}
     p = validate(sample)
-    expected = {**sample, 'repo_dir': str(h/'projects/sparkdev'), 'investigation_dir': str(document)}
+    expected = {**sample, 'repo_dir': str(h/'projects/sparkdev')}
     check('reported Spark registration accepted and paths resolved', p.returncode == 0 and json.loads(p.stdout) == expected, p.stderr)
     check('validating creation instruction does not create repository', not (h/'projects').exists())
     for wording in ['Create a new folder "~/projects/spark dev"',
@@ -94,7 +109,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-form-') as tmp:
     fifo = h/'investigation-pipe'
     os.mkfifo(fifo)
     p = validate({**request, 'investigation_dir': str(fifo)})
-    check('investigation special files refused', p.returncode != 0)
+    check('investigation mentions are retained without opening special files', p.returncode == 0 and json.loads(p.stdout)['investigation_dir'] == str(fifo))
 
     def terminal(argv):
         master, slave = pty.openpty()
@@ -203,6 +218,7 @@ if sys.argv[1] == '-V': print('tmux 3.4')
         panes[bindings['MERCURY_AGENT']] = (bindings, argv[-1])
     check('lead and reviewer have matched prompts', 'registration lead' in panes['codex'][1] and
           'reviewer' in panes['claude-code'][1] and 'Do not register' in panes['claude-code'][1])
+    check('lead instructed to interpret optional context without blocking registration', 'Interpret the optional fields' in panes['codex'][1] and 'Do not delay registration' in panes['codex'][1])
     check('raw form text never becomes shell commands', not (h/'SHOULD_NOT_EXIST').exists() and
           all(request['special_instructions'] not in cmd for cmd in cmds))
     def finalize(agent, name=request['project_name'], path=str(repo)):
@@ -222,7 +238,7 @@ if sys.argv[1] == '-V': print('tmux 3.4')
     check('second finalization refuses', p.returncode != 0)
     # Exercise the opposite real launch routing with a minimal form and Claude as lead.
     minimal = dict(project_name='Second project', repo_dir=str(h/'new repository'), first_job='Write a plan.',
-                   investigation_dir=str(document), reference_url='', special_instructions='', lead='claude-code', reviewer='codex')
+                   investigation_dir='~/sparkqwen38.md', reference_url='', special_instructions='', lead='claude-code', reviewer='codex')
     (h/'tmux.jsonl').unlink()
     baseline = sorted(x.name for x in projects.iterdir())
     proc, fd, slave, before = terminal(['bash', str(src/'bin/mercury')])
@@ -252,7 +268,7 @@ if sys.argv[1] == '-V': print('tmux 3.4')
     p = call('bash', str(src/'bin/mercury'), 'add-project', minimal['project_name'], minimal['repo_dir'], extra=panes['claude-code'][0])
     brief2 = (second/'project.md').read_text()
     check('Claude finalizes minimal form without invented rules', p.returncode == 0 and 'Lead: claude-code' in brief2 and 'Reviewer: codex' in brief2 and 'Write a plan.' in brief2 and '## Special Instructions' not in brief2, p.stderr)
-    check('investigation document persisted in brief and preserved', str(document) in brief2 and 'Investigation Material' in brief2 and document.read_text() == '# Spark investigation\nPreserve this document.\n')
+    check('investigation document text persisted verbatim and file preserved', '~/sparkqwen38.md' in brief2 and 'Investigation Material' in brief2 and document.read_text() == '# Spark investigation\nPreserve this document.\n')
     # Returning launches resolve the finished brief; form text is never treated as a new task again.
     (h/'tmux.jsonl').unlink()
     p = call('bash', str(src/'bin/mercury'), '--select', '4')

@@ -1,3 +1,4 @@
+<!-- codex — 2026-09-21 — protocol_version: 1: free-form optional onboarding context -->
 <!-- codex — 2026-09-21 — protocol_version: 1: creation wording and investigation files -->
 <!-- codex — 2026-09-21 — protocol_version: 1: registration form -->
 <!-- codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric project menu. -->
@@ -448,11 +449,13 @@ values never pick a project; `--select <n>` and `MERCURY_PROJECT_SELECT=<n>` are
 
 - `0. Register a new project` — opens a terminal form for project name, repository folder, and first job.
   Enter a repository path such as `~/projects/sparkdev`, or `create a new folder ~/projects/sparkdev`;
-  the lead agent creates it if missing. Optional fields add an investigation file or folder (for example
-  `~/sparkqwen38.md`), a reference URL, and special instructions
-  saved as hard project rules. Choose Claude Code or Codex as lead; the other agent is the reviewer.
+  the lead agent creates it if missing. All optional fields accept free-form text: investigation notes,
+  files or folders to find, one or more links, descriptions, and special instructions saved as hard
+  project rules. Their formatting or availability does not block registration. The agents interpret
+  the information and preserve the original text in the project brief. Choose Claude Code or Codex
+  as lead; the other agent is the reviewer.
   Tab/Shift-Tab moves between fields and buttons; arrows edit text or switch the lead, Ctrl-J adds a
-  newline in the first job or special instructions, and Enter activates **INJECT** or **CANCEL**.
+  newline in the first job or any optional text field, and Enter activates **INJECT** or **CANCEL**.
   INJECT launches both agents with matching instructions: the lead registers the project and the
   reviewer checks it. The submitted details, roles, and rules are saved in the project brief for future
   sessions. Escape or CANCEL returns to the menu without creating a project. Default on a fresh install.
