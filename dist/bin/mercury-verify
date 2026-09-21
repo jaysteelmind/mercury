@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-21 — protocol_version: 1: competition team workflow
 # Verify Mercury collaboration assets without launching interactive agents.
 set -euo pipefail
 
@@ -135,7 +136,7 @@ verify_generic_tooling_group() {
   require_file "$APP_ROOT/packaging/manifest.tsv"
   require_file "$APP_ROOT/packaging/installed-command-contract.md"
 
-  for script in "$APP_ROOT/bin/mercury-workspace.sh" "$APP_ROOT/bin/mercury-install-state.sh" "$APP_ROOT/bin/mercury" "$APP_ROOT/bin/mercury-init" "$APP_ROOT/bin/mercury-intake" "$APP_ROOT/bin/mercury-live" "$APP_ROOT/bin/mercury-memory" "$APP_ROOT/bin/mercury-doctor" "$APP_ROOT/bin/mercury-verify" "$APP_ROOT/bin/mercury-session" "$APP_ROOT/bin/mercurynew" "$APP_ROOT/bin/mercury-package" "$APP_ROOT/bin/mercury-recorder" "$APP_ROOT/bin/mercury-ship" "$APP_ROOT/bin/mercury-forensics" "$APP_ROOT/bin/mercury-update" "$APP_ROOT/bin/mercury-release"; do
+  for script in "$APP_ROOT/bin/mercury-workspace.sh" "$APP_ROOT/bin/mercury-install-state.sh" "$APP_ROOT/bin/mercury" "$APP_ROOT/bin/mercury-init" "$APP_ROOT/bin/mercury-intake" "$APP_ROOT/bin/mercury-live" "$APP_ROOT/bin/mercury-memory" "$APP_ROOT/bin/mercury-doctor" "$APP_ROOT/bin/mercury-verify" "$APP_ROOT/bin/mercury-session" "$APP_ROOT/bin/mercurynew" "$APP_ROOT/bin/mercury-package" "$APP_ROOT/bin/mercury-recorder" "$APP_ROOT/bin/mercury-ship" "$APP_ROOT/bin/mercury-forensics" "$APP_ROOT/bin/mercury-update" "$APP_ROOT/bin/mercury-release" "$APP_ROOT/bin/mercury-team"; do
     if [ -x "$script" ]; then
       bash -n "$script" && ok "generic script syntax ok: $script" || fail "generic script syntax bad: $script"
     else

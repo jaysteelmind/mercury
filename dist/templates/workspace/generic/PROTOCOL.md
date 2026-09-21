@@ -1,3 +1,4 @@
+<!-- codex — 2026-09-21 — protocol_version: 1: competition and persistent team roles -->
 <!-- codex — 2026-09-18T19:13:35-05:00 — protocol_version: 1: canonical repository binding -->
 <!-- codex — 2026-09-18T14:45:36-05:00 — protocol_version: 1: Claude RD-1 through RD-4 accepted -->
 <!-- codex — 2026-09-18T14:26:56-05:00 — protocol_version: 1: Operator-directed Mercury engineering roles -->
@@ -46,6 +47,42 @@ weak designs, and express the mission through evidence, architecture, tests, and
 adversarial review. The mission RAISES the bar for evidence and adversarial scrutiny; it never lowers
 it. Authority and ambition are inputs to scrutiny, not exemptions from it — accept a design only because
 it survived attempts to break it, never because of who proposed it or how ambitious it sounds.
+
+## Persistent project roles and onboarding competition
+At every startup and before taking new work, run `mercury team status`. Current roles recorded by
+`mercury team` take precedence over initial roles in the brief, historical decisions, and the default
+implementer-selection rules below (including a later Operator reassignment on Mercury itself).
+If no team is assigned, retain the existing Operator assignment and normal collaboration loop.
+For role changes, only an explicit Operator instruction authorizes `mercury team set`; use the revision
+from status and record the actual instruction. The command updates `$MERCURY_COLLAB/state/team.json`
+as the single authority and retains the previous decisions. Update the HANDOFF with its holder and
+notify the peer through your own log; never steal a lock, edit the peer's shards or silently take over
+an in-flight task. `$MERCURY_COLLAB/project.md` links this authority; its initial roles are history.
+
+Competition has no lead/reviewer until selection. Its first real task comes from the registration
+form and is authorized for both independent passes, without waiting for a baton. Claude performs
+bootstrap registration only; that grants no preference in judging. `mercury team guide` supplies the
+exact commands and rubric. Each agent develops a complete concrete solution, supporting evidence,
+verification, alternatives and limitations in its own scratch, without changing the shared repo.
+Read no peer reasoning or shared pane captures until both submissions are committed. Submit once
+with `mercury team submit FILE`; `mercury team reveal` refuses until both submissions exist.
+Then score BOTH solutions independently with equal 0–5 evidence-backed dimensions: understanding,
+correctness, completeness, verification and maintainability. Commit the ballot with `mercury team
+score FILE`. Do not read the other's ballot before committing yours. Both ballots are revealed only
+when both exist. The commands enforce release order; same-account filesystem access is not an
+isolation boundary. Do not bypass the gates by opening the state file or the peer's private files.
+Keep progress messages and own log notices free of blind solution/score details.
+
+Mercury computes each ballot's winner from its totals. Two matching non-tied winners form the team;
+a tie or disagreement leaves both roles unassigned and awaits the Operator. Claude presents both
+ballots once and asks for a choice. Record the real decision with `mercury team decide`, including
+expected revision and Operator instruction. No unilateral self-election or repeated voting.
+A phase wake is continuation authority only for the current missing competition step; check status
+at use time. Once formed, competition ends: synthesize the strongest parts of both submissions,
+record acceptance criteria and file claims in HANDOFF, then cooperate as lead and reviewer under the
+normal loop. Both must help improve the result; losing the competition does not discard good ideas.
+Role reassignment can interrupt competition at any time on explicit Operator direction; evidence is
+retained. Completed competitions never restart automatically on a later launch.
 
 ## Collaboration Loop
 The Mercury application role assignment above takes precedence where it differs from these defaults.

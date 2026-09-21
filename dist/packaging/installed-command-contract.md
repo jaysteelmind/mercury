@@ -1,3 +1,4 @@
+<!-- codex — 2026-09-21 — protocol_version: 1: competition and persistent team roles -->
 <!-- codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric project menu. -->
 <!-- codex — 2026-09-20 — protocol_version: 1: migration reference and memory continuity -->
 # Current migration continuity boundary
@@ -900,3 +901,29 @@ legacy homes name migration; unsupported markers refuse; incomplete supported ho
 No archive/reset calls remain in this entry point. Help remains available. Existing archive list and
 restore commands retain their explicit recovery behavior. General legacy launch/registration retirement
 is a remaining step; historical archive/reset clauses above describe the previous implementation.
+
+## Team competition and role maintenance
+- `mercury team` uses the selected v2 project binding. `status` (default), `guide` and `reveal` are read-only.
+- The interactive form selects Claude lead, Codex lead or Competition. Existing fixed-role JSON remains
+  compatible; Competition stores `lead: competition`, `reviewer: unassigned`. Claude alone performs
+  bootstrap registration, which assigns no project lead. The brief links current team authority.
+- Initial defaults come from `state/registration.json`. The first team mutation publishes `state/team.json`
+  using a kernel lock and atomic rename; it snapshots the first job and retains immutable submissions,
+  ballots, roles, revision and audit history. No automatic replay, destructive reset or role inference.
+- `submit FILE` requires the bound agent identity and a single UTF-8 solution; `score FILE` accepts exactly
+  the two candidates with all five 0–5 criteria and evidence. Duplicate commitments, early scores and early
+  reveals refuse. Both submissions are revealed together; scores remain sealed until both exist.
+- Matching non-tied winners (computed from totals) form the team automatically. Ties or disagreement enter
+  `awaiting-operator`. `decide AGENT --expect-revision N --operator-request TEXT` records the actual
+  Operator choice. `set` takes the same arguments and can reassign roles at any phase, retaining evidence.
+  These record an Operator instruction; they are not an authentication mechanism for same-account agents.
+- No project record header, user context, peer shard or HANDOFF is rewritten by team commands. Agents
+  coordinate HANDOFF/claims after a change; state/team.json is the sole current role authority and old
+  role wording in the brief is historical. Legacy projects without team state keep prior assignments.
+- `mercury-live` polls the safe status view and wakes both agents once per observed phase/revision using
+  handoff transport. Wakes contain no submission/score content and instruct agents to ignore stale events.
+  Automatic handoff disable is respected. Registration-ready competition state also produces a wake.
+- Agents honor procedural blindness: no direct state-file, peer-note, log or pane reads during blind
+  stages, no shared-repository changes before team formation. This is not OS-level isolation.
+- Regression suites: `tests/mercury-team.test.sh`, `tests/mercury-team-wake.test.sh` and the real-PTY
+  `tests/mercury-registration-form.test.sh`. The helper and support file ship through package/install/update.

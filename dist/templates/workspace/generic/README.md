@@ -1,3 +1,4 @@
+<!-- codex — 2026-09-21 — protocol_version: 1: competition and persistent team roles -->
 <!-- codex — 2026-09-21 — protocol_version: 1: free-form optional onboarding context -->
 <!-- codex — 2026-09-21 — protocol_version: 1: creation wording and investigation files -->
 <!-- codex — 2026-09-21 — protocol_version: 1: registration form -->
@@ -449,15 +450,16 @@ values never pick a project; `--select <n>` and `MERCURY_PROJECT_SELECT=<n>` are
 
 - `0. Register a new project` — opens a terminal form for project name, repository folder, and first job.
   Enter a repository path such as `~/projects/sparkdev`, or `create a new folder ~/projects/sparkdev`;
-  the lead agent creates it if missing. All optional fields accept free-form text: investigation notes,
+  the registering agent creates it if missing. All optional fields accept free-form text: investigation notes,
   files or folders to find, one or more links, descriptions, and special instructions saved as hard
   project rules. Their formatting or availability does not block registration. The agents interpret
   the information and preserve the original text in the project brief. Choose Claude Code or Codex
-  as lead; the other agent is the reviewer.
+  as lead; the other agent is the reviewer. Or choose **Competition** to leave both roles unassigned
+  while they independently tackle and evaluate the first real task.
   Tab/Shift-Tab moves between fields and buttons; arrows edit text or switch the lead, Ctrl-J adds a
   newline in the first job or any optional text field, and Enter activates **INJECT** or **CANCEL**.
-  INJECT launches both agents with matching instructions: the lead registers the project and the
-  reviewer checks it. The submitted details, roles, and rules are saved in the project brief for future
+  INJECT launches both agents with matching instructions: with fixed roles the lead registers and the
+  reviewer checks it; in Competition Claude only registers, then both perform independent blind passes. The submitted details, roles, and rules are saved in the project brief for future
   sessions. Escape or CANCEL returns to the menu without creating a project. Default on a fresh install.
   Scripted `--select 0`, `MERCURY_PROJECT_SELECT=0`, `mercury new`, and dry runs keep their existing
   conversation-first behavior and do not open the form. v2 home: the project's permanent id,
@@ -699,3 +701,20 @@ does and the full agent/Operator I/O — for permanent history and as a future t
   versions remove half-built sessions automatically when session setup fails.
 
 <!-- codex — 2026-09-12T00:10:29-05:00 — protocol_version: 1: repair rollback recovery-path contract -->
+
+## Competition and changing the team
+Menu **0** offers Claude lead, Codex lead, or **Competition** in the agent selector (Space/arrows).
+Competition leaves both roles unassigned. Mercury guides independent blind passes of the first real
+task, holds both submissions until both are committed, and then guides independent scoring of both
+solutions. The shared rubric covers understanding, correctness, completeness, verification and
+maintainability. The same winner in both evaluations becomes lead; the other agent becomes reviewer.
+For ties or disagreement, Mercury has the agents present their evaluations for you to choose.
+
+After selection the competition ends. The team combines the strongest parts of both solutions and
+works together. Tell either agent whenever you want to change roles; it records your instruction with
+`mercury team set` and coordinates the handoff. The durable authority is
+`$MERCURY_COLLAB/state/team.json`, exposed through `mercury team status`; the initial registration
+remains historical context. `mercury team guide` provides the exact submission, scoring and role-change
+commands. Phase changes wake both panes using the existing handoff transport; disabling automatic
+handoff leaves the workflow available through the commands. Same-account agents must honor the blind
+pass rules: command gates are not filesystem isolation. No additional judge account or model is needed.

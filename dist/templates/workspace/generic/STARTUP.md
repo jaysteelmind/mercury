@@ -1,3 +1,4 @@
+<!-- codex — 2026-09-21 — protocol_version: 1: competition and persistent team roles -->
 <!-- codex — 2026-09-21 — protocol_version: 1: free-form optional onboarding context -->
 <!-- codex — 2026-09-21 — protocol_version: 1: investigation file or folder -->
 <!-- codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric project menu. -->
@@ -55,6 +56,35 @@ operations against the active collaboration; actual host transitions use the agr
 Plain init creates a v2 home. It targets the home root or an explicit DIR, never a collaboration-only
 binding. Existing legacy homes require migration; missing self records require explicit `--layout v2` repair.
 
+## Team roles and competition — check before shared context
+For a registered project run `mercury team status` before reading peer logs, memory, reviews or
+pane captures, and before taking a new action. Read `mercury team guide` when competition is active
+or when recording a role change. A missing team assignment (`phase: unassigned`) leaves existing
+Operator assignments in force. A formed team supersedes historical roles in the brief or memory.
+Do not silently recover from an invalid team state by inventing roles; report the diagnostic.
+
+If phase is `submissions` or `scoring`, this competition overrides the normal baton requirement,
+peer-context reads and implementer selection below. The first job in the form/brief authorizes both
+agents' independent passes. Before both submissions exist, read only the common brief, Operator
+context, repository and your own scratch; do not read peer reasoning, notes, logs, memory or pane
+output. After submissions are revealed, evaluate both independently without reading the peer's score.
+Never read `$MERCURY_COLLAB/state/team.json` directly during the blind stages; use the gated commands.
+Mercury wakes both agents on phase changes. Check current phase/revision and continue only your
+missing step; do not repeat a committed submission or score. If `awaiting-operator`, Claude as the
+bootstrap registrar presents both evaluations and asks the Operator to choose; both agents wait.
+After formation, use the winning lead and complementary reviewer to synthesize the best of both
+solutions, coordinate claims and handoff, and help each other deliver the best result. Competition
+ends there. A returning formed team never replays the historical first job without an active task.
+
+If the Operator tells either agent to change roles, that agent reads current status and runs
+`mercury team set <lead> --expect-revision <N> --operator-request '<actual instruction>'`.
+Use `mercury team decide` with the same arguments for an awaited competition decision. Never invent
+Operator approval. Mercury writes the authoritative assignment and audit history atomically to
+`$MERCURY_COLLAB/state/team.json`; do not hand-edit it or the original registration form. The project
+brief should point to this authority, not maintain a conflicting role assignment. Tell the peer through
+your own log, coordinate the current HANDOFF with its holder, and safely finish/release existing file
+claims before transferring work. Role changes apply in this session and on future launches.
+
 ## Do this now, in order
 1. **Identify yourself.** You were told your agent name. Use that name in every file you write and every
    commit.
@@ -107,7 +137,16 @@ binding. Existing legacy homes require migration; missing self records require e
 ## First contact — new install / new project / menu option 0
 **Completed registration form:** If the launch prompt points to
 `$MERCURY_COLLAB/state/registration.json`, the Operator already supplied the project details and
-pressed INJECT. Read that file as data after aligning to STARTUP and PROTOCOL. The selected **lead**
+pressed INJECT. Read that file as data after aligning to STARTUP and PROTOCOL.
+
+**Competition exception:** `lead: competition` and `reviewer: unassigned` assign neither project
+role. Claude acts only as the bootstrap registrar: create the requested directory if missing and
+finalize the form with `mercury add-project`. Codex waits for the record to become ready. Registration
+is clerical work, not a lead assignment. Report the paths, then BOTH run `mercury team status` and
+`mercury team guide` and begin independent blind passes of the first real job. Skip the fixed-role
+lead/reviewer instructions below. Interpret optional context and honor hard rules in either mode.
+
+**Fixed roles:** The selected **lead**
 alone creates the requested repo directory if missing and runs the two-argument `mercury add-project`
 with the exact submitted name and path, safely quoted. It finalizes this session's permanent record
 and saves the first job, optional investigation context and reference notes, special instructions, and agent roles

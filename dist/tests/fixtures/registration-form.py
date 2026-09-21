@@ -269,6 +269,35 @@ if sys.argv[1] == '-V': print('tmux 3.4')
     brief2 = (second/'project.md').read_text()
     check('Claude finalizes minimal form without invented rules', p.returncode == 0 and 'Lead: claude-code' in brief2 and 'Reviewer: codex' in brief2 and 'Write a plan.' in brief2 and '## Special Instructions' not in brief2, p.stderr)
     check('investigation document text persisted verbatim and file preserved', '~/sparkqwen38.md' in brief2 and 'Investigation Material' in brief2 and document.read_text() == '# Spark investigation\nPreserve this document.\n')
+    # Competition is a third selection, with registration clerical work separate from team roles.
+    (h/'tmux.jsonl').unlink()
+    baseline = sorted(x.name for x in projects.iterdir())
+    competition = {**minimal, 'project_name':'Competition project', 'repo_dir':str(h/'competition repo'),
+                   'lead':'competition', 'reviewer':'unassigned'}
+    proc, fd, slave, before = terminal(['bash', str(src/'bin/mercury')])
+    read_until(proc, fd, b'Select ['); os.write(fd,b'0\n'); read_until(proc,fd,b'INJECT')
+    for key in ['project_name','repo_dir','first_job','investigation_dir','reference_url','special_instructions']:
+        paste(competition[key]); os.write(fd,b'\t')
+    os.write(fd,b'  ')
+    read_until(proc,fd,b'Competition: both roles unassigned')
+    os.write(fd,b'\t\r')
+    rc,out=finish(proc,fd,slave,before)
+    check('competition selected through real TUI',rc==0,out)
+    third=next(x for x in projects.iterdir() if x.name not in baseline and (x/'project.md').is_file())
+    check('competition request assigns neither role',json.loads((third/'state/registration.json').read_text())==competition)
+    calls=[json.loads(x) for x in (h/'tmux.jsonl').read_text().splitlines()]
+    panes={}
+    for x in calls:
+        if x[0]!='send-keys' or '-l' not in x: continue
+        argv=shlex.split(x[-1]); bindings=dict(x.split('=',1) for x in argv if x.startswith('MERCURY_') and '=' in x)
+        if 'MERCURY_AGENT' in bindings: panes[bindings['MERCURY_AGENT']]=(bindings,argv[-1])
+    check('both prompts require competition without assigning lead',all('Neither agent is lead or reviewer' in p[1] and 'mercury team guide' in p[1] for p in panes.values()))
+    check('only bootstrap registrar creates repository', 'bootstrap registrar' in panes['claude-code'][1] and 'Do not register' in panes['codex'][1])
+    Path(competition['repo_dir']).mkdir()
+    p=call('bash',str(src/'bin/mercury'),'add-project',competition['project_name'],competition['repo_dir'],extra=panes['codex'][0])
+    check('competitor cannot race bootstrap registration',p.returncode!=0)
+    p=call('bash',str(src/'bin/mercury'),'add-project',competition['project_name'],competition['repo_dir'],extra=panes['claude-code'][0])
+    check('bootstrap finalizes without team assignment',p.returncode==0 and 'Initial roles: unassigned (Competition)' in (third/'project.md').read_text(),p.stderr)
     # Returning launches resolve the finished brief; form text is never treated as a new task again.
     (h/'tmux.jsonl').unlink()
     p = call('bash', str(src/'bin/mercury'), '--select', '4')

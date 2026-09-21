@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-21 — protocol_version: 1: competition team workflow
 # codex — 2026-09-21T04:03:36.534993+00:00 — protocol_version: 1: preserve migration reference helper in fresh app homes.
 # codex — 2026-09-09T18:40:00-05:00 — protocol_version: 1
 # codex — 2026-09-18 — protocol_version: 1: default-v2 homes and explicit state-only project baseline.
@@ -276,6 +277,7 @@ build_managed_scaffold() {
   fi
   # The migration command loads this support file from its application tree.
   copy_file "$SOURCE_ROOT/packaging/migration-references.pl" "$target/packaging/migration-references.pl" || return 1
+  copy_file "$SOURCE_ROOT/packaging/team.pl" "$target/packaging/team.pl" || return 1
   # Ship the installer: packaging/manifest.tsv classes install.sh as shipped and mercury-update
   # requires it inside the built export, so a workspace without it cannot self-package as an update
   # source (20260709-ship-gate-fixes found this the hard way).

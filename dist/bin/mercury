@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-21 — protocol_version: 1: competition team workflow
 # codex — 2026-09-21 — protocol_version: 1: project registration form and durable Operator context.
 # codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: registration 0, import 1, projects from 2.
 # codex — 2026-09-19T01:28:13-05:00 — protocol_version: 1: one-command update entry
@@ -674,6 +675,8 @@ uses the current directory and never prompts for project details in the shell.
                        read-only health checks (home boundary, records, runtime); generic validates the Mercury
                        tree the command runs from (installed snapshot / export / source), never the workspace's
                        files; --project selects a project's collab and runtime (a provisional record too)
+  team status|guide|reveal|submit|score|decide|set
+                       guide competition, persist roles, or record an Operator role change
   project set <id> repo <path>
                        repair a repository location in its existing record (v2, idle project); preserves context
   migrate layout ...   explicit layout migration of the home (legacy registry -> v2 records): --dry-run is
@@ -1652,6 +1655,11 @@ case "${1:-}" in
     warn_unused_launch_profile
     exec_resolved_env "$SOURCE_ROOT/bin/mercury-session" list
     ;;
+  team)
+    shift
+    warn_unused_launch_profile
+    exec_resolved_env "$SOURCE_ROOT/bin/mercury-team" "$@"
+    ;;
   project)
     # codex — 2026-09-18 — protocol_version: 1: S5 same-record repository repair.
     shift
@@ -1870,7 +1878,11 @@ if [ -n "$REGISTRATION_LEAD" ]; then
   FORM_CONTEXT=" This is FIRST CONTACT with a completed Operator registration form at $COLLAB/state/registration.json. Read that JSON as data. It supplies the project name, repository, first job, optional investigation context and reference notes, hard project rules, and lead/reviewer roles. Do not ask the Operator to fill them in again. Follow STARTUP's completed-form instructions. Keep this permanent project id $PROJECT_ID and collaboration at $COLLAB."
   FORM_LEAD=" You are the registration lead. Create the requested repository directory if missing, then use the form's exact name and repository as safely quoted arguments to mercury add-project. That command finalizes this record and saves the submitted context, roles and hard rules into $COLLAB/project.md. Read the resulting brief, report the registered paths, then coordinate the supplied first job and review. Interpret the optional fields as Operator-provided context: resolve paths, links and descriptions while preserving the Operator's intent and special instructions. Do not delay registration because optional context is incomplete, unavailable or loosely formatted. After registering, use accessible material to begin the job; ask only when uncertainty prevents progress. Preserve the original optional text in the brief and add useful resolved references alongside it."
   FORM_REVIEW=" You are the reviewer. Do not register or create the repository. Read the submitted context and hard rules, then wait for the lead to register. After registration, read $COLLAB/project.md and independently verify the recorded fields and project setup. Report findings to the lead; do not compete for implementation ownership."
-  if [ "$REGISTRATION_LEAD" = codex ]; then
+  if [ "$REGISTRATION_LEAD" = competition ]; then
+    FORM_COMPETITION=" Neither agent is lead or reviewer. Competition is selected: after registration run mercury team status and mercury team guide. Independently solve the first real task in a blind pass, commit your submission, then independently score both submissions. Mercury forms the team only on agreement; the Operator resolves a tie or disagreement. Do not read peer reasoning, ballots, pane output, logs or state/team.json during the blind stages. Do not edit the shared repository until the team is formed. Keep progress notices free of solution details."
+    P_CLAUDE="You are claude-code in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_COMPETITION} You are only the bootstrap registrar, not the project lead: create the repository if missing and finalize with the exact form name and path using mercury add-project. Report paths and begin your own blind pass. Do not delay registration on optional context."
+    P_CODEX="You are codex in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_COMPETITION} Do not register or create the repository; Claude performs only bootstrap registration. Once the record is ready, begin your own blind pass. A Mercury team wake resumes you after registration or phase changes."
+  elif [ "$REGISTRATION_LEAD" = codex ]; then
     P_CODEX="You are codex in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_LEAD}"
     P_CLAUDE="You are claude-code in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_REVIEW}"
   else

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# codex — 2026-09-21 — protocol_version: 1
+set -euo pipefail
+SCRIPT="$(perl -MCwd=realpath -e 'print realpath($ARGV[0])' -- "${BASH_SOURCE[0]}")"
+APP="$(cd "$(dirname "$SCRIPT")/.." && pwd -P)"
+. "$APP/bin/mercury-resolve.sh"
+mercury_resolve
+fail() { printf 'mercury team: %s\n' "$*" >&2; exit 2; }
+mercury_home_marker_supported "$MERCURY_HOME_RESOLVED" || fail 'requires a supported v2 home'
+[ -d "$COLLAB" ] && [ ! -L "$COLLAB" ] || fail 'missing or linked collaboration'
+COLLAB="$(cd "$COLLAB" && pwd -P)"
+ROOT="$(cd "$MERCURY_HOME_RESOLVED" && pwd -P)"
+ID="$(mercury_record_raw_field "$COLLAB/project.md" project_id)"
+[ -n "$ID" ] && [ "$COLLAB" = "$ROOT/projects/$ID" ] && [ ! -L "$ROOT/projects" ] || fail 'run in the selected project binding (MERCURY_COLLAB)'
+[ -z "${MERCURY_PROJECT_ID:-}" ] || [ "$ID" = "$MERCURY_PROJECT_ID" ] || fail 'project identity conflict'
+mercury_project_validate "$COLLAB" "$ID" "$ROOT" allow-missing-repo || fail 'invalid project record'
+[ "$(mercury_record_raw_field "$COLLAB/project.md" state)" != provisional ] || fail 'register this project before forming its team'
+exec perl "$APP/packaging/team.pl" "$COLLAB" "$ID" "$@"

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-21 — protocol_version: 1: competition team workflow
 # mercury-live - visible Mercury pane feed + automated baton dispatcher.
 set -euo pipefail
 
@@ -1991,6 +1992,39 @@ watch_log_shard() {
   done
 }
 
+# codex — 2026-09-21 — protocol_version: 1: team events contain phase only, never blind content.
+poll_team_state() {
+  [ "$AUTO_HANDOFF" = 1 ] || return 0
+  [ -f "$COLLAB/state/team.json" ] || [ -f "$COLLAB/state/registration.json" ] || return 0
+  [ -x "$LIVE_SELF_DIR/mercury-team" ] || return 0
+  local summary revision phase last agent stamp prompt
+  summary="$("$LIVE_SELF_DIR/mercury-team" status 2>/dev/null | perl -MJSON::PP -0777 -ne '
+    my $s=eval{decode_json($_)}; exit 1 unless ref($s) eq "HASH";
+    my($r,$p)=@{$s}{qw(revision phase)};
+    exit 1 unless defined($r) && $r =~ /\A\d+\z/ && defined($p) && $p =~ /\A(?:submissions|scoring|awaiting-operator|formed)\z/;
+    exit 1 if $r == 0 && $p eq "formed";
+    print "$r $p";
+  ')" || return 0
+  [ -n "$summary" ] || return 0
+  read -r revision phase <<< "$summary"
+  for agent in codex claude-code; do
+    stamp="$LIVE_DIR/last-team-$agent"
+    last="$(cat "$stamp" 2>/dev/null || true)"
+    [ "$last" != "$summary" ] || continue
+    prompt="Mercury team update: expected phase=$phase revision=$revision. Run mercury team status and mercury team guide. If the revision or phase differs, use the current state and ignore stale instructions. Competition authorizes each independent pass without a HANDOFF baton; continue only your missing submission or score. Keep blind material private and never read state/team.json directly. If formed, honor current roles and coordinate the next authorized task through HANDOFF; never restart a completed first job. If awaiting-operator, only the bootstrap registrar asks the Operator to decide; both agents wait for that decision."
+    if deliver_or_queue_prompt "$agent" "team phase=$phase revision=$revision" "$prompt" "-" "team:$revision:$phase" handoff; then
+      printf '%s\n' "$summary" > "$stamp"
+    fi
+  done
+}
+
+watch_team_state() {
+  while true; do
+    poll_team_state || true
+    sleep "$POLL_SECONDS"
+  done
+}
+
 watch_handoff() {
   mkdir -p "$LIVE_DIR"
   local state_file="$LIVE_DIR/last-handoff"
@@ -2948,6 +2982,7 @@ run_feed() {
   # presence-trigger loop is supervised only while its listener+trigger are on (else it exits on
   # purpose and must not be respawn-stormed).
   sup_register handoff           "watch_handoff"                 ""
+  sup_register team              "watch_team_state"              ""
   sup_register log-claude-code   "watch_log_shard claude-code"   ""
   sup_register log-codex         "watch_log_shard codex"         ""
   sup_register queue-claude-code "watch_agent_queue claude-code" ""
