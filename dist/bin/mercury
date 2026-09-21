@@ -322,6 +322,60 @@ mercury_apply_selection() {
   printf 'mercury: selected project=%s collab=%s repo=%s\n' "$PICKED_NAME" "$MERCURY_COLLAB" "$MERCURY_PROJECT" >&2
 }
 
+# codex — 2026-09-21 — protocol_version: 1: compact menu; selection stays in the existing dispatcher.
+mercury_menu_row() {
+  local number="$1" label="$2" mark=' '
+  [ "$number" -ne "$default_sel" ] || mark="$menu_pointer"
+  if [ "$number" -eq "$default_sel" ]; then
+    printf '  %s%s  %d. %s%s\n' "$menu_orange" "$mark" "$number" "$label" "$menu_reset" >&2
+  else
+    printf '     %s%d.%s %s\n' "$menu_orange" "$number" "$menu_reset" "$label" >&2
+  fi
+}
+mercury_terminal_menu() {
+  local menu_orange='' menu_muted='' menu_reset='' menu_pointer='>' unicode=0
+  local width="${COLUMNS:-}" palette='' locale_name="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" i=3 nm rule
+  case "$width" in ''|*[!0-9]*) width="$(tput cols 2>/dev/null || printf 80)" ;; esac
+  case "$width" in ''|*[!0-9]*) width=80 ;; esac
+  # A leading zero must not turn terminal width into an octal arithmetic expression.
+  width=$((10#$width)); [ "$width" -gt 0 ] || width=80
+  if [ "${TERM:-dumb}" != dumb ]; then
+    case "$locale_name" in *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) unicode=1; menu_pointer='›' ;; esac
+  fi
+  if [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
+    case "${COLORTERM:-}:${TERM:-}" in
+      *truecolor*|*24bit*|*-direct*) menu_orange=$'\033[1;38;2;204;85;0m' ;;
+      *) palette="$(tput colors 2>/dev/null || printf 0)"
+         case "$palette" in ''|*[!0-9]*) palette=0 ;; esac
+         if [ "$palette" -ge 256 ]; then menu_orange=$'\033[1;38;5;166m'
+         elif [ "$palette" -ge 8 ]; then menu_orange=$'\033[1;33m'; fi ;;
+    esac
+    if [ -n "$menu_orange" ]; then menu_muted=$'\033[2m'; menu_reset=$'\033[0m'; fi
+  fi
+  if [ "$unicode" -eq 1 ] && [ "$width" -ge 30 ]; then
+    printf '  %s╔╦╗╔═╗╦═╗╔═╗╦ ╦╦═╗╦ ╦\n  ║║║║╣ ╠╦╝║  ║ ║╠╦╝╚╦╝\n  ╩ ╩╚═╝╩╚═╚═╝╚═╝╩╚═ ╩%s\n' "$menu_orange" "$menu_reset" >&2
+  else
+    printf '  %sMERCURY%s\n' "$menu_orange" "$menu_reset" >&2
+  fi
+  printf '  For real engineers that code without limits\n' >&2
+  rule='----------------------------------------------'
+  [ "$unicode" -eq 0 ] || rule='──────────────────────────────────────────────'
+  # Bash character slicing follows the locale; the ASCII fallback also works in the C locale.
+  if [ "$width" -lt 48 ]; then rule="${rule:0:$((width > 2 ? width - 2 : 1))}"; fi
+  printf '  %s%s%s\n' "$menu_muted" "$rule" "$menu_reset" >&2
+  if [ "$count" -eq 0 ]; then printf '  Your next project starts here. Choose 0 to get started.\n' >&2; fi
+  printf '  %sSTART SOMETHING%s\n' "$menu_muted" "$menu_reset" >&2
+  mercury_menu_row 0 'Register a new project'
+  mercury_menu_row 1 'Import a project'
+  printf '  %sYOUR PROJECTS%s\n' "$menu_muted" "$menu_reset" >&2
+  mercury_menu_row 2 Mercury
+  for nm in ${names[@]+"${names[@]}"}; do mercury_menu_row "$i" "$nm"; i=$((i + 1)); done
+  for nm in ${unselectable[@]+"${unselectable[@]}"}; do printf '     -  %s\n' "$nm" >&2; done
+  printf '  %s%s%s\n' "$menu_muted" "$rule" "$menu_reset" >&2
+  if [ "$default_sel" -eq 0 ]; then nm='Enter starts registration'; else nm="Enter opens ${names[0]}"; fi
+  printf '  %s%s · Ctrl+C exits%s\n' "$menu_muted" "$nm" "$menu_reset" >&2
+}
+
 mercury_select_project() {
   PICKED_NAME=""; PICKED_SESSION=""; PICKED_BRIEF=""; FIRST_CONTACT=0; IMPORT_MODE=0; MERCURY_SELF_SELECTED=0
   # S1: inherited paths never select a launch (a pane's or profile's MERCURY_HOME/PROJECT would otherwise
@@ -341,38 +395,41 @@ mercury_select_project() {
   if [ -n "$SELECT_ARG" ]; then
     mercury_apply_selection "$SELECT_ARG" "$count" ${names[@]+"${names[@]}"}; return $?
   fi
-  # First-run guidance: when nothing is registered yet, explain what "0. Register a new project" does and how to
-  # register non-interactively. The menu is still shown below (Operator choice: always show the menu).
-  if [ "$count" -eq 0 ]; then
-    printf '\nMercury is installed, but no projects are registered yet.\n' >&2
-    printf 'Choose "0. Register a new project" to fill in the form, then INJECT to have the agents\n' >&2
-    printf 'register your project (name, repo path, first job). Or register it yourself:\n' >&2
-    printf '  mercury add-project "<name>" "<repo_dir>"\n' >&2
-    printf 'then run `mercury` again to pick it from this menu.\n' >&2
+  local top=$((count + 2)) default_sel=0
+  [ "$count" -lt 1 ] || default_sel=3
+  if [ -t 2 ]; then
+    mercury_terminal_menu
+  else
+    # First-run guidance: when nothing is registered yet, explain what "0. Register a new project" does and how to
+    # register non-interactively. The menu is still shown below (Operator choice: always show the menu).
+    if [ "$count" -eq 0 ]; then
+      printf '\nMercury is installed, but no projects are registered yet.\n' >&2
+      printf 'Choose "0. Register a new project" to fill in the form, then INJECT to have the agents\n' >&2
+      printf 'register your project (name, repo path, first job). Or register it yourself:\n' >&2
+      printf '  mercury add-project "<name>" "<repo_dir>"\n' >&2
+      printf 'then run `mercury` again to pick it from this menu.\n' >&2
+    fi
+    printf '\nMercury projects:\n' >&2
+    printf '  0. Register a new project\n' >&2
+    printf '  1. Import a project\n' >&2
+    # Mercury is the first project; registered projects follow in creation order.
+    printf '  2. Mercury\n' >&2
+    local i=3 nm
+    # ${names[@]+...} guard: bash < 4.4 (notably macOS stock 3.2.57, which `#!/usr/bin/env bash`
+    # resolves to on a stock Mac) treats expanding an EMPTY array under `set -u` as a fatal
+    # unbound-variable error, killing a fresh install at menu render. 4.4+ exempts empty arrays.
+    for nm in ${names[@]+"${names[@]}"}; do printf '  %d. %s\n' "$i" "$nm" >&2; i=$((i + 1)); done
+    # v2: invalid records and legacy registry rows are shown unnumbered (never selectable, never silently hidden)
+    for nm in ${unselectable[@]+"${unselectable[@]}"}; do printf '  -  %s\n' "$nm" >&2; done
   fi
-  printf '\nMercury projects:\n' >&2
-  printf '  0. Register a new project\n' >&2
-  printf '  1. Import a project\n' >&2
-  # Mercury is the first project; registered projects follow in creation order.
-  printf '  2. Mercury\n' >&2
-  local i=3 nm
-  # ${names[@]+...} guard: bash < 4.4 (notably macOS stock 3.2.57, which `#!/usr/bin/env bash`
-  # resolves to on a stock Mac) treats expanding an EMPTY array under `set -u` as a fatal
-  # unbound-variable error, killing a fresh install at menu render. 4.4+ exempts empty arrays.
-  for nm in ${names[@]+"${names[@]}"}; do printf '  %d. %s\n' "$i" "$nm" >&2; i=$((i + 1)); done
-  # v2: invalid records and legacy registry rows are shown unnumbered (never selectable, never silently hidden)
-  for nm in ${unselectable[@]+"${unselectable[@]}"}; do printf '  -  %s\n' "$nm" >&2; done
-  local top=$((count + 2))
-  # Default selection: the first registered project (menu number 3), or "0. Register a new project" when
-  # none exist yet. Mercury self mode (2) is always an explicit Operator choice, never a default.
-  local default_sel=0; [ "$count" -ge 1 ] && default_sel=3
   local sel="${SELECT_ARG:-${MERCURY_PROJECT_SELECT:-}}" interactive=0 form_rc
   if [ -z "$sel" ]; then
     if [ -n "${MERCURY_DRY:-}" ]; then
       # --dry-run must never block on input and must write nothing: take the default non-interactively.
       sel="$default_sel"
     else
-      printf 'Select [0-%d] (default %d): ' "$top" "$default_sel" >&2
+      if [ -t 2 ]; then printf '  Choose a number [0-%d] > ' "$top" >&2
+      else printf 'Select [0-%d] (default %d): ' "$top" "$default_sel" >&2; fi
       if [ -t 0 ]; then interactive=1; read -r sel || exit 130
       elif [ -r /dev/tty ] && ( : </dev/tty ) 2>/dev/null; then interactive=1; read -r sel </dev/tty || exit 130
       else read -r sel || sel=""; fi

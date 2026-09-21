@@ -445,6 +445,14 @@ transport returns without sending (regression fixture tests/fixtures/codex-trust
 ready prompt dispatches normally. Dialog detection for other CLI versions is not guaranteed by that fixture.
 
 ## Launcher project menu
+<!-- codex — 2026-09-21 — protocol_version: 1: compact terminal presentation -->
+The interactive menu has a compact three-line Mercury wordmark in burnt orange and the tagline
+“For real engineers that code without limits”. Registration/import and existing projects have separate
+headings with no blank spacer rows. The default choice is highlighted; Enter opens that choice.
+Truecolor terminals use #CC5500; 256-colour terminals use the nearest orange palette colour.
+`NO_COLOR` disables colour. Narrow or non-Unicode terminals use a plain Mercury heading; redirected
+output keeps the plain menu format. Numeric choices and project ordering are unchanged.
+
 
 Running `mercury` with no arguments shows the project menu (inherited `MERCURY_PROJECT`/`MERCURY_COLLAB`
 values never pick a project; `--select <n>` and `MERCURY_PROJECT_SELECT=<n>` are the explicit selectors):
