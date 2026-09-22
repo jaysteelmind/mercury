@@ -1,4 +1,4 @@
-# codex — 2026-09-22 — protocol_version: 1: compact, width-adaptive status dashboard
+# codex — 2026-09-22 — protocol_version: 1: compact, regular-weight status dashboard
 """Dashboard rendering on a private tmux server: identity, real handoff, sizes and terminal fallbacks."""
 import hashlib, os, re, shlex, shutil, socket, subprocess, sys, tempfile, time, unicodedata
 from pathlib import Path
@@ -9,6 +9,16 @@ def check(name,ok,detail=''):
  assert ok,name+': '+str(detail)[-3500:]
  passed+=1; print('PASS '+name,flush=True)
 def cells(s): return sum(0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in ('W','F') else 1 for c in s)
+def weighted(text):
+ # RGB/indexed colour components are data, not bold/faint SGR attributes.
+ for sequence in re.findall(r'\x1b\[([0-9;]*)m',text):
+  codes=[int(s or 0) for s in sequence.split(';')];i=0
+  while i<len(codes):
+   if codes[i] in (38,48) and i+1<len(codes) and codes[i+1] in (2,5):i+=5 if codes[i+1]==2 else 3
+   else:
+    if codes[i] in (1,2):return True
+    i+=1
+ return False
 with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
  home=Path(temp); sock=home/'tmux'; repo=home/'sparkdev';repo.mkdir()
  env=dict(HOME=temp,PATH='/usr/bin:/bin',SHELL='/bin/bash',LANG='C.UTF-8',TERM='xterm-256color',COLORTERM='truecolor',MERCURY_DISABLE_LOCAL_PROFILE='1',MERCURY_TELEMETRY_DISABLE='1',MERCURY_CLAUDE_BIN='/bin/true',MERCURY_CODEX_BIN='/bin/true')
@@ -43,6 +53,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   check('dashboard shows recorded task and review routing','Compare kernel scheduling approaches' in large and 'INDEPENDENT REVIEW' in large and 'Claude' in large,large)
   check('dashboard reads leave metadata unchanged',all(hashlib.sha256(p.read_bytes()).hexdigest()==before[str(p)] for p in files))
   color=tx('capture-pane','-e','-p','-t','%0')
+  check('truecolor dashboard uses regular weight throughout',not weighted(color),color)
   check('review uses labelled amber indicator','38;2;240;189;101' in color and 'PENDING' in large,color)
   check('attention uses a highlighted background','48;2;41;34;24' in color,color)
   check('dark dashboard and burnt orange accents','48;2;11;17;26' in color and '38;2;204;85;0' in color,color)
@@ -81,6 +92,13 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   check('project data is not executed',not (home/'NEVER').exists() and not (src/'NEVER').exists())
   p=run(str(src/'bin/mercury-panel'),str(collab),'sparkdev',extra={'NO_COLOR':'1'})
   check('noninteractive output is plain and identifies host',p.returncode==0 and 'powered by MERCURY' in p.stdout and socket.gethostname() in p.stdout and '\x1b' not in p.stdout,p.stdout)
+  # Cover actual fallback output; clearing TMUX selects the basic ANSI palette.
+  for mode,prefix,marker in (
+   ('256-color','env COLORTERM= TERM=xterm-256color ','38;5;166'),
+   ('basic-color','env -u TMUX COLORTERM= TERM=xterm ','\x1b[33m')):
+   tx('respawn-pane','-k','-t','%0',prefix+command)
+   check(mode+' dashboard renders its palette',wait(lambda:marker in tx('capture-pane','-e','-p','-t','%0') and 'powered by MERCURY' in shot()),shot())
+   check(mode+' dashboard uses regular weight throughout',not weighted(tx('capture-pane','-e','-p','-t','%0')))
   # Test NO_COLOR and the ASCII fallback on the actual terminal, not merely redirected output.
   tx('respawn-pane','-k','-t','%0','env NO_COLOR=1 '+command)
   check('NO_COLOR terminal preserves text',wait(lambda:'powered by MERCURY' in shot()))

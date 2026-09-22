@@ -1028,3 +1028,11 @@ Reported check prose or long attention details use extra rows when space permits
 headings, generic role-source prose and blank vertical padding are omitted. Resize clears the
 previous frame, including rows below a shorter footer. Collector semantics and tmux pane sizes
 remain unchanged. The panel-design regression exercises wide/tall/narrow/short terminals.
+
+Dashboard typography — codex, 2026-09-22, protocol_version: 1:
+The panel uses regular weight in truecolor, 256-color and basic ANSI modes, including branding,
+project name, task and agent labels. Normal-intensity resets clear inherited bold/faint styling.
+Truecolor/indexed body foreground is subdued; the project headline retains brighter contrast.
+Status colors and compact row sizing are preserved. No font-changing escapes or terminal settings
+are used; percentage font scaling is not implemented by the portable character-cell renderer.
+NO_COLOR retains plain output. Panel-design captures real terminal output across color modes.

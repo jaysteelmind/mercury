@@ -731,6 +731,12 @@ hostname as its headline, with burnt-orange **powered by MERCURY** branding. It 
 repository and local Git status when space allows, current task and next actor, team roles,
 handoff acknowledgement, evidence labels, and a highlighted attention row.
 
+<!-- codex — 2026-09-22 — protocol_version: 1: regular-weight typography -->
+All dashboard text uses regular weight. The body uses a softer foreground, while the project
+name has brighter contrast; status lights keep their meaning and warning colors. Mercury does
+not change the terminal font or font size. The portable tmux display uses the terminal's fixed
+character cells, so it does not offer separate percentage font sizes for the name and body.
+
 Every coloured light has a label: green means a verified running process or a clean Git status;
 cyan identifies the current recorded stage/owner; amber means pending work or attention;
 red means a confirmed unavailable process or repository conflict; grey means unknown/not recorded.

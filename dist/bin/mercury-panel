@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 # codex — 2026-09-22 — protocol_version: 1
-# Compact read-only dashboard. The separate bounded collector cannot stall pane rendering.
+# Compact, regular-weight dashboard. The bounded collector cannot stall pane rendering.
 use strict;
 use warnings;
 use utf8;
@@ -25,13 +25,13 @@ my ($base,$reset)=('','');my %paint=map {$_=>''} qw(orange muted white cyan gree
 if ($interactive && !$ENV{NO_COLOR}) {
  my $term=($ENV{COLORTERM}//'').':'.($ENV{TERM}//'');
  if ($term =~ /truecolor|24bit|-direct/) {
-  $base="\e[48;2;11;17;26m\e[38;2;212;220;231m";
-  @paint{qw(orange muted white cyan green amber red attention redbg)}=("\e[1;38;2;204;85;0m","\e[22;38;2;130;145;165m","\e[1;38;2;241;245;249m","\e[22;38;2;77;214;208m","\e[22;38;2;109;204;151m","\e[22;38;2;240;189;101m","\e[22;38;2;240;123;123m","\e[48;2;41;34;24m","\e[48;2;43;27;35m");
+  $base="\e[22m\e[48;2;11;17;26m\e[38;2;176;186;200m";
+  @paint{qw(orange muted white cyan green amber red attention redbg)}=("\e[22;38;2;204;85;0m","\e[22;38;2;130;145;165m","\e[22;38;2;241;245;249m","\e[22;38;2;77;214;208m","\e[22;38;2;109;204;151m","\e[22;38;2;240;189;101m","\e[22;38;2;240;123;123m","\e[48;2;41;34;24m","\e[48;2;43;27;35m");
  } elsif ($term =~ /256color/ || $ENV{TMUX}) {
-  $base="\e[48;5;234m\e[38;5;252m";
-  @paint{qw(orange muted white cyan green amber red attention redbg)}=("\e[1;38;5;166m","\e[22;38;5;245m","\e[1;38;5;255m","\e[22;38;5;80m","\e[22;38;5;78m","\e[22;38;5;222m","\e[22;38;5;210m","\e[48;5;235m","\e[48;5;52m");
+  $base="\e[22m\e[48;5;234m\e[38;5;249m";
+  @paint{qw(orange muted white cyan green amber red attention redbg)}=("\e[22;38;5;166m","\e[22;38;5;245m","\e[22;38;5;255m","\e[22;38;5;80m","\e[22;38;5;78m","\e[22;38;5;222m","\e[22;38;5;210m","\e[48;5;235m","\e[48;5;52m");
  } else {
-  $base="\e[40;37m";@paint{qw(orange muted white cyan green amber red attention redbg)}=("\e[1;33m","\e[22;37m","\e[1;37m","\e[22;36m","\e[22;32m","\e[1;33m","\e[1;31m","\e[40m","\e[40m");
+  $base="\e[22;40;37m";@paint{qw(orange muted white cyan green amber red attention redbg)}=("\e[22;33m","\e[22;37m","\e[22;37m","\e[22;36m","\e[22;32m","\e[22;33m","\e[22;31m","\e[40m","\e[40m");
  }
  $reset="\e[0m".$base;
 }
@@ -96,20 +96,20 @@ sub render {
  if(cellwidth($repo)+cellwidth($git_suffix)+5<=$limit){push @repo_parts,piece($git->{branch}?'   '.$git->{branch}:'','cyan'),piece('   '.$dot.' '.$git->{label},$tone->($git->{tone}))}
  my $label=$stage;if($limit<65){$label =~ s/INDEPENDENT REVIEW/REVIEW/;$label =~ s/WORK IN PROGRESS/WORKING/;$label =~ s/READY FOR PICKUP/READY/}
  $label=clip($label,$limit-cellwidth("  NEXT $next")-2);
- my $stage_parts=[piece("$dot $label",$tone->('cyan')),piece('  NEXT ','muted'),piece($next,'white')];
+ my $stage_parts=[piece("$dot $label",$tone->('cyan')),piece('  NEXT ','muted'),piece($next)];
  my $d=$s->{delivery}||{label=>'NOT RECORDED',tone=>'muted'};
  my @workflow=$paired->($stage_parts,[piece('HANDOFF ','muted'),piece("$arrow ".$d->{label},$tone->($d->{tone}))]);
  my @agent_parts;
  for my $a (qw(codex claude-code)) {
   my $health=$agents->{$a}||{label=>'NOT OBSERVED',tone=>'muted'};
-  push @agent_parts,[piece("$dot ",$tone->($health->{tone})),piece($a eq 'codex'?'CODEX ':'CLAUDE ','white'),piece(($roles->{$a}//'UNASSIGNED').' ','muted'),piece($health->{label},$tone->($health->{tone}))];
+  push @agent_parts,[piece("$dot ",$tone->($health->{tone})),piece($a eq 'codex'?'CODEX ':'CLAUDE '),piece(($roles->{$a}//'UNASSIGNED').' ','muted'),piece($health->{label},$tone->($health->{tone}))];
  }
  my @team=$paired->(@agent_parts);
  my $evidence=sub{my($label,$v)=@_;return [piece("$dot ",$tone->($v->{tone})),piece("$label ",'muted'),piece($v->{label},$tone->($v->{tone}))]};
  my @evidence_parts=($evidence->('CHECKS',$checks),$evidence->('REVIEW',$review));
  my @evidence=$paired->(@evidence_parts);
  my @body;push @body,\@repo_parts if $height>=7;
- push @body,[piece('TASK ','muted'),piece($task,'white')];
+ push @body,[piece('TASK ','muted'),piece($task)];
  # Reserve headline, attention and footer before adding less urgent details.
  my $budget=$height-3-@body;
  @team=() if @workflow+@team+@evidence>$budget;
