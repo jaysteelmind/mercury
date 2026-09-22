@@ -32,7 +32,8 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   tx('new-session','-d','-s','dashboard','-x','80','-y','14',command)
   check('project-first headline with Mercury signature',wait(lambda:'Sparkdev' in shot() and 'powered by MERCURY' in shot()),shot())
   large=shot()
-  check('roomy pane has a three-row project wordmark',sum(bool(re.search('[▀▄█]',line)) for line in large.splitlines())>=3,large)
+  logo=[line[2:].rstrip('│ ').rstrip() for line in large.splitlines() if re.search('[▀▄█]',line)]
+  check('roomy headline uses two compact rows and under half the old area',len(logo)==2 and max(map(cells,logo))<=32,large)
   check('machine identity uses actual host',socket.gethostname() in large,large)
   check('repository remains visible',str(repo) in large,large)
   check('dashboard shows recorded task and review routing','Compare kernel scheduling approaches' in large and 'NEEDS VALIDATION' in large and 'CLAUDE CODE' in large,large)
@@ -45,7 +46,8 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   tx('resize-window','-t','dashboard','-x','40','-y','7')
   check('compact dashboard retains headline, signature and host',wait(lambda:'Sparkdev' in shot() and 'powered by MERCURY' in shot() and socket.gethostname() in shot()),shot())
   compact=shot(); check('compact dashboard stays within seven rows',len(compact.splitlines())==7 and all(cells(s)<=40 for s in compact.splitlines()),compact)
-  check('normal seven-row pane keeps a large project headline',sum(bool(re.search('[▀▄█]',line)) for line in compact.splitlines())>=3,compact)
+  check('seven-row pane keeps the compact two-row headline',sum(bool(re.search('[▀▄█]',line)) for line in compact.splitlines())==2,compact)
+  check('space reclaimed in short pane shows complete repository',str(repo) in ''.join(line.strip('│ ') for line in compact.splitlines()),compact)
   if preview:
    (Path(preview)/'dashboard-compact.txt').write_text(compact);(Path(preview)/'dashboard-compact.ansi').write_text(tx('capture-pane','-e','-p','-t','%0'))
   tx('resize-window','-t','dashboard','-x','80','-y','14')
