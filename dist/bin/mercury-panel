@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 # codex — 2026-09-22 — protocol_version: 1
-# Read-only dashboard. The separate bounded collector cannot stall pane rendering.
+# Compact read-only dashboard. The separate bounded collector cannot stall pane rendering.
 use strict;
 use warnings;
 use utf8;
@@ -85,33 +85,47 @@ sub render {
  my $span=$width-1;my $limit=$span-4;my ($bar,$rule)=$unicode?('│','─'):('|','-');my @out;
  my $row=sub{my($parts,$bg)=@_;$bg=$paint{$bg//''}//'';my($body,$left)=draw($parts,$limit,$bg);push @out,$paint{muted}.$bar.$reset.' '.$bg.$body.(' 'x $left).$reset.' '.$paint{muted}.$bar.$reset};
  my $edge=sub{my($left,$right,$parts)=@_;my($body,$space)=draw($parts,$span-4);push @out,$paint{orange}.$left.$paint{muted}.$rule.' '.$reset.$body.$paint{muted}.($rule x $space).$paint{orange}.$right.$reset};
- my $section=sub{$edge->($unicode?'├':'+',$unicode?'┤':'+',[piece($_[0].' ','muted')])};
  my @head=(piece($name,'white'),piece($sep.$host.' ','muted'));
  if(cellwidth(plain(\@head))+length($co->{label})+17<=$span-4){push @head,piece('  '.$dot.' COORDINATOR '.$co->{label}.' ',$tone->($co->{tone}))}
  $edge->($unicode?'╭':'+',$unicode?'╮':'+',\@head);
- my $repo_row=sub {my @p=(piece('REPO ','muted'),piece($repo));my $suffix=($git->{branch}?'   '.$git->{branch}:'').'   '.$dot.' '.$git->{label};
-  if(cellwidth($repo)+cellwidth($suffix)+5<=$limit){push @p,piece($git->{branch}?'   '.$git->{branch}:'','cyan'),piece('   '.$dot.' '.$git->{label},$tone->($git->{tone}))}$row->(\@p)};
- my $stage_row=sub {my $label=$stage;if($limit<65){$label =~ s/INDEPENDENT REVIEW/REVIEW/;$label =~ s/WORK IN PROGRESS/WORKING/;$label =~ s/READY FOR PICKUP/READY/}
-  my $suffix="  NEXT $next";$label=clip($label,$limit-cellwidth($suffix)-2);$row->([piece("$dot $label",$tone->('cyan')),piece('  NEXT ','muted'),piece($next,'white')])};
- my $team_row=sub {my @p;for my $a (qw(codex claude-code)){my $health=$agents->{$a}||{label=>'NOT OBSERVED',tone=>'muted'};push @p,piece(@p?'   ':'', ''),piece("$dot ",$tone->($health->{tone})),piece($a eq 'codex'?'CODEX ':'CLAUDE ','white'),piece(($roles->{$a}//'UNASSIGNED').' ','muted'),piece($health->{label},$tone->($health->{tone}))}$row->(\@p)};
- my $delivery_row=sub {my $d=$s->{delivery}||{label=>'NOT RECORDED',tone=>'muted'};$row->([piece('HANDOFF ','muted'),piece("$arrow ".$d->{label},$tone->($d->{tone}))])};
- my $evidence_row=sub {my($label,$v)=@_;my @p=(piece("$dot ",$tone->($v->{tone})),piece("$label ",'muted'),piece($v->{label},$tone->($v->{tone})));push @p,piece($sep.$v->{detail}) if $v->{detail};$row->(\@p)};
- if($height>=14) {
-  $repo_row->();$section->('CURRENT WORK');$row->([piece($task,'white')]);$stage_row->();
-  $section->('TEAM / HANDOFF');$team_row->();$delivery_row->();
-  $row->([piece($s->{team_detail},'muted')]) if $height>=16 && $s->{team_detail};
-  $section->('EVIDENCE');$evidence_row->('CHECKS',$checks);$evidence_row->('REVIEW',$review);$section->('ATTENTION');
- } else {
-  $repo_row->() if $height>=7;
-  $row->([piece('TASK ','muted'),piece($task,'white')]);$stage_row->();
-  $team_row->() if $height>=9;$delivery_row->() if $height>=10;
-  if($height>=8){$evidence_row->('CHECKS',$checks);$evidence_row->('REVIEW',$review)}
-  else{$row->([piece("$dot CHECKS ",'muted'),piece($checks->{label},$tone->($checks->{tone})),piece('  REVIEW ','muted'),piece($review->{label},$tone->($review->{tone}))])}
+ # Merge semantic fields only when both fit; narrow panes get separate rows.
+ my $joined=sub{return [@{$_[0]},piece('   '),@{$_[1]}]};
+ my $paired=sub{my $p=$joined->(@_);return cellwidth(plain($p))<=$limit?($p):@_};
+ my @repo_parts=(piece('REPO ','muted'),piece($repo));
+ my $git_suffix=($git->{branch}?'   '.$git->{branch}:'').'   '.$dot.' '.$git->{label};
+ if(cellwidth($repo)+cellwidth($git_suffix)+5<=$limit){push @repo_parts,piece($git->{branch}?'   '.$git->{branch}:'','cyan'),piece('   '.$dot.' '.$git->{label},$tone->($git->{tone}))}
+ my $label=$stage;if($limit<65){$label =~ s/INDEPENDENT REVIEW/REVIEW/;$label =~ s/WORK IN PROGRESS/WORKING/;$label =~ s/READY FOR PICKUP/READY/}
+ $label=clip($label,$limit-cellwidth("  NEXT $next")-2);
+ my $stage_parts=[piece("$dot $label",$tone->('cyan')),piece('  NEXT ','muted'),piece($next,'white')];
+ my $d=$s->{delivery}||{label=>'NOT RECORDED',tone=>'muted'};
+ my @workflow=$paired->($stage_parts,[piece('HANDOFF ','muted'),piece("$arrow ".$d->{label},$tone->($d->{tone}))]);
+ my @agent_parts;
+ for my $a (qw(codex claude-code)) {
+  my $health=$agents->{$a}||{label=>'NOT OBSERVED',tone=>'muted'};
+  push @agent_parts,[piece("$dot ",$tone->($health->{tone})),piece($a eq 'codex'?'CODEX ':'CLAUDE ','white'),piece(($roles->{$a}//'UNASSIGNED').' ','muted'),piece($health->{label},$tone->($health->{tone}))];
  }
+ my @team=$paired->(@agent_parts);
+ my $evidence=sub{my($label,$v)=@_;return [piece("$dot ",$tone->($v->{tone})),piece("$label ",'muted'),piece($v->{label},$tone->($v->{tone}))]};
+ my @evidence_parts=($evidence->('CHECKS',$checks),$evidence->('REVIEW',$review));
+ my @evidence=$paired->(@evidence_parts);
+ my @body;push @body,\@repo_parts if $height>=7;
+ push @body,[piece('TASK ','muted'),piece($task,'white')];
+ # Reserve headline, attention and footer before adding less urgent details.
+ my $budget=$height-3-@body;
+ @team=() if @workflow+@team+@evidence>$budget;
+ @workflow=($stage_parts) if @workflow+@team+@evidence>$budget;
+ @evidence=($joined->(@evidence_parts)) if @workflow+@team+@evidence>$budget;
+ push @body,@workflow,@team,@evidence;
  my $bg=$att->{tone} eq 'red'?'redbg':$att->{tone} eq 'amber'?'attention':'';
- $row->([piece("$diamond ".$att->{label},$att->{tone})],$bg);
- $row->([piece($att->{detail})],$bg) if @out<$height-1 && $att->{detail};
- $row->([piece('')]) while @out<$height-1;
+ my $attention=[piece("$diamond ".$att->{label},$att->{tone})];my $detail=$att->{detail}//'';
+ my $inline=[@$attention,piece($sep.$detail)];
+ if($detail && cellwidth(plain($inline))<=$limit){$attention=$inline;$detail=''}
+ # Free-text check evidence is still labelled REPORTED; keep it when room remains.
+ my $extra_attention=$detail && @body<$height-3?1:0;
+ if($checks->{label} eq 'REPORTED' && $checks->{detail} && @body+$extra_attention<$height-3){push @body,[piece('REPORTED ','muted'),piece($checks->{detail})]}
+ $row->($_) for @body;
+ $row->($attention,$bg);
+ $row->([piece($detail)],$bg) if $extra_attention;
  my @footer=(piece('powered by ','muted'),piece('MERCURY ','orange'));
  push @footer,piece($sep.($stale?'STALE ': 'observed ').$age.'s ago ','muted') if $limit>=47;
  $edge->($unicode?'╰':'+',$unicode?'╯':'+',\@footer);

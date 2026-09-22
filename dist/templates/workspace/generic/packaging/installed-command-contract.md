@@ -1019,3 +1019,12 @@ or unavailable data is labelled. NO_COLOR/ASCII and small panes retain textual m
 worker leaves rendering responsive, visibly marks observations stale, and removes old green styling.
 Publisher/source-build gates include panel-state, panel-design and management-pane regressions along
 with existing registration/menu/INJECT/team checks. Verified channel updates keep their fast path.
+
+Compact dashboard rows — codex, 2026-09-22, protocol_version: 1:
+Wide panels normally render an eight-row frame. Stage/handoff, agent observations, checks/review
+and attention/explanation share rows when their complete labels fit the available terminal cells.
+Narrower panels split those fields; short panels prioritize task, next actor, evidence and attention.
+Reported check prose or long attention details use extra rows when space permits. Section-only
+headings, generic role-source prose and blank vertical padding are omitted. Resize clears the
+previous frame, including rows below a shorter footer. Collector semantics and tmux pane sizes
+remain unchanged. The panel-design regression exercises wide/tall/narrow/short terminals.

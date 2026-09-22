@@ -755,10 +755,15 @@ hooks. Collector failures show STATUS STALE and remove green health styling from
 The displayed observation age refers to the snapshot, not to agent activity. Missing state remains
 explicitly unknown. The panel never runs doctor, scans full logs or writes project state on refresh.
 
-Small panes use a seven-row overview; larger panes show CURRENT WORK, TEAM / HANDOFF, EVIDENCE
-and ATTENTION sections. Long text is clipped with an ellipsis. Select the panel and use tmux's
-zoom key (normally prefix then z) to see more. The panel has no action keys; NO_COLOR, basic colour,
-256-colour, truecolour, Unicode and ASCII fallbacks are supported. Changes refresh automatically.
+<!-- codex — 2026-09-22 — protocol_version: 1: compact dashboard rows -->
+Wide panes normally use eight rows: identity, repository, task, stage/handoff, team, checks/review,
+attention, and Mercury signature. Related fields share a row only when both fit; narrower panes
+split them. Extra room can show reported check evidence or a longer attention explanation, but
+the frame never adds empty padding to fill a tall pane. Small panes prioritize task, next actor,
+evidence labels and attention. Long text is clipped with an ellipsis. Select the panel and use
+tmux's zoom key (normally prefix then z) to see more. The panel has no action keys; NO_COLOR,
+basic colour, 256-colour, truecolour, Unicode and ASCII fallbacks are supported. Changes refresh
+automatically; the layout of the surrounding tmux panes is unchanged.
 
 This layout applies to newly launched sessions. Attaching to an existing session preserves its layout.
 

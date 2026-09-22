@@ -1,4 +1,4 @@
-# codex — 2026-09-22 — protocol_version: 1: approved status dashboard
+# codex — 2026-09-22 — protocol_version: 1: compact, width-adaptive status dashboard
 """Dashboard rendering on a private tmux server: identity, real handoff, sizes and terminal fallbacks."""
 import hashlib, os, re, shlex, shutil, socket, subprocess, sys, tempfile, time, unicodedata
 from pathlib import Path
@@ -22,6 +22,8 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
    time.sleep(.1)
   return False
  def shot():return tx('capture-pane','-p','-t','%0')
+ def frame(text):return [line for line in text.splitlines() if line.strip()]
+ def together(text,*labels):return any(all(label in line for label in labels) for line in text.splitlines())
  try:
   p=run(str(src/'bin/mercury-init'),str(home/'.mercury'));assert p.returncode==0,p.stderr
   p=run(str(src/'bin/mercury'),'add-project','Sparkdev',str(repo));assert p.returncode==0,p.stderr
@@ -29,10 +31,13 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   handoff.write_text('protocol_version: 1\ntask_id: optimize\nfrom: codex\nto: claude-code\nstatus: needs-validation\ntask: Compare kernel scheduling approaches\n')
   files=[record,handoff]; before={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
   command=shlex.join([str(src/'bin/mercury-panel'),str(collab),'sparkdev'])
-  tx('new-session','-d','-s','dashboard','-x','80','-y','14',command)
+  tx('new-session','-d','-s','dashboard','-x','94','-y','18',command)
   check('project-first headline with Mercury signature',wait(lambda:'Sparkdev' in shot() and 'powered by MERCURY' in shot()),shot())
   large=shot()
-  check('approved dashboard has labelled status sections',all(label in large for label in ('CURRENT WORK','TEAM / HANDOFF','EVIDENCE','ATTENTION','CHECKS','REVIEW')),large)
+  check('wide dashboard uses eight rows without heading or padding rows',len(frame(large))==8 and not any('CURRENT WORK' in line or 'TEAM / HANDOFF' in line or re.fullmatch(r'│\s*│',line) for line in frame(large)),large)
+  check('wide dashboard pairs stage with handoff',together(large,'NEXT Claude','HANDOFF','AWAITING PICKUP'),large)
+  check('wide dashboard pairs check and review labels',together(large,'CHECKS NOT RECORDED','REVIEW PENDING'),large)
+  check('wide dashboard pairs attention label with explanation',together(large,'◆ REVIEW PENDING','Claude owns the next action'),large)
   check('machine identity uses actual host',socket.gethostname() in large,large)
   check('repository remains visible',str(repo) in large,large)
   check('dashboard shows recorded task and review routing','Compare kernel scheduling approaches' in large and 'INDEPENDENT REVIEW' in large and 'Claude' in large,large)
@@ -44,6 +49,17 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   preview=os.environ.get('MERCURY_PANEL_PREVIEW_DIR')
   if preview:
    Path(preview).mkdir(parents=True,exist_ok=True);(Path(preview)/'dashboard-wide.txt').write_text(large);(Path(preview)/'dashboard-wide.ansi').write_text(color)
+  tx('resize-window','-t','dashboard','-x','110','-y','26')
+  check('tall pane does not stretch the dashboard box',wait(lambda:len(frame(shot()))==8 and cells(frame(shot())[0])==109),shot())
+  tx('resize-window','-t','dashboard','-x','44','-y','14')
+  check('narrow pane splits fields that do not fit',wait(lambda:'CHECKS NOT RECORDED' in shot() and 'REVIEW PENDING' in shot() and not together(shot(),'CHECKS','REVIEW')),shot())
+  narrow=shot()
+  check('narrow pane retains both complete agent health labels',all(together(narrow,a,'UNASSIGNED','NOT OBSERVED') for a in ('CODEX','CLAUDE')),narrow)
+  check('narrow pane keeps handoff and fits terminal',all(s in narrow for s in ('HANDOFF','AWAITING PICKUP','powered by MERCURY')) and len(frame(narrow))<=14 and all(cells(s)<=44 for s in narrow.splitlines()),narrow)
+  tx('resize-window','-t','dashboard','-x','94','-y','18')
+  check('widening clears old rows below the compact footer',wait(lambda:len(frame(shot()))==8 and together(shot(),'CHECKS','REVIEW')),shot())
+  tx('resize-window','-t','dashboard','-x','94','-y','8')
+  check('eight-row wide pane retains team, handoff and evidence',wait(lambda:all(x in shot() for x in ('CODEX','CLAUDE','HANDOFF','CHECKS','REVIEW','powered by MERCURY')) and len(frame(shot()))==8),shot())
   tx('resize-window','-t','dashboard','-x','40','-y','7')
   check('compact dashboard retains headline, signature and host',wait(lambda:'Sparkdev' in shot() and 'powered by MERCURY' in shot() and socket.gethostname() in shot()),shot())
   compact=shot(); check('compact dashboard stays within seven rows',len(compact.splitlines())==7 and all(cells(s)<=40 for s in compact.splitlines()),compact)
@@ -51,9 +67,13 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   check('compact pane retains repository label','REPO' in compact,compact)
   if preview:
    (Path(preview)/'dashboard-compact.txt').write_text(compact);(Path(preview)/'dashboard-compact.ansi').write_text(tx('capture-pane','-e','-p','-t','%0'))
+  tx('resize-window','-t','dashboard','-x','32','-y','6')
+  check('six-row pane retains attention and footer without scrolling',wait(lambda:len(frame(shot()))<=6 and 'Sparkdev' in shot() and 'powered by MERCURY' in shot() and 'REVIEW PENDING' in shot()),shot())
   tx('resize-window','-t','dashboard','-x','80','-y','14')
-  handoff.write_text('protocol_version: 1\ntask_id: optimize\nfrom: claude-code\nto: operator\nstatus: done\ntask: Kernel scheduling comparison complete\n')
+  handoff.write_text('protocol_version: 1\ntask_id: optimize\nfrom: claude-code\nto: operator\nstatus: done\ntask: Kernel scheduling comparison complete\nverification: 38 checks passed; newer code needs verification\nnext: Verify changed code before accepting the recorded handoff\n')
   check('handoff refreshes without relaunch',wait(lambda:'Kernel scheduling comparison complete' in shot() and 'DONE' in shot() and 'Operator' in shot()),shot())
+  check('reported evidence keeps its qualification and detail','CHECKS REPORTED' in shot() and '38 checks passed; newer code needs verification' in shot(),shot())
+  check('long attention explanation gets a separate row',all(x in shot() for x in ('WORK REPORTED DONE','Verify changed code before accepting the recorded handoff')) and not together(shot(),'WORK REPORTED DONE','Verify changed code'),shot())
   handoff.unlink()
   check('missing handoff does not invent activity',wait(lambda:'No handoff recorded' in shot() and 'Kernel scheduling' not in shot()),shot())
   record.write_text(record.read_text().replace('project_name: Sparkdev','project_name: 東京 $(touch NEVER)'))
