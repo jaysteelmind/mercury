@@ -992,3 +992,30 @@ or failing suites stop the build. Verified channel update verification does not 
 Deletion works when invoked from within the history directory: the remover changes its own working
 directory to the home before detaching/removing history. Unreadable regular history files can be
 unlinked without reading or changing their contents.
+
+
+Engineering dashboard — codex, 2026-09-22, protocol_version: 1:
+`mercury-panel COLLAB ID [SESSION CLAUDE_PANE CODEX_PANE LIVE_DIR LAUNCH_ID]` renders a read-only
+terminal dashboard. The launcher passes only the explicit selected runtime binding to the panel;
+agent startup commands, free-form registration, tmux layout and coordinator routing are unchanged.
+Two-argument standalone invocation retains identity/workflow data and reports runtime NOT OBSERVED.
+A separate `packaging/panel-state.pl` worker provides bounded JSON snapshots. Missing or malformed
+identity is visible; renderer and collector never create or change workspace records. Worker/probe
+cleanup targets only their own newly created process groups, never Mercury/agent session processes.
+
+Collector inputs: validated project record; bounded nonlinked HANDOFF/current-task files; public team
+status; exact-fingerprint baton receipt; matching active-plan parking state; local Git status; and
+explicitly bound runtime observations. Runtime health requires the tmux session's project/launch
+binding. Coordinator health also checks PID, start time and command. Linux agent observations match
+bound process environment within the exact pane process tree; other systems use exact executable
+names where observable, otherwise UNKNOWN. An interactive shell remaining after an agent exits does
+not count as a running agent. Labelled lights distinguish observation from productive progress.
+
+The UI reserves green for facts it observes; handoff verification prose is REPORTED (amber), absent
+checks are NOT RECORDED, and DONE never automatically means independent review ACCEPTED. New requests
+cannot borrow previous completion/evidence. Competition roles remain unassigned and public progress
+never reveals sealed material. Local Git reads are bounded/cached, NUL-safe and never fetch; unsupported
+or unavailable data is labelled. NO_COLOR/ASCII and small panes retain textual meaning. A stalled
+worker leaves rendering responsive, visibly marks observations stale, and removes old green styling.
+Publisher/source-build gates include panel-state, panel-design and management-pane regressions along
+with existing registration/menu/INJECT/team checks. Verified channel updates keep their fast path.

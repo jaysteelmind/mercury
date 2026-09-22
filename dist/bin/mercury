@@ -2121,7 +2121,8 @@ submit_pane_command "$CODEX_PANE" "cd $(quote "$CODEX_DIR") && env $SCRUB_ENV ME
 # The local profile may opt into peer-log auto-input; generic installs keep explicit defaults.
 LIVE_CMD="env $SCRUB_ENV MERCURY_PEER_AUTO_INPUT=${MERCURY_PEER_AUTO_INPUT:-1}$SETTINGS_ENV MERCURY_HOME=$(quote "$LAUNCH_HOME") MERCURY_COLLAB=$(quote "$COLLAB") MERCURY_LIVE_DIR=$(quote "$LIVE_DIR") MERCURY_SESSION=$(quote "$SESSION") MERCURY_LAUNCH_ID=$(quote "$MERCURY_LAUNCH_ID") MERCURY_PROJECT_ID=$(quote "$PROJECT_ID") MERCURY_PROJECT_NAME=$(quote "${PICKED_NAME:-}") MERCURY_REPO=$(quote "${PICKED_NAME:+$MERCURY_PROJECT_RESOLVED}") MERCURY_CLAUDE_PANE=$(quote "$CLAUDE_PANE") MERCURY_CODEX_PANE=$(quote "$CODEX_PANE") MERCURY_IDENTITY_LINE=$(quote "$IDENTITY_LINE") $(quote "$LIVE_BIN") run"
 submit_pane_command "$LIVE_PANE" "$LIVE_CMD"
-submit_pane_command "$PANEL_PANE" "env $SCRUB_ENV $(quote "$SOURCE_ROOT/bin/mercury-panel") $(quote "$COLLAB") $(quote "$PROJECT_ID")"
+# codex — 2026-09-22 — protocol_version: 1: explicit read-only dashboard runtime binding.
+submit_pane_command "$PANEL_PANE" "env $SCRUB_ENV $(quote "$SOURCE_ROOT/bin/mercury-panel") $(quote "$COLLAB") $(quote "$PROJECT_ID") $(quote "$SESSION") $(quote "$CLAUDE_PANE") $(quote "$CODEX_PANE") $(quote "$LIVE_DIR") $(quote "$MERCURY_LAUNCH_ID")"
 if [ "$REGISTRATION_LEAD" = claude-code ]; then tmux select-pane -t "$CLAUDE_PANE" 2>/dev/null || true
 else tmux select-pane -t "$CODEX_PANE" 2>/dev/null || true; fi
 tmux set-option -t "=$SESSION" mouse on 2>/dev/null || true

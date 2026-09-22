@@ -1,0 +1,217 @@
+#!/usr/bin/env perl
+# codex — 2026-09-22 — protocol_version: 1
+# Read-only dashboard snapshot. No pane scraping, inference calls or workflow writes.
+use strict;
+use warnings;
+use utf8;
+use JSON::PP ();
+use Encode qw(decode);
+use FindBin qw($RealBin);
+use Cwd qw(realpath);
+use File::Basename qw(dirname);
+use Fcntl qw(:DEFAULT :mode O_NOFOLLOW O_NONBLOCK);
+use IO::Select;
+use POSIX qw(setsid WNOHANG);
+use Time::HiRes qw(time sleep);
+use Time::Local qw(timegm);
+my $watch=@ARGV && $ARGV[-1] eq '--watch' ? pop(@ARGV) : '';
+@ARGV==2 || @ARGV==7 or die "usage: panel-state.pl COLLAB ID [SESSION CLAUDE_PANE CODEX_PANE LIVE_DIR LAUNCH_ID] [--watch]\n";
+my ($collab,$id,$session,$claude_pane,$codex_pane,$live,$launch)=@ARGV;
+$collab =~ m{^/} && $id =~ /^[a-z0-9][a-z0-9-]{0,39}$/ or die "invalid panel binding\n";
+$live ||= "$collab/state/live";
+my $app=dirname($RealBin); my $json=JSON::PP->new->utf8->canonical;
+my %children;
+END { kill 'TERM',-$_ for keys %children; }
+$SIG{TERM}=$SIG{INT}=sub {exit 0};
+$|=1;
+sub text { my $s=defined($_[0])?$_[0]:''; $s=decode('UTF-8',$s) unless utf8::is_utf8($s); $s =~ s/[\x00-\x1f\x7f-\x9f]/ /g; return $s; }
+sub signal_value { return {label=>$_[0],tone=>$_[1],detail=>$_[2]//''} }
+# Reads reject links (including state parents), devices, pipes and excessive files.
+sub readfile {
+ my ($path,$limit)=@_;$limit//=65536;
+ return undef unless index($path,"$collab/")==0;
+ my $parent=$path;
+ while (length($parent)>=length($collab)) {return undef if -l $parent;last if $parent eq $collab;$parent=dirname($parent)}
+ return undef unless -f $path;
+ sysopen(my $f,$path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or return undef;
+ my @st=stat($f);return undef unless @st && S_ISREG($st[2]) && $st[7]<=$limit;
+ my $data='';while(length($data)<=$limit){my $n=sysread($f,my $b,8192);return undef unless defined $n;last unless $n;$data.=$b}
+ close $f;return length($data)<=$limit?$data:undef;
+}
+sub fields {
+ my ($data)=@_;my %v;
+ for(split /\n/,$data//'') { $v{$1}=text($2) if /^([a-z_]+):[ \t]*(.*?)\r?$/ && !exists $v{$1} }
+ return \%v;
+}
+# Each external probe owns a private process group, a wall-time and output budget.
+# Timeout kills only that probe and its children; never a coordinator/agent process.
+sub command {
+ my ($seconds,@args)=@_;pipe(my $r,my $w) or return undef;
+ my $pid=fork();return undef unless defined $pid;
+ if (!$pid) {
+  setsid();close $r;open STDIN,'<','/dev/null';open STDERR,'>','/dev/null';open STDOUT,'>&',$w;close $w;
+  delete @ENV{qw(GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES)};
+  $ENV{GIT_OPTIONAL_LOCKS}=0;$ENV{GIT_TERMINAL_PROMPT}=0;
+  exec {$args[0]} @args or POSIX::_exit(127);
+ }
+ close $w;$children{$pid}=1;my $sel=IO::Select->new($r);my $end=time()+$seconds;my $data='';my $eof=0;my $rc;
+ while(time()<$end) {
+  if (!$eof && $sel->can_read(.03)) {my $n=sysread($r,my $b,8192);last unless defined $n;if(!$n){$eof=1}else{$data.=$b;last if length($data)>2097152}}
+  if (waitpid($pid,WNOHANG)==$pid) {$rc=$?;last if $eof}
+  last if defined($rc) && $eof;
+  sleep .01 if $eof;
+ }
+ if (!defined($rc) || !$eof || length($data)>2097152) {kill 'TERM',-$pid;sleep .02;kill 'KILL',-$pid;waitpid($pid,0) unless defined $rc;$data=undef}
+ delete $children{$pid};close $r;return defined($data) && defined($rc) && $rc==0?$data:undef;
+}
+sub epoch {
+ my ($s)=@_;return 0 unless ($s//'') =~ /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d+)?(Z|[+-]\d\d:?\d\d)/;
+ my ($y,$mo,$d,$h,$m,$sec,$z)=($1,$2,$3,$4,$5,$6,$7);my $t=eval{timegm($sec,$m,$h,$d,$mo-1,$y)};return 0 if $@;
+ if ($z =~ /^([+-])(\d\d):?(\d\d)$/) {$t-=($1 eq '+'?1:-1)*($2*3600+$3*60)}return $t;
+}
+sub age {my $n=int(time()-($_[0]||time()));$n=0 if $n<0;return $n<60?"${n}s":$n<3600?int($n/60).'m':int($n/3600).'h'}
+my @crc;
+for my $i (0..255) {my $r=$i<<24;for(1..8){$r=(($r<<1)^(($r&0x80000000)?0x04c11db7:0))&0xffffffff}push @crc,$r}
+sub checksum {
+ my ($s)=@_;my $r=0;my @b=unpack('C*',$s);my $len=length($s);my $n=$len;
+ while($n){push @b,$n&255;$n>>=8}for(@b){$r=(($r<<8)^$crc[(($r>>24)^$_)&255])&0xffffffff}
+ return ((~$r)&0xffffffff).":$len";
+}
+sub fingerprint {
+ my ($h,$raw)=@_;my $s=join('|',map {$h->{$_}//''} qw(task_id from to status updated));$s.='|'.checksum($raw//'');
+ $s.='|'.join('|',map {$h->{$_}//''} qw(plan_id phase_id phase_generation phase_round phase_role expected_actor)) if $h->{plan_id};return $s;
+}
+my %gitcache;my ($repo_last,$git_at)=('',0);
+sub git_state {
+ my ($repo)=@_;
+ return {label=>'UNAVAILABLE',tone=>'muted',branch=>'',changed=>0} unless $repo;
+ if ($watch && $repo eq $repo_last && time()-$git_at<10){return {%gitcache}}
+ $repo_last=$repo;$git_at=time();
+ my $out=command(1.2,'git','--no-optional-locks','-c','core.fsmonitor=false','-c','core.untrackedCache=false','-C',$repo,'status','--porcelain=v1','-z','--branch');
+ my $g={label=>'UNAVAILABLE',tone=>'muted',branch=>'',changed=>0,observed_at=>int(time())};
+ if (defined $out) {
+  my @rows=split /\0/,$out;my $head=shift(@rows)//'';$head =~ s/^## //;$head =~ s/\.\.\..*$//;
+  $head =~ s/^(?:No commits yet on|Initial commit on) //;
+  my ($count,$conflicts)=(0,0);
+  while(@rows) {my $row=shift @rows;next unless length($row)>=3;$count++;my $xy=substr($row,0,2);$conflicts++ if $xy =~ /U/ || $xy eq 'AA' || $xy eq 'DD';shift @rows if $xy =~ /[RC]/}
+  $g={label=>$conflicts?'CONFLICT':$count?"$count CHANGED":'CLEAN',tone=>$conflicts?'red':$count?'amber':'green',branch=>text($head),changed=>$count,conflicts=>$conflicts,observed_at=>int(time())};
+ } elsif (-d $repo) {
+  # A missing .git anywhere above the selected path is a valid non-Git project.
+  my $p=realpath($repo);my $found=0;
+  while($p){if(-e "$p/.git"){$found=1;last}last if $p eq '/';$p=dirname($p)}
+  $g->{label}='NO GIT' unless $found;
+ }
+ %gitcache=%$g;return $g;
+}
+sub runtime {
+ my %r=(coordinator=>signal_value('NOT OBSERVED','muted'),agents=>{map {$_=>signal_value('NOT OBSERVED','muted')} qw(codex claude-code)});
+ return \%r unless defined($session) && $session ne '' && ($launch//'') ne '' && $claude_pane =~ /^%\d+$/ && $codex_pane =~ /^%\d+$/ && $live eq "$collab/state/live";
+ my $binding=command(.7,'tmux','show-environment','-t',"=$session");
+ my %e;for(split /\n/,$binding//''){$e{$1}=$2 if /^(MERCURY_[A-Z_]+)=(.*)$/}
+ if (($e{MERCURY_COLLAB}//'') ne $collab || ($e{MERCURY_PROJECT_ID}//'') ne $id || ($e{MERCURY_LAUNCH_ID}//'') ne $launch) {
+  $r{coordinator}=signal_value('BINDING UNAVAILABLE','amber');return \%r;
+ }
+ my $ps=command(.7,'ps','-axo','pid=,ppid=,stat=,comm=');my (%p,%kids);
+ if(!defined($ps)){$r{coordinator}=signal_value('RUNTIME UNKNOWN','amber');return \%r;}
+ for(split /\n/,$ps//''){if(/^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/){$p{$1}=[$2,$3,$4];push @{$kids{$2}},$1}}
+ for my $a (['codex',$codex_pane],['claude-code',$claude_pane]) {
+  my ($agent,$pane)=@$a;my $v=command(.5,'tmux','display-message','-p','-t',$pane,'#{session_name}|#{pane_pid}|#{pane_dead}');
+  if(!defined($v)){ $r{agents}{$agent}=signal_value('UNAVAILABLE','red');next }
+  chomp $v;my ($s,$pid,$dead)=split /\|/,$v;
+  if(($s//'') ne $session){$r{agents}{$agent}=signal_value('BINDING UNKNOWN','amber');next}
+  if($dead || !exists($p{$pid//''})){$r{agents}{$agent}=signal_value('EXITED','red');next}
+  my @walk=($pid);my ($found,$unknown)=(0,0);my %seen;
+  for my $child (@walk) {
+   next if $seen{$child}++;push @walk,@{$kids{$child}//[]};next if $p{$child}[1] =~ /Z/;
+   if(-d '/proc') {
+    if(open my $f,'<',"/proc/$child/environ") {my $buf='';read($f,$buf,131072);close $f;my %env=map {split /=/,$_,2} grep {/=/} split /\0/,$buf;
+     $found=1 if ($env{MERCURY_AGENT}//'') eq $agent && ($env{MERCURY_COLLAB}//'') eq $collab && ($env{MERCURY_LAUNCH_ID}//'') eq $launch;
+    } else {$unknown=1}
+   } else {
+    # On systems without /proc, exact executable names in this pane tree are the available proof.
+    $found=1 if $p{$child}[2] =~ m{(?:^|/)(?:codex|claude)(?:$|[- ])} && ($agent eq 'codex'?$p{$child}[2]=~/codex/:$p{$child}[2]=~/claude/);
+    $unknown=1;
+   }
+  }
+  $r{agents}{$agent}=signal_value($found?'RUNNING':$unknown?'UNKNOWN':'EXITED',$found?'green':$unknown?'muted':'red');
+ }
+ my $inst=fields(readfile("$live/instance.md"));my $pid=readfile("$live/mercury-live.pid")//'';$pid =~ s/\s+//g;
+ $r{coordinator}=signal_value('UNAVAILABLE','red');
+ if ($pid =~ /^\d+$/ && exists($p{$pid}) && $p{$pid}[1] !~ /Z/ && ($inst->{pid}//'') eq $pid && ($inst->{collab}//'') eq $collab && ($inst->{session}//'') eq $session && ($inst->{launch_id}//'') eq $launch && $inst->{start}) {
+  my $start=command(.5,'ps','-o','lstart=','-p',$pid);$start =~ s/^\s+|\s+$//g if defined $start;
+  my $cmd=command(.5,'ps','-o','args=','-p',$pid);
+  $r{coordinator}=signal_value('RUNNING','green','Process identity verified') if defined($start) && $start eq $inst->{start} && ($cmd//'') =~ m{(?:^|/)mercury-live\s+run(?:\s|$)};
+ }
+ return \%r;
+}
+sub snapshot {
+ my $s={protocol_version=>1,project_id=>$id,name=>'Project record unavailable',repo=>'',roles=>{codex=>'UNASSIGNED','claude-code'=>'UNASSIGNED'},team_detail=>'Roles not recorded',task=>'No handoff recorded',stage=>'NO HANDOFF',next=>'Unassigned',checks=>signal_value('NOT RECORDED','muted','No structured check results recorded'),review=>signal_value('NOT RECORDED','muted'),delivery=>signal_value('NOT RECORDED','muted'),attention=>signal_value('NO ACTION REQUESTED','muted',''),observed_at=>int(time())};
+ my $identity=command(1,'bash','-c',q{. "$1"; mercury_project_validate "$2" "$3" >/dev/null || exit 1
+mercury_project_field "$2/project.md" project_name
+mercury_project_field "$2/project.md" repo_dir
+mercury_record_raw_field "$2/project.md" state},'mercury-panel',"$app/bin/mercury-resolve.sh",$collab,$id);
+ if (defined $identity) {my @v=split /\n/,$identity,-1;if(@v==4){$s->{name}=text($v[0]);$s->{repo}=text($v[1]);$s->{record_state}=$v[2]}}
+ if ($s->{name} eq 'Project record unavailable') {
+  $s->{coordinator}=signal_value('NOT OBSERVED','muted');$s->{agents}={map {$_=>signal_value('NOT OBSERVED','muted')} qw(codex claude-code)};
+  $s->{git}={label=>'UNAVAILABLE',tone=>'muted',branch=>'',changed=>0};
+  $s->{attention}=signal_value('PROJECT RECORD UNAVAILABLE','red','Identity could not be validated');return $s;
+ }
+ my $raw=readfile("$collab/HANDOFF.md");my $h=fields($raw);my $status=$h->{status}//'';
+ my %stages=(ready=>'READY FOR PICKUP','in-progress'=>'WORK IN PROGRESS','needs-validation'=>'INDEPENDENT REVIEW','needs-revision'=>'REVISION REQUESTED',blocked=>'BLOCKED',done=>'DONE (RECORDED)');
+ my %names=(codex=>'Codex','claude-code'=>'Claude',operator=>'Operator');
+ if((defined($raw) && !$stages{$status}) || (!defined($raw) && (-e "$collab/HANDOFF.md" || -l "$collab/HANDOFF.md"))) {$s->{attention}=signal_value('HANDOFF UNAVAILABLE','amber','Recorded workflow state could not be read')}
+ if ($status && $stages{$status}) {
+  $s->{task}=$h->{task}||$h->{task_id}||'Untitled task';$s->{stage}=$stages{$status};$s->{next}=$names{$h->{to}//''}//'Unassigned';
+  $s->{checks}=signal_value('REPORTED','amber',$h->{verification}) if $h->{verification} && $h->{verification} ne 'pending';
+  $s->{review}=signal_value('PENDING','amber','Independent review requested') if $status eq 'needs-validation';
+  $s->{review}=signal_value('REVISION REQUESTED','amber','Changes requested by recorded handoff') if $status eq 'needs-revision';
+  if($status eq 'blocked'){$s->{attention}=signal_value('BLOCKED','amber',$h->{blocked_reason}||$h->{next}||'Read the current handoff')}
+  elsif($status eq 'needs-validation'){$s->{attention}=signal_value('REVIEW PENDING','amber',"$s->{next} owns the next action")}
+  elsif(($h->{to}//'') eq 'operator'){$s->{attention}=signal_value($status eq 'done'?'WORK REPORTED DONE':'YOUR INPUT REQUESTED','amber',$h->{next}||'Read the recorded handoff')}
+  if($status =~ /^(?:ready|needs-validation|needs-revision)$/ && exists $names{$h->{to}//''} && $h->{to} ne 'operator') {
+   $s->{delivery}=signal_value('AWAITING PICKUP','amber',"To $s->{next}");
+   my $ledger=readfile("$live/baton-ledger");
+   if(defined $ledger){chomp $ledger;my @l=split /\t/,$ledger,-1;
+    if(@l==6 && $l[0] eq fingerprint($h,$raw) && $l[1] eq $h->{to}) {
+     $s->{delivery}=signal_value('PICKUP RECORDED','cyan',"$s->{next} acknowledged this handoff") if $l[5] eq 'pickup';
+     $s->{delivery}=signal_value('SENT; AWAITING PICKUP','amber',"To $s->{next}".($l[3]=~/^\d+$/?' - sent '.age($l[3]).' ago':'')) if $l[5] eq 'sent';
+    }
+   }
+  }
+ }
+ my $ct=fields(readfile("$collab/state/current-task.md"));
+ if($ct->{summary} && epoch($ct->{updated})>epoch($h->{updated}) && (($ct->{handoff_task_id}//'') eq ($h->{task_id}//'') || !$h->{task_id})) {
+  $s->{task}=$ct->{summary};$s->{stage}='NEW REQUEST';$s->{next}='Unassigned';$s->{checks}=signal_value('NOT RECORDED','muted');$s->{review}=signal_value('NOT RECORDED','muted');$s->{delivery}=signal_value('NOT ASSIGNED','muted');$s->{attention}=signal_value('NEW REQUEST','cyan','Previous handoff is separate; assignment not yet recorded');
+ }
+ my $state_safe=!-l "$collab/state";
+ my $tv=$state_safe?command(.8,'perl',"$app/packaging/team.pl",$collab,$id,'status'):undef;
+ my $team=defined($tv)?eval{$json->decode($tv)}:undef;
+ if(ref($team) eq 'HASH' && ($team->{project_id}//'') eq $id) {
+  if(($team->{phase}//'') eq 'formed') {for(qw(codex claude-code)){$s->{roles}{$_}=($team->{lead}//'') eq $_?'LEAD':'REVIEWER'}$s->{team_detail}='Roles from Mercury team state'}
+  elsif(($team->{phase}//'') =~ /^(submissions|scoring|awaiting-operator)$/) {
+   my $phase=$team->{phase};$s->{stage}=$phase eq 'submissions'?'BLIND SUBMISSIONS':$phase eq 'scoring'?'INDEPENDENT SCORING':'COMPETITION DECISION';
+   my $n=@{$phase eq 'submissions'?$team->{submitted}:$team->{scored}};
+   $s->{team_detail}="$n/2 ".($phase eq 'submissions'?'submissions':'scores').' recorded';$s->{next}=$phase eq 'awaiting-operator'?'Operator':'Both agents';
+   $s->{attention}=signal_value($phase eq 'awaiting-operator'?'YOUR DECISION NEEDED':'COMPETITION IN PROGRESS',$phase eq 'awaiting-operator'?'amber':'cyan',$s->{team_detail});
+   $s->{checks}=signal_value('NOT RECORDED','muted');$s->{review}=signal_value('COMPETITION','cyan');$s->{delivery}=signal_value('INDEPENDENT PASSES','cyan');
+  }
+ } else {$s->{team_detail}='Team state unavailable';$s->{roles}={codex=>'UNKNOWN','claude-code'=>'UNKNOWN'};$s->{attention}=signal_value('TEAM STATE UNAVAILABLE','amber','Inspect mercury team status')}
+ my $active=readfile("$collab/state/active-plan");$active =~ s/\s+$// if defined $active;
+ if(defined($active) && $active =~ /^[a-z0-9][a-z0-9-]{0,79}$/ && ($h->{plan_id}//'') eq $active && $s->{stage} ne 'NEW REQUEST') {
+  my $plan=readfile("$collab/state/plans/$active.state.tsv")//'';my ($meta)=grep{/^_plan\t/}split /\n/,$plan;my @m=split /\t/,$meta//'';
+  if(@m>=4 && $m[3] eq $active && $m[1] =~ /^(paused|aborted|complete|operator-review)$/){$s->{stage}='PLAN '.uc($m[1]);$s->{delivery}=signal_value('PARKED','muted');$s->{next}='Operator';$s->{attention}=signal_value($s->{stage},'muted','Automatic dispatch is parked')}
+ }
+ my $rt=runtime();$s->{$_}=$rt->{$_} for qw(coordinator agents);
+ if($s->{coordinator}{tone} eq 'red'){$s->{attention}=signal_value('COORDINATOR UNAVAILABLE','red','Check the Mercury log pane')}
+ for(qw(codex claude-code)){if($s->{agents}{$_}{tone} eq 'red'){$s->{attention}=signal_value(uc($names{$_}).' '.$s->{agents}{$_}{label},'red','The agent process is not running; inspect its pane')}}
+ $s->{git}=git_state($s->{repo});
+ if(($s->{git}{conflicts}//0)>0 && $s->{attention}{tone} ne 'red'){$s->{attention}=signal_value('GIT CONFLICT','red','Unresolved paths in the repository')}
+ if($s->{name} eq 'Project record unavailable'){$s->{repo}='';$s->{attention}=signal_value('PROJECT RECORD UNAVAILABLE','red','Identity could not be validated')}
+ if(($s->{record_state}//'') eq 'provisional'){$s->{repo}||='Awaiting registration';$s->{stage}='REGISTRATION';$s->{attention}=signal_value('Awaiting registration','cyan','The selected agents interpret the registration request')}
+ $s->{observed_at}=int(time());return $s;
+}
+do {
+ my $s=eval{snapshot()};
+ if($s){print $json->encode($s)."\n"}else{print $json->encode({error=>'Snapshot unavailable',observed_at=>int(time())})."\n"}
+ sleep 3 if $watch;
+} while($watch);

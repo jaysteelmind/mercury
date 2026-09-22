@@ -1,4 +1,4 @@
-# codex — 2026-09-21 — protocol_version: 1
+# codex — 2026-09-22 — protocol_version: 1: approved status dashboard
 """Dashboard rendering on a private tmux server: identity, real handoff, sizes and terminal fallbacks."""
 import hashlib, os, re, shlex, shutil, socket, subprocess, sys, tempfile, time, unicodedata
 from pathlib import Path
@@ -32,13 +32,14 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   tx('new-session','-d','-s','dashboard','-x','80','-y','14',command)
   check('project-first headline with Mercury signature',wait(lambda:'Sparkdev' in shot() and 'powered by MERCURY' in shot()),shot())
   large=shot()
-  logo=[line[2:].rstrip('│ ').rstrip() for line in large.splitlines() if re.search('[▀▄█]',line)]
-  check('roomy headline uses two compact rows and under half the old area',len(logo)==2 and max(map(cells,logo))<=32,large)
+  check('approved dashboard has labelled status sections',all(label in large for label in ('CURRENT WORK','TEAM / HANDOFF','EVIDENCE','ATTENTION','CHECKS','REVIEW')),large)
   check('machine identity uses actual host',socket.gethostname() in large,large)
   check('repository remains visible',str(repo) in large,large)
-  check('dashboard shows recorded task and review routing','Compare kernel scheduling approaches' in large and 'NEEDS VALIDATION' in large and 'CLAUDE CODE' in large,large)
+  check('dashboard shows recorded task and review routing','Compare kernel scheduling approaches' in large and 'INDEPENDENT REVIEW' in large and 'Claude' in large,large)
   check('dashboard reads leave metadata unchanged',all(hashlib.sha256(p.read_bytes()).hexdigest()==before[str(p)] for p in files))
   color=tx('capture-pane','-e','-p','-t','%0')
+  check('review uses labelled amber indicator','38;2;240;189;101' in color and 'PENDING' in large,color)
+  check('attention uses a highlighted background','48;2;41;34;24' in color,color)
   check('dark dashboard and burnt orange accents','48;2;11;17;26' in color and '38;2;204;85;0' in color,color)
   preview=os.environ.get('MERCURY_PANEL_PREVIEW_DIR')
   if preview:
@@ -46,13 +47,13 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   tx('resize-window','-t','dashboard','-x','40','-y','7')
   check('compact dashboard retains headline, signature and host',wait(lambda:'Sparkdev' in shot() and 'powered by MERCURY' in shot() and socket.gethostname() in shot()),shot())
   compact=shot(); check('compact dashboard stays within seven rows',len(compact.splitlines())==7 and all(cells(s)<=40 for s in compact.splitlines()),compact)
-  check('seven-row pane keeps the compact two-row headline',sum(bool(re.search('[▀▄█]',line)) for line in compact.splitlines())==2,compact)
-  check('space reclaimed in short pane shows complete repository',str(repo) in ''.join(line.strip('│ ') for line in compact.splitlines()),compact)
+  check('compact pane prioritizes task and labelled attention',all(x in compact for x in ('TASK','NEXT','REVIEW')),compact)
+  check('compact pane retains repository label','REPO' in compact,compact)
   if preview:
    (Path(preview)/'dashboard-compact.txt').write_text(compact);(Path(preview)/'dashboard-compact.ansi').write_text(tx('capture-pane','-e','-p','-t','%0'))
   tx('resize-window','-t','dashboard','-x','80','-y','14')
   handoff.write_text('protocol_version: 1\ntask_id: optimize\nfrom: claude-code\nto: operator\nstatus: done\ntask: Kernel scheduling comparison complete\n')
-  check('handoff refreshes without relaunch',wait(lambda:'Kernel scheduling comparison complete' in shot() and 'DONE' in shot() and 'OPERATOR' in shot()),shot())
+  check('handoff refreshes without relaunch',wait(lambda:'Kernel scheduling comparison complete' in shot() and 'DONE' in shot() and 'Operator' in shot()),shot())
   handoff.unlink()
   check('missing handoff does not invent activity',wait(lambda:'No handoff recorded' in shot() and 'Kernel scheduling' not in shot()),shot())
   record.write_text(record.read_text().replace('project_name: Sparkdev','project_name: 東京 $(touch NEVER)'))
@@ -69,6 +70,25 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   tx('resize-window','-t','dashboard','-x','24','-y','5')
   check('very small terminal remains bounded',wait(lambda:len(shot().splitlines())==5 and all(cells(s)<=24 for s in shot().splitlines())),shot())
   check('panel never rewrites project metadata',record.read_text().count('project_name:')==1 and not handoff.exists())
+  # A stalled collector leaves the UI responsive and cannot advertise old green health as fresh.
+  app=home/'stalled-app';(app/'bin').mkdir(parents=True);(app/'packaging').mkdir()
+  shutil.copy2(src/'bin/mercury-panel',app/'bin/mercury-panel')
+  snapshot={'protocol_version':1,'project_id':'sparkdev','name':'Sparkdev','repo':str(repo),'task':'Collecting diagnostics','stage':'WORK IN PROGRESS','next':'Codex','coordinator':{'label':'RUNNING','tone':'green'},'agents':{},'roles':{},'checks':{'label':'NOT RECORDED','tone':'muted'},'review':{'label':'PENDING','tone':'amber'},'attention':{'label':'NO ACTION REQUESTED','tone':'muted','detail':''},'git':{'label':'NO GIT','tone':'muted','branch':''}}
+  import json
+  payload=json.dumps(snapshot)
+  (app/'packaging/panel-state.pl').write_text("$|=1; print q{"+payload+"}.chr(10); sleep 600;\n")
+  stalled=shlex.join([str(app/'bin/mercury-panel'),str(collab),'sparkdev'])
+  tx('resize-window','-t','dashboard','-x','80','-y','14')
+  tx('respawn-pane','-k','-t','%0',stalled)
+  check('collector starts with a labelled process observation',wait(lambda:'COORDINATOR RUNNING' in shot()),shot())
+  deadline=time.monotonic()+14
+  while time.monotonic()<deadline and 'STATUS STALE' not in shot():time.sleep(.2)
+  check('stalled collector becomes visibly stale','STATUS STALE' in shot(),shot())
+  color=tx('capture-pane','-e','-p','-t','%0')
+  check('stale observations lose green healthy styling','38;2;109;204;151' not in color,color)
+  tx('resize-window','-t','dashboard','-x','40','-y','7')
+  check('collector stall does not block resize',wait(lambda:len(shot().splitlines())==7 and 'STATUS STALE' in shot()),shot())
+
  finally:
   run('tmux','-S',str(sock),'kill-server')
 print(f'{passed} passed, 0 failed')

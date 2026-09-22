@@ -724,17 +724,41 @@ does and the full agent/Operator I/O — for permanent history and as a future t
 
 ## Session layout
 
-Claude Code and Codex occupy the top left and right panes. Below them, the management panel
-sits on the left and the live coordination logs on the right. The dashboard makes the project
-name the headline, with a three-row wordmark when space allows and a burnt-orange **powered by
-MERCURY** signature. The hostname distinguishes sessions across machines. Repository details
-and the latest recorded handoff show the workspace, task, status, and recipient at a glance.
+<!-- codex — 2026-09-22 — protocol_version: 1: read-only engineering dashboard -->
+Claude Code and Codex occupy the top left and right panes. Below them, the dashboard sits on
+the left and live coordination logs on the right. The dashboard uses the project name and
+hostname as its headline, with burnt-orange **powered by MERCURY** branding. It shows the
+repository and local Git status when space allows, current task and next actor, team roles,
+handoff acknowledgement, evidence labels, and a highlighted attention row.
 
-The dashboard is read-only: project identity comes from the project record, and handoff details
-come from `$MERCURY_COLLAB/HANDOFF.md`. These are recorded coordination facts, not claims that an agent is currently
-running. Changes refresh automatically. Small panes use a compact headline; long paths wrap and
-show an ellipsis when space runs out. Enlarge the pane to see more. NO_COLOR and ASCII terminal
-fallbacks are supported.
+Every coloured light has a label: green means a verified running process or a clean Git status;
+cyan identifies the current recorded stage/owner; amber means pending work or attention;
+red means a confirmed unavailable process or repository conflict; grey means unknown/not recorded.
+A running process is not proof that an agent is making progress. Process checks use the launch's
+explicit project/session/pane binding and verify coordinator PID/start identity. On platforms
+where agent identity cannot be established, the status remains unknown.
+
+The dashboard is read-only. Project identity comes from its validated record; workflow state
+comes from HANDOFF.md and the current Operator request. Team roles and competition progress use
+the public `mercury team status` view, without exposing sealed submissions or scores. Existing
+projects without structured roles display UNASSIGNED; Mercury does not guess roles from prose.
+A new Operator request cannot inherit an old task's DONE state. Parked plans remain parked.
+
+CHECKS says NOT RECORDED when evidence is absent. A handoff's free-text verification is labelled
+REPORTED, never promoted to a verified green pass. REVIEW PENDING means review was requested;
+DONE alone does not establish independent acceptance. This release does not execute tests,
+produce evidence receipts, infer token/cost statistics, or control the agents from the panel.
+
+State collection runs separately with bounded probes; Git status is cached for ten seconds,
+uses local refs, performs no network fetch and disables optional Git locks and filesystem-monitor
+hooks. Collector failures show STATUS STALE and remove green health styling from old observations.
+The displayed observation age refers to the snapshot, not to agent activity. Missing state remains
+explicitly unknown. The panel never runs doctor, scans full logs or writes project state on refresh.
+
+Small panes use a seven-row overview; larger panes show CURRENT WORK, TEAM / HANDOFF, EVIDENCE
+and ATTENTION sections. Long text is clipped with an ellipsis. Select the panel and use tmux's
+zoom key (normally prefix then z) to see more. The panel has no action keys; NO_COLOR, basic colour,
+256-colour, truecolour, Unicode and ASCII fallbacks are supported. Changes refresh automatically.
 
 This layout applies to newly launched sessions. Attaching to an existing session preserves its layout.
 

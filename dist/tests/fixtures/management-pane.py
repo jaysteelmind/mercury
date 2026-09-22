@@ -1,6 +1,6 @@
 # codex — 2026-09-21 — protocol_version: 1
 """Real four-pane launch on a private tmux socket, with inert agent/coordinator stubs."""
-import hashlib, os, re, shlex, shutil, subprocess, sys, tempfile, time
+import hashlib, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 src = Path(sys.argv[1]).resolve()
@@ -25,7 +25,13 @@ with tempfile.TemporaryDirectory(prefix='mercury-panel-') as temp:
         p = tools/name; p.write_text('#!/bin/sh\n'+body+'\n'); p.chmod(0o755); return str(p)
     script('tmux', 'exec '+shlex.quote(tmux)+' -S '+shlex.quote(str(socket))+' -f /dev/null "$@"')
     agent = script('agent', 'echo inert-agent; exec sleep 600')
-    live = script('live', 'printf "%s %s\\n" "$MERCURY_CLAUDE_PANE" "$MERCURY_CODEX_PANE" > "$HOME/routing"\necho live-log-sentinel; exec sleep 600')
+    live = script('mercury-live', r'''printf "%s %s\n" "$MERCURY_CLAUDE_PANE" "$MERCURY_CODEX_PANE" > "$HOME/routing"
+mkdir -p "$MERCURY_LIVE_DIR"
+printf '%s\n' "$$" > "$MERCURY_LIVE_DIR/mercury-live.pid"
+printf 'pid: %s\ncollab: %s\nsession: %s\nlaunch_id: %s\nstart: %s\n' "$$" "$MERCURY_COLLAB" "$MERCURY_SESSION" "$MERCURY_LAUNCH_ID" "$(ps -o lstart= -p $$ | sed 's/^ *//')" > "$MERCURY_LIVE_DIR/instance.md"
+echo live-log-sentinel
+sleep 600 & wait
+''')
     env.update(MERCURY_CLAUDE_BIN=agent, MERCURY_CODEX_BIN=agent, MERCURY_LIVE_BIN=live)
     def run(*args):
         return subprocess.run(args, env=env, text=True, capture_output=True, timeout=25)
@@ -59,6 +65,29 @@ with tempfile.TemporaryDirectory(prefix='mercury-panel-') as temp:
         colored = tx('capture-pane','-e','-p','-t',c['id'])
         check('branding uses burnt orange', '\x1b[38;2;204;85;0m' in colored or '38;2;204;85;0' in colored or '38;5;166' in colored, colored)
         record = next(p for p in (home/'.mercury/projects').glob('*/project.md') if 'project_name: Panel project\n' in p.read_text())
+        collab = record.parent
+        runtime = collab/'state/live'; inst = runtime/'instance.md'
+        assert wait_for(inst.exists)
+        metadata = inst.read_text()
+        launch = re.search(r'^launch_id: (.+)$',metadata,re.M).group(1)
+        def status(launch_arg=launch):
+            p = run('perl',str(src/'packaging/panel-state.pl'),str(collab),collab.name,'panel-test',a['id'],b['id'],str(runtime),launch_arg)
+            assert p.returncode==0,p.stderr
+            return json.loads(p.stdout)
+        live_status=status()
+        check('coordinator identity produces a green running light',live_status['coordinator']['label']=='RUNNING' and live_status['coordinator']['tone']=='green',live_status)
+        check('agent lights use bound processes',all(v['label']=='RUNNING' for v in live_status['agents'].values()),live_status)
+        inst.write_text(re.sub(r'^start: .*$', 'start: unrelated process start',metadata,flags=re.M))
+        check('reused PID cannot impersonate coordinator',status()['coordinator']['tone']!='green')
+        inst.write_text(metadata.replace('collab: '+str(collab),'collab: /another/project'))
+        check('other project metadata cannot turn light green',status()['coordinator']['tone']!='green')
+        inst.write_text(metadata)
+        foreign=status('wrong-launch')
+        check('other launch binding never borrows running agents',foreign['coordinator']['tone']!='green' and all(v['tone']!='green' for v in foreign['agents'].values()),foreign)
+        tx('respawn-pane','-k','-t',b['id'],'exec /bin/sh')
+        exited=status()
+        check('shell left after agent exit is not a running agent',exited['agents']['codex']['label']=='EXITED' and exited['attention']['tone']=='red',exited)
+        check('agent exit leaves the dashboard and peer alive',tx('display-message','-p','-t',c['id'],'#{pane_dead}').strip()=='0' and exited['agents']['claude-code']['label']=='RUNNING')
         other = home/'second repo'; other.mkdir()
         data = re.sub(r'^repo_dir: .*$', lambda _: 'repo_dir: '+str(other), record.read_text().replace('Panel project','Renamed $(touch NEVER) project'), flags=re.M)
         tmp = record.with_suffix('.tmp'); tmp.write_text(data); tmp.replace(record)
