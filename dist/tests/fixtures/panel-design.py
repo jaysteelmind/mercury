@@ -1,4 +1,4 @@
-# codex — 2026-09-22 — protocol_version: 1: smaller solid-letter project headline, compact body
+# codex — 2026-09-22 — protocol_version: 1: original small project name, compact body
 """Dashboard rendering on a private tmux server: identity, real handoff, sizes and terminal fallbacks."""
 import hashlib, os, re, shlex, shutil, socket, subprocess, sys, tempfile, time, unicodedata
 from pathlib import Path
@@ -44,11 +44,9 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   tx('new-session','-d','-s','dashboard','-x','94','-y','18',command)
   check('project-first headline with Mercury signature',wait(lambda:'Sparkdev' in shot() and 'powered by MERCURY' in shot()),shot())
   large=shot()
-  spark_lines=('▄▀▀ █▀▄ ▄▀▄ █▀▄ █▄▀ █▀▄ ██▀ █ █',
-               '▄▄▀ █▀  █▀█ █▀▄ █▀▄ █▄▀ █▄▄ ▀▄▀')
-  check('project name restores the complete two-row solid-letter headline',all(line in large for line in spark_lines),large)
-  check('project lettering is one row shorter with readable spacing',sum(bool(re.search(r'[▀▄█]',line)) for line in frame(large))==2 and all(cells(line)==31 for line in spark_lines),large)
-  check('wide dashboard uses ten rows without section or padding rows',len(frame(large))==10 and not any('CURRENT WORK' in line or 'TEAM / HANDOFF' in line or re.fullmatch(r'│\s*│',line) for line in frame(large)),large)
+  check('project name appears only in the small header',large.count('Sparkdev')==1 and frame(large)[0].startswith('╭─ Sparkdev · ') and frame(large)[1].startswith('│ REPO '),large)
+  check('dashboard has no enlarged lettering',not re.search(r'[▀-▟]',large),large)
+  check('wide dashboard uses eight rows without section or padding rows',len(frame(large))==8 and not any('CURRENT WORK' in line or 'TEAM / HANDOFF' in line or re.fullmatch(r'│\s*│',line) for line in frame(large)),large)
   check('wide dashboard pairs stage with handoff',together(large,'NEXT Claude','HANDOFF','AWAITING PICKUP'),large)
   check('wide dashboard pairs check and review labels',together(large,'CHECKS NOT RECORDED','REVIEW PENDING'),large)
   check('wide dashboard pairs attention label with explanation',together(large,'◆ REVIEW PENDING','Claude owns the next action'),large)
@@ -65,18 +63,18 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   if preview:
    Path(preview).mkdir(parents=True,exist_ok=True);(Path(preview)/'dashboard-wide.txt').write_text(large);(Path(preview)/'dashboard-wide.ansi').write_text(color)
   tx('resize-window','-t','dashboard','-x','110','-y','26')
-  check('tall pane does not stretch the dashboard box',wait(lambda:len(frame(shot()))==10 and cells(frame(shot())[0])==109),shot())
+  check('tall pane does not stretch the dashboard box',wait(lambda:len(frame(shot()))==8 and cells(frame(shot())[0])==109),shot())
   tx('resize-window','-t','dashboard','-x','44','-y','14')
   check('narrow pane splits fields that do not fit',wait(lambda:'CHECKS NOT RECORDED' in shot() and 'REVIEW PENDING' in shot() and not together(shot(),'CHECKS','REVIEW')),shot())
   narrow=shot()
   check('narrow pane retains both complete agent health labels',all(together(narrow,a,'UNASSIGNED','NOT OBSERVED') for a in ('CODEX','CLAUDE')),narrow)
   check('narrow pane keeps handoff and fits terminal',all(s in narrow for s in ('HANDOFF','AWAITING PICKUP','powered by MERCURY')) and len(frame(narrow))<=14 and all(cells(s)<=44 for s in narrow.splitlines()),narrow)
   tx('resize-window','-t','dashboard','-x','94','-y','18')
-  check('widening restores headline and clears rows below footer',wait(lambda:len(frame(shot()))==10 and all(line in shot() for line in spark_lines) and together(shot(),'CHECKS','REVIEW')),shot())
+  check('widening keeps the small header and clears rows below footer',wait(lambda:len(frame(shot()))==8 and frame(shot())[1].startswith('│ REPO ') and together(shot(),'CHECKS','REVIEW')),shot())
   tx('resize-window','-t','dashboard','-x','94','-y','10')
-  check('ten-row pane fits enlarged identity and complete status',wait(lambda:len(frame(shot()))==10 and all(line in shot() for line in spark_lines) and all(label in shot() for label in ('CODEX','CLAUDE','HANDOFF','CHECKS','REVIEW','powered by MERCURY'))),shot())
+  check('ten-row pane keeps small identity and complete status',wait(lambda:len(frame(shot()))==8 and 'Sparkdev' in shot() and all(label in shot() for label in ('CODEX','CLAUDE','HANDOFF','CHECKS','REVIEW','powered by MERCURY'))),shot())
   tx('resize-window','-t','dashboard','-x','94','-y','9')
-  check('shorter pane clears large heading without sacrificing status',wait(lambda:len(frame(shot()))==8 and all(line not in shot() for line in spark_lines) and all(label in shot() for label in ('CODEX','CLAUDE','HANDOFF','CHECKS','REVIEW'))),shot())
+  check('shorter pane retains complete status',wait(lambda:len(frame(shot()))==8 and all(label in shot() for label in ('CODEX','CLAUDE','HANDOFF','CHECKS','REVIEW'))),shot())
   tx('resize-window','-t','dashboard','-x','94','-y','8')
   check('eight-row wide pane retains team, handoff and evidence',wait(lambda:all(x in shot() for x in ('CODEX','CLAUDE','HANDOFF','CHECKS','REVIEW','powered by MERCURY')) and len(frame(shot()))==8),shot())
   tx('resize-window','-t','dashboard','-x','40','-y','7')
@@ -96,32 +94,31 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   handoff.unlink()
   check('missing handoff does not invent activity',wait(lambda:'No handoff recorded' in shot() and 'Kernel scheduling' not in shot()),shot())
   record.write_text(record.read_text().replace('project_name: Sparkdev','project_name: Atlas'))
-  atlas_lines=('▄▀▄ ▀█▀ █   ▄▀▄ ▄▀▀','█▀█  █  █▄▄ █▀█ ▄▄▀')
-  check('record rename refreshes the large project headline',wait(lambda:'Atlas' in shot() and all(line in shot() for line in atlas_lines) and not any(line in shot() for line in spark_lines)),shot())
+  check('record rename refreshes the small project header',wait(lambda:frame(shot())[0].startswith('╭─ Atlas · ') and 'Sparkdev' not in shot() and len(frame(shot()))==8),shot())
   long_name='WideProjectNameThatDoesNotFitTheBanner'
   record.write_text(record.read_text().replace('project_name: Atlas','project_name: '+long_name))
-  check('long name stays literal without partial or stale large letters',wait(lambda:long_name in shot() and not any(line in shot() for line in atlas_lines) and len(frame(shot()))==8),shot())
+  check('long name stays literal in the small header',wait(lambda:long_name in frame(shot())[0] and 'Atlas' not in shot() and len(frame(shot()))==8),shot())
   record.write_text(record.read_text().replace('project_name: '+long_name,'project_name: 東京 $(touch NEVER)'))
   check('Unicode and shell-like names render as literal headline',wait(lambda:'東京 $(touch NEVER)' in shot()),shot())
-  check('unsupported names clear the large heading',len(frame(shot()))==8 and not any(line in shot() for line in atlas_lines),shot())
+  check('Unicode name keeps the compact frame',len(frame(shot()))==8 and not re.search(r'[▀-▟]',shot()),shot())
   check('project data is not executed',not (home/'NEVER').exists() and not (src/'NEVER').exists())
   p=run(str(src/'bin/mercury-panel'),str(collab),'sparkdev',extra={'NO_COLOR':'1'})
   check('noninteractive output is plain and identifies host',p.returncode==0 and 'powered by MERCURY' in p.stdout and socket.gethostname() in p.stdout and '\x1b' not in p.stdout,p.stdout)
   record.write_text(record.read_text().replace('project_name: 東京 $(touch NEVER)','project_name: Sparkdev'))
-  check('supported name restores large heading',wait(lambda:all(line in shot() for line in spark_lines)),shot())
+  check('ordinary name returns without an enlarged heading',wait(lambda:frame(shot())[0].startswith('╭─ Sparkdev · ') and len(frame(shot()))==8),shot())
   # Cover actual fallback output; clearing TMUX selects the basic ANSI palette.
   for mode,prefix,marker in (
    ('256-color','env COLORTERM= TERM=xterm-256color ','38;5;166'),
    ('basic-color','env -u TMUX COLORTERM= TERM=xterm ','\x1b[33m')):
    tx('respawn-pane','-k','-t','%0',prefix+command)
-   check(mode+' dashboard renders its palette',wait(lambda:marker in tx('capture-pane','-e','-p','-t','%0') and all(line in shot() for line in spark_lines)),shot())
+   check(mode+' dashboard renders its palette',wait(lambda:marker in tx('capture-pane','-e','-p','-t','%0') and 'Sparkdev' in shot() and len(frame(shot()))==8),shot())
    check(mode+' dashboard uses regular weight throughout',not weighted(tx('capture-pane','-e','-p','-t','%0')))
   # Test NO_COLOR and the ASCII fallback on the actual terminal, not merely redirected output.
   tx('respawn-pane','-k','-t','%0','env NO_COLOR=1 '+command)
-  check('NO_COLOR terminal preserves large identity and text',wait(lambda:'powered by MERCURY' in shot() and all(line in shot() for line in spark_lines)))
+  check('NO_COLOR terminal preserves small identity and text',wait(lambda:'powered by MERCURY' in shot() and 'Sparkdev' in shot() and len(frame(shot()))==8))
   color=tx('capture-pane','-e','-p','-t','%0');check('NO_COLOR disables styling','\x1b[' not in color,color)
   tx('respawn-pane','-k','-t','%0','env LANG=C LC_ALL=C '+command)
-  check('ASCII terminal uses legible fallback',wait(lambda:'powered by MERCURY' in shot() and '+' in shot() and '╭' not in shot() and not any(line in shot() for line in spark_lines)),shot())
+  check('ASCII terminal uses legible fallback',wait(lambda:'powered by MERCURY' in shot() and '+' in shot() and '╭' not in shot() and len(frame(shot()))==8),shot())
   tx('resize-window','-t','dashboard','-x','24','-y','5')
   check('very small terminal remains bounded',wait(lambda:len(shot().splitlines())==5 and all(cells(s)<=24 for s in shot().splitlines())),shot())
   check('panel never rewrites project metadata',record.read_text().count('project_name:')==1 and not handoff.exists())
