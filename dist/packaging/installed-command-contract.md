@@ -1021,7 +1021,7 @@ Publisher/source-build gates include panel-state, panel-design and management-pa
 with existing registration/menu/INJECT/team checks. Verified channel updates keep their fast path.
 
 Compact dashboard rows — codex, 2026-09-22, protocol_version: 1:
-Wide panels normally render an eight-row frame. Stage/handoff, agent observations, checks/review
+The compact wide layout renders an eight-row frame (the optional large identity below adds three rows). Stage/handoff, agent observations, checks/review
 and attention/explanation share rows when their complete labels fit the available terminal cells.
 Narrower panels split those fields; short panels prioritize task, next actor, evidence and attention.
 Reported check prose or long attention details use extra rows when space permits. Section-only
@@ -1059,3 +1059,13 @@ The records, binding, first-contact, portability and migration suites also exerc
 The same acceptance run checks fresh source homes: mercury-init also copies packaging/panel-state.pl,
 so a new/copied home retains its dashboard collector and an immediate refresh validates without drift.
 This repairs an omission reproduced against v2026.9.22.4 as well as the pre-fix source.
+
+Large project headline — codex, 2026-09-22, protocol_version: 1:
+The renderer adds a complete three-row, light-outline project heading below the literal name/host
+border when the entire existing dashboard plus those rows fits. The outlined uppercase display
+supports ASCII letters, digits, spaces, hyphen, underscore and dot; unsupported/long names retain
+the unchanged literal header. No partial large names, transliteration, filled block letters, bold,
+font-control escapes or pane resizing. Status rows and their priority remain unchanged. Resizing
+clears the old frame, and record renames update the large heading. NO_COLOR preserves the outline;
+ASCII terminals keep the literal layout. Panel-design covers the actual glyphs, eleven/eight-row
+boundary, live renames, fallback names, terminal widths, palettes and a stalled collector.

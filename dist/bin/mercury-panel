@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 # codex — 2026-09-22 — protocol_version: 1
-# Compact, regular-weight dashboard. The bounded collector cannot stall pane rendering.
+# Compact, regular-weight dashboard with a larger project headline when space permits.
 use strict;
 use warnings;
 use utf8;
@@ -71,6 +71,31 @@ sub draw {
  for my $p (@$parts) {my $s=clean($p->[0]);my $take='';for(split //,$s){my $n=cellwidth($_);last if $n>$budget;$take.=$_;$budget-=$n}$out.=($paint{$p->[1]}//'').$take.$reset.$bg;$remaining-=cellwidth($take);last unless $budget>0}
  if($total>$max && $max>0){$out.=($unicode?'…':'~');$remaining--}return ($out,$remaining);
 }
+# codex — 2026-09-22 — protocol_version: 1: light strokes, never bold or filled pixel letters.
+# Keep the literal name above this optional heading; unsupported/long names are never transliterated.
+my %headline_font=(
+ A=>'┌─┐/├─┤/┴ ┴', B=>'┌┐ /├┴┐/└─┘', C=>'┌─┐/│  /└─┘', D=>'┌┬┐/ ││/─┴┘',
+ E=>'┌─┐/├┤ /└─┘', F=>'┌─┐/├┤ /┴  ', G=>'┌─┐/│ ┬/└─┘', H=>'┬ ┬/├─┤/┴ ┴',
+ I=>'─┬─/ │ /─┴─', J=>'  ┬/  │/└─┘', K=>'┬┌─/├┴┐/┴ ┴', L=>'┬  /│  /└─┘',
+ M=>'┌┬┐/│││/┴ ┴', N=>'┌┐ /│││/┘└┘', O=>'┌─┐/│ │/└─┘', P=>'┌─┐/├─┘/┴  ',
+ Q=>'┌─┐/│ │/└─╲', R=>'┬─┐/├┬┘/┴└─', S=>'┌─┐/└─┐/└─┘', T=>'┬─┬/ │ / ┴ ',
+ U=>'┬ ┬/│ │/└─┘', V=>'┬ ┬/│ │/└┬┘', W=>'┬ ┬/│││/└┴┘', X=>'╲ ╱/ ╳ /╱ ╲',
+ Y=>'╲ ╱/ ┬ / ┴ ', Z=>'──┐/ ┌┘/└──',
+ 0=>'┌─┐/│╱│/└─┘', 1=>'┐  /│  /┴  ', 2=>'──┐/┌─┘/└──', 3=>'──┐/ ─┤/──┘',
+ 4=>'┬ ┬/└─┤/  ┴', 5=>'┌──/└─┐/──┘', 6=>'┌──/├─┐/└─┘', 7=>'──┐/  │/  ┴',
+ 8=>'┌─┐/├─┤/└─┘', 9=>'┌─┐/└─┤/──┘',
+ '-'=>'   /───/   ', '_'=>'   /   /───', '.'=>'   /   / · ', ' '=>'   /   /   ',
+);
+sub project_headline {
+ my ($name,$limit)=@_;
+ return () unless $unicode && $name =~ /^[A-Za-z0-9 ._-]+$/ && $name =~ /[A-Za-z0-9]/ && length($name)*4-1<=$limit;
+ my @rows=('','','');
+ for my $char (split //,uc($name)) {
+  my @glyph=split m{/},$headline_font{$char};
+  $rows[$_].=$glyph[$_].' ' for 0..2;
+ }
+ chop for @rows;return @rows;
+}
 sub render {
  my ($s,$age,$stale)=@_;my $sep=$unicode?' · ':' | ';my $dot=$unicode?'●':'*';my $diamond=$unicode?'◆':'!';my $arrow=$unicode?'→':'>';
  my $name=$s->{name}//'Loading project';my $repo=$s->{repo}//'';my $task=$s->{task}//'Reading project state';my $stage=$s->{stage}//'LOADING';my $next=$s->{next}//'Unassigned';
@@ -129,6 +154,14 @@ sub render {
  my @footer=(piece('powered by ','muted'),piece('MERCURY ','orange'));
  push @footer,piece($sep.($stale?'STALE ': 'observed ').$age.'s ago ','muted') if $limit>=47;
  $edge->($unicode?'╰':'+',$unicode?'╯':'+',\@footer);
+ # Spend only unused rows on the enlarged name. Never remove status to make room for it.
+ if (@out+3<=$height) {
+  my @headline=project_headline($name,$limit);
+  if (@headline) {
+   my $end=@out;$row->([piece($_,'white')]) for @headline;
+   my @large=splice @out,$end;splice @out,1,0,@large;
+  }
+ }
  return @out;
 }
 my $json=JSON::PP->new->utf8->canonical;my $state;my ($last_draw,$last_received)=('',0);
