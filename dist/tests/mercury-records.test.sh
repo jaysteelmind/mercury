@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-22 — protocol_version: 1: multiple projects may share a repository.
 # codex — 2026-09-21 — protocol_version: 1: capture direct tmux startup payloads.
 # codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
 # codex — 2026-09-18T21:15:00-05:00 — protocol_version: 1: retired launch controls refuse with recovery route
@@ -8,7 +9,7 @@
 # S3b (20260827-project-home-layout S3, second cut; task 20260909-easy-updates): strict project RECORDS
 # (projects/<id>/project.md, one parser, one validator), a directory-backed MENU behind an explicit layout
 # boundary (the `.mercury-home` marker: a v2 home reads records; a legacy home keeps the registry, no implicit
-# migration), 2-argument REGISTRATION (atomic id claim + serialized canonical-repo uniqueness; a staging
+# migration), 2-argument REGISTRATION (atomic id claim + shared-repository support; a staging
 # directory is never a menu item), source-home vs project-collab SCAFFOLD, the session-archive namespace move
 # to sessions/ (legacy archives still listed), doctor record checks, and init --layout v2. Hermetic: temp
 # HOMEs (legacy fixture + v2 fixture), a tmux shim, dry-runs; nothing under the real home is touched.
@@ -119,16 +120,17 @@ out="$(dry "$H2" 5)"; [ "$(field "$out" project_id)" = new-project ] && [ "$(fie
 out="$(base "$H2" "$TEST_SHELL" "$MERC" add-project "Three Args" "$V2/x" "$WORK/rNew2" 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && [ ! -e "$V2/projects/three-args" ] && printf '%s' "$out" | grep -qi 'two arguments\|add-project "<name>" "<repo>"' && ok V3-third-argument-refused-in-v2 || no V3-third-argument-refused-in-v2 "rc=$rc $(printf '%s' "$out" | head -n 1 | cut -c1-120)"
 before="$(snapshot "$V2")"; out="$(base "$H2" "$TEST_SHELL" "$MERC" add-project "Other Name" "$WORK/rNew" 2>&1)"; rc=$?
-[ "$rc" -eq 2 ] && printf '%s' "$out" | grep -qi 'same repo\|already registered\|duplicate' && [ "$(snapshot "$V2")" = "$before" ] && ok V3-same-repo-second-project-refused-zero-writes || no V3-same-repo-second-project-refused-zero-writes "rc=$rc $(printf '%s' "$out" | head -n 1 | cut -c1-120)"
+[ "$rc" -eq 0 ] && [ -f "$V2/projects/other-name/project.md" ] && grep -q "^repo_dir: $WORK/rNew$" "$V2/projects/other-name/project.md" && ok V3-same-repo-second-project-accepted || no V3-same-repo-second-project-accepted "rc=$rc $(printf '%s' "$out" | head -n 1 | cut -c1-120)"
+before="$(snapshot "$V2")"
 out="$(base "$H2" "$TEST_SHELL" "$MERC" add-project "new project" "$WORK/rNew2" 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && [ "$(snapshot "$V2")" = "$before" ] && ok V3-same-id-refused-zero-writes || no V3-same-id-refused-zero-writes "rc=$rc $(printf '%s' "$out" | head -n 1 | cut -c1-120)"
 out="$(base "$H2" "$TEST_SHELL" "$MERC" add-project "Inside Tree" "$V2/projects/alpha" 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && [ "$(snapshot "$V2")" = "$before" ] && ok V3-repo-inside-record-tree-refused || no V3-repo-inside-record-tree-refused "rc=$rc"
 out="$(base "$H2" "$TEST_SHELL" "$MERC" add-project "Mercury" "$WORK/rNew2" 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && ok V3-reserved-id-refused || no V3-reserved-id-refused "rc=$rc"
-# concurrent same-repo registrations with different names: exactly one record for that repo
+# concurrent same-repo registrations with different names: both records are retained
 mkdir -p "$WORK/rRace"; ( base "$H2" "$TEST_SHELL" "$MERC" add-project "Race One" "$WORK/rRace" >/dev/null 2>&1 ) & p1=$!; ( base "$H2" "$TEST_SHELL" "$MERC" add-project "Race Two" "$WORK/rRace" >/dev/null 2>&1 ) & p2=$!; wait $p1; wait $p2
-n="$(grep -l "^repo_dir: $WORK/rRace$" "$V2"/projects/*/project.md 2>/dev/null | wc -l | tr -d ' ')"; [ "$n" = 1 ] && ok V3-concurrent-same-repo-exactly-one-wins || no V3-concurrent-same-repo-exactly-one-wins "records=$n"
+n="$(grep -l "^repo_dir: $WORK/rRace$" "$V2"/projects/*/project.md 2>/dev/null | wc -l | tr -d ' ')"; [ "$n" = 2 ] && ok V3-concurrent-same-repo-both-register || no V3-concurrent-same-repo-both-register "records=$n"
 # an interrupted registration leaves nothing a menu could show, and the staging area is hidden
 [ -z "$(ls -d "$V2"/projects/.stage-* 2>/dev/null | grep -v zulu)" ] && ok V3-no-stale-staging-after-registrations || no V3-no-stale-staging-after-registrations "$(ls -d "$V2"/projects/.stage-* 2>/dev/null | tr '\n' ' ')"
 # continuity note names the running session's collab, not the root, when registering from a bound pane
@@ -226,7 +228,7 @@ out="$(base "$H5" "$TEST_SHELL" "$MERC" add-project "Ordinary" "$WORK/rOk" 2>&1)
 out="$(base "$H5" "$TEST_SHELL" "$ROOT/bin/mercury-package" classify --source "$V5" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && ! printf '%s' "$out" | grep -q 'UNCLASSIFIED' && ok V8-registered-home-classifies || no V8-registered-home-classifies "rc=$rc $(printf '%s' "$out" | grep -i 'UNCLASSIFIED\|FAIL' | head -n 2 | tr '\n' '|')"
 rm -rf "$WORK/build5"; mkdir -p "$WORK/build5"; out="$(base "$H5" "$TEST_SHELL" "$ROOT/bin/mercury-package" build --source "$V5" --output "$WORK/build5" 2>&1)"; rc=$?
-[ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q 'BUILD PASS' && ok V8-registered-home-builds || no V8-registered-home-builds "rc=$rc $(printf '%s' "$out" | grep -i 'FAIL\|UNCLASSIFIED' | head -n 2 | tr '\n' '|')"
+[ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q 'BUILD PASS' && ok V8-registered-home-builds || no V8-registered-home-builds "rc=$rc $out"
 [ -f "$V5/.mercury-home.lock" ] && ok V8-persistent-lock-retained-not-unlinked || no V8-persistent-lock-retained-not-unlinked
 
 # ---- V9 (codex R2): one strict interpretation, used by whoami and both doctor modes ----
@@ -331,7 +333,7 @@ EOF
 }
 before="$(snapshot "$V2")"
 mkdos "$WORK/d-dup.md" "Duplicate Repo" "$WORK/rNew"; out="$(base "$H2" "$TEST_SHELL" "$MERC" import --dry-run "$WORK/d-dup.md" 2>&1)"; rc=$?
-[ "$rc" -eq 2 ] && ok V12-import-dry-run-refuses-duplicate-repo || no V12-import-dry-run-refuses-duplicate-repo "rc=$rc $(printf '%s' "$out" | head -n 1 | cut -c1-120)"
+[ "$rc" -eq 0 ] && [ "$(snapshot "$V2")" = "$before" ] && ok V12-import-dry-run-allows-shared-repo || no V12-import-dry-run-allows-shared-repo "rc=$rc $(printf '%s' "$out" | head -n 1 | cut -c1-120)"
 mkdos "$WORK/d-in.md" "Inside Tree" "$V2/projects/alpha"; out="$(base "$H2" "$TEST_SHELL" "$MERC" import --dry-run "$WORK/d-in.md" 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && ok V12-import-dry-run-refuses-repo-inside-tree || no V12-import-dry-run-refuses-repo-inside-tree "rc=$rc"
 mkdos "$WORK/d-res.md" "Mercury" "$WORK/rD"; out="$(base "$H2" "$TEST_SHELL" "$MERC" import --dry-run "$WORK/d-res.md" 2>&1)"; rc=$?

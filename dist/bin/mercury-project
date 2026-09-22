@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # codex — 2026-09-18 — protocol_version: 1
 # codex — 2026-09-21 — protocol_version: 1: display rename and explicit history deletion.
+# codex — 2026-09-22 — protocol_version: 1: repository paths may be shared across project records.
 # S5 record maintenance. Each publication is atomic; completed preparation is retained on later failure.
 set -euo pipefail
 SCRIPT="$(perl -MCwd=realpath -e 'print realpath($ARGV[0])' -- "${BASH_SOURCE[0]}")"
@@ -45,7 +46,7 @@ fi
 # Entire preflight runs without a lock or scratch; confirmed operation repeats it under the home lock.
 IDS=(); VALUES=(); STATES=()
 plan_record() { # DIR -> candidate changes only
- local d="$1" id old state repo value next owner other why actual
+ local d="$1" id old state repo value next why actual
  [ ! -L "$d" ] && [ -d "$d" ] && [ ! -L "$d/project.md" ] || fail "linked or missing project: $d"
  id="$(basename "$d")"
  why="$(mercury_project_validate "$d" "$id" "$ROOT" allow-missing-repo 2>&1)" || fail "$id: $why"
@@ -78,13 +79,6 @@ plan_record() { # DIR -> candidate changes only
   [ -d "$repo" ] || fail "repository does not exist: $repo"
   repo="$(cd "$repo" && pwd -P)"
   case "$repo" in "$ROOT"|"$ROOT/projects"|"$ROOT/projects/"*) fail 'repository cannot be the home or inside its project collabs';; esac
-  for other in "$ROOT"/projects/*; do
-   [ -f "$other/project.md" ] || continue
-   [ "$other" != "$d" ] || continue
-   owner="$(mercury_project_field "$other/project.md" repo_dir)"
-   [ -d "$owner" ] || continue
-   [ "$(cd "$owner" && pwd -P)" != "$repo" ] || fail "repository already belongs to $(basename "$other")"
-  done
   # Store a literal home locator when possible; never rewrite historical context or native bindings.
   case "$NEW" in '$HOME/'*|'$MERCURY_HOME/'*|'~/'*) value="$NEW";; *) case "$repo" in "$HOME/"*) value="\$HOME/${repo#"$HOME/"}";; *) value="$repo";; esac;; esac
   [ "$state" != needs-repo ] || next=ready

@@ -252,9 +252,7 @@ derive_plan() {
         case "$rp" in "$cp"/*) refuse "registry row ${P_NAME[$j]}: collab nested inside ${P_NAME[$i]}'s collab" ;; esac
         case "$cp" in "$rp"/*) refuse "registry row ${P_NAME[$i]}: collab nested inside ${P_NAME[$j]}'s collab" ;; esac
       fi
-      if [ "${P_REPO[$i]}" = "${P_REPO[$j]}" ] || { [ -d "${P_REPO[$i]}" ] && [ -d "${P_REPO[$j]}" ] && [ "$(phys "${P_REPO[$i]}")" = "$(phys "${P_REPO[$j]}")" ]; }; then
-        WARNINGS+=("duplicate repository: ${P_NAME[$i]} and ${P_NAME[$j]} both name ${P_REPO[$i]} (both migrated; one active project per repository is the registration rule, not the migration's)")
-      fi
+      # codex — 2026-09-22 — protocol_version: 1: shared repositories need no warning or repair.
       j=$((j + 1))
     done
     i=$((i + 1))

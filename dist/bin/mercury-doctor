@@ -738,8 +738,8 @@ path_contains() {
 # S3b: in a v2 home (`.mercury-home` beside the resolved ROOT) every projects/<id>/project.md must validate (FAIL
 # names the reason); a legacy registry with rows beside a v2 home is a WARN (`mercury migrate layout` upgrades it).
 check_project_records() {
-  local home="$MERCURY_HOME_RESOLVED" d id reason n=0 reg rows=0 nm c _rest state repo resolution other other_repo
-  local repo_paths=() repo_ids=() idx
+  # codex — 2026-09-22 — protocol_version: 1: a shared repo is valid; validate each project independently.
+  local home="$MERCURY_HOME_RESOLVED" d id reason n=0 reg rows=0 nm c _rest state repo resolution
   mercury_home_is_v2 "$home" || { emit WARN records.layout "legacy home (registry layout) home=$home; migrate explicitly: mercury migrate layout --dry-run"; return; }
   # S3b r2 (R4): the home boundary itself - marker content, projects/ and the REQUIRED self record - is a check
   if reason="$(mercury_home_boundary "$home" 2>&1)"; then emit PASS records.home "complete v2 home (marker, projects/, self record) home=$home"
@@ -757,15 +757,6 @@ check_project_records() {
     elif [ "$DOCTOR_ALL" -eq 1 ] && mercury_project_validate "$d" "$id" "$home" allow-missing-repo >/dev/null 2>&1; then
       emit WARN "record.$id" "state=$state repo=$repo resolution=missing record=$d/project.md; repair: mercury project set $id repo <path>"
     else emit FAIL "record.$id" "invalid state=$state repo=$repo record=$d/project.md reason=$(printf '%s' "$reason" | head -n 1)"; fi
-    # Canonical duplicate diagnostics are advisory for migrated legacy duplicates; never rewrite either record.
-    if [ -d "$repo" ]; then
-      other_repo="$(cd "$repo" && pwd -P)"; idx=0
-      while [ "$idx" -lt "${#repo_paths[@]}" ]; do
-        [ "${repo_paths[$idx]}" != "$other_repo" ] || emit WARN records.duplicate "projects=${repo_ids[$idx]},$id repo=$other_repo; repair: mercury project set $id repo <path>"
-        idx=$((idx+1))
-      done
-      repo_paths+=("$other_repo"); repo_ids+=("$id")
-    fi
   done
   emit PASS records.layout "v2 home records=$n home=$home"
   reg="${MERCURY_PROJECTS_FILE:-$HOME/.config/mercury/projects.tsv}"

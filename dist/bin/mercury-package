@@ -379,7 +379,8 @@ run_generic_smoke() {
   # codex — 2026-09-21 — protocol_version: 1: mandatory menu/onboarding regression gates.
   # These run for publishing/source builds; verified channel updates retain their fast verification path.
   local setup_test
-  local setup_tests=(mercury-workspace mercury-install-update mercury-first-contact mercury-import mercury-package-docs mercury-project-actions mercury-menu-navigation mercury-registration-form mercury-inject-launch mercury-team mercury-panel-state mercury-panel-design mercury-management-pane)
+  # codex — 2026-09-22 — protocol_version: 1: keep shared-repository isolation in the publication gate.
+  local setup_tests=(mercury-workspace mercury-install-update mercury-first-contact mercury-import mercury-package-docs mercury-project-actions mercury-menu-navigation mercury-registration-form mercury-inject-launch mercury-team mercury-panel-state mercury-panel-design mercury-management-pane mercury-shared-repository)
   for setup_test in "${setup_tests[@]}"; do
     smoke_step "$setup_test" "$smoke_dir/$setup_test.test.txt" env -u MERCURY_INIT_BIN -u MERCURY_INTAKE_BIN MERCURY_SOURCE_ROOT="$export_dir" MERCURY_SOURCE_ROOT_UNDER_TEST="$export_dir" MERCURY_TELEMETRY_DISABLE=1 \
       bash "$export_dir/tests/$setup_test.test.sh" || test_status=1

@@ -452,8 +452,8 @@ order; unselectable rows rendered unnumbered (`-  <id> (record invalid: ...)`, `
 registry row ...)`); selecting one exits 2 with zero writes. First contact / import bind the self collab of the
 layout (bootstrap compatibility until S4). Registration (v2): `mercury add-project "<name>" "<repo>"` — a third
 argument is refused; guards: slug, reserved ids (mercury, bootstrap, new-*), absolute existing repo, repo not
-under projects/ and not the home; then under `<home>/.mercury-home.lock` (kernel-guarded) the canonical-repo
-uniqueness recheck across valid records, the atomic id claim `mkdir projects/<slug>` (EEXIST = duplicate id or an
+under projects/ and not the home; then under `<home>/.mercury-home.lock` (kernel-guarded) the repository
+location recheck, the atomic id claim `mkdir projects/<slug>` (EEXIST = duplicate id or an
 interrupted claim, named), a HIDDEN stage `projects/.stage-<slug>.XXXXXX` filled with the initializer's state
 baseline minus app/doc clones (bin/, templates/, tests/, packaging/, install.sh, README/STARTUP/PROTOCOL
 removed; a project record is a workspace signature) plus the record, and ONE rename onto the empty claim; zero
@@ -477,8 +477,8 @@ updated: 2026-09-11T21:12:20-05:00 by claude-code; protocol_version: 1
 R1 Publish only validated state: `mercury_v2_registration_preflight HOME NAME REPO` (bin/mercury-resolve.sh; read-only)
 validates every input before any write — no control bytes in name or repo (shell pattern, so an embedded newline is
 caught), absolute existing repo, slug (`mercury_record_slug`: lower-case, [a-z0-9] runs joined by `-`, at most 40
-characters), reserved ids, repo outside `<home>/projects/` and not the home, canonical-repo uniqueness across valid
-records, id claim existence (registered vs interrupted claim, named). Registration runs it before the home lock and
+characters), reserved ids, repo outside `<home>/projects/` and not the home,
+id claim existence (registered vs interrupted claim, named). Registration runs it before the home lock and
 again under it; the staged record is validated for its INTENDED id (`mercury_project_validate DIR [EXPECTED_ID]`)
 and only then renamed onto the claim; a validation failure publishes nothing and the cleanup removes only the
 registration's own stage and its still-empty claim. `.mercury-home.lock` is `local-state exact` in the manifest pair
@@ -498,7 +498,7 @@ with state and repair guidance; `mercury init --refresh` on a v2 home validates 
 projects/, required self record) and FAILS naming `mercury init <home> --layout v2`, which on an existing v2 home
 writes only the missing self record (dry-run plan supported; a complete home is refused); doctor emits
 `records.home`; `doctor --project mercury` resolves from the explicit root when it is v2. R5 `import --dry-run` is
-exactly the preflight (refuses duplicate repo, repo inside the tree, reserved/long ids, zero writes; the plan's id
+exactly the preflight (accepts shared repos; refuses repo inside the tree, reserved/long ids; zero writes; the plan's id
 is the registered id). R6 The FSM canaries hash the full owned tree (paths, contents, modes; absence explicit); the
 records suite's retention snapshots include contents and modes; direct library calls use `$TEST_SHELL`.
 Gate: tests/mercury-records.test.sh V8-V13 (+ V1 helper) on bash 5 and 3.2.57; canaries in walker/plan-control/handoff.
@@ -589,7 +589,7 @@ recovery copy kept there)`, state `rolled-back-retained`); a clean rollback remo
 transaction leaves a partial journal that refuses ordinary reruns (`--rollback` first). Refusals: not a Mercury
 workspace, unsupported marker, partial journal, control bytes/relative paths in rows, symlinked collab, collab == home
 or nested either way, two rows to one id or one collab, existing `projects/<id>`, stray root `projects/` entries, live
-coordinator/reservation in any collab, held home lock, held runtime lock. Duplicate repositories: WARN, both migrated.
+coordinator/reservation in any collab, held home lock, held runtime lock. Shared repositories: both migrated, no warning.
 Native ledger: moved byte-for-byte; the S2 guard refuses ids recorded at the old collab path ("refusing native Claude
 --resume ... recorded for project ... in collab ..."); new launches append rows with the new collab.
 Installer: fresh home = `mercury init <stage> --layout v2 --final-home <workspace>` (self record names the final path;
@@ -744,15 +744,15 @@ the record); a `bootstrap` binding (legacy home, or an older launcher) stays exe
 bound session (recognised only by the pane marker `MERCURY_AGENT` + the mode flag + a project id that is a record +
 `MERCURY_COLLAB` equal to `projects/<id>`), `mercury add-project "<name>" "<repo>"` and `mercury import <dossier>`
 complete THAT record - the shared preflight in finalize mode (4th argument: the target must be a valid provisional
-record, else "not provisional (state X): already finalized as '<name>'"; canonical-repo uniqueness rechecked; the
+record, else "not provisional (state X): already finalized as '<name>'"; repository location rechecked; the
 name's slug is only a display name) before and again under the home lock; the new record (same `project_id`, same
 `created`; `project_name`, `repo_dir`, `state: ready`, `finalized`; `created_by: import` and the UNVERIFIED context
 plus `imports/<id>-dossier.md` for an import) is staged in a hidden `projects/.finalize-<id>.XXXXXX`, validated for its
 id and home, and replaces the provisional record with ONE rename; the dossier copy is placed with link(2) (never
 overwriting); everything else in the collab (HANDOFF, logs, memory, notes, state, runtime, ledger) is untouched, no
 continuity note is printed (the session IS the project's session), and the record becomes a selectable row at its
-`created` position. Two competing finalizers see one result (the loser is refused "already finalized as ..."); a
-duplicate repository, an invalid dossier and `import --dry-run` (which names the bound record and "finalized in
+`created` position. Two competing finalizers see one result (the loser is refused "already finalized as ..."); an
+invalid dossier and `import --dry-run` (which names the bound record and "finalized in
 place") leave the record byte-for-byte unchanged. Stale or inherited exports without the pane marker, an unbound
 `add-project`, a session bound to a ready project and a `bootstrap` binding all register an ordinary NEW project as
 before. Explicit routes from any shell: `mercury add-project --finalize <id> "<name>" "<repo>"` and `mercury import
@@ -849,7 +849,7 @@ atomic; completed preparation survives later app failure, is reported and is ide
 The new mercury-project helper shares the existing parser, validator and home lock. The validator's
 explicit fourth argument allow-missing-repo waives only repository existence during preparation/repair;
 normal consumers remain strict. Staged home-relative locators use the intended home. Repair checks repo
-existence, canonical uniqueness and location; changes only repo_dir and needs-repo -> ready; rejects
+existence and location; changes only repo_dir and needs-repo -> ready; rejects
 provisional/self targets, preserves archived state and all body/creation fields. Runtime publication
 locks/pid checks plus an exact tmux-session check prevent live rebind. No public provenance deletion.
 Doctor --all is an explicit generic record inventory, mutually exclusive with --project; it does not
@@ -1036,3 +1036,26 @@ Truecolor/indexed body foreground is subdued; the project headline retains brigh
 Status colors and compact row sizing are preserved. No font-changing escapes or terminal settings
 are used; percentage font scaling is not implemented by the portable character-cell renderer.
 NO_COLOR retains plain output. Panel-design captures real terminal output across color modes.
+
+### Shared repositories (2026-09-22)
+updated: 2026-09-22 by codex; protocol_version: 1
+
+Project ids and collaboration directories remain unique; repository paths are reusable. Registration,
+bound provisional finalization, bound/unbound import (including dry-run) and project set-repo accept
+another project's physical repository or its symlink alias. Doctor and migration validate each project
+without duplicate-repository warnings. Existing id claims, record validation, location boundaries,
+home locking, single-finalization and target-project live-session guards remain in force.
+
+Each project keeps its own brief, team state, memory, history, runtime and native-conversation ledger.
+Same-repository projects may run simultaneously; sharing a path does not authorize resuming another
+project's conversation. Rename/delete operate on the selected project id; deleting its history preserves
+the shared repository, peer histories and peer sessions. Repository files and Git state are shared.
+
+Mandatory publisher gate: tests/mercury-shared-repository.test.sh uses a disposable HOME, private tmux
+server and inert agents/coordinator. It covers registration races, finalization/import, aliases, set-repo,
+diagnostics, independent roles/launch bindings, native resume refusal and deletion while peers stay live.
+The records, binding, first-contact, portability and migration suites also exercise the shared-path policy.
+
+The same acceptance run checks fresh source homes: mercury-init also copies packaging/panel-state.pl,
+so a new/copied home retains its dashboard collector and an immediate refresh validates without drift.
+This repairs an omission reproduced against v2026.9.22.4 as well as the pre-fix source.

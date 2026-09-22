@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-22 — protocol_version: 1: multiple projects may share a repository.
 # codex — 2026-09-21 — protocol_version: 1: capture direct tmux startup payloads.
 # codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
 # codex — 2026-09-18T21:09:00-05:00 — protocol_version: 1: operational v2 coverage
@@ -20,6 +21,8 @@ for candidate in /usr/bin/true /bin/true "$TRUE"; do
   [ -n "$candidate" ] && [ -x "$candidate" ] && { TRUE_EXEC="$candidate"; break; }
 done
 [ -n "$TRUE_EXEC" ] || TRUE_EXEC="$TRUE"
+# codex — 2026-09-22 — protocol_version: 1: copied-home smoke must not depend on installed agent CLIs.
+export MERCURY_CLAUDE_BIN="${MERCURY_CLAUDE_BIN:-$TRUE_EXEC}" MERCURY_CODEX_BIN="${MERCURY_CODEX_BIN:-$TRUE_EXEC}"
 pass=0 fail=0 skipn=0
 ok() { printf 'PASS %s\n' "$1"; pass=$((pass+1)); }
 no() { printf 'FAIL %s\n  %s\n' "$1" "${2:-}"; fail=$((fail+1)); }
@@ -128,16 +131,18 @@ run add-project Alpha "$WORK/rA" >/dev/null 2>&1
 before="$(snap_records)"
 run add-project Alpha "$WORK/rZ" >/dev/null 2>&1; rc=$?
 [ "$rc" -ne 0 ] && [ "$(snap_records)" = "$before" ] && ok T5-dup-name-refuses-clean || no T5-dup-name-refuses-clean "rc=$rc"
-# T10: collab allocation belongs to Mercury; another name cannot bind the same repository.
+# T10: collab allocation stays independent when another name binds the same repository.
 run add-project Beta "$WORK/rA" >/dev/null 2>&1; rc=$?
-[ "$rc" -ne 0 ] && [ "$(snap_records)" = "$before" ] && [ ! -e "$CB" ] && ok T10-same-repo-refuses || no T10-same-repo-refuses "rc=$rc"
+[ "$rc" -eq 0 ] && [ -f "$CB/project.md" ] && [ "$CA" != "$CB" ] && ok T10-same-repo-accepted || no T10-same-repo-accepted "rc=$rc"
+before="$(snap_records)"
 # T19: reserved display-name slugs still cannot steal the self record.
 rc_all=0
 for reserved in Mercury MERCURY 'mercury!'; do
  run add-project "$reserved" "$WORK/rZ" >/dev/null 2>&1; [ "$?" -ne 0 ] || rc_all=1
 done
 [ "$rc_all" -eq 0 ] && [ "$(snap_records)" = "$before" ] && ok T19-reserved-name-mercury-refused || no T19-reserved-name-mercury-refused
-run add-project Beta "$WORK/rB" >/dev/null 2>&1
+run project set beta repo "$WORK/rB" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 0 ] && ok T10b-repository-change || no T10b-repository-change "rc=$rc"
 
 # T3: menu lists "0. Register a new project", the static "2. Mercury", then registered projects from 3.
 menu="$(MERCURY_PROJECTS_FILE="$REG" MERCURY_PROJECT_SELECT=3 run --dry-run 2>&1 >/dev/null)"

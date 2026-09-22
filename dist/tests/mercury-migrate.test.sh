@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-22 — protocol_version: 1: multiple projects may share a repository.
 # codex — 2026-09-21 — protocol_version: 1: capture direct tmux startup payloads.
 # codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
 # codex — 2026-09-19 — protocol_version: 1: fixture state READMEs come from canonical templates.
@@ -57,7 +58,7 @@ mkbrief() { # FILE ID NAME REPO COLLAB CREATED [CREATED_BY]
 #           file, an empty dir, a legacy session archive under projects/, a native ledger row
 #   bravo   registry row WITHOUT a brief, repo absent -> needs-repo, created synthesized
 #   charlie intake-style brief (created_by mercury import) with a NON-monotonic created -> synthesized
-#   delta   brief, same repository as alpha -> WARN, migrated anyway
+#   delta   brief, same repository as alpha -> independent record, no warning
 # root: baton text in HANDOFF.md, log/memory/notes content, a ledger, sessions/ + legacy projects/ archives (one named
 # mercury), unknown entries (scratch.txt, .hidden-note); app clone at the root stays.
 mklegacy() { # H -> fixture under $1
@@ -90,7 +91,7 @@ H1="$WORK/h1"; mklegacy "$H1"; pre1="$(snapshot "$H1")"
 out="$(mig "$H1" layout --dry-run 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q '^MIGRATE_DRY_RUN PASS writes=0' && [ "$(snapshot "$H1")" = "$pre1" ] && [ ! -e "$H1/.mercury/.migrate" ] && [ ! -e "$H1/.mercury/.mercury-home.lock" ] && ok M1-dry-run-zero-write || no M1-dry-run-zero-write "rc=$rc $(printf '%s' "$out" | tail -n 2 | tr '\n' '|' | cut -c1-200)"
 printf '%s' "$out" | grep -q '^PROJECT id=alpha name=Alpha .*state=ready created=2026-09-01T00:00:00Z (brief)' && printf '%s' "$out" | grep -q '^PROJECT id=bravo name=Bravo .*state=needs-repo created=.* (synthesized)' && printf '%s' "$out" | grep -q '^PROJECT id=charlie .*(synthesized)' && printf '%s' "$out" | grep -q '^PROJECT id=delta .*created=2026-09-05T00:00:00Z (brief)' && ok M1-plan-projects-ids-states-created || no M1-plan-projects-ids-states-created "$(printf '%s' "$out" | grep '^PROJECT' | cut -c1-150 | tr '\n' '|')"
-printf '%s' "$out" | grep -q '^WARN duplicate repository: Alpha and Delta' && printf '%s' "$out" | grep -q "^ARCHIVE $H1/.mercury/projects/20260902-000000-s2 -> $H1/.mercury/projects/mercury/sessions/20260902-000000-s2" && printf '%s' "$out" | grep -q "^ARCHIVE $H1/.mercury/projects/mercury -> " && printf '%s' "$out" | grep -q "^UNKNOWN $H1/.mercury/scratch.txt" && printf '%s' "$out" | grep -q "^UNKNOWN $H1/.mercury/.hidden-note" && printf '%s' "$out" | grep -q '^LEDGER .*refused at the new location' && printf '%s' "$out" | grep -q '^MARKER .*LAST' && printf '%s' "$out" | grep -q "^RETAIN $H1/collabs/alpha -> $H1/collabs/alpha.migrated-" && ok M1-plan-warn-archives-unknown-ledger-marker-retain || no M1-plan-warn-archives-unknown-ledger-marker-retain "$(printf '%s' "$out" | grep -v '^PROJECT' | cut -c1-120 | tr '\n' '|' | cut -c1-400)"
+! printf '%s' "$out" | grep -q '^WARN duplicate repository:' && printf '%s' "$out" | grep -q '^PROJECT id=delta ' && printf '%s' "$out" | grep -q "^ARCHIVE $H1/.mercury/projects/20260902-000000-s2 -> $H1/.mercury/projects/mercury/sessions/20260902-000000-s2" && printf '%s' "$out" | grep -q "^ARCHIVE $H1/.mercury/projects/mercury -> " && printf '%s' "$out" | grep -q "^UNKNOWN $H1/.mercury/scratch.txt" && printf '%s' "$out" | grep -q "^UNKNOWN $H1/.mercury/.hidden-note" && printf '%s' "$out" | grep -q '^LEDGER .*refused at the new location' && printf '%s' "$out" | grep -q '^MARKER .*LAST' && printf '%s' "$out" | grep -q "^RETAIN $H1/collabs/alpha -> $H1/collabs/alpha.migrated-" && ok M1-plan-shared-repo-archives-unknown-ledger-marker-retain || no M1-plan-shared-repo-archives-unknown-ledger-marker-retain "$(printf '%s' "$out" | grep -v '^PROJECT' | cut -c1-120 | tr '\n' '|' | cut -c1-400)"
 out="$(base "$H1" "$TEST_SHELL" "$MERC" migrate layout --dry-run 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q "^MIGRATE_PLAN home=$H1/.mercury mode=legacy" && [ "$(snapshot "$H1")" = "$pre1" ] && ok M1-launcher-arm-delegates-with-the-default-root || no M1-launcher-arm-delegates-with-the-default-root "rc=$rc $(printf '%s' "$out" | head -n 1 | cut -c1-120)"
 out="$(mig "$H1" status 2>&1)"; printf '%s' "$out" | grep -q '^LAYOUT legacy' && printf '%s' "$out" | grep -q '^JOURNAL none' && ok M1-status-legacy-no-journal || no M1-status-legacy-no-journal "$out"

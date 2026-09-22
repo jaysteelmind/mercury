@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-22 — protocol_version: 1: use inert agents for hermetic import/menu probes.
 # codex — 2026-09-21T03:56:08.204703+00:00 — protocol_version: 1: sequential numeric menu contract.
 # codex — 2026-09-18 — protocol_version: 1: record import; parser/retention/continuity checks retained
 # codex — 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
@@ -11,6 +12,12 @@ set -uo pipefail
 ROOT="${MERCURY_SOURCE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 MERC="$ROOT/bin/mercury"
 TRUE="$(command -v true)"
+TRUE_EXEC=""
+for candidate in /usr/bin/true /bin/true "$TRUE"; do
+  [ -n "$candidate" ] && [ -x "$candidate" ] && { TRUE_EXEC="$candidate"; break; }
+done
+[ -n "$TRUE_EXEC" ] || TRUE_EXEC="$TRUE"
+export MERCURY_CLAUDE_BIN="${MERCURY_CLAUDE_BIN:-$TRUE_EXEC}" MERCURY_CODEX_BIN="${MERCURY_CODEX_BIN:-$TRUE_EXEC}"
 pass=0 fail=0 skipn=0
 ok() { printf 'PASS %s\n' "$1"; pass=$((pass+1)); }
 no() { printf 'FAIL %s\n  %s\n' "$1" "${2:-}"; fail=$((fail+1)); }

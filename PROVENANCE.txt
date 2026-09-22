@@ -1,11 +1,11 @@
 protocol_version: 1
 provenance_format: 2
-version: v2026.9.22.4
-inventory_hash: 36a1a79e0cf0376eb05a8d2fdde54298a4ab14088a02472bdcf57f34f37e15ec
+version: v2026.9.22.5
+inventory_hash: 60e0d71ad66611b62d603218fa8c9705c9008ae4fd0d8b1e390ab83853baceca
 furniture_hash: 361ed237eff46801da360e4d8c00c0fb956111a5a7d09be49753cc637146284a
-export_hash: 57480a4ea3c8805558a07c60f6822ae1137c58a3b54350877f8c3da9cb64fcc1
-files: 135
-built_utc: 2026-09-22T06:05:44Z
+export_hash: fe14179abd69b9b9bce8fb60d01954dec672d5dd6aeba77924ac9998198070d3
+files: 137
+built_utc: 2026-09-22T16:00:41Z
 built_from: none
 state_schema: 1
 trust: integrity-only (unsigned)

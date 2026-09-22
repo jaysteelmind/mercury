@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-22 — protocol_version: 1: multiple projects may share a repository.
 # codex — 2026-09-18T18:20:56-05:00 — protocol_version: 1: F3 source host uses shared default.
 # codex — 2026-09-18 — protocol_version: 1
 # S5: actual copied homes and record repair. Every write stays in a private temporary HOME.
@@ -78,8 +79,8 @@ sed '1,/^$/d' "$HB/projects/moved/project.md" > "$WORK/body-after"
 [ "$rc" -eq 0 ] && [ "$(field "$HB/projects/moved" state)" = ready ] && [ "$(field "$HB/projects/moved" created)" = "$created" ] && cmp -s "$WORK/body" "$WORK/body-after" && ok P7-repair-same-record-body || no P7-repair-same-record-body "rc=$rc $out"
 before="$(snap "$HB")"; out="$(run "$B" project set moved repo "$B/repos/repaired" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ "$(snap "$HB")" = "$before" ] && ok P8-idempotent-repair || no P8-idempotent-repair "rc=$rc $out"
-for kind in missing duplicate nested id; do
- case "$kind" in missing) id=moved; path="$B/absent";; duplicate) id=moved; path="$B/repositories/portable";; nested) id=moved; path="$HB/projects/portable";; id) id=../escape; path="$B/repos/other";; esac
+for kind in missing nested id; do
+ case "$kind" in missing) id=moved; path="$B/absent";; nested) id=moved; path="$HB/projects/portable";; id) id=../escape; path="$B/repos/other";; esac
  before="$(snap "$HB")"; out="$(run "$B" project set "$id" repo "$path" 2>&1)"; rc=$?
  [ "$rc" -ne 0 ] && [ "$(snap "$HB")" = "$before" ] && ok "P9-refuse-$kind-zero-write" || no "P9-refuse-$kind-zero-write" "rc=$rc $out"
 done
@@ -111,7 +112,7 @@ cp "$WORK/with-body" "$HB/projects/moved/project.md"
 cp "$HB/projects/moved/project.md" "$WORK/doctor-record"
 S5_DUP="$B/repositories/portable" perl -i -pe 's/^repo_dir:.*/repo_dir: $ENV{S5_DUP}/' "$HB/projects/moved/project.md"
 before="$(snap "$HB")"; out="$(run "$B" doctor --all 2>&1)"; rc=$?
-[ "$(snap "$HB")" = "$before" ] && printf '%s' "$out" | grep -q 'records.duplicate.*moved.*portable' && ok P13d-doctor-duplicate || no P13d-doctor-duplicate "rc=$rc $out"
+[ "$rc" -eq 0 ] && [ "$(snap "$HB")" = "$before" ] && ! printf '%s' "$out" | grep -q 'records.duplicate' && ok P13d-doctor-shared-repo || no P13d-doctor-shared-repo "rc=$rc $out"
 cp "$WORK/doctor-record" "$HB/projects/moved/project.md"
 mv "$B/repos/other" "$B/repos/other-away"
 before="$(snap "$HB")"; out="$(run "$B" doctor --all 2>&1)"; rc=$?
@@ -134,7 +135,7 @@ if [ "${MERCURY_TEST_SKIP_INSTALL:-0}" != 1 ]; then
  cp "$WORK/pre-install-record" "$HB/projects/moved/project.md"
  out="$(ins --install --confirm --version portable > "$WORK/install.log" 2>&1)"; rc=$?
  if [ "$rc" -eq 0 ] && [ -x "$B/.local/bin/mercury" ] && [ "$(snap "$HB")" = "$before" ]; then ok P15-real-from-home-install
- else no P15-real-from-home-install "rc=$rc $(tail -n 16 "$WORK/install.log")"; fi
+ else no P15-real-from-home-install "rc=$rc $(cat "$WORK/install.log")"; fi
  out="$(env -i HOME="$B" PATH="$PATH" MERCURY_HOME="$HB" MERCURY_COLLAB="$HB" MERCURY_DISABLE_LOCAL_PROFILE=1 "$B/.local/bin/mercury" doctor --all 2>&1)"; rc=$?
  [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q 'record.portable' && ok P16-installed-doctor || no P16-installed-doctor "rc=$rc $out"
  [ ! -e "$B/.local/share/mercury/versions/portable/projects" ] && cmp -s "$HB/projects/moved/state/native-ledger" "$HA/projects/moved/state/native-ledger" && ok P17-installed-app-separate-from-context || no P17-installed-app-separate-from-context

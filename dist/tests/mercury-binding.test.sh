@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-22 — protocol_version: 1: multiple projects may share a repository.
 # codex — 2026-09-21 — protocol_version: 1: capture direct tmux startup payloads.
 # codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
 # codex — 2026-09-18T21:15:00-05:00 — protocol_version: 1: legacy operation refusal with retention
@@ -218,30 +219,30 @@ if [ "$ra" -eq 0 ] && [ "$rb" -ne 0 ]; then win=A; elif [ "$rb" -eq 0 ] && [ "$r
   && [ "$(vt "$C3")" = 0 ] && [ "$(rf "$C3" state)" = ready ] && [ "$(rf "$C3" project_id)" = gamma-delta ] && [ -z "$(grep -l "^repo_dir: $WORK/r6a$\|^repo_dir: $WORK/r6b$" "$P"/*/project.md | grep -v gamma-delta)" ] \
   && ok B6-competing-finalizers-one-wins-other-refused || no B6-competing-finalizers-one-wins-other-refused "ra=$ra rb=$rb name=[$nm] repo=[$rp] $(tail -n 1 "$WORK/b6a.out" | cut -c1-100) | $(tail -n 1 "$WORK/b6b.out" | cut -c1-100)"
 
-# ---- B7/B8: duplicate repo refused with the record byte-identical; then either agent may finalize; the peer is refused afterwards ----
+# ---- B7/B8: missing repo refused without writes; a shared repo can finalize once in either agent ----
 launch b7 --select 0; rc=$?; id7="$(pane_env b7 1 MERCURY_PROJECT_ID)"; C7="$P/$id7"
 rec_before="$(cat "$C7/project.md" 2>/dev/null)"; full_before="$(snapshot "$C7")"
-out="$(in_pane b7 1 "$TEST_SHELL" "$MERC" add-project "Dup Repo" "$WORK/rA" 2>&1)"; rc=$?
-[ "$rc" -eq 2 ] && printf '%s' "$out" | grep -qi 'already registered\|same repo' && [ "$(cat "$C7/project.md")" = "$rec_before" ] && [ "$(snapshot "$C7")" = "$full_before" ] && [ "$(rf "$C7" state)" = provisional ] \
-  && ok B8-duplicate-repo-refused-record-byte-identical || no B8-duplicate-repo-refused-record-byte-identical "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-160)"
-out="$(in_pane b7 2 "$TEST_SHELL" "$MERC" add-project "Seven" "$WORK/r7" 2>&1)"; rc=$?
-[ "$rc" -eq 0 ] && [ "$(rf "$C7" state)" = ready ] && [ "$(rf "$C7" project_name)" = Seven ] && [ "$(pane_env b7 2 MERCURY_AGENT)" = codex ] && ok B7-codex-pane-finalizes-the-bound-record || no B7-codex-pane-finalizes-the-bound-record "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-160)"
+out="$(in_pane b7 1 "$TEST_SHELL" "$MERC" add-project "Missing Repo" "$WORK/no-such-repo" 2>&1)"; rc=$?
+[ "$rc" -eq 2 ] && printf '%s' "$out" | grep -qi 'does not exist' && [ "$(cat "$C7/project.md")" = "$rec_before" ] && [ "$(snapshot "$C7")" = "$full_before" ] && [ "$(rf "$C7" state)" = provisional ] \
+  && ok B8-missing-repo-refused-record-byte-identical || no B8-missing-repo-refused-record-byte-identical "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-160)"
+out="$(in_pane b7 2 "$TEST_SHELL" "$MERC" add-project "Seven" "$WORK/rA" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && [ "$(rf "$C7" state)" = ready ] && [ "$(rf "$C7" project_name)" = Seven ] && [ "$(rf "$C7" repo_dir)" = "$WORK/rA" ] && [ "$(pane_env b7 2 MERCURY_AGENT)" = codex ] && ok B7-codex-pane-finalizes-shared-repo-bound-record || no B7-codex-pane-finalizes-shared-repo-bound-record "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-160)"
 out="$(in_pane b7 1 "$TEST_SHELL" "$MERC" add-project "Seven Again" "$WORK/rDup" 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && printf '%s' "$out" | grep -qi 'already finalized' && printf '%s' "$out" | grep -q 'Seven' && [ ! -e "$P/seven-again" ] && ok B7-claude-pane-refused-after-peer-finalized || no B7-claude-pane-refused-after-peer-finalized "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-160)"
 
 # ---- B9: import inside the bound import session: dry-run and failures preserve state byte-for-byte; a valid import finalizes in place ----
-mkdos "$WORK/d-imp.md" "Imported Nine" "$WORK/rImp"; mkdos "$WORK/d-dup.md" "Dup Import" "$WORK/rA"; printf 'not a dossier\n' > "$WORK/d-bad.md"
+mkdos "$WORK/d-imp.md" "Imported Nine" "$WORK/rA"; mkdos "$WORK/d-dup.md" "Dup Import" "$WORK/rA"; printf 'not a dossier\n' > "$WORK/d-bad.md"
 full_before="$(snapshot "$C2")"; ids_before="$(ids_of)"
 out="$(in_pane b2 1 "$TEST_SHELL" "$MERC" import --dry-run "$WORK/d-imp.md" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q "record: $C2/project.md" && printf '%s' "$out" | grep -qi 'in place' && [ "$(snapshot "$C2")" = "$full_before" ] && [ "$(ids_of)" = "$ids_before" ] \
   && ok B9-import-dry-run-names-the-bound-record-zero-writes || no B9-import-dry-run-names-the-bound-record-zero-writes "rc=$rc $(printf '%s' "$out" | grep -i 'record\|place' | head -n 2 | tr '\n' ' ' | cut -c1-200)"
 out="$(in_pane b2 1 "$TEST_SHELL" "$MERC" import "$WORK/d-bad.md" 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && [ "$(snapshot "$C2")" = "$full_before" ] && [ "$(ids_of)" = "$ids_before" ] && ok B9-invalid-dossier-writes-nothing || no B9-invalid-dossier-writes-nothing "rc=$rc"
-out="$(in_pane b2 1 "$TEST_SHELL" "$MERC" import "$WORK/d-dup.md" 2>&1)"; rc=$?
-[ "$rc" -eq 2 ] && [ "$(snapshot "$C2")" = "$full_before" ] && [ "$(ids_of)" = "$ids_before" ] && ok B9-duplicate-repo-import-writes-nothing || no B9-duplicate-repo-import-writes-nothing "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
+out="$(in_pane b2 1 "$TEST_SHELL" "$MERC" import --dry-run "$WORK/d-dup.md" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && [ "$(snapshot "$C2")" = "$full_before" ] && [ "$(ids_of)" = "$ids_before" ] && ok B9-shared-repo-import-dry-run-writes-nothing || no B9-shared-repo-import-dry-run-writes-nothing "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
 state_before="$(snap_x "$C2")"; created_before="$(rf "$C2" created)"
 out="$(in_pane b2 2 "$TEST_SHELL" "$MERC" import "$WORK/d-imp.md" 2>&1)"; rc=$?
-[ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qi 'in place' && [ "$(vt "$C2")" = 0 ] && [ "$(rf "$C2" state)" = ready ] && [ "$(rf "$C2" project_id)" = "$id2" ] && [ "$(rf "$C2" created)" = "$created_before" ] && [ "$(rf "$C2" project_name)" = "Imported Nine" ] && [ "$(rf "$C2" repo_dir)" = "$WORK/rImp" ] && [ "$(rf "$C2" created_by)" = import ] \
+[ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qi 'in place' && [ "$(vt "$C2")" = 0 ] && [ "$(rf "$C2" state)" = ready ] && [ "$(rf "$C2" project_id)" = "$id2" ] && [ "$(rf "$C2" created)" = "$created_before" ] && [ "$(rf "$C2" project_name)" = "Imported Nine" ] && [ "$(rf "$C2" repo_dir)" = "$WORK/rA" ] && [ "$(rf "$C2" created_by)" = import ] \
   && cmp -s "$C2/imports/$id2-dossier.md" "$WORK/d-imp.md" && grep -q 'UNVERIFIED' "$C2/project.md" && [ "$(snap_x "$C2")" = "$state_before" ] && [ "$(ids_of)" = "$ids_before" ] && ! printf '%s' "$out" | grep -qi 'future mercury launches' \
   && ok B9-valid-import-finalizes-in-place-with-dossier-copy || no B9-valid-import-finalizes-in-place-with-dossier-copy "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-160) state=$(rf "$C2" state) by=$(rf "$C2" created_by)"
 

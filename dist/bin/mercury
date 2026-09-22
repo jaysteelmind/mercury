@@ -467,7 +467,7 @@ mercury_select_project() {
       IFS=$'\t' read -r action action_id action_hash action_value <<< "$sel"
       MENU_FOCUS_ID="$action_id"
       if [ "$action" = delete ]; then action_value=--confirm; fi
-      if action_out="$(MERCURY_HOME="$HOME_ROOT" "$BASH" "$SOURCE_ROOT/bin/mercury-project" "$action" "$action_id" "$action_value" --expect "$action_hash" 2>&1)"; then
+      if action_out="$(MERCURY_HOME="$HOME_ROOT" "$BASH" "$SOURCE_ROOT/bin/mercury-project" "$action" "$action_id" "$action_value" --expect "$action_hash" 2>&1)"; then # transitional-exception: project maintenance takes the selected home root (codex 2026-09-22).
         if [ "$action" = rename ]; then MENU_NOTICE='Project renamed.'; else MENU_NOTICE='Project deleted. Mercury history removed; repository kept.'; fi
       else MENU_NOTICE="$action_out"; fi
       mercury_select_project; return $?
@@ -744,7 +744,7 @@ uses the current directory and never prompts for project details in the shell.
 
   add-project <name> <repo>
                        register a project record and state-only collab at <home>/projects/<id>.
-                       Refuses reserved/taken ids, duplicate repositories, missing repositories and paths
+                       Repositories may be shared. Refuses reserved/taken ids, missing repositories and paths
                        inside the record tree or equal to the home. A third argument is refused. Inside a
                        new-project session (menu 0 / 1 / mercury new) it finalizes the session's own
                        provisional record in place; add-project --provisional [label] allocates such a record
@@ -870,7 +870,8 @@ mercury_registration_note() {
 }
 
 # S3b v2 registration: `mercury add-project "<name>" "<repo>"` (TWO args; the collab is Mercury's decision:
-# <home>/projects/<slug>). Under the home lock: canonical-repo uniqueness across valid records (physical paths),
+# codex — 2026-09-22 — protocol_version: 1: many projects may use the same physical repository.
+# <home>/projects/<slug>). Under the home lock: repository location validation,
 # then the atomic id claim (mkdir; EEXIST = duplicate id), a HIDDEN staging directory that receives the
 # state/record baseline (never an app clone), and one rename onto the empty claim — a record is visible only when
 # complete, and a staging directory is never a menu item. Zero writes on refusal.
@@ -888,7 +889,7 @@ mercury_add_project_v2() {
   command -v perl >/dev/null 2>&1 || die_usage "Perl is required for project registration"
   mercury_require_complete_home   # S3b r3 (RC3): runs before the lock and again under it (the arm re-executes)
   # S3b r2 (R1/R5): every input is validated by the shared READ-ONLY preflight before any write (control bytes, absolute
-  # existing repo, slug/reserved id, repo outside the record tree, canonical-repo uniqueness, id claim) ...
+  # existing repo, slug/reserved id, repo outside the record tree, id claim) ...
   if ! pre="$(mercury_v2_registration_preflight "$HOME_ROOT" "$name" "$repo")"; then printf 'mercury: %s\n' "$pre" >&2; exit 2; fi
   lock="$HOME_ROOT/.mercury-home.lock"
   mercury_home_lock_enter "$lock"
@@ -1016,8 +1017,8 @@ mercury_provisional_label_check() { # LABEL (empty = nothing to check)
 }
 # Finalize a provisional record IN PLACE: same id, same directory, same `created`; name, repo, state ready, finalized
 # stamp (and the dossier's imported context + provenance copy for an import). Under the home lock, after the shared
-# read-only preflight (finalize mode: the target must be a valid provisional record; canonical-repo uniqueness is
-# rechecked); the new record is staged hidden, validated for its id and home, and then replaces the provisional record
+# read-only preflight (finalize mode: the target must be a valid provisional record; repository paths may be
+# shared); the new record is staged hidden, validated for its id and home, and then replaces the provisional record
 # with ONE rename - the only write that touches an existing file. Everything else in the collab is untouched.
 mercury_finalize_project_v2() { # ID NAME REPO [DOSSIER]
   local id="$1" name="$2" repo="$3" dossier="${4:-}" pre lock final rec stage now locator reason origin created copy=absent form_body=""

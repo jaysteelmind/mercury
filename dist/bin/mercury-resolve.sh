@@ -217,19 +217,7 @@ mercury_home_boundary() {
   else printf 'self record missing: %s/projects/mercury/project.md\n' "$home"; bad=1; fi
   [ "$bad" -eq 0 ]
 }
-# mercury_v2_repo_owner HOME REPO-PHYSICAL -> id of the valid non-self record already bound to that repository
-mercury_v2_repo_owner() {
-  local d f id repo rp
-  for d in "$1"/projects/*/; do
-    d="${d%/}"; f="$d/project.md"; [ -f "$f" ] || continue
-    mercury_project_validate "$d" >/dev/null 2>&1 || continue
-    id="$(mercury_record_raw_field "$f" project_id)"; [ "$id" != mercury ] || continue
-    repo="$(mercury_project_field "$f" repo_dir)"; [ -n "$repo" ] || continue
-    rp="$(cd "$repo" 2>/dev/null && pwd -P || printf '%s' "$repo")"
-    [ "$rp" != "$2" ] || { printf '%s\n' "$id"; return 0; }
-  done
-  return 0
-}
+# codex — 2026-09-22 — protocol_version: 1: project ids are unique; repositories may be shared.
 mercury_record_slug() { # NAME -> id: lower-case, runs of anything but [a-z0-9] become one '-', trimmed, at most 40 characters
   printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -cs 'a-z0-9' '-' | sed 's/^-*//; s/-*$//' | cut -c1-40 | sed 's/-*$//'
 }
@@ -237,7 +225,7 @@ mercury_record_slug() { # NAME -> id: lower-case, runs of anything but [a-z0-9] 
 # refusal reason, rc 2. READ-ONLY and complete: `import --dry-run` runs exactly this, and registration runs it before
 # and again under the home lock, so a dry-run plan and the registration agree.
 mercury_v2_registration_preflight() { # HOME NAME REPO [FINALIZE_ID]
-  local home="$1" name="$2" repo="$3" fin="${4:-}" slug repop homep owner fstate fname
+  local home="$1" name="$2" repo="$3" fin="${4:-}" slug repop homep fstate fname
   [ -n "$name" ] || { printf 'project name is empty\n'; return 2; }
   # a shell pattern, not a line tool: a newline inside the value is a line separator to grep, a control byte to case
   case "$name" in *[[:cntrl:]]*) printf 'project name must not contain control bytes (tabs, newlines)\n'; return 2 ;; esac
@@ -260,8 +248,6 @@ mercury_v2_registration_preflight() { # HOME NAME REPO [FINALIZE_ID]
   homep="$(cd "$home" 2>/dev/null && pwd -P)" || { printf 'home unreadable: %s\n' "$home"; return 2; }
   case "$repop" in "$homep/projects/"*|"$homep/projects") printf "repo '%s' lies inside the record tree %s/projects/ - a repository is never a project collab\n" "$repo" "$home"; return 2 ;; esac
   [ "$repop" != "$homep" ] || { printf "repo '%s' is the Mercury home itself (only the self record may)\n" "$repo"; return 2; }
-  owner="$(mercury_v2_repo_owner "$home" "$repop")"
-  [ -z "$owner" ] || { printf "repo '%s' is already registered as project '%s' (same repo; one active project per repository)\n" "$repo" "$owner"; return 2; }
   if [ -z "$fin" ] && { [ -e "$home/projects/$slug" ] || [ -L "$home/projects/$slug" ]; }; then
     if [ -f "$home/projects/$slug/project.md" ]; then printf "project id '%s' already registered at %s/projects/%s\n" "$slug" "$home" "$slug"
     else printf "project id '%s' is already claimed at %s/projects/%s (an interrupted registration? remove the empty directory to retry)\n" "$slug" "$home" "$slug"; fi

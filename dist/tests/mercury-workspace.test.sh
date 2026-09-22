@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-22 — protocol_version: 1: shared physical repositories are valid.
 # codex — 2026-09-18 — protocol_version: 1: v2 registration failures and explicit recovery
 # codex — 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
 # codex — 2026-09-09T18:25:00-05:00 — protocol_version: 1
@@ -102,10 +103,10 @@ out="$(reg Portable "$TEST_HOME/code" 2>&1)"; rc=$?; record="$P/portable/project
 [ "$rc" -eq 0 ] && grep -qx 'record: project' "$record" && grep -qx 'project_id: portable' "$record" && grep -qx 'state: ready' "$record" && grep -qx 'repo_dir: $HOME/code' "$record" && grep -q '^finalized: ' "$record" && ok W10-project-record-schema-and-portable-repo || no W10-project-record-schema-and-portable-repo "$out"
 out="$(run env MERCURY_AGENT=codex MERCURY_HOME="$TEST_HOME/.mercury" MERCURY_COLLAB="$P/portable" MERCURY_PROJECT_ID=portable "$ROOT/bin/mercury" whoami 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -qxF "record=$record" && ok W11-whoami-record-path || no W11-whoami-record-path "$out"
-# W12: physical repository aliases cannot register a second collaboration.
+# W12: physical repository aliases retain distinct project identities.
 ln -s "$WORK/repo with spaces" "$WORK/repo-alias"
 out="$(reg Alias "$WORK/repo-alias" 2>&1)"; rc=$?
-[ "$rc" -ne 0 ] && [ ! -e "$P/alias" ] && ok W12-repo-alias-collision-refused || no W12-repo-alias-collision-refused "$out"
+[ "$rc" -eq 0 ] && grep -qx 'project_id: alias' "$P/alias/project.md" && [ -f "$P/alias/HANDOFF.md" ] && ok W12-shared-repo-alias-accepted || no W12-shared-repo-alias-accepted "$out"
 # W13/14: fail the final publication after the baseline is built, then retry.
 mkdir -p "$TEST_HOME/.local/bin"
 cat > "$TEST_HOME/.local/bin/perl" <<'STUB'

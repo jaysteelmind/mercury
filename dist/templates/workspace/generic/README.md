@@ -102,6 +102,26 @@ incomplete v2 homes name repair. These refusals write nothing and never launch c
 Nothing happens implicitly: no migration, id rename, install or push. `mercury new` never archives or
 resets session state. Diagnostics, update/package and explicit migration/archive recovery remain available.
 
+## Several Mercury projects in one repository
+<!-- codex — 2026-09-22 — protocol_version: 1 -->
+Project identity is independent of the repository path. Register several projects against the same
+checkout, either through menu **0** or directly:
+
+```sh
+mercury add-project "sample-ui" "$HOME/projects/sample"
+mercury add-project "sample-mcp" "$HOME/projects/sample"
+mercury add-project "sample memory" "$HOME/projects/sample"
+```
+
+Each has its own project id, brief, history, memory, team roles, native-conversation ledger and tmux
+session. The projects can run together. Their repository files and Git checkout are shared; Mercury
+does not create separate working copies or branches. Renaming or deleting one project's Mercury
+history leaves the repository and the other projects' histories intact.
+
+Registration, INJECT finalization, import and `mercury project set <id> repo <path>` all accept shared
+paths, including symlink aliases. Doctor and migration do not warn about sharing. Project ids still
+must be unique, and repositories must exist outside Mercury's collaboration tree.
+
 ## Project records and the layout boundary (S3b)
 A home that carries the `.mercury-home` marker is a **v2 home**: its projects are directories `projects/<id>/`
 each holding ONE record, `project.md` — a strict header (`protocol_version`, `record`, `project_id` = the
@@ -111,7 +131,7 @@ order (3..N+2; ties by id); directories without a record (session archives, inte
 invalid records and legacy registry rows are shown unnumbered and are never selectable; menu 1 (Mercury)
 binds the self record `projects/mercury`; first contact and import bind a permanent provisional record (S4, below). Registration is
 `mercury add-project "<name>" "<repo>"` (two arguments; the collab is Mercury's decision): under the home lock
-the repository is checked for uniqueness across records (physical paths), the id is claimed atomically
+the repository location is validated, the unique project id is claimed atomically
 (`mkdir projects/<slug>`), a hidden staging directory receives the project-collab baseline (HANDOFF, logs,
 memory, state — never an app or doc clone) and is renamed onto the claim, so a record is visible only when
 complete. `mercury import` behaves the same and reports that the dossier's `collab_dir` is ignored. Create a
@@ -127,8 +147,8 @@ The shared record validator requires no control bytes in the header, every key o
 `$HOME/`, `~/` (the user's home) and, spelled after the legacy alias, `$MERCURY_HOME/` (the home the record lives in, never the environment) are
 literal prefixes. `mercury whoami` and `mercury doctor` (both modes, once) use the same validator: an invalid
 record fails closed. Registration and `mercury import --dry-run` share one read-only preflight (control bytes,
-absolute existing repo, slug truncated to 40, reserved ids, repo outside the record tree, canonical-repo
-uniqueness, id claim), so a dry-run plan and the registration agree; only a staged record that passes the
+absolute existing repo, slug truncated to 40, reserved ids, repo outside the record tree,
+id claim), so a dry-run plan and the registration agree; only a staged record that passes the
 validator for its intended id is published. Valid records the menu cannot launch (`needs-repo`, `provisional`,
 `archived`) are listed unnumbered with their state and the way forward. Every pane and the tmux session carry
 `MERCURY_STARTUP_DOC` / `MERCURY_PROTOCOL_DOC`, the resolved operating documents (a project collab holds state
@@ -161,7 +181,7 @@ The explicit route is `mercury migrate layout`: `--dry-run` is read-only (no loc
 the whole plan — one `PROJECT` line per registry row (id preserved from the brief, else the slug; `created`
 preserved when monotonic in registry order, else synthesized; `ready` or `needs-repo`), `RETAIN` lines for every
 original that is kept as `<path>.migrated-<ts>`, `SELF`/`ARCHIVE`/`UNKNOWN`/`LEDGER`/`MARKER` lines for the root, and
-`WARN` lines (duplicate repositories migrate with a warning). `SIZE` lines separately count full external copy
+`WARN` lines (shared repositories are accepted without a warning). `SIZE` lines separately count full external copy
 inputs (including temporarily copied app clones), the retained subset, and self state moved by rename. Counts are
 logical regular-file bytes and objects, with symlinks counted but never followed. They are not allocated disk space
 or a reservation: allow additional space for generated baselines, records, metadata and the journal. The plan refuses
@@ -325,14 +345,13 @@ continue resolving on the new computer without rewriting briefs or history. Prep
 record and restartable: completed record changes are retained if a later preparation or app-install step
 fails. Fix the reported issue and retry; an existing version label is never overwritten.
 
-`mercury doctor --all` inventories all records read-only, reports canonical duplicate repositories, and
+`mercury doctor --all` inventories and validates all records independently, read-only, and
 continues past missing repositories. Missing paths and `needs-repo` produce warnings naming
 `mercury project set <id> repo <path>`. That command updates the existing record and changes `needs-repo`
 to `ready`, preserving its id, collab, creation metadata and brief. Archived projects remain archived;
-provisional projects use `add-project` or `import` to finish setup. Missing paths, duplicate repositories,
-collab-nested repositories and changes to a live project are refused. Repair checks repository ownership
-against every record with an existing repository, including archived records; registration checks active/
-ready owners. A `needs-repo` record stays parked even if its path exists on the new computer; use the same
+provisional projects use `add-project` or `import` to finish setup. Missing paths,
+collab-nested repositories and changes to the target project while it is live are refused.
+The destination repository may also be used by other projects, including live projects. A `needs-repo` record stays parked even if its path exists on the new computer; use the same
 `project set` command with that path to make it ready explicitly. Supported literal locator prefixes
 can be quoted in place of an absolute path. A repeated repair to the same path changes nothing.
 
@@ -359,13 +378,13 @@ that collab and id (`MERCURY_PROJECT_ID=<id>`, `MERCURY_COLLAB=<home>/projects/<
 reports the plan (`binding=provisional`, the planned id) and writes nothing. Inside that session `mercury
 add-project "<name>" "<repo>"` and `mercury import <dossier>` FINALIZE the same record in place: under the
 home lock, after the shared preflight in finalize mode (the target must be a valid provisional record;
-canonical-repo uniqueness is rechecked), the new record - same id, same `created`, name, repo, `state:
+the repository location is rechecked), the new record - same id, same `created`, name, repo, `state:
 ready`, `finalized`, the dossier's UNVERIFIED context and its provenance copy under `imports/` for an import -
 is staged hidden, validated for its id and home, and replaces the provisional record with one rename; the
 directory, runtime, logs, memory, notes and ledger are untouched, nothing is moved or re-pointed, and the
 session continues without a restart (`mercury whoami` prints `record_state` and resolves the name and repo
 from the record). Two competing finalizers (one per agent) see one consistent result: the second is refused
-"already finalized as '<name>'"; a duplicate repository, an invalid dossier and `import --dry-run` leave the
+"already finalized as '<name>'"; an invalid dossier and `import --dry-run` leave the
 record byte-for-byte unchanged. The bound session is recognised only through the launcher's pane binding
 (`MERCURY_AGENT` + the mode flag + a project id that is a record + the collab equal to `projects/<id>`);
 stale or inherited exports never finalize anything - they register an ordinary new project, as does an
@@ -522,7 +541,7 @@ import tokens are rejected.
 `bootstrap` and the `p-<stamp>` form are reserved: `mercury add-project` refuses a name whose slug is one of
 them, so a project can never shadow a static option. Create the repository directory before registering.
 v2 home: `mercury add-project "<name>" "<repo_dir>"` — the collab is Mercury's decision
-(`<home>/projects/<slug>`), one active project per repository, a refusal writes nothing, and the record becomes
+(`<home>/projects/<slug>`), multiple projects may share a repository, a refusal writes nothing, and the record becomes
 visible only when complete. Repository paths equal to the home or inside its record tree are refused,
 including aliases. A first-contact or import session already IS the project's own session, so its
 coordination stays in place after registration. `mercury doctor` still reports problematic legacy registry
