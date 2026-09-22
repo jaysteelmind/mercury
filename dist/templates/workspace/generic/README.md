@@ -753,13 +753,15 @@ handoff acknowledgement, evidence labels, and a highlighted attention row.
 <!-- codex — 2026-09-22 — protocol_version: 1: regular-weight typography -->
 All dashboard text uses regular weight. The body uses a softer foreground, while the project
 name has brighter contrast; status lights keep their meaning and warning colors.
-<!-- codex — 2026-09-22 — protocol_version: 1: prominent project identity -->
-When space allows, the project name also appears as a larger three-row light-outline heading.
+<!-- codex — 2026-09-22 — protocol_version: 1: compact solid-letter project identity -->
+When space allows, the project name also appears as a compact two-row heading in the earlier solid-letter style.
 The literal name and hostname remain in the top border. Mercury adds the heading only when the
 complete status display still fits; short panes, long names, unsupported characters and ASCII
 terminals retain the compact literal heading. Renames update both headings automatically.
 Mercury does not change the terminal font or font size. The larger lettering is drawn with regular
-terminal characters, without bold or filled blocks; separate percentage font scaling is not used.
+terminal characters, without bold styling. Compared with the three-row outline, it uses one fewer row
+(33% less height); whole terminal rows cannot represent an exact 25% reduction. Letter spacing and
+width stay unchanged for readability. Separate percentage font scaling is not used.
 
 Every coloured light has a label: green means a verified running process or a clean Git status;
 cyan identifies the current recorded stage/owner; amber means pending work or attention;
@@ -787,7 +789,8 @@ explicitly unknown. The panel never runs doctor, scans full logs or writes proje
 
 <!-- codex — 2026-09-22 — protocol_version: 1: compact dashboard rows -->
 The compact wide layout uses eight rows: identity, repository, task, stage/handoff, team, checks/review,
-attention, and Mercury signature. The larger project heading adds three rows when all eleven fit. Related fields share a row only when both fit; narrower panes
+attention, and Mercury signature. The project heading adds two rows when all ten fit.
+Related fields share a row only when both fit; narrower panes
 split them. Extra room can show reported check evidence or a longer attention explanation, but
 the frame never adds empty padding to fill a tall pane. Small panes prioritize task, next actor,
 evidence labels and attention. Long text is clipped with an ellipsis. Select the panel and use

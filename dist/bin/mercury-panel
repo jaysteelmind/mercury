@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 # codex — 2026-09-22 — protocol_version: 1
-# Compact, regular-weight dashboard with a larger project headline when space permits.
+# Compact, regular-weight dashboard with a two-row project headline when space permits.
 use strict;
 use warnings;
 use utf8;
@@ -71,28 +71,38 @@ sub draw {
  for my $p (@$parts) {my $s=clean($p->[0]);my $take='';for(split //,$s){my $n=cellwidth($_);last if $n>$budget;$take.=$_;$budget-=$n}$out.=($paint{$p->[1]}//'').$take.$reset.$bg;$remaining-=cellwidth($take);last unless $budget>0}
  if($total>$max && $max>0){$out.=($unicode?'…':'~');$remaining--}return ($out,$remaining);
 }
-# codex — 2026-09-22 — protocol_version: 1: light strokes, never bold or filled pixel letters.
-# Keep the literal name above this optional heading; unsupported/long names are never transliterated.
-my %headline_font=(
- A=>'┌─┐/├─┤/┴ ┴', B=>'┌┐ /├┴┐/└─┘', C=>'┌─┐/│  /└─┘', D=>'┌┬┐/ ││/─┴┘',
- E=>'┌─┐/├┤ /└─┘', F=>'┌─┐/├┤ /┴  ', G=>'┌─┐/│ ┬/└─┘', H=>'┬ ┬/├─┤/┴ ┴',
- I=>'─┬─/ │ /─┴─', J=>'  ┬/  │/└─┘', K=>'┬┌─/├┴┐/┴ ┴', L=>'┬  /│  /└─┘',
- M=>'┌┬┐/│││/┴ ┴', N=>'┌┐ /│││/┘└┘', O=>'┌─┐/│ │/└─┘', P=>'┌─┐/├─┘/┴  ',
- Q=>'┌─┐/│ │/└─╲', R=>'┬─┐/├┬┘/┴└─', S=>'┌─┐/└─┐/└─┘', T=>'┬─┬/ │ / ┴ ',
- U=>'┬ ┬/│ │/└─┘', V=>'┬ ┬/│ │/└┬┘', W=>'┬ ┬/│││/└┴┘', X=>'╲ ╱/ ╳ /╱ ╲',
- Y=>'╲ ╱/ ┬ / ┴ ', Z=>'──┐/ ┌┘/└──',
- 0=>'┌─┐/│╱│/└─┘', 1=>'┐  /│  /┴  ', 2=>'──┐/┌─┘/└──', 3=>'──┐/ ─┤/──┘',
- 4=>'┬ ┬/└─┤/  ┴', 5=>'┌──/└─┐/──┘', 6=>'┌──/├─┐/└─┘', 7=>'──┐/  │/  ┴',
- 8=>'┌─┐/├─┤/└─┘', 9=>'┌─┐/└─┤/──┘',
- '-'=>'   /───/   ', '_'=>'   /   /───', '.'=>'   /   / · ', ' '=>'   /   /   ',
+# codex — 2026-09-22 — protocol_version: 1: restore the earlier solid-letter style.
+# Three-by-four pixels occupy two terminal rows, one row shorter than the outline heading.
+# Keep letter spacing and the literal name; unsupported/long names are never transliterated.
+my %headline_font;
+@headline_font{split //,'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789- _.'}=qw(
+ 010/101/111/101 110/111/101/110 011/100/100/011
+ 110/101/101/110 111/110/100/111 111/110/100/100
+ 011/100/101/011 101/111/101/101 111/010/010/111
+ 001/001/101/010 101/110/110/101 100/100/100/111
+ 101/111/101/101 101/111/111/101 010/101/101/010
+ 110/101/110/100 010/101/111/011 110/101/110/101
+ 011/100/001/110 111/010/010/010 101/101/101/111
+ 101/101/101/010 101/101/111/101 101/010/010/101
+ 101/101/010/010 111/001/100/111 111/101/101/111
+ 010/110/010/111 110/001/010/111 110/011/001/110
+ 101/101/111/001 111/110/001/110 011/100/111/111
+ 111/001/010/010 111/111/101/111 111/111/001/110
+ 000/111/000/000 000/000/000/000 000/000/000/111 000/000/000/010
 );
 sub project_headline {
  my ($name,$limit)=@_;
  return () unless $unicode && $name =~ /^[A-Za-z0-9 ._-]+$/ && $name =~ /[A-Za-z0-9]/ && length($name)*4-1<=$limit;
- my @rows=('','','');
+ my @rows=('','');
  for my $char (split //,uc($name)) {
   my @glyph=split m{/},$headline_font{$char};
-  $rows[$_].=$glyph[$_].' ' for 0..2;
+  for my $y (0..1) {
+   for my $x (0..2) {
+    my $bits=substr($glyph[$y*2],$x,1)*2+substr($glyph[$y*2+1],$x,1);
+    $rows[$y].=(' ','▄','▀','█')[$bits];
+   }
+   $rows[$y].=' ';
+  }
  }
  chop for @rows;return @rows;
 }
@@ -155,7 +165,7 @@ sub render {
  push @footer,piece($sep.($stale?'STALE ': 'observed ').$age.'s ago ','muted') if $limit>=47;
  $edge->($unicode?'╰':'+',$unicode?'╯':'+',\@footer);
  # Spend only unused rows on the enlarged name. Never remove status to make room for it.
- if (@out+3<=$height) {
+ if (@out+2<=$height) {
   my @headline=project_headline($name,$limit);
   if (@headline) {
    my $end=@out;$row->([piece($_,'white')]) for @headline;
