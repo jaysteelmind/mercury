@@ -1,3 +1,4 @@
+<!-- codex — 2026-09-23 — protocol_version: 1: shutdown fallback and confirmed interruption -->
 <!-- codex — 2026-09-21 — protocol_version: 1: competition and persistent team roles -->
 <!-- codex — 2026-09-21 — protocol_version: 1: free-form optional onboarding context -->
 <!-- codex — 2026-09-21 — protocol_version: 1: investigation file or folder -->
@@ -91,16 +92,19 @@ claims before transferring work. Role changes apply in this session and on futur
 
 <!-- codex — 2026-09-23 — protocol_version: 1 -->
 The dashboard's last line offers **Exit MERCURY**. The current lead alone updates project documentation
-for shutdown. An exit request carries the selected lead and team revision; check the supplied status
+for shutdown. If no lead is assigned, Claude saves by the Operator’s default without changing roles
+or implementation ownership. An exit request carries the selected lead and team revision; check the supplied status
 command and `mercury team status` before acting. While starting or saving, on the matching launch
-and still as lead, first run the supplied `mercury-shutdown begin` command to confirm receipt. Continue
+and still the selected save assignee, first run the supplied `mercury-shutdown begin` command to confirm receipt. Continue
 only if it succeeds; the dashboard now reports saving. Save useful progress, verification, unfinished changes and the next action in project documents
 you own, preserving the reviewer's shards and the HANDOFF owner. Release your finished edit claims and
 mark unfinished work clearly. Write the requested lead checkpoint and run its acknowledgement only
 after saving. The reviewer receives a stand-down notice: do not update documentation, create a shutdown
 checkpoint or start more work. No reviewer reply is required. After the lead saves, Mercury closes
-both agents and this project's tmux session. Missing/changed roles, failure, timeout or cancellation
-keep the session open; assign a lead in the team row if none is selected. Other sessions are preserved.
+both agents and this project's tmux session. Changed/invalid roles, failure, timeout or cancellation
+keep the session open. Force shutdown, selected and confirmed by the Operator on the paused screen,
+interrupts the updater with Esc and sends a fresh save request. Ignore superseded requests; only the
+new request’s receipt and saved checkpoint can complete shutdown. Other sessions are preserved.
 
 <!-- codex — 2026-09-23 — protocol_version: 1: project document update control -->
 The dashboard's top identity line offers **Update project documents**. This is an explicit Operator

@@ -9,11 +9,16 @@ modefile = control/'mode'; seen = ''; draft = ''
 old = termios.tcgetattr(0); tty.setraw(0)
 def display(mode):
     global draft
-    draft = 'Operator draft' if mode == 'draft' else ''
+    draft = 'Operator draft' if mode in ['draft','busy-draft'] else ''
     tail = '\r\n? for shortcuts' if agent == 'claude-code' else '\r\ngpt-test ready'
-    if mode == 'busy': tail = '\r\nWorking (1s · esc to interrupt)'
+    if mode.startswith('busy'): tail = '\r\nWorking (1s · esc to interrupt)'
+    if mode == 'busy-permission': tail += '\r\nAllow this command? Yes / No'
+    if mode == 'busy-shell': tail += '\r\n$ '
     if mode == 'permission': tail = '\r\nAllow this command? Yes / No'
-    sys.stdout.write('\x1b[2J\x1b[H'+('$ ' if mode == 'shell' else glyph+' ')+draft+tail+'\x1b[1;3H');sys.stdout.flush()
+    screen=('$ ' if mode == 'shell' else glyph+' ')+draft+tail
+    if mode in ['busy-before','busy-placeholder']:
+        screen='Working (1s · esc to interrupt)\r\n'+glyph+' '+('\x1b[2mTry a task\x1b[0m' if mode=='busy-placeholder' else '')
+    sys.stdout.write('\x1b[2J\x1b[H'+screen+'\x1b[1;3H');sys.stdout.flush()
 def command(text, action):
     tail = 4 if action == 'begin' else 5
     match = re.search(r"('[^']+/bin/mercury-shutdown' '"+action+r"'(?: '[^']*'){"+str(tail)+r"})", text)
@@ -28,7 +33,13 @@ try:
         if not select.select([0], [], [], .05)[0]: continue
         data = os.read(0, 4096).decode('utf-8', errors='replace')
         for char in data:
-            if char == '\x15': draft = ''
+            # codex — 2026-09-23 — protocol_version: 1: observe the actual interruption key.
+            if char == '\x1b':
+                with (control/'escapes').open('a') as f: f.write('Esc\n')
+                if (control/'after-escape').exists():
+                    mode=(control/'after-escape').read_text().strip()
+                    modefile.write_text(mode);seen=mode;display(mode)
+            elif char == '\x15': draft = ''
             elif char in '\r\n':
                 text=draft;draft=''
                 with (control/'input').open('a') as f:f.write(text+'\n')
@@ -36,7 +47,7 @@ try:
                 if not match: continue
                 prompt = Path(match[1]).read_text()
                 (control/'prompt').write_text(prompt)
-                if 'You are the reviewer.' in prompt: continue
+                if 'Do not update project documentation' in prompt: continue
                 if mode == 'silent': continue
                 if not command(prompt, 'begin'): continue
                 (control/'began').write_text('received and accepted\n')

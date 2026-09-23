@@ -200,7 +200,7 @@ my $json=JSON::PP->new->utf8->canonical;my $state;my ($last_draw,$last_received)
 # Nothing changes without y. A row control is {begin, options, text, apply}; begin captures the
 # current value (and any revision) when the Operator first steps, so apply can refuse stale changes.
 my ($sel,$pending,$ctl,$touched,$notice)=(undef,undef,{},0,undef);
-my $operation;
+my $operation;my($force_selected,$force_visible,$force_error)=(0,0,'');
 sub run_control {
  my ($tool,@args)=@_;my ($out,$rc)=('',-1);
  pipe(my $r,my $w) or return (-1,'cannot create pipe');
@@ -245,7 +245,7 @@ sub start_save {
  my($action)=@_;my($rc,$out)=run_control('mercury-shutdown',$action,@binding);
  my $s=$rc==0?eval{$json->decode($out)}:undef;
  return(0,first_line($out)) unless ref($s) eq 'HASH' && $s->{request_id};
- $operation=$s;return(1,'Contacting the agent to save project documents');
+ $operation=$s;($force_selected,$force_visible,$force_error)=(0,0,'');return(1,'Contacting the agent to save project documents');
 }
 # codex — 2026-09-23 — protocol_version: 1: discard the selection and its pending revision together.
 sub leave {($sel,$pending,$ctl)=(undef,undef,{})}
@@ -279,6 +279,7 @@ sub apply {
 my ($inbuf,$in_at)=('',0);my $ESC_WAIT=.15;
 sub escape_action {
  if($operation){
+  ($force_selected,$force_visible,$force_error)=(0,0,'');
   if(($operation->{phase}//'') =~ /^(failed|cancelled|complete)$/){$operation=undef;leave();$last_start=0}
   else {run_control('mercury-shutdown','cancel',@binding[0,1],$operation->{request_id})}
  }else{leave() if defined $sel}
@@ -287,14 +288,29 @@ sub handle_keys {
  my ($chunk)=@_;if(length $chunk){$inbuf.=$chunk;$in_at=time();$touched=time()}
  $inbuf=substr($inbuf,-4096) if length($inbuf)>4096;
  while(length $inbuf){
-  if($inbuf =~ s/^\e(?:\[[0-9;?]*|O)([A-Za-z~])//){my $k=$1;next if $operation;move(-1) if $k eq 'A';move(1) if $k eq 'B';step(1) if $k eq 'C';step(-1) if $k eq 'D';next}
+  if($inbuf =~ s/^\e(?:\[[0-9;?]*|O)([A-Za-z~])//){my $k=$1;
+   if($operation){dimensions();operation_lines();$force_selected=!$force_selected if $force_visible && $k =~ /^[CD]$/;next}
+   move(-1) if $k eq 'A';move(1) if $k eq 'B';step(1) if $k eq 'C';step(-1) if $k eq 'D';next}
   if($inbuf =~ /^\e(?:\[[0-9;?]*|O)?\z/){
    last if time()-$in_at<$ESC_WAIT;
    escape_action() if $inbuf eq "\e";$inbuf='';last;
   }
   if($inbuf =~ s/^\e//){escape_action();next}
   my $k=substr($inbuf,0,1,'');
-  if(!$operation && ($k eq 'y' || $k eq 'Y')){apply()}
+  if($k eq 'y' || $k eq 'Y'){
+   if(!$operation){apply()}
+   else {
+    # Re-read state and geometry before confirming: a hidden or stale force choice cannot apply.
+    dimensions();operation_lines();
+    if($force_visible && $force_selected){
+     my($rc,$out)=run_control('mercury-shutdown','force',@binding[0,1],$operation->{request_id});
+     my $s=$rc==0?eval{$json->decode($out)}:undef;
+     if(ref($s) eq 'HASH' && $s->{request_id}){$operation=$s;$force_error=''}
+     else {$force_error=first_line($out)}
+     $force_selected=0;
+    }
+   }
+  }
  }
 }
 sub operation_lines {
@@ -308,6 +324,14 @@ sub operation_lines {
  push @lines,'',clip($operation->{detail},$width-1) if $operation->{detail};
  if(($operation->{phase}//'') =~ /^(starting|saving)$/){push @lines,'',clip(($operation->{purpose}//'') eq 'documents'?'Esc cancels document update':'Esc cancels shutdown',$width-1)}
  elsif(($operation->{phase}//'') =~ /^(failed|cancelled|complete)$/){push @lines,'',clip('Esc returns to the dashboard',$width-1)}
+ $force_visible=0;
+ if(($operation->{purpose}//'') eq 'shutdown' && $operation->{force_available} && ($operation->{phase}//'') =~ /^(starting|failed)$/ && $width>=32 && $height>=@lines+4) {
+  $force_visible=1;
+  push @lines,'',clip($force_selected?'[ Force shutdown ]':'Force shutdown',$width-1),
+   clip($force_selected?'y confirms interrupt, save, exit':'Left/Right selects force',$width-1);
+ }
+ $force_selected=0 unless $force_visible;
+ push @lines,clip($force_error,$width-1) if $force_error;
  splice @lines,$height if @lines>$height;return @lines;
 }
 sub ui {

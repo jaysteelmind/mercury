@@ -88,15 +88,16 @@ with tempfile.TemporaryDirectory(prefix='mercury-actions-') as temp:
   check('menu rename persisted', 'project_name: Renamed Café\n' in record.read_text())
   menu.send(b'r');menu.until('RENAME PROJECT');menu.send(b'\x15Cancelled\x1b');menu.until('Number [')
   check('rename Escape keeps saved name','project_name: Renamed Café\n' in record.read_text())
-  menu.send(b'd');screen=menu.until('DELETE PROJECT')
+  # codex — 2026-09-23 — protocol_version: 1: wait for the complete dialog, not its first heading.
+  menu.send(b'd');screen=menu.until('Enter confirms · Esc cancels')
   check('delete confirmation identifies project and retained repo','Renamed Café' in screen and str(repo) in screen and 'DELETE' in screen)
   menu.send(b'\x1b');menu.until('Number [');check('Escape cancels deletion',record.exists())
   # Change the record after the menu snapshot: the old confirmation must refuse.
-  menu.send(b'd');menu.until('DELETE PROJECT')
+  menu.send(b'd');menu.until('Enter confirms · Esc cancels')
   record.write_text(record.read_text().replace('project_name: Renamed Café','project_name: Concurrent rename'))
   menu.send(b'DELETE\r');menu.until('project changed since the menu')
   check('stale menu cannot delete changed project',record.exists())
-  menu.send(b'd');menu.until('DELETE PROJECT');menu.send(b'\r');menu.until('Type DELETE');check('Enter alone cannot delete',record.exists())
+  menu.send(b'd');menu.until('Enter confirms · Esc cancels');menu.send(b'\r');menu.until('Type DELETE');check('Enter alone cannot delete',record.exists())
   menu.send(b'DELETE\r');menu.until('Project deleted')
   check('menu delete removes history and keeps repo',not c.exists() and (repo/'precious').exists())
   menu.send(b'\x1b[F'+b'd');menu.until('Mercury cannot be');check('self project protected in menu',(home/'projects/mercury/project.md').exists())
@@ -107,7 +108,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-actions-') as temp:
  menu=Menu()
  try:
   menu.until('Number [');menu.send(b'4r');menu.until('RENAME PROJECT');menu.send(b'\x15New Zulu\r');menu.until('Project renamed')
-  menu.send(b'd');screen=menu.until('DELETE PROJECT')
+  menu.send(b'd');screen=menu.until('Enter confirms · Esc cancels')
   check('rename refresh retains target focus','Project: New Zulu' in screen and 'Repository kept: '+str(h/'Zulu') in screen,screen)
   menu.send(b'\x1b');menu.until('Number [')
  finally:menu.close()

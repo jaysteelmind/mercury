@@ -1,3 +1,4 @@
+<!-- codex — 2026-09-23 — protocol_version: 1: shutdown fallback and confirmed interruption -->
 <!-- codex — 2026-09-21 — protocol_version: 1: competition and persistent team roles -->
 <!-- codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric project menu. -->
 <!-- codex — 2026-09-20 — protocol_version: 1: migration reference and memory continuity -->
@@ -1076,7 +1077,7 @@ The final footer cycles Keep Mercury running / Exit MERCURY with Left/Right; y c
 Only a confirmed exit starts bin/mercury-shutdown with the panel's explicit project/session/pane/launch
 binding. The helper validates the project record and tmux socket, session identity, launch, app and
 pane ownership, rejects shared windows, and serializes lifecycle changes. Public team status supplies
-the lead and team revision; unassigned/invalid teams refuse exit. A changed team invalidates the request. A detached worker displays
+the lead and team revision; unassigned uses Claude for this save only, while invalid or competing teams refuse exit. A changed team invalidates the request. A detached worker displays
 MERCURY is shutting down -> updating project documents -> bye for now -> MERCURY. Normal coordinator
 delivery, queue flushing, baton reconciliation and phase walking pause while this request is active.
 Exit confirmation explicitly authorizes pane input independently of background handoff preferences.
@@ -1098,7 +1099,7 @@ Only unchanged, verified session/PID/instance/launch-claim records are cleared; 
 The worker's completed state and checkpoint links are retained as shutdown evidence.
 
 Internal commands: mercury-shutdown start COLLAB ID SESSION CLAUDE_PANE CODEX_PANE LIVE_DIR LAUNCH_ID;
-status/active/prompt/begin/acknowledge/cancel operate on the same explicit project binding. Acknowledgement
+status/active/prompt/deliver/begin/acknowledge/cancel/force operate on the same explicit project binding. Acknowledgement
 requires the current lead's MERCURY_AGENT/MERCURY_LAUNCH_ID, unchanged team revision and its own
 notes/shutdown-REQUEST.md with
 protocol_version, author, request_id and launch_id headers. No product state is changed by navigation.
@@ -1106,7 +1107,7 @@ MERCURY_SHUTDOWN_TIMEOUT (2..3600 seconds) and MERCURY_SHUTDOWN_MESSAGE_SECONDS 
 bounded lifecycle timing overrides. Required gate: tests/mercury-shutdown.test.sh, using disposable HOME,
 private tmux and inert agents, including saving, cancellation, stale identities, process ownership,
 message order, preserved peer sessions and last-session server exit. Lead-only checks cover both role
-assignments, reviewer rejection, no-lead refusal and a changed lead during saving. Terminal agent
+assignments, reviewer rejection, unassigned Claude fallback and a changed lead during saving. Terminal agent
 fixtures consume actual submitted wakes, confirm receipt, write a checkpoint and acknowledge it;
 busy prompts, drafts, dialogs, disabled background input and missing receipts are exercised.
 
@@ -1153,3 +1154,18 @@ Tiny fallback lines are numbered and read-only, retaining the running Mercury ve
 plain output is unchanged. Left/Right/y/Esc and document-update/exit confirmation remain. Panel-design,
 role-control and shutdown gates cover sequential numbers, single-line navigation and colour contrast,
 regular weight, split-line options, resize invalidation and real document/exit invocations.
+
+Shutdown force retry — codex, 2026-09-23, protocol_version: 1:
+An active work screen pauses initial delivery and exposes Force shutdown on the operation screen.
+Left/Right selects it; y alone never forces. Hidden/clipped choices clear when the pane shrinks.
+A timeout during delivery/receipt/saving also offers retry; other failures do not. Force revalidates
+project, session, launch, panes, team revision and prompt before replacing the request. It authorizes
+one Esc to the save assignee only when that pane visibly reports active work; an already idle updater
+needs no Esc. Drafts, permission dialogs and shells refuse. Worker validation runs again at use time.
+A new request ID invalidates old wakes, receipts and acknowledgements. A lifecycle lock serializes
+submission, cancellation and forced replacement, including terminal submission through deliver.
+After Esc, delivery waits for the visible current prompt to become idle and empty; historical busy
+output cannot block it. An interruption that does not produce an idle prompt leaves the session open.
+No force action bypasses receipt, saved checkpoint/hash verification or normal owned-session teardown.
+The shutdown gate covers both agent layouts, real Esc delivery, fallback without role assignment,
+timeout retry, stale requests/launch/roles, resize, cancellation and protected input screens.

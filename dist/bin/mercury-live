@@ -614,7 +614,7 @@ drop_first_queue_entry() {
 
 pane_looks_busy() {
   local pane="$1" agent="${2:-}"
-  ! pane_ready_for_auto_input "$pane" "$agent"
+  ! pane_ready_for_auto_input "$pane" "$agent" "${3:-}"
 }
 
 prompt_remainder_is_dim_placeholder() {
@@ -653,13 +653,16 @@ prompt_remainder_is_dim_placeholder() {
 
 pane_ready_for_auto_input() {
   local pane="$1" agent="${2:-}" glyph raw_recent recent prompt_record prompt_no prompt_line raw_prompt_line rest active_before_prompt goal_blocked trailing
+  local capture_start=-60
+  # After an explicit Esc, old busy text in scrollback cannot describe the current input state.
+  [ "${3:-}" != shutdown ] || capture_start=0
   case "$agent" in
     claude-code) glyph="❯" ;;
     codex) glyph="›" ;;
     *) glyph="" ;;
   esac
   [ -n "$glyph" ] || return 1
-  raw_recent="$(tmux capture-pane -p -e -t "$pane" -S -60 2>/dev/null \
+  raw_recent="$(tmux capture-pane -p -e -t "$pane" -S "$capture_start" 2>/dev/null \
     | tail -n 40 \
     | perl -CS -pe 's/\x{00a0}/ /g; s/[\x00-\x08\x0B\x0C\x0E-\x1A\x1C-\x1F\x7F]//g' || true)"
   recent="$(printf '%s\n' "$raw_recent" \
@@ -1093,10 +1096,56 @@ shutdown_active() {
   "$LIVE_SELF_DIR/mercury-shutdown" active "$COLLAB" "${MERCURY_PROJECT_ID:-}" "${MERCURY_LAUNCH_ID:-}" >/dev/null 2>&1
 }
 
+# codex — 2026-09-23 — protocol_version: 1: distinguish active work from drafts/dialogs/shells.
+# Look only at the visible bottom of the pane, never at a historical interrupt hint in scrollback.
+pane_shutdown_interruptible() {
+  local pane="$1" agent="$2" glyph
+  case "$agent" in claude-code) glyph='❯' ;; codex) glyph='›' ;; *) return 1 ;; esac
+  tmux capture-pane -p -e -t "$pane" 2>/dev/null | perl -CS -Mutf8 -MEncode=decode -e '
+    my $glyph=decode("UTF-8",shift); my @raw=<STDIN>; my @lines=@raw;
+    for (@lines) { s/\e\[[0-9;?]*[ -\/]*[@-~]//g; s/\s+$//; s/^\s+//; }
+    pop @lines while @lines && $lines[-1] eq "";
+    my $active;
+    for my $i (0..$#lines) {
+      $active=$i if $lines[$i] =~ /^[^a-zA-Z0-9]*[A-Za-z][^\n]*\([^)]*\besc to interrupt[^)]*\)/i;
+    }
+    exit 1 unless defined($active) && $active >= $#lines-10;
+    # A real prompt draft must survive even when work is running above it.
+    my ($prompt)=reverse grep {$lines[$_] =~ /^\Q$glyph\E(?:\s|$)/} 0..$#lines;
+    if (defined($prompt) && $prompt >= $active-8) {
+      my $rest=$raw[$prompt]; $rest =~ s/^.*?\Q$glyph\E//;
+      my $dim=0;
+      while (length $rest) {
+        if ($rest =~ s/^\e\[([0-9;?]*)m//) { for (split /;/, $1 || "0") { $dim=0 if /^(0|22)$/; $dim=1 if /^2$/; } next; }
+        if ($rest =~ s/^\e\[[0-9;?]*[ -\/]*[@-~]//) { next; }
+        my $ch=substr($rest,0,1,""); exit 1 if $ch !~ /\s/ && !$dim;
+      }
+    }
+    for my $i ($active+1..$#lines) {
+      my $line=$lines[$i];
+      next if $line eq "" || (defined($prompt) && $i==$prompt);
+      next if $line =~ /^(?:gpt-\S+\s|\? for shortcuts|⏵|[─━═\-]+$)/;
+      exit 1;
+    }
+    exit 0;
+  ' "$glyph"
+}
+
+shutdown_probe() {
+  local agent="${1:-}" target
+  case "$agent" in codex|claude-code) ;; *) return 2 ;; esac
+  target="$(resolve_agent_pane "$agent")"
+  if pane_shutdown_interruptible "$target" "$agent"; then printf 'busy\n'
+  elif pane_ready_for_auto_input "$target" "$agent" shutdown; then printf 'ready\n'
+  else printf 'blocked\n'; fi
+}
+
 shutdown_notify() {
-  local request="${1:-}" agent="${2:-}" prompt rc
+  local request="${1:-}" agent="${2:-}" prompt rc target
   case "$agent" in codex|claude-code) ;; *) return 2 ;; esac
   prompt="$("$LIVE_SELF_DIR/mercury-shutdown" prompt "$COLLAB" "${MERCURY_PROJECT_ID:-}" "$request" "$agent")" || return 1
+  target="$(resolve_agent_pane "$agent")"
+  if pane_shutdown_interruptible "$target" "$agent"; then printf 'agent is busy\n'; return 2; fi
   if send_prompt_to_agent "$agent" "$prompt" "shutdown notice" "shutdown:$request" - shutdown; then return 0; else rc=$?; fi
   case "$rc" in
     2) printf 'waiting for an idle, empty agent prompt\n' ;;
@@ -1130,7 +1179,7 @@ send_prompt_to_agent() {
 	  if [ "$active_input" -eq 1 ]; then
 	    target="$(resolve_agent_pane "$agent")"
 	    [ -n "$target" ] || return 1
-	    if pane_looks_busy "$target" "$agent"; then
+	    if pane_looks_busy "$target" "$agent" "$transport"; then
 	      if [ "$agent" = "codex" ] && [ "$transport" != shutdown ]; then
 	        maybe_resume_codex_goal "$target" || true
 	      fi
@@ -3127,6 +3176,7 @@ case "${1:-run}" in
   setup) setup_pipes ;;
   status) status ;;
   shutdown-notify) shift; shutdown_notify "$@" ;;
+  shutdown-probe) shift; shutdown_probe "$@" ;;
   plan-ctl) shift; plan_control_cmd "$@" ;;
   help|--help|-h) usage ;;
   *) usage >&2; exit 2 ;;

@@ -6,7 +6,7 @@ use strict; use warnings;
 use Cwd qw(abs_path);
 use FindBin qw($RealBin);
 use File::Basename qw(dirname);
-use Fcntl qw(:DEFAULT :flock :mode O_NOFOLLOW O_NONBLOCK);
+use Fcntl qw(:DEFAULT :flock :mode O_NOFOLLOW O_NONBLOCK F_SETFD);
 use POSIX qw(setsid WNOHANG strftime);
 use JSON::PP ();
 use Digest::SHA qw(sha256_hex);
@@ -59,12 +59,12 @@ sub current_team {
  local @ENV{qw(MERCURY_HOME MERCURY_COLLAB MERCURY_PROJECT_ID)}=($root,$collab,$id);
  my($ok,$raw)=command("$app/bin/mercury-team",'status');my $t=$ok?eval{$json->decode($raw)}:undef;
  ref($t) eq 'HASH' && ($t->{project_id}//'') eq $id && defined($t->{revision}) or fail('cannot verify the project lead');
- if(($purpose//'') eq 'documents' && ($t->{phase}//'') eq 'unassigned') {
+ if(($t->{phase}//'') eq 'unassigned') {
   # This is an Operator-authorized save assignee, not a persistent team reassignment.
   return {%$t,lead=>'claude-code'};
  }
  ($t->{phase}//'') eq 'formed' && ($t->{lead}//'') =~ /^(codex|claude-code)$/ or
-  fail(($purpose//'') eq 'documents'?'finish team selection before updating documents':'select a lead on the dashboard team row before exiting');
+  fail('finish team selection before updating documents or exiting');
  return $t;
 }
 sub inspect_team {
@@ -126,9 +126,10 @@ sub change_phase {
  save_state($s);return $s;
 }
 sub terminal_state {
- my($request,$phase,$message)=@_;my $lock=lock_file("$live/shutdown.lock");my $s=current_request($request);
+ my($request,$phase,$message,$retryable)=@_;my $lock=lock_file("$live/shutdown.lock");my $s=current_request($request);
  return if ($s->{phase}//'') eq 'cancelled' && $phase ne 'cancelled';
  $s->{phase}=$phase;$s->{message}=$message;$s->{detail}='';$s->{updated}=time();delete @{$s}{qw(worker_pid worker_token)};
+ $s->{force_available}=($retryable && ($s->{purpose}//'') eq 'shutdown')?1:0;
  push @{$s->{messages}},$message if $phase eq 'complete' && ($s->{purpose}//'') eq 'documents';
  save_state($s);
 }
@@ -140,17 +141,38 @@ sub prompt {
  my $intro="Operator selected $choice for this project. First check the request is still active with ".join(' ',map {quote_arg($_)} "$app/bin/mercury-shutdown",'status',$collab,$id,$s->{request_id}).". If its phase is neither starting nor saving, or launch differs, ignore this request. ";
  if($agent ne $s->{lead}) {
   fail('only the save assignee receives a document update request') if $documents;
-  return $intro."You are the reviewer. Stop starting new work and stand by for this session to close. Do not update project documentation or create a shutdown checkpoint. No reply is required. The lead ($s->{lead}) alone saves the documentation. Other project sessions are unaffected.";
+  my $role=($s->{team_phase}//'') eq 'unassigned'?'No team roles are assigned; Claude is the document updater for this exit.':'You are the reviewer.';
+  return $intro."$role Stop starting new work and stand by for this session to close. Do not update project documentation or create a shutdown checkpoint. No reply is required. The selected updater ($s->{lead}) alone saves the documentation. Other project sessions are unaffected.";
  }
  my $begin=join(' ',map {quote_arg($_)} "$app/bin/mercury-shutdown",'begin',$collab,$id,$s->{request_id},$agent);
  my $path=checkpoint_path($s,$agent);my $ack=join(' ',map {quote_arg($_)} "$app/bin/mercury-shutdown",'acknowledge',$collab,$id,$s->{request_id},$agent,$path);
+ my $role=($s->{team_phase}//'') eq 'unassigned'?
+  'No lead is assigned. The Operator explicitly defaults this document update to Claude; this does not assign team roles or transfer implementation ownership. Recheck that the team is still unassigned.':
+  'You are the current lead. Recheck mercury team status and stop if the lead or revision changed.';
  if($documents) {
-  my $role=($s->{team_phase}//'') eq 'unassigned'?
-   'No lead is assigned. The Operator explicitly defaults this document update to Claude; this does not assign team roles or transfer implementation ownership. Recheck that the team is still unassigned.':
-   'You are the current lead. Recheck mercury team status and stop if the lead or revision changed.';
   return $intro."$role You alone are responsible for this document update. First run $begin to confirm receipt; if it fails, stop. Review and update all relevant project documents for the selected project: repository documentation plus the project brief, current status, decisions, progress, verification, unfinished work, next actions and your own collaboration notes and memory as applicable. Use the repository in the validated project record at $collab/project.md, not the Mercury application tree or another project. Preserve the reviewer's shards, file claims, immutable memory facts and project identity headers; edit HANDOFF only if you hold it. Reconcile related documentation so it reflects the actual work, and record any documents you cannot update because another agent owns them. Write $path with headers protocol_version: 1, author: $agent, request_id: $s->{request_id}, launch_id: $s->{launch_id}, each on its own line, followed by a useful summary of documents updated, verification and anything still outstanding. Then run $ack with your existing agent binding. Do not acknowledge before saving. This is a documentation update only; leave both agents, tmux and runtime PID records running. Resume normal work after the request completes. Other project sessions are unaffected.";
  }
- return $intro."You are the lead and the only agent responsible for updating documentation for this exit. Recheck mercury team status before editing; stop if you are no longer lead. First run $begin to confirm you received this request and begin saving. If it fails, stop. Save current project progress, verification, open changes and next action in the project documents you own; preserve review boundaries, the reviewer's shards and project identity headers, and edit HANDOFF only if you hold it. Release your own finished edit claims and clearly mark unfinished work. Write $path with headers protocol_version: 1, author: $agent, request_id: $s->{request_id}, launch_id: $s->{launch_id}, each on its own line, followed by a useful resume checkpoint. Then run $ack with your existing agent binding. Do not acknowledge before saving. Do not start new work while shutdown remains active; Mercury will close this session after your lead checkpoint is saved. Other project sessions are unaffected.";
+ return $intro."$role You are the only agent responsible for updating documentation for this exit. First run $begin to confirm you received this request and begin saving. If it fails, stop. Save current project progress, verification, open changes and next action in the project documents you own; preserve review boundaries, the reviewer's shards and project identity headers, and edit HANDOFF only if you hold it. Release your own finished edit claims and clearly mark unfinished work. Write $path with headers protocol_version: 1, author: $agent, request_id: $s->{request_id}, launch_id: $s->{launch_id}, each on its own line, followed by a useful resume checkpoint. Then run $ack with your existing agent binding. Do not acknowledge before saving. Do not start new work while shutdown remains active; Mercury will close this session after your lead checkpoint is saved. Other project sessions are unaffected.";
+}
+# codex — 2026-09-23 — protocol_version: 1: force authorizes one Esc, never an unsaved teardown.
+sub lead_probe {
+ my($s)=@_;
+ local @ENV{qw(MERCURY_HOME MERCURY_COLLAB MERCURY_PROJECT_ID MERCURY_SESSION MERCURY_LAUNCH_ID MERCURY_LIVE_DIR MERCURY_CLAUDE_PANE MERCURY_CODEX_PANE TMUX)}=
+  ($root,$collab,$id,$s->{session},$s->{launch_id},$live,$s->{claude_pane},$s->{codex_pane},"$s->{socket},0,0");
+ my($ok,$probe)=command("$app/bin/mercury-live",'shutdown-probe',$s->{lead});$probe =~ s/\s+$//;
+ $ok && $probe =~ /^(ready|busy)$/ or fail('save updater is not at an interruptible work screen or an empty prompt; Mercury remains open');
+ return $probe;
+}
+sub interrupt_lead {
+ my($request)=@_;my $lock=lock_file("$live/shutdown.lock");my $s=current_request($request);
+ $s->{phase} eq 'starting' && $s->{interrupt_pending} or fail('interruption is no longer authorized');
+ inspect_session($s);my $probe=lead_probe($s);
+ if($probe eq 'busy') {
+  my $pane=$s->{lead} eq 'codex'?$s->{codex_pane}:$s->{claude_pane};
+  $s->{interrupt_sent_at}=time();save_state($s);
+  my($ok)=tm($s,'send-keys','-t',$pane,'Escape');$ok or fail('could not interrupt the save updater');
+ }
+ delete $s->{interrupt_pending};$s->{detail}='Waiting for the updater to accept the document save';save_state($s);
 }
 sub stop_session {
  my($s)=@_;
@@ -185,11 +207,14 @@ sub worker {
  my($request)=@_;
  $SIG{HUP}='IGNORE';$SIG{PIPE}='IGNORE';
  my $delay=$ENV{MERCURY_SHUTDOWN_MESSAGE_SECONDS}//1; $delay=.25 if $delay !~ /^\d*(?:\.\d+)?$/ || $delay<.1 || $delay>5;
+ my $retryable=0;
  eval {
   sleep $delay;my $s;my %next_send;
+  interrupt_lead($request) if current_request($request)->{interrupt_pending};
   while(1) {
    $s=current_request($request);($s->{phase}//'') =~ /^(starting|saving)$/ or fail('shutdown cancelled');
    if(time()>=$s->{expires}) {
+    $retryable=1;
     if($s->{phase} eq 'saving'){fail('lead did not finish saving; Mercury remains open')}
     my $d=$s->{delivery}{$s->{lead}}||{};
     fail($d->{submitted_at}?"$s->{lead} has not confirmed the save request; Mercury remains open":
@@ -202,7 +227,7 @@ sub worker {
     next if ($agent eq $s->{lead} && $s->{phase} eq 'saving') || time()<($next_send{$agent}//0);
     local @ENV{qw(MERCURY_HOME MERCURY_COLLAB MERCURY_PROJECT_ID MERCURY_SESSION MERCURY_LAUNCH_ID MERCURY_LIVE_DIR MERCURY_CLAUDE_PANE MERCURY_CODEX_PANE TMUX)}=
       ($root,$collab,$id,$s->{session},$s->{launch_id},$live,$s->{claude_pane},$s->{codex_pane},"$s->{socket},0,0");
-    my($ok,$detail)=command("$app/bin/mercury-live",'shutdown-notify',$request,$agent);
+    my($ok,$detail)=command("$app/bin/mercury-shutdown",'deliver',$collab,$id,$request,$agent);
     $detail =~ s/\s+$//;$detail='agent delivery did not complete' if !$ok && !$detail;
     $next_send{$agent}=time()+($ok?10:1);
     my $lock=lock_file("$live/shutdown.lock");$s=current_request($request);
@@ -212,6 +237,8 @@ sub worker {
     if($s->{phase} eq 'starting' && $agent eq $s->{lead}) {
      my $name=$agent eq 'claude-code'?'Claude':'Codex';
      $s->{detail}=$ok?"Waiting for $name to accept the save request":"Waiting for $name: $detail";
+     $s->{force_available}=(!$ok && $detail eq 'agent is busy' && !$s->{forced_from} && ($s->{purpose}//'') eq 'shutdown')?1:0;
+     $s->{message}=$s->{force_available}?"Shutdown paused: $name is busy":(($s->{purpose}//'') eq 'documents'?'Requesting project document update':'MERCURY is shutting down');
     }
     save_state($s);
     $next_send{$agent}=time()+3600 if $ok && $agent ne $s->{lead};
@@ -231,7 +258,17 @@ sub worker {
   $s=change_phase($request,'closing','MERCURY');sleep $delay;
   stop_session($s);terminal_state($request,'complete','MERCURY')}
   1;
- } or do {my $error=$@||'shutdown interrupted';$error =~ s/\s+$//;eval{my $s=current_request($request);my $label=($s->{purpose}//'') eq 'documents'?'Document update':'Shutdown';terminal_state($request,'failed',"$label paused: $error")}};
+ } or do {my $error=$@||'shutdown interrupted';$error =~ s/\s+$//;eval{my $s=current_request($request);my $label=($s->{purpose}//'') eq 'documents'?'Document update':'Shutdown';terminal_state($request,'failed',"$label paused: $error",$retryable)}};
+}
+sub launch_worker {
+ my($s,$timeout,$lock)=@_;my $purpose=$s->{purpose};
+ my $request=($purpose eq 'documents'?'docs-':'exit-').strftime('%Y%m%dT%H%M%SZ',gmtime())."-$$";
+ @{$s}{qw(request_id phase message created updated expires)}=($request,'starting',$purpose eq 'documents'?'Requesting project document update':'MERCURY is shutting down',time(),time(),time()+$timeout);
+ $s->{messages}=[$s->{message}];$s->{acks}={};$s->{timeout}=$timeout;$s->{delivery}={};$s->{detail}='Contacting the document updater';$s->{force_available}=0;
+ pipe(my $r,my $w) or fail('worker synchronization pipe');my $pid=fork();defined($pid) or fail('cannot start shutdown worker');
+ if(!$pid){close $w;close $lock;setsid();open STDIN,'<','/dev/null';open STDOUT,'>','/dev/null';open STDERR,'>','/dev/null';my $go;sysread($r,$go,1);close $r;worker($request) if ($go//'') eq '1';exit 0}
+ close $r;my $p=process_table();exists($p->{$pid}) or fail('shutdown worker disappeared');$s->{worker_pid}=$pid;$s->{worker_token}=$p->{$pid}{token};save_state($s);
+ close $lock;print {$w} '1';close $w;print $json->encode($s)."\n";exit 0;
 }
 validate_project();
 directory("$collab/state");directory($live);
@@ -249,33 +286,44 @@ if($action eq 'start' || $action eq 'start-documents') {
  inspect_session($s);
  my $lock=lock_file("$live/shutdown.lock");is_active(load_state()) and fail('a document save or shutdown is already running');
  my $timeout=$ENV{MERCURY_SHUTDOWN_TIMEOUT}//($purpose eq 'documents'?600:180);$timeout =~ /^\d+$/ && $timeout>=2 && $timeout<=3600 or fail('invalid checkpoint timeout');
- my $request=($purpose eq 'documents'?'docs-':'exit-').strftime('%Y%m%dT%H%M%SZ',gmtime())."-$$";
- @{$s}{qw(request_id phase message created updated expires)}=($request,'starting',$purpose eq 'documents'?'Requesting project document update':'MERCURY is shutting down',time(),time(),time()+$timeout);
- $s->{messages}=[$s->{message}];$s->{acks}={};$s->{timeout}=$timeout;$s->{delivery}={};$s->{detail}='Contacting the lead agent';
- pipe(my $r,my $w) or fail('worker synchronization pipe');my $pid=fork();defined($pid) or fail('cannot start shutdown worker');
- if(!$pid){close $w;close $lock;setsid();open STDIN,'<','/dev/null';open STDOUT,'>','/dev/null';open STDERR,'>','/dev/null';my $go;sysread($r,$go,1);close $r;worker($request) if ($go//'') eq '1';exit 0}
- close $r;my $p=process_table();exists($p->{$pid}) or fail('shutdown worker disappeared');$s->{worker_pid}=$pid;$s->{worker_token}=$p->{$pid}{token};save_state($s);
- close $lock;print {$w} '1';close $w;print $json->encode($s)."\n";exit 0;
+ launch_worker($s,$timeout,$lock);
 }
 if($action eq 'active') {my $s=load_state();exit(is_active($s)&&($s->{launch_id}//'') eq ($args[0]//'')?0:1)}
 @args>=1 or fail('request id required');my $request=shift @args;
 if($action eq 'status'){my $s=current_request($request);print $json->encode($s)."\n";exit 0}
 if($action eq 'prompt'){
  my($agent)=@args;$agent && $agent =~ /^(codex|claude-code)$/ or fail('invalid agent');
- my $s=current_request($request);$s->{phase} =~ /^(starting|saving)$/&&is_active($s) or fail('request is not active');inspect_session($s);print prompt($s,$agent)."\n";exit 0;
+ my $s=current_request($request);$s->{phase} =~ /^(starting|saving)$/&&!$s->{interrupt_pending}&&is_active($s) or fail('request is not active');inspect_session($s);print prompt($s,$agent)."\n";exit 0;
 }
 my $lock=lock_file("$live/shutdown.lock");my $s=current_request($request);
+# Serialize terminal submission with cancel/force so an old in-flight wake cannot follow the Esc.
+if($action eq 'deliver') {
+ my($agent)=@args;defined($agent) && $agent =~ /^(codex|claude-code)$/ or fail('invalid agent');
+ $s->{phase} =~ /^(starting|saving)$/ && !$s->{interrupt_pending} && is_active($s) or fail('request is not active');
+ inspect_session($s);fcntl($lock,F_SETFD,0) or fail('cannot retain delivery lock');
+ @ENV{qw(MERCURY_HOME MERCURY_COLLAB MERCURY_PROJECT_ID MERCURY_SESSION MERCURY_LAUNCH_ID MERCURY_LIVE_DIR MERCURY_CLAUDE_PANE MERCURY_CODEX_PANE TMUX)}=
+  ($root,$collab,$id,$s->{session},$s->{launch_id},$live,$s->{claude_pane},$s->{codex_pane},"$s->{socket},0,0");
+ exec "$app/bin/mercury-live",'shutdown-notify',$request,$agent or fail('cannot deliver save request');
+}
+# A fresh request invalidates every receipt/checkpoint and queued wake from the old attempt.
+if($action eq 'force') {
+ ($s->{purpose}//'') eq 'shutdown' && ($s->{phase}//'') =~ /^(starting|failed)$/ && $s->{force_available} && !keys(%{$s->{acks}||{}}) or fail('Force shutdown is not available for this request');
+ inspect_session($s);lead_probe($s);
+ my $fresh={map {$_=>$s->{$_}} qw(protocol_version purpose project_id collab app session claude_pane codex_pane launch_id socket lead team_revision team_phase session_id session_created)};
+ $fresh->{forced_from}=$request;$fresh->{interrupt_pending}=1;
+ launch_worker($fresh,$s->{timeout},$lock);
+}
 if($action eq 'cancel'){
  ($s->{phase}//'') =~ /^(starting|saving)$/ or fail('shutdown can no longer be cancelled');
- $s->{phase}='cancelled';$s->{detail}='';$s->{message}=(($s->{purpose}//'') eq 'documents'?'Document update':'Shutdown').' cancelled; Mercury remains open';$s->{updated}=time();
+ $s->{phase}='cancelled';$s->{force_available}=0;$s->{detail}='';$s->{message}=(($s->{purpose}//'') eq 'documents'?'Document update':'Shutdown').' cancelled; Mercury remains open';$s->{updated}=time();
  delete @{$s}{qw(worker_pid worker_token)};save_state($s);print "cancelled\n";exit 0;
 }
 # codex — 2026-09-23 — protocol_version: 1: receipt separates delivery from document saving.
 if($action eq 'begin') {
  my($agent)=@args;defined($agent) && $agent eq $s->{lead} && ($ENV{MERCURY_AGENT}//'') eq $agent && ($ENV{MERCURY_LAUNCH_ID}//'') eq $s->{launch_id} or fail('only the bound current lead may begin saving');
- $s->{phase} =~ /^(starting|saving)$/ && is_active($s) or fail('request is not active');inspect_session($s);
+ $s->{phase} =~ /^(starting|saving)$/ && !$s->{interrupt_pending} && is_active($s) or fail('request is not active');inspect_session($s);
  if($s->{phase} eq 'starting') {
-  $s->{phase}='saving';$s->{message}='updating project documents';$s->{began_at}=time();$s->{updated}=time();
+  $s->{phase}='saving';$s->{force_available}=0;$s->{message}='updating project documents';$s->{began_at}=time();$s->{updated}=time();
   $s->{expires}=time()+$s->{timeout};$s->{detail}='';push @{$s->{messages}},$s->{message};save_state($s);
  }
  print "lead received request; saving documentation\n";exit 0;

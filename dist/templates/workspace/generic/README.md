@@ -1,3 +1,4 @@
+<!-- codex — 2026-09-23 — protocol_version: 1: shutdown fallback and confirmed interruption -->
 <!-- codex — 2026-09-21 — protocol_version: 1: verified update session shutdown -->
 <!-- codex — 2026-09-21 — protocol_version: 1: competition and persistent team roles -->
 <!-- codex — 2026-09-21 — protocol_version: 1: free-form optional onboarding context -->
@@ -806,7 +807,8 @@ competition must finish team selection first. Peer-owned documents and in-progre
 preserved; the saving agent records any outstanding updates in its checkpoint.
 
 The last line offers **Exit MERCURY**. Select it with Left/Right and confirm with **y**.
-The dashboard clears and shows “MERCURY is shutting down” while it contacts the lead. Confirmation
+The dashboard clears and shows “MERCURY is shutting down” while it contacts the lead. If no lead is
+assigned, Claude saves the documents without changing team roles. Confirmation
 explicitly submits the request even when background auto-input is disabled. It waits for an idle, empty
 agent prompt and shows the delivery status; unsent text and permission prompts are preserved. Only
 after the lead confirms receipt does it show “updating project documents” while the current lead saves project documentation and a resume checkpoint. The reviewer stands by and
@@ -814,8 +816,11 @@ makes no documentation updates. After the lead finishes, it shows “bye for now
 closes both agents and this project's tmux session, and clears its runtime PID records.
 The tmux server exits when its last session closes; other sessions remain open. Esc cancels while
 waiting or saving. If delivery, receipt or saving does not finish within its three-minute window, shutdown pauses and Esc returns to the
-dashboard. Select a lead on the team row first if none is assigned. A role change during saving
-pauses shutdown so you can start it again under the new lead. Your documents and history remain
+dashboard. If the updater is busy, the paused screen offers **Force shutdown**: select with Left/Right
+and confirm with **y**. Mercury sends Esc to the updater, waits for an idle, empty prompt, and submits
+a fresh document-save request. The same option is available after a save timeout. It still waits for
+the documents to be saved before closing; drafts and permission dialogs remain protected. A role
+change pauses shutdown so you can start it again under the new lead. Your documents and history remain
 available on the next launch.
 
 State collection runs separately with bounded probes; Git status is cached for ten seconds,

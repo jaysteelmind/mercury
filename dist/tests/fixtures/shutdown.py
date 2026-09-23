@@ -100,6 +100,107 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
     def kill(binding):
         if exists(binding[0]):tx('kill-session','-t','='+binding[0])
     try:
+        # codex — 2026-09-23 — protocol_version: 1: real Esc, fresh receipt, checkpoint-first exit.
+        for lead in ['unassigned','claude-code','codex']:
+            set_lead(lead);binding=setup(mode='busy');panel=binding[4]
+            chosen='claude-code' if lead=='unassigned' else lead
+            peer='codex' if chosen=='claude-code' else 'claude-code'
+            control=agent_control(binding,chosen);peer_control=agent_control(binding,peer)
+            before_team=team('status').stdout
+            (control/'after-escape').write_text('hold')
+            tx('send-keys','-t',panel,'Up','Right','y')
+            check(lead+' busy exit exposes a force choice',wait(lambda:state().get('force_available') and 'Force shutdown' in shot(panel)),state())
+            old=state()['request_id']
+            check(lead+' shutdown uses the requested save assignee',state()['lead']==chosen and team('status').stdout==before_team,state())
+            tx('send-keys','-t',panel,'y');time.sleep(.15)
+            check(lead+' y alone does not force or interrupt',not (control/'escapes').exists() and state()['request_id']==old)
+            tx('send-keys','-t',panel,'Right');time.sleep(.15)
+            check(lead+' selecting force alone does not interrupt',not (control/'escapes').exists())
+            tx('send-keys','-t',panel,'y')
+            check(lead+' force interrupts then submits a new save request',wait(lambda:state().get('request_id')!=old and state().get('phase')=='saving' and (control/'began').exists()),state())
+            check(lead+' exactly the chosen updater receives one Esc',(control/'escapes').read_text()=='Esc\n' and not (peer_control/'escapes').exists())
+            check(lead+' force still waits for documentation',exists(binding[0]) and not state()['acks'] and not (control/'documents-saved').exists(),state())
+            check(lead+' replaced request cannot acknowledge or force again',acknowledge(binding,chosen,old).returncode!=0 and cmd('force',old).returncode!=0 and not state()['acks'])
+            prompt=(control/'prompt').read_text()
+            check(lead+' shutdown prompt preserves roles and scope','only agent responsible' in prompt and ('No lead is assigned' in prompt if lead=='unassigned' else 'current lead' in prompt),prompt)
+            p=acknowledge(binding,chosen);assert p.returncode==0,p.stderr
+            check(lead+' force closes only after a valid new checkpoint',wait(lambda:state().get('phase')=='complete',12) and not exists(binding[0]) and exists('foreign'),state())
+            check(lead+' fallback never reassigns roles',team('status').stdout==before_team)
+            statefile.unlink()
+
+        set_lead('claude-code');binding=setup(mode='hold');panel=binding[4]
+        control=agent_control(binding,'claude-code');(control/'after-escape').write_text('auto')
+        tx('send-keys','-t',panel,'Up','Right','y')
+        check('saving timeout offers a confirmed force retry',wait(lambda:state().get('phase')=='failed' and 'Force shutdown' in shot(panel),18),state())
+        old=state()['request_id'];tx('send-keys','-t',panel,'Left','y')
+        check('force after saving timeout invokes the actual document updater',wait(lambda:state().get('phase')=='complete' and state().get('request_id')!=old,12) and (control/'documents-saved').exists() and (control/'escapes').read_text()=='Esc\n',state())
+        statefile.unlink()
+
+        for lead in ['claude-code','codex']:
+            set_lead(lead)
+            for mode,expected in [('busy-before','busy'),('busy-placeholder','busy'),('busy-draft','blocked'),('busy-permission','blocked'),('busy-shell','blocked')]:
+                binding=setup(mode=mode)
+                p=coordinator(binding,'shutdown_probe '+lead)
+                check(lead+' '+mode+' uses current prompt context',p.returncode==0 and p.stdout.strip()==expected,(p.stdout,p.stderr))
+                kill(binding)
+
+        set_lead('claude-code');binding=setup(mode='busy');panel=binding[4]
+        control=agent_control(binding,'claude-code')
+        tx('send-keys','-t',panel,'Up','Right','y')
+        assert wait(lambda:'Force shutdown' in shot(panel));req=state()['request_id']
+        tx('send-keys','-t',panel,'Right')
+        assert wait(lambda:'[ Force shutdown ]' in shot(panel))
+        tx('resize-window','-t','='+binding[0],'-x','45','-y','38')
+        tx('send-keys','-t',panel,'y');time.sleep(.3)
+        check('shrinking hides and discards the force selection',not (control/'escapes').exists() and state()['request_id']==req)
+        tx('resize-window','-t','='+binding[0],'-x','100','-y','38')
+        tx('send-keys','-t',panel,'y');time.sleep(.3)
+        check('restoring the pane does not restore force confirmation',not (control/'escapes').exists() and state()['request_id']==req)
+        tx('set-environment','-t','='+binding[0],'MERCURY_LAUNCH_ID','replaced-launch')
+        p=cmd('force',req)
+        check('force refuses a replaced launch before sending Esc',p.returncode!=0 and not (control/'escapes').exists(),p.stderr)
+        kill(binding)
+        # Let the previous worker reach its failure before replacing its state file.
+        assert wait(lambda:state().get('phase')=='failed');statefile.unlink()
+
+        binding=setup(mode='busy');p=start(binding);assert p.returncode==0,p.stderr
+        assert wait(lambda:state().get('force_available'));req=state()['request_id']
+        control=agent_control(binding,'claude-code');set_lead('codex')
+        p=cmd('force',req)
+        check('force refuses a changed team revision before interrupting',p.returncode!=0 and not (control/'escapes').exists(),p.stderr)
+        assert wait(lambda:state().get('phase')=='failed')
+        check('role-change failure does not offer force',not state().get('force_available'))
+        kill(binding);statefile.unlink();set_lead('claude-code')
+
+        for action in ['cancel','reassign']:
+            binding=setup(mode='busy');p=start(binding);assert p.returncode==0,p.stderr
+            assert wait(lambda:state().get('force_available'));req=state()['request_id']
+            control=agent_control(binding,'claude-code')
+            p=cmd('force',req,extra={'MERCURY_SHUTDOWN_MESSAGE_SECONDS':'2'});assert p.returncode==0,p.stderr
+            if action=='cancel':
+                p=cmd('cancel',state()['request_id']);assert p.returncode==0,p.stderr
+            else: set_lead('codex')
+            time.sleep(2.3)
+            check(action+' before the scheduled Esc invalidates interruption',wait(lambda:state().get('phase') in ['cancelled','failed']) and not (control/'escapes').exists() and not (control/'input').exists() and exists(binding[0]),state())
+            kill(binding);statefile.unlink();set_lead('claude-code')
+
+        for mode in ['draft','permission','shell','busy']:
+            binding=setup(mode='busy');panel=binding[4];control=agent_control(binding,'claude-code')
+            tx('send-keys','-t',panel,'Up','Right','y')
+            assert wait(lambda:state().get('force_available'))
+            req=state()['request_id'];agent_mode(binding,'claude-code',mode)
+            if mode!='busy':
+                assert wait(lambda:('Operator draft' if mode=='draft' else 'Allow this command' if mode=='permission' else '$') in shot(binding[2]))
+                p=cmd('force',req)
+                check(mode+' cannot be interrupted as an active agent',p.returncode!=0 and not (control/'escapes').exists() and not (control/'input').exists() and state()['request_id']==req,p.stderr)
+            else:
+                p=cmd('force',req);assert p.returncode==0,p.stderr
+                check('failed interruption never injects into a still-busy agent',wait(lambda:(control/'escapes').exists()) and not (control/'input').exists() and exists(binding[0]),state())
+                req=state()['request_id']
+            p=cmd('cancel',req);assert p.returncode==0,p.stderr
+            check(mode+' cancelled request cannot force or save',cmd('force',req).returncode!=0 and acknowledge(binding,'claude-code',req).returncode!=0 and exists(binding[0]))
+            kill(binding);statefile.unlink()
+
         # codex — 2026-09-23 — protocol_version: 1: top-row save without shutdown.
         # The same terminal delivery and receipt contract applies to a documents-only request.
         for lead in ['unassigned','codex','claude-code']:
@@ -282,10 +383,10 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
         p=acknowledge(binding,'codex');assert p.returncode==0,p.stderr
         check('foreign PID record refuses teardown and is preserved',wait(lambda:state().get('phase')=='failed') and exists(binding[0]) and exists('foreign') and (live/'mercury-live.pid').read_text()==foreign_pid+'\n',state())
         kill(binding)
-        # A current structured lead is required; neither missing nor invalid state elects one.
-        binding=setup();set_lead('unassigned');before=statefile.read_bytes();p=start(binding)
-        check('unassigned lead refuses exit with an actionable message',p.returncode!=0 and 'lead' in p.stderr and statefile.read_bytes()==before and exists(binding[0]),p.stderr)
-        set_lead('codex');teamfile=collab/'state/team.json';good=teamfile.read_bytes();teamfile.write_text('broken team state')
+        # Unassigned uses Claude for this save only; invalid state never invents a team.
+        binding=setup(mode='auto');set_lead('unassigned');before_team=team('status').stdout;p=start(binding)
+        check('unassigned exit defaults to Claude without changing roles',p.returncode==0 and wait(lambda:state().get('phase')=='complete',12) and state()['lead']=='claude-code' and team('status').stdout==before_team,p.stderr)
+        binding=setup();before=statefile.read_bytes();set_lead('codex');teamfile=collab/'state/team.json';good=teamfile.read_bytes();teamfile.write_text('broken team state')
         p=start(binding)
         check('invalid team state refuses exit without changing shutdown state',p.returncode!=0 and statefile.read_bytes()==before and exists(binding[0]),p.stderr)
         teamfile.write_bytes(good);kill(binding)
@@ -326,6 +427,9 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
         p=acknowledge(binding,'claude-code')
         check('checkpoint cannot skip the lead receipt',p.returncode!=0 and not state()['acks'],p.stderr)
         check('missing lead receipt pauses with delivery-specific diagnostic',wait(lambda:state().get('phase')=='failed',16) and 'has not confirmed the save request' in state()['message'] and state()['messages']==['MERCURY is shutting down'] and exists(binding[0]),state())
+        agent_mode(binding,'claude-code','auto');assert wait(lambda:'? for shortcuts' in shot(binding[2]))
+        p=cmd('force',state()['request_id']);assert p.returncode==0,p.stderr
+        check('force retry with an idle updater saves without an unnecessary Esc',wait(lambda:state().get('phase')=='complete',12) and (control/'documents-saved').exists() and not (control/'escapes').exists(),state())
         kill(binding)
         binding=setup(mode='busy');p=start(binding);assert p.returncode==0,p.stderr
         check('undeliverable request reports invocation failure instead of save failure',wait(lambda:state().get('phase')=='failed',16) and 'could not invoke claude-code' in state()['message'] and exists(binding[0]),state())
