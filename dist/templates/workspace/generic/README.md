@@ -785,12 +785,14 @@ both agents with their new roles. Choosing the current assignment changes nothin
 
 <!-- codex — 2026-09-23 — protocol_version: 1 -->
 The last line offers **Exit MERCURY**. Select it with Left/Right and confirm with **y**.
-The dashboard clears and shows “MERCURY is shutting down”, then “updating project documents” while
-the current lead saves project documentation and a resume checkpoint. The reviewer stands by and
+The dashboard clears and shows “MERCURY is shutting down” while it contacts the lead. Confirmation
+explicitly submits the request even when background auto-input is disabled. It waits for an idle, empty
+agent prompt and shows the delivery status; unsent text and permission prompts are preserved. Only
+after the lead confirms receipt does it show “updating project documents” while the current lead saves project documentation and a resume checkpoint. The reviewer stands by and
 makes no documentation updates. After the lead finishes, it shows “bye for now”, then “MERCURY”,
 closes both agents and this project's tmux session, and clears its runtime PID records.
 The tmux server exits when its last session closes; other sessions remain open. Esc cancels while
-saving. If the lead cannot finish within three minutes, shutdown pauses and Esc returns to the
+waiting or saving. If delivery, receipt or saving does not finish within its three-minute window, shutdown pauses and Esc returns to the
 dashboard. Select a lead on the team row first if none is assigned. A role change during saving
 pauses shutdown so you can start it again under the new lead. Your documents and history remain
 available on the next launch.

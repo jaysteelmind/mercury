@@ -742,6 +742,7 @@ pane_ready_for_auto_input() {
 	      }
 	      if (line ~ /^[─━═-]+$/) { next }
 	      if (line ~ /^⏵/) { next }
+          if (line ~ /^\? for shortcuts$/) { next }
 	      if (line ~ /bypass permissions/) { next }
 	      print line
 	    }
@@ -886,6 +887,7 @@ pane_codex_goal_blocked_resume_ready() {
       }
       if (line ~ /^[─━═-]+$/) { next }
       if (line ~ /^⏵/) { next }
+          if (line ~ /^\? for shortcuts$/) { next }
       if (line ~ /bypass permissions/) { next }
       print line
     }
@@ -986,7 +988,7 @@ codex_submit_retry_count() {
 
 submit_text_to_agent() {
   local agent="$1" pane="$2" text="$3"
-  tmux send-keys -t "$pane" -l "$text"
+  tmux send-keys -t "$pane" -l "$text" || return 1
   if [ "$agent" = "codex" ]; then
     sleep "$(codex_submit_settle_seconds)"
   fi
@@ -1096,8 +1098,12 @@ shutdown_notify() {
   case "$agent" in codex|claude-code) ;; *) return 2 ;; esac
   prompt="$("$LIVE_SELF_DIR/mercury-shutdown" prompt "$COLLAB" "${MERCURY_PROJECT_ID:-}" "$request" "$agent")" || return 1
   if send_prompt_to_agent "$agent" "$prompt" "shutdown notice" "shutdown:$request" - shutdown; then return 0; else rc=$?; fi
-  # An inbox-only delivery respects the Operator's existing input preferences.
-  [ "$rc" -eq 4 ]
+  case "$rc" in
+    2) printf 'waiting for an idle, empty agent prompt\n' ;;
+    3) printf 'delivery retry limit reached\n' ;;
+    *) printf 'could not submit the request to the agent pane\n' ;;
+  esac
+  return "$rc"
 }
 
 send_prompt_to_agent() {
@@ -1113,7 +1119,8 @@ send_prompt_to_agent() {
     active_input=1
   elif [ "$transport" = "handoff" ] && handoff_auto_input_enabled; then
     active_input=1
-  elif [ "$transport" = "shutdown" ] && handoff_auto_input_enabled; then
+  # Exit confirmation is an explicit Operator action, independent of background wake preferences.
+  elif [ "$transport" = "shutdown" ]; then
     active_input=1
   elif [ "$transport" = "peer" ] && peer_auto_input_enabled; then
     active_input=1
@@ -1124,7 +1131,7 @@ send_prompt_to_agent() {
 	    target="$(resolve_agent_pane "$agent")"
 	    [ -n "$target" ] || return 1
 	    if pane_looks_busy "$target" "$agent"; then
-	      if [ "$agent" = "codex" ]; then
+	      if [ "$agent" = "codex" ] && [ "$transport" != shutdown ]; then
 	        maybe_resume_codex_goal "$target" || true
 	      fi
 	      return 2
@@ -1145,8 +1152,8 @@ send_prompt_to_agent() {
     LAST_INBOX_FILE="$inbox_file"
     delivery_prompt="$(wake_prompt_for_inbox_file "$inbox_file")"
   fi
-  tmux send-keys -t "$target" C-u
-  submit_text_to_agent "$agent" "$target" "$delivery_prompt"
+  tmux send-keys -t "$target" C-u || return 1
+  submit_text_to_agent "$agent" "$target" "$delivery_prompt" || return 1
   if [ "$agent" = "codex" ]; then
     sleep "$CODEX_SUBMIT_VERIFY_SECONDS"
     if ! ensure_codex_generated_prompt_submitted "$target"; then

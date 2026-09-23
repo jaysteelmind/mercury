@@ -1,0 +1,53 @@
+# codex — 2026-09-23 — protocol_version: 1
+"""Inert terminal agent: acts only after an actual submitted Mercury wake."""
+import json, os, re, select, shlex, subprocess, sys, termios, time, tty
+from pathlib import Path
+agent, control_dir = sys.argv[1:]
+control = Path(control_dir); control.mkdir(exist_ok=True)
+glyph = '❯' if agent == 'claude-code' else '›'
+modefile = control/'mode'; seen = ''; draft = ''
+old = termios.tcgetattr(0); tty.setraw(0)
+def display(mode):
+    global draft
+    draft = 'Operator draft' if mode == 'draft' else ''
+    tail = '\r\n? for shortcuts' if agent == 'claude-code' else '\r\ngpt-test ready'
+    if mode == 'busy': tail = '\r\nWorking (1s · esc to interrupt)'
+    if mode == 'permission': tail = '\r\nAllow this command? Yes / No'
+    sys.stdout.write('\x1b[2J\x1b[H'+('$ ' if mode == 'shell' else glyph+' ')+draft+tail+'\x1b[1;3H');sys.stdout.flush()
+def command(text, action):
+    tail = 4 if action == 'begin' else 5
+    match = re.search(r"('[^']+/bin/mercury-shutdown' '"+action+r"'(?: '[^']*'){"+str(tail)+r"})", text)
+    if not match: (control/(action+'-error')).write_text('missing '+action+' command');return False
+    p = subprocess.run(shlex.split(match[1]), capture_output=True, text=True)
+    if p.returncode: (control/(action+'-error')).write_text(p.stderr)
+    return p.returncode == 0
+try:
+    while True:
+        mode = modefile.read_text().strip() if modefile.exists() else 'hold'
+        if mode != seen: display(mode);seen = mode
+        if not select.select([0], [], [], .05)[0]: continue
+        data = os.read(0, 4096).decode('utf-8', errors='replace')
+        for char in data:
+            if char == '\x15': draft = ''
+            elif char in '\r\n':
+                text=draft;draft=''
+                with (control/'input').open('a') as f:f.write(text+'\n')
+                match = re.search(r'Mercury wake: read (.+?\.md) and follow', text)
+                if not match: continue
+                prompt = Path(match[1]).read_text()
+                (control/'prompt').write_text(prompt)
+                if 'You are the reviewer.' in prompt: continue
+                if mode == 'silent': continue
+                if not command(prompt, 'begin'): continue
+                (control/'began').write_text('received and accepted\n')
+                sys.stdout.write('\x1b[2J\x1b[HWorking (1s · esc to interrupt)');sys.stdout.flush()
+                if mode != 'auto': continue
+                request = re.search(r'request_id: (exit-[^,\s]+)',prompt)[1]
+                launch = os.environ['MERCURY_LAUNCH_ID']
+                collab = Path(os.environ['MERCURY_COLLAB'])
+                note = collab/'notes'/agent/('shutdown-'+request+'.md');note.parent.mkdir(parents=True,exist_ok=True)
+                note.write_text('protocol_version: 1\nauthor: '+agent+'\nrequest_id: '+request+'\nlaunch_id: '+launch+'\n\nSaved project progress only after receiving the submitted request in the agent terminal.\n')
+                (control/'documents-saved').write_text(str(note))
+                command(prompt, 'acknowledge')
+            elif char >= ' ': draft += char
+finally: termios.tcsetattr(0, termios.TCSANOW, old)

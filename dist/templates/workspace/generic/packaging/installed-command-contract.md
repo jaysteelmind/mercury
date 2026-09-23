@@ -1079,7 +1079,12 @@ pane ownership, rejects shared windows, and serializes lifecycle changes. Public
 the lead and team revision; unassigned/invalid teams refuse exit. A changed team invalidates the request. A detached worker displays
 MERCURY is shutting down -> updating project documents -> bye for now -> MERCURY. Normal coordinator
 delivery, queue flushing, baton reconciliation and phase walking pause while this request is active.
-Shutdown prompts use existing handoff delivery preferences. Only the current lead receives a document
+Exit confirmation explicitly authorizes pane input independently of background handoff preferences.
+Delivery still waits for a ready, empty prompt, preserving drafts and permission dialogs. The starting
+screen shows whether it is waiting for an idle lead or for acceptance. Only the bound current lead
+can run begin to confirm receipt, enter saving, and start a fresh save deadline. Inbox creation or
+sending keys alone cannot claim that documents are being saved. Failed delivery is retried with
+bounded attempts and reports a delivery-specific timeout; cancellation invalidates late receipts. Only the current lead receives a document
 update request and acknowledges its request/launch-bound note; the reviewer receives a stand-down
 notice that forbids documentation updates and needs no reply. Reviewer acknowledgements are refused.
 The worker verifies the lead's saved hash and writes a durable session checkpoint before teardown.
@@ -1093,7 +1098,7 @@ Only unchanged, verified session/PID/instance/launch-claim records are cleared; 
 The worker's completed state and checkpoint links are retained as shutdown evidence.
 
 Internal commands: mercury-shutdown start COLLAB ID SESSION CLAUDE_PANE CODEX_PANE LIVE_DIR LAUNCH_ID;
-status/active/prompt/acknowledge/cancel operate on the same explicit project binding. Acknowledgement
+status/active/prompt/begin/acknowledge/cancel operate on the same explicit project binding. Acknowledgement
 requires the current lead's MERCURY_AGENT/MERCURY_LAUNCH_ID, unchanged team revision and its own
 notes/shutdown-REQUEST.md with
 protocol_version, author, request_id and launch_id headers. No product state is changed by navigation.
@@ -1101,4 +1106,6 @@ MERCURY_SHUTDOWN_TIMEOUT (2..3600 seconds) and MERCURY_SHUTDOWN_MESSAGE_SECONDS 
 bounded lifecycle timing overrides. Required gate: tests/mercury-shutdown.test.sh, using disposable HOME,
 private tmux and inert agents, including saving, cancellation, stale identities, process ownership,
 message order, preserved peer sessions and last-session server exit. Lead-only checks cover both role
-assignments, reviewer rejection, no-lead refusal and a changed lead during saving.
+assignments, reviewer rejection, no-lead refusal and a changed lead during saving. Terminal agent
+fixtures consume actual submitted wakes, confirm receipt, write a checkpoint and acknowledge it;
+busy prompts, drafts, dialogs, disabled background input and missing receipts are exercised.

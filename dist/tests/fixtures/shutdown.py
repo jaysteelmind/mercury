@@ -20,7 +20,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
     home=Path(td);repo=home/'repo';repo.mkdir();sock=home/'tmux.sock'
     env=dict(HOME=td,PATH='/usr/bin:/bin',SHELL='/bin/bash',LANG='C.UTF-8',TERM='xterm-256color',
         MERCURY_DISABLE_LOCAL_PROFILE='1',MERCURY_TELEMETRY_DISABLE='1',MERCURY_FORENSICS='0',
-        MERCURY_SHUTDOWN_TIMEOUT='8',MERCURY_SHUTDOWN_MESSAGE_SECONDS='.25',
+        MERCURY_SHUTDOWN_TIMEOUT='12',MERCURY_SHUTDOWN_MESSAGE_SECONDS='.25',
         MERCURY_HANDOFF_AUTO_INPUT='0',MERCURY_PEER_AUTO_INPUT='0',MERCURY_PRESENCE_AUTO_INPUT='0',
         MERCURY_PRESENCE_TRIGGER_AUTO_INPUT='0')
     def run(*args, extra=None):
@@ -62,7 +62,10 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
         p=run('ps','-o','stat=','-p',str(pid))
         return p.returncode==0 and bool(p.stdout.strip()) and not p.stdout.strip().startswith('Z')
     generation=0
-    def setup(with_foreign=True):
+    def agent_control(binding, agent):return home/(binding[0]+'-'+agent)
+    def agent_mode(binding,agent,mode):
+        control=agent_control(binding,agent);control.mkdir(exist_ok=True);(control/'mode').write_text(mode)
+    def setup(with_foreign=True, mode='hold'):
         global generation
         generation+=1;session='exit'+str(generation);launch='l-exit-'+str(generation)
         cp=tx('new-session','-d','-s',session,'-x','100','-y','38','-P','-F','#{pane_id}',sleeper).strip()
@@ -71,6 +74,10 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
         coordinator=tx('split-window','-v','-t',dp,'-l','18','-P','-F','#{pane_id}',sleeper).strip()
         values={**bound,'MERCURY_APP':str(src),'MERCURY_SESSION':session,'MERCURY_LAUNCH_ID':launch,'MERCURY_LIVE_DIR':str(live)}
         for key,val in values.items():tx('set-environment','-t','='+session,key,val)
+        for agent,pane in [('claude-code',cp),('codex',dp)]:
+            control=home/(session+'-'+agent);control.mkdir();(control/'mode').write_text(mode)
+            command=shlex.join(['env','MERCURY_AGENT='+agent,'/usr/bin/python3',str(src/'tests/fixtures/shutdown-agent.py'),agent,str(control)])
+            tx('respawn-pane','-k','-t',pane,command)
         # Bind both external helper invocations and pane processes to this private server.
         env['TMUX']=str(sock)+','+tx('display-message','-p','-t',cp,'#{pid}').strip()+',0'
         command='env '+shlex.join([k+'='+v for k,v in env.items() if k.startswith('MERCURY_SHUTDOWN_')])+' '+shlex.join([str(src/'bin/mercury-panel'),str(collab),'exitcheck',session,cp,dp,str(live),launch])
@@ -93,6 +100,15 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
     def kill(binding):
         if exists(binding[0]):tx('kill-session','-t','='+binding[0])
     try:
+        # Lead must really receive a pane submission even with background auto-input disabled.
+        set_lead('claude-code');binding=setup(mode='auto')
+        tx('send-keys','-t',binding[4],'Up','Right','y')
+        control=agent_control(binding,'claude-code')
+        check('confirmed exit invokes Claude through actual terminal input',wait(lambda:(control/'began').exists(),8),(state(),[(p.name,p.read_text()) for p in control.glob('*')]))
+        check('Claude saves documentation only after receiving the request',wait(lambda:(control/'documents-saved').exists()),state())
+        check('agent-driven checkpoint completes shutdown without a manual acknowledgement',wait(lambda:state().get('phase')=='complete',12),state())
+        check('reviewer does not save project documentation',not (agent_control(binding,'codex')/'documents-saved').exists())
+        statefile.unlink();set_lead('codex')
         binding=setup();session,launch,cp,dp,panel=binding
         # The literal footer is the final selectable line. Merely choosing never exits.
         tx('send-keys','-t',panel,'Up')
@@ -122,6 +138,8 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
         check('duplicate confirmation cannot create another shutdown',p.returncode!=0 and state()['request_id']==req,p.stderr)
         tx('send-keys','-t',panel,'Down','Right')
         check('arrows during checkpoint saving do not cancel shutdown',state()['phase']=='saving')
+        expires=state()['expires'];p=cmd('begin',req,'codex',extra={'MERCURY_AGENT':'codex','MERCURY_LAUNCH_ID':launch})
+        check('duplicate receipt does not extend the save deadline',p.returncode==0 and state()['expires']==expires,p.stderr)
         p=cmd('acknowledge',req,'codex',str(home/'missing'),extra={'MERCURY_AGENT':'codex','MERCURY_LAUNCH_ID':launch})
         check('missing checkpoint cannot be acknowledged',p.returncode!=0 and not state().get('acks',{}),p.stderr)
         p=acknowledge(binding,'claude-code')
@@ -146,7 +164,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
         # A missing acknowledgement leaves the project alive and lets the Operator return.
         binding=setup();tx('send-keys','-t',binding[4],'Up','Right','y')
         assert wait(lambda:state().get('phase')=='saving')
-        check('missing lead acknowledgement pauses shutdown',wait(lambda:state().get('phase')=='failed',12) and exists(binding[0]),state())
+        check('missing lead acknowledgement pauses shutdown',wait(lambda:state().get('phase')=='failed',16) and exists(binding[0]),state())
         check('checkpoint failure is visible in the dashboard',wait(lambda:'Shutdown paused' in shot(binding[4])),shot(binding[4]))
         check('failure does not claim farewell or delete session marker',state()['messages']==['MERCURY is shutting down','updating project documents'] and (live/'session').exists())
         tx('send-keys','-t',binding[4],'Escape')
@@ -160,6 +178,8 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
         req=state()['request_id'];p=cmd('cancel',req)
         check('cancel keeps session alive',p.returncode==0 and wait(lambda:state().get('phase')=='cancelled') and exists(binding[0]),p.stderr)
         check('cancel clears the active worker PID marker', 'worker_pid' not in state())
+        p=cmd('begin',req,'codex',extra={'MERCURY_AGENT':'codex','MERCURY_LAUNCH_ID':binding[1]})
+        check('cancelled request refuses a late lead receipt',p.returncode!=0 and state()['phase']=='cancelled',p.stderr)
         p=acknowledge(binding,'codex',req)
         check('late acknowledgement is refused',p.returncode!=0 and state()['phase']=='cancelled',p.stderr)
         p=run(str(src/'bin/mercury-live'),'shutdown-notify',req,'codex',extra={**bound,'MERCURY_LAUNCH_ID':binding[1]})
@@ -205,6 +225,41 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
         check('Codex as reviewer cannot acknowledge',p.returncode!=0 and not state()['acks'],p.stderr)
         p=acknowledge(binding,'claude-code');assert p.returncode==0,p.stderr
         check('Claude lead alone completes shutdown',wait(lambda:state().get('phase')=='complete',12) and not exists(binding[0]) and list(state()['acks'])==['claude-code'],state())
+        set_lead('codex')
+        # Input safety and truthful delivery status use real terminal agents, not canned acknowledgements.
+        set_lead('claude-code')
+        for mode in ['busy','draft','permission','shell']:
+            binding=setup(mode=mode);p=start(binding);assert p.returncode==0,p.stderr
+            control=agent_control(binding,'claude-code');req=state()['request_id']
+            check(mode+' agent leaves shutdown waiting instead of claiming document saving',wait(lambda:'Waiting for Claude:' in state().get('detail','')) and state()['phase']=='starting' and 'updating project documents' not in state()['messages'] and not (control/'input').exists(),state())
+            p=cmd('begin',req,'codex',extra={'MERCURY_AGENT':'codex','MERCURY_LAUNCH_ID':binding[1]})
+            check(mode+' reviewer cannot begin document saving',p.returncode!=0 and state()['phase']=='starting',p.stderr)
+            if mode=='busy':
+                agent_mode(binding,'claude-code','auto')
+                check('busy lead is invoked once its prompt becomes idle',wait(lambda:state().get('phase')=='complete',12) and (control/'documents-saved').exists(),state())
+            else:
+                p=cmd('cancel',req);assert p.returncode==0,p.stderr
+                check(mode+' cancellation keeps agents alive',exists(binding[0]) and state()['phase']=='cancelled')
+                kill(binding)
+        binding=setup(mode='silent');tx('send-keys','-t',binding[4],'Up','Right','y')
+        control=agent_control(binding,'claude-code')
+        check('submitted request is not a save receipt',wait(lambda:state().get('delivery',{}).get('claude-code',{}).get('submitted_at')) and state()['phase']=='starting' and not (control/'began').exists(),state())
+        check('dashboard shows waiting for lead acceptance',wait(lambda:'Waiting for Claude to accept' in shot(binding[4])),shot(binding[4]))
+        p=acknowledge(binding,'claude-code')
+        check('checkpoint cannot skip the lead receipt',p.returncode!=0 and not state()['acks'],p.stderr)
+        check('missing lead receipt pauses with delivery-specific diagnostic',wait(lambda:state().get('phase')=='failed',16) and 'has not confirmed the save request' in state()['message'] and state()['messages']==['MERCURY is shutting down'] and exists(binding[0]),state())
+        kill(binding)
+        binding=setup(mode='busy');p=start(binding);assert p.returncode==0,p.stderr
+        check('undeliverable request reports invocation failure instead of save failure',wait(lambda:state().get('phase')=='failed',16) and 'could not invoke claude-code' in state()['message'] and exists(binding[0]),state())
+        kill(binding)
+        # A failed tmux input operation must propagate; set -e does not protect functions called in an if.
+        binding=setup();p=start(binding);assert p.returncode==0,p.stderr
+        assert wait(lambda:state().get('phase')=='saving')
+        agent_mode(binding,'codex','silent')
+        assert wait(lambda:'gpt-test ready' in shot(binding[3]))
+        p=coordinator(binding,'tmux() { if [ "$1" = send-keys ]; then return 1; else command tmux "$@"; fi; }; if send_prompt_to_agent codex "failure probe" probe failure-probe - shutdown; then exit 0; else exit $?; fi')
+        check('tmux submission failures are not reported as delivery success',p.returncode==1,p.stderr)
+        req=state()['request_id'];p=cmd('cancel',req);assert p.returncode==0,p.stderr;kill(binding)
         set_lead('codex')
         # Last session shutdown allows tmux to exit naturally, with no kill-server aimed at neighbors.
         tx('kill-session','-t','=foreign')

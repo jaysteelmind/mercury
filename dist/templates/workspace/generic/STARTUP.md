@@ -92,8 +92,9 @@ claims before transferring work. Role changes apply in this session and on futur
 <!-- codex — 2026-09-23 — protocol_version: 1 -->
 The dashboard's last line offers **Exit MERCURY**. The current lead alone updates project documentation
 for shutdown. An exit request carries the selected lead and team revision; check the supplied status
-command and `mercury team status` before acting. Only while saving, on the matching launch and still
-as lead: save useful progress, verification, unfinished changes and the next action in project documents
+command and `mercury team status` before acting. While starting or saving, on the matching launch
+and still as lead, first run the supplied `mercury-shutdown begin` command to confirm receipt. Continue
+only if it succeeds; the dashboard now reports saving. Save useful progress, verification, unfinished changes and the next action in project documents
 you own, preserving the reviewer's shards and the HANDOFF owner. Release your finished edit claims and
 mark unfinished work clearly. Write the requested lead checkpoint and run its acknowledgement only
 after saving. The reviewer receives a stand-down notice: do not update documentation, create a shutdown

@@ -253,6 +253,7 @@ sub shutdown_lines {
   $shutdown=$s if ref($s) eq 'HASH' && ($s->{request_id}//'') eq $shutdown->{request_id} && ($s->{launch_id}//'') eq $binding[6];
  }
  my $message=$shutdown->{message}//'MERCURY is shutting down';my @lines=('',$paint{orange}.clip($message,$width-1).$reset);
+ push @lines,'',clip($shutdown->{detail},$width-1) if $shutdown->{detail};
  if(($shutdown->{phase}//'') =~ /^(starting|saving)$/){push @lines,'',clip('Esc cancels shutdown',$width-1)}
  elsif(($shutdown->{phase}//'') =~ /^(failed|cancelled)$/){push @lines,'',clip('Esc returns to the dashboard',$width-1)}
  splice @lines,$height if @lines>$height;return @lines;
