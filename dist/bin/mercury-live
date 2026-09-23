@@ -651,8 +651,25 @@ prompt_remainder_is_dim_placeholder() {
   ' "$glyph" "$raw_line"
 }
 
+# codex — 2026-09-23 — protocol_version: 1: copy views consume send-keys as tmux commands.
+pane_accepts_input() {
+  [ "$(tmux display-message -p -t "$1" '#{pane_in_mode}' 2>/dev/null)" = 0 ]
+}
+
+pane_leave_copy_mode() {
+  local pane="$1" mode
+  mode="$(tmux display-message -p -t "$pane" '#{pane_in_mode}:#{pane_mode}' 2>/dev/null)" || return 1
+  case "$mode" in
+    0:*) return 0 ;;
+    1:copy-mode) tmux send-keys -t "$pane" -X cancel || return 1 ;;
+    *) return 1 ;;
+  esac
+  pane_accepts_input "$pane"
+}
+
 pane_ready_for_auto_input() {
   local pane="$1" agent="${2:-}" glyph raw_recent recent prompt_record prompt_no prompt_line raw_prompt_line rest active_before_prompt goal_blocked trailing
+  pane_accepts_input "$pane" || return 1
   local capture_start=-60
   # Shutdown and explicit assignment notices need the current screen, not historical busy text.
   case "${3:-}" in shutdown|assignment) capture_start=0 ;; esac
@@ -813,6 +830,7 @@ pane_has_codex_goal_resume_draft() {
 
 pane_codex_goal_blocked_resume_ready() {
   local pane="$1" glyph raw_recent recent prompt_record prompt_no prompt_line raw_prompt_line rest active_before_prompt goal_blocked trailing
+  pane_accepts_input "$pane" || return 1
   glyph="›"
   raw_recent="$(tmux capture-pane -p -e -t "$pane" -S -60 2>/dev/null \
     | tail -n 40 \
@@ -991,10 +1009,12 @@ codex_submit_retry_count() {
 
 submit_text_to_agent() {
   local agent="$1" pane="$2" text="$3"
+  pane_accepts_input "$pane" || return 2
   tmux send-keys -t "$pane" -l "$text" || return 1
   if [ "$agent" = "codex" ]; then
     sleep "$(codex_submit_settle_seconds)"
   fi
+  pane_accepts_input "$pane" || return 2
   tmux send-keys -t "$pane" C-m
 }
 
@@ -1003,11 +1023,13 @@ ensure_codex_generated_prompt_submitted() {
   max="$(codex_submit_retry_count)"
   tries=0
   while pane_has_generated_prompt_draft "$pane" codex; do
+    pane_accepts_input "$pane" || return 1
     if [ "$tries" -ge "$max" ]; then
       tmux send-keys -t "$pane" C-u
       return 1
     fi
     sleep "$(codex_submit_retry_seconds)"
+    pane_accepts_input "$pane" || return 1
     tmux send-keys -t "$pane" C-m
     sleep "$CODEX_SUBMIT_VERIFY_SECONDS"
     tries=$((tries + 1))
@@ -1020,11 +1042,13 @@ ensure_codex_goal_resume_submitted() {
   sleep "$CODEX_SUBMIT_VERIFY_SECONDS"
   tries=0
   while pane_has_codex_goal_resume_draft "$pane"; do
+    pane_accepts_input "$pane" || return 1
     if [ "$tries" -ge "$max" ]; then
       tmux send-keys -t "$pane" C-u
       return 1
     fi
     sleep "$(codex_submit_retry_seconds)"
+    pane_accepts_input "$pane" || return 1
     tmux send-keys -t "$pane" C-m
     sleep "$CODEX_SUBMIT_VERIFY_SECONDS"
     tries=$((tries + 1))
@@ -1100,6 +1124,7 @@ shutdown_active() {
 # Look only at the visible bottom of the pane, never at a historical interrupt hint in scrollback.
 pane_shutdown_interruptible() {
   local pane="$1" agent="$2" glyph
+  pane_accepts_input "$pane" || return 1
   case "$agent" in claude-code) glyph='❯' ;; codex) glyph='›' ;; *) return 1 ;; esac
   tmux capture-pane -p -e -t "$pane" 2>/dev/null | perl -CS -Mutf8 -MEncode=decode -e '
     my $glyph=decode("UTF-8",shift); my @raw=<STDIN>; my @lines=@raw;
@@ -1135,6 +1160,9 @@ shutdown_probe() {
   local agent="${1:-}" target
   case "$agent" in codex|claude-code) ;; *) return 2 ;; esac
   target="$(resolve_agent_pane "$agent")"
+  if [ "${2:-}" = --leave-copy-mode ]; then
+    pane_leave_copy_mode "$target" || { printf 'blocked\n'; return 0; }
+  fi
   if pane_shutdown_interruptible "$target" "$agent"; then printf 'busy\n'
   elif pane_ready_for_auto_input "$target" "$agent" shutdown; then printf 'ready\n'
   else printf 'blocked\n'; fi
@@ -1145,6 +1173,9 @@ shutdown_notify() {
   case "$agent" in codex|claude-code) ;; *) return 2 ;; esac
   prompt="$("$LIVE_SELF_DIR/mercury-shutdown" prompt "$COLLAB" "${MERCURY_PROJECT_ID:-}" "$request" "$agent")" || return 1
   target="$(resolve_agent_pane "$agent")"
+  # An explicit save/exit action returns the owned pane to its current agent screen.
+  # This cancels tmux's view only; a real agent Esc still requires Force confirmation.
+  pane_leave_copy_mode "$target" || { printf 'waiting for normal terminal input\n'; return 2; }
   if pane_shutdown_interruptible "$target" "$agent"; then printf 'agent is busy\n'; return 2; fi
   if send_prompt_to_agent "$agent" "$prompt" "shutdown notice" "shutdown:$request" - shutdown; then return 0; else rc=$?; fi
   case "$rc" in
@@ -1225,8 +1256,9 @@ send_prompt_to_agent() {
     delivery_prompt="$(wake_prompt_for_inbox_file "$inbox_file")"
   fi
   team_delivery_gate "$cap_key" "$transport" || return $?
+  pane_accepts_input "$target" || return 2
   tmux send-keys -t "$target" C-u || return 1
-  submit_text_to_agent "$agent" "$target" "$delivery_prompt" || return 1
+  submit_text_to_agent "$agent" "$target" "$delivery_prompt" || return $?
   if [ "$agent" = "codex" ]; then
     sleep "$CODEX_SUBMIT_VERIFY_SECONDS"
     if ! ensure_codex_generated_prompt_submitted "$target"; then

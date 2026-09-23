@@ -1,6 +1,6 @@
 # codex — 2026-09-23 — protocol_version: 1
 """Graceful dashboard exit: disposable HOME, private tmux, inert agent processes."""
-import concurrent.futures, fcntl, json, os, re, shlex, signal, subprocess, sys, tempfile, time
+import concurrent.futures, fcntl, json, os, pty, re, select, shlex, signal, struct, subprocess, sys, tempfile, termios, time
 from pathlib import Path
 src = Path(sys.argv[1]).resolve()
 passed = 0
@@ -66,6 +66,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
         p=run('ps','-o','stat=','-p',str(pid))
         return p.returncode==0 and bool(p.stdout.strip()) and not p.stdout.strip().startswith('Z')
     generation=0
+    clients=[]
     def agent_control(binding, agent):return home/(binding[0]+'-'+agent)
     def agent_mode(binding,agent,mode):
         control=agent_control(binding,agent);control.mkdir(exist_ok=True);(control/'mode').write_text(mode)
@@ -104,6 +105,58 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
     def kill(binding):
         if exists(binding[0]):tx('kill-session','-t','='+binding[0])
     try:
+        # codex — 2026-09-23 — protocol_version: 1: compact force control and copy-mode regression.
+        for panel_height in [8,9,4]:
+            set_lead('claude-code');binding=setup(mode='busy');panel=binding[4]
+            tx('resize-pane','-t',panel,'-y','8')
+            control=agent_control(binding,'claude-code');(control/'after-escape').write_text('auto')
+            tx('send-keys','-t',panel,'Up','Right','y')
+            assert wait(lambda:state().get('force_available'))
+            tx('resize-pane','-t',panel,'-y',str(panel_height))
+            assert tx('display-message','-p','-t',panel,'#{pane_height}').strip()==str(panel_height)
+            check(str(panel_height)+'-line dashboard exposes force and confirmation instructions',wait(lambda:state().get('force_available') and 'Force shutdown' in shot(panel) and 'Left/Right' in shot(panel)),shot(panel))
+            old=state()['request_id'];tx('send-keys','-t',panel,'Right')
+            check(str(panel_height)+'-line force selection is visible before confirmation',wait(lambda:'[ Force shutdown ]' in shot(panel) and 'y confirms' in shot(panel)),shot(panel))
+            tx('send-keys','-t',panel,'y')
+            check(str(panel_height)+'-line force performs interrupt save and exit',wait(lambda:state().get('phase')=='complete',12) and state()['request_id']!=old and (control/'documents-saved').exists() and (control/'escapes').read_text()=='Esc\n',state())
+            statefile.unlink()
+
+        for selected in ['claude-code','codex']:
+            set_lead(selected);binding=setup(mode='auto');pane=binding[2] if selected=='claude-code' else binding[3]
+            control=agent_control(binding,selected)
+            # An attached client reproduces copy-mode command prompts from the field screenshot.
+            master,slave=pty.openpty();fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',38,100,0,0))
+            tx('select-pane','-t',pane)
+            client=subprocess.Popen(['tmux','-S',str(sock),'attach-session','-t','='+binding[0]],env=env,stdin=slave,stdout=slave,stderr=slave,start_new_session=True)
+            os.close(slave);clients.append((client,master))
+            assert wait(lambda:bool(tx('list-clients','-t','='+binding[0])))
+            tx('copy-mode','-t',pane)
+            check(selected+' copy view really active',tx('display-message','-p','-t',pane,'#{pane_in_mode}').strip()=='1')
+            p=coordinator(binding,'send_prompt_to_agent '+selected+' "Mercury generated notice" notice copy-test - assignment')
+            check(selected+' generated notices defer without entering copy commands',p.returncode==2 and tx('display-message','-p','-t',pane,'#{pane_in_mode}').strip()=='1' and not (control/'input').exists(),(p.stdout,p.stderr))
+            output=b''
+            while select.select([master],[],[],.03)[0]:output+=os.read(master,65536)
+            check(selected+' attached client never opens a goto-line prompt',b'goto line' not in output)
+            p=start(binding,'start-documents')
+            check(selected+' explicit save exits copy view and reaches actual agent',p.returncode==0 and wait(lambda:state().get('phase')=='complete',12) and (control/'documents-saved').exists() and tx('display-message','-p','-t',pane,'#{pane_in_mode}').strip()=='0' and not (control/'escapes').exists(),state())
+            os.write(master,b'normal-client-input\r')
+            check(selected+' client keyboard reaches agent after explicit save',wait(lambda:(control/'input').exists() and 'normal-client-input' in (control/'input').read_text()))
+            kill(binding);client.wait(timeout=3);os.close(master);clients.remove((client,master));statefile.unlink()
+
+            binding=setup(mode='busy');pane=binding[2] if selected=='claude-code' else binding[3];panel=binding[4]
+            tx('resize-pane','-t',panel,'-y','8');tx('copy-mode','-t',pane)
+            control=agent_control(binding,selected);(control/'after-escape').write_text('auto')
+            tx('send-keys','-t',panel,'Up','Right','y')
+            check(selected+' busy copy view exposes compact force without interrupting',wait(lambda:'Force shutdown' in shot(panel)) and not (control/'escapes').exists(),state())
+            # User may start scrolling again while deciding whether to force.
+            tx('copy-mode','-t',pane);tx('send-keys','-t',panel,'Right','y')
+            check(selected+' force exits copy view before sending one actual Esc',wait(lambda:state().get('phase')=='complete',12) and (control/'documents-saved').exists() and (control/'escapes').read_text()=='Esc\n',state())
+            statefile.unlink()
+
+            binding=setup();pane=binding[2] if selected=='claude-code' else binding[3];control=agent_control(binding,selected)
+            p=coordinator(binding,'reserve_auto_send() { tmux copy-mode -t '+pane+'; }; send_prompt_to_agent '+selected+' "Mercury generated notice" notice race - assignment')
+            check(selected+' copy mode entered during preflight defers input',p.returncode==2 and tx('display-message','-p','-t',pane,'#{pane_in_mode}').strip()=='1' and not (control/'input').exists(),(p.stdout,p.stderr))
+            kill(binding)
         # Real terminal notifications: explicit assignment overrides disabled background wakes.
         for selected in ['codex','claude-code']:
             peer='claude-code' if selected=='codex' else 'codex'
@@ -194,6 +247,11 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
         tx('resize-window','-t','='+binding[0],'-x','100','-y','38')
         tx('send-keys','-t',panel,'y');time.sleep(.3)
         check('restoring the pane does not restore force confirmation',not (control/'escapes').exists() and state()['request_id']==req)
+        tx('send-keys','-t',panel,'Right');assert wait(lambda:'[ Force shutdown ]' in shot(panel))
+        tx('resize-pane','-t',panel,'-y','3');tx('send-keys','-t',panel,'y');time.sleep(.3)
+        check('too-short pane clears and refuses the force selection',not (control/'escapes').exists() and state()['request_id']==req)
+        tx('resize-pane','-t',panel,'-y','8');tx('send-keys','-t',panel,'y');time.sleep(.3)
+        check('height recovery requires a fresh force selection',not (control/'escapes').exists() and state()['request_id']==req)
         tx('set-environment','-t','='+binding[0],'MERCURY_LAUNCH_ID','replaced-launch')
         p=cmd('force',req)
         check('force refuses a replaced launch before sending Esc',p.returncode!=0 and not (control/'escapes').exists(),p.stderr)
@@ -496,4 +554,6 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
     finally:
         if stubborn_pid and running(stubborn_pid):os.kill(stubborn_pid,signal.SIGKILL)
         run('tmux','-S',str(sock),'kill-server')
+        for client,master in clients:
+            client.wait(timeout=3);os.close(master)
 print(str(passed)+' passed, 0 failed')

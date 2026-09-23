@@ -345,13 +345,18 @@ sub operation_lines {
  if(($operation->{phase}//'') =~ /^(starting|saving)$/){push @lines,'',clip(($operation->{purpose}//'') eq 'documents'?'Esc cancels document update':'Esc cancels shutdown',$width-1)}
  elsif(($operation->{phase}//'') =~ /^(failed|cancelled|complete)$/){push @lines,'',clip('Esc returns to the dashboard',$width-1)}
  $force_visible=0;
- if(($operation->{purpose}//'') eq 'shutdown' && $operation->{force_available} && ($operation->{phase}//'') =~ /^(starting|failed)$/ && $width>=32 && $height>=@lines+4) {
+ # codex — 2026-09-23 — protocol_version: 1: recovery controls fit the normal compact pane.
+ if(($operation->{purpose}//'') eq 'shutdown' && $operation->{force_available} && ($operation->{phase}//'') =~ /^(starting|failed)$/ && $width>=32 && $height>=4) {
   $force_visible=1;
-  push @lines,'',clip($force_selected?'[ Force shutdown ]':'Force shutdown',$width-1),
+  @lines=($paint{orange}.clip($message,$width-1).$reset);
+  my $detail=$force_error || $operation->{detail};
+  push @lines,clip($detail,$width-1) if $detail && $height>=5;
+  push @lines,clip(($operation->{phase}//'') eq 'failed'?'Esc returns to the dashboard':'Esc cancels shutdown',$width-1),
+   clip($force_selected?'[ Force shutdown ]':'Force shutdown',$width-1),
    clip($force_selected?'y confirms interrupt, save, exit':'Left/Right selects force',$width-1);
  }
  $force_selected=0 unless $force_visible;
- push @lines,clip($force_error,$width-1) if $force_error;
+ push @lines,clip($force_error,$width-1) if $force_error && !$force_visible;
  splice @lines,$height if @lines>$height;return @lines;
 }
 sub ui {

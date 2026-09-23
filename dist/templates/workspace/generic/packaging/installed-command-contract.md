@@ -1216,3 +1216,13 @@ mode/role revision changes invalidate old receipts/checkpoints. Returning dual r
 STARTUP/PROTOCOL document the review waiver, safe stand-down, preserved locks/shards and current-state
 revalidation; the application never interrupts a busy turn merely to change mode. The team-wake
 fixture pins its runtime directory as well as HOME/COLLAB to prevent inherited live-state writes.
+
+Terminal input recovery — codex, 2026-09-23, protocol_version: 1:
+Force shutdown fits a four-line operation pane with its Left/Right and y confirmation instructions.
+Narrower or shorter panes clear the selection and cannot confirm a hidden choice. Background wakes
+and goal-resume input defer while a pane is in a tmux mode; they must not interpret generated text
+as copy-mode commands. Explicit save/exit delivery cancels only copy mode, rechecks normal input,
+and then applies the existing busy/draft/dialog guards. Confirmed force also exits a copy view before
+probing and sending any agent Esc. Ordinary scrolling/selection remains available. A tmux command
+prompt already opened by the user is dismissed with Escape by the user; Mercury does not send
+client-wide keys. Shutdown tests use real private tmux modes, compact panes and actual save receipts.

@@ -362,7 +362,8 @@ if [ -f "$DIALOG" ]; then
     MTEST_DIALOG="$DIALOG" bash -c '
       set -u; source "$1" >/dev/null 2>&1; mkdir -p "$LIVE_DIR" "$COLLAB/state"
       CAPTURE="$MTEST_DIALOG"; SENDLOG="$COLLAB/state/sends"
-      tmux() { case "$1" in capture-pane) cat "$CAPTURE";; send-keys) printf "%s\n" "$*" >> "$SENDLOG";; *) :;; esac; }
+      # codex — 2026-09-23 — protocol_version: 1: fixture exposes a normal-input pane.
+      tmux() { case "$1" in display-message) printf "0\n";; capture-pane) cat "$CAPTURE";; send-keys) printf "%s\n" "$*" >> "$SENDLOG";; *) :;; esac; }
       resolve_agent_pane() { printf "fixture-pane\n"; }
       reserve_auto_send() { return 0; }
       maybe_resume_codex_goal() { return 0; }

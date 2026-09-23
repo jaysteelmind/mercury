@@ -839,6 +839,12 @@ the documents to be saved before closing; drafts and permission dialogs remain p
 change pauses shutdown so you can start it again under the new lead. Your documents and history remain
 available on the next launch.
 
+<!-- codex — 2026-09-23 — protocol_version: 1: compact recovery and tmux input -->
+Force shutdown remains visible in compact dashboards, down to four lines. Scrolling or selecting
+text in an agent pane may open tmux copy mode; background messages wait until normal input resumes.
+An explicit document update or exit closes that copy view before checking the updater's current
+prompt. This does not interrupt the agent; interrupting busy work still requires force confirmation.
+
 State collection runs separately with bounded probes; Git status is cached for ten seconds,
 uses local refs, performs no network fetch and disables optional Git locks and filesystem-monitor
 hooks. Collector failures show STATUS STALE and remove green health styling from old observations.
