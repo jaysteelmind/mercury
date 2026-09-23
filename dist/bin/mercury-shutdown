@@ -1,0 +1,239 @@
+#!/usr/bin/env perl
+# codex — 2026-09-23 — protocol_version: 1
+# Project-scoped, checkpoint-first shutdown. This never invokes the updater or kill-server.
+use strict; use warnings;
+use Cwd qw(abs_path);
+use FindBin qw($RealBin);
+use File::Basename qw(dirname);
+use Fcntl qw(:DEFAULT :flock :mode O_NOFOLLOW O_NONBLOCK);
+use POSIX qw(setsid WNOHANG strftime);
+use JSON::PP ();
+use Digest::SHA qw(sha256_hex);
+use IO::Select;
+use Time::HiRes qw(time sleep);
+umask 0077;
+my $json=JSON::PP->new->utf8->canonical;
+my $app=abs_path("$RealBin/..");
+my ($action,$collab,$id,@args)=@ARGV;
+sub fail {die "mercury shutdown: $_[0]\n"}
+defined($id) && $id =~ /\A[a-z0-9][a-z0-9-]{0,39}\z/ && ($collab//'') =~ m{\A/} or fail('missing project binding');
+my ($root)=$collab =~ m{\A(/.+)/projects/\Q$id\E\z};
+defined($root) && (abs_path($collab)//'') eq $collab or fail('invalid collaboration binding');
+my $live="$collab/state/live"; my $file="$live/shutdown.json";
+sub safe_path {
+ my ($path)=@_;index($path,"$collab/")==0 or fail('path outside project');
+ my $p=$path;while(length($p)>=length($collab)){ -l $p and fail('linked project path');last if $p eq $collab;$p=dirname($p)}
+}
+sub read_file {
+ my ($path)=@_;safe_path($path);return undef unless -e $path;
+ sysopen(my $f,$path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or fail("cannot read $path");
+ my @st=stat($f);S_ISREG($st[2]) && $st[4]==$< && $st[7]<=1048576 or fail('unsafe state file');
+ local $/;my $s=<$f>//'';close $f;return $s;
+}
+sub directory {my($p)=@_;safe_path($p);-d $p || mkdir($p,0700) or fail("cannot create $p")}
+sub write_file {
+ my($path,$bytes)=@_;safe_path($path);my $tmp="$path.tmp-$$";
+ sysopen(my $f,$tmp,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0600) or fail('cannot stage state');
+ print {$f} $bytes or fail('cannot write state');close($f) or fail('cannot close state');
+ rename($tmp,$path) or fail('cannot publish state');
+}
+sub fields {my($raw)=@_;my %v;for(split /\n/,$raw//''){$v{$1}=$2 if /^([a-z_]+): (.*)$/}return \%v}
+sub command {
+ my (@cmd)=@_;pipe(my $r,my $w) or fail('inspection pipe');my $pid=fork();defined $pid or fail('inspection fork');
+ if(!$pid){setsid();close $r;open STDIN,'<','/dev/null';open STDOUT,'>&',$w;open STDERR,'>','/dev/null';close $w;exec @cmd or POSIX::_exit(127)}
+ close $w;my $sel=IO::Select->new($r);my($out,$rc,$eof)=('',undef,0);my $end=time()+5;
+ while(time()<$end){if(!$eof && $sel->can_read(.03)){my $n=sysread($r,my $b,8192);last unless defined $n;if($n){$out.=$b;last if length($out)>4194304}else{$eof=1}}
+  if(!defined($rc) && waitpid($pid,WNOHANG)==$pid){$rc=$?}last if defined($rc)&&$eof;sleep .01 if $eof}
+ if(!defined($rc)||!$eof){kill 'TERM',-$pid;sleep .02;kill 'KILL',-$pid;waitpid($pid,0) unless defined $rc;$rc=1}
+ close $r;return ($rc==0,$out);
+}
+sub validate_project {
+ my($ok)=command('bash','-c',q{. "$1"; mercury_home_marker_supported "$4" && mercury_project_validate "$2" "$3" "$4" allow-missing-repo},
+  'mercury-shutdown',"$app/bin/mercury-resolve.sh",$collab,$id,$root);
+ $ok or fail('invalid project record');
+}
+# codex — 2026-09-23 — protocol_version: 1: only the current lead owns the shutdown checkpoint.
+sub current_team {
+ local @ENV{qw(MERCURY_HOME MERCURY_COLLAB MERCURY_PROJECT_ID)}=($root,$collab,$id);
+ my($ok,$raw)=command("$app/bin/mercury-team",'status');my $t=$ok?eval{$json->decode($raw)}:undef;
+ ref($t) eq 'HASH' && ($t->{project_id}//'') eq $id && defined($t->{revision}) or fail('cannot verify the project lead');
+ ($t->{phase}//'') eq 'formed' && ($t->{lead}//'') =~ /^(codex|claude-code)$/ or fail('select a lead on the dashboard team row before exiting');
+ return $t;
+}
+sub inspect_team {
+ my($s)=@_;my $t=current_team();
+ $t->{lead} eq ($s->{lead}//'') && $t->{revision} eq ($s->{team_revision}//'') or fail('project lead changed; start exit again under the current lead');
+}
+sub lock_file {
+ my($path)=@_;safe_path($path);
+ sysopen(my $f,$path,O_CREAT|O_RDWR|O_NOFOLLOW,0600) or fail('cannot open lifecycle lock');
+ my @st=stat($f);S_ISREG($st[2])&&$st[4]==$< or fail('unsafe lifecycle lock');
+ my $end=time()+5;
+ while(!flock($f,LOCK_EX|LOCK_NB)){time()<$end or fail('lifecycle operation already running');sleep .02}
+ return $f;
+}
+sub load_state {my $raw=read_file($file);return {} unless defined $raw;my $s=eval{$json->decode($raw)};ref($s) eq 'HASH' && ($s->{project_id}//'') eq $id or fail('invalid shutdown state');return $s}
+sub save_state {write_file($file,$json->encode($_[0])."\n")}
+sub process_table {
+ my($ok,$raw)=command('ps','-eo','uid=,pid=,ppid=,lstart=,stat=,args=');$ok or fail('cannot inspect process identities');
+ my %p;for(split /\n/,$raw){next unless /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d+)\s+(\S+)\s+(.*)$/;
+  my($uid,$pid,$ppid,$start,$stat,$cmd)=($1,$2,$3,$4,$5,$6);next if $uid!=$< || $stat =~ /^Z/;
+  if(open my $f,'<',"/proc/$pid/stat"){my $line=<$f>//'';close $f;if($line =~ /^\d+ \(.*\) (.*)$/){my @v=split / /,$1;$start.=":$v[19]" if defined $v[19]}}
+  $p{$pid}={parent=>$ppid,token=>"$uid|$start|$cmd",args=>$cmd};
+ }return \%p;
+}
+sub worker_alive {my($s)=@_;return 0 unless $s->{worker_pid};my $p=process_table();return exists($p->{$s->{worker_pid}})&&$p->{$s->{worker_pid}}{token} eq ($s->{worker_token}//'')}
+sub is_active {my($s)=@_;return ($s->{phase}//'') =~ /\A(?:starting|saving|farewell|closing)\z/ && time()<($s->{expires}//0) && worker_alive($s)}
+sub tm {my($s,@cmd)=@_;return command('tmux','-S',$s->{socket},@cmd)}
+sub inspect_session {
+ my($s,$closing)=@_;validate_project();inspect_team($s);
+ my($ok,$raw)=tm($s,'list-sessions','-F','#{session_id}|#{session_created}|#{session_name}');
+ $ok && grep {$_ eq join('|',@{$s}{qw(session_id session_created session)})} split(/\n/,$raw) or fail('session identity changed');
+ ($ok,$raw)=tm($s,'show-environment','-t',$s->{session_id});$ok or fail('cannot inspect session binding');
+ my %e;for(split /\n/,$raw){$e{$1}=$2 if /^([^=]+)=(.*)$/}
+ for my $pair ([MERCURY_COLLAB=>$collab],[MERCURY_PROJECT_ID=>$id],[MERCURY_LAUNCH_ID=>$s->{launch_id}],[MERCURY_APP=>$app]) {
+  ($e{$pair->[0]}//'') eq $pair->[1] or fail('session binding changed');
+ }
+ ($ok,$raw)=tm($s,'list-panes','-a','-F','#{session_id}|#{pane_id}|#{pane_pid}');$ok or fail('cannot inspect panes');
+ my(%own,%foreign);for(split /\n/,$raw){my($sid,$pane,$pid)=split /\|/;($sid eq $s->{session_id}?$own{$pane}:$foreign{$pane})=$pid}
+ $closing || ($own{$s->{codex_pane}} && $own{$s->{claude_pane}} && $s->{codex_pane} ne $s->{claude_pane}) or fail('agent pane binding changed');
+ for(keys %own){$foreign{$_} and fail('session shares a window with another session')}
+ return [values %own];
+}
+sub current_request {
+ my($request)=@_;my $s=load_state();($s->{request_id}//'') eq $request or fail('stale shutdown request');return $s;
+}
+sub checkpoint_path {my($s,$agent)=@_;return "$collab/notes/$agent/shutdown-$s->{request_id}.md"}
+sub checkpoint_bytes {
+ my($s,$agent,$path)=@_;$path eq checkpoint_path($s,$agent) or fail('checkpoint must be in the agent own notes');
+ my $raw=read_file($path);defined($raw)&&length($raw)>=100 or fail('checkpoint missing or empty');my $f=fields($raw);
+ ($f->{protocol_version}//'') eq '1' && ($f->{author}//'') eq $agent && ($f->{request_id}//'') eq $s->{request_id} && ($f->{launch_id}//'') eq $s->{launch_id} or fail('checkpoint identity does not match request');
+ return $raw;
+}
+sub change_phase {
+ my($request,$phase,$message)=@_;my $lock=lock_file("$live/shutdown.lock");my $s=current_request($request);
+ ($s->{phase}//'') =~ /^(cancelled|failed|complete)$/ and fail('shutdown is no longer active');
+ $s->{phase}=$phase;$s->{message}=$message;$s->{updated}=time();
+ $s->{expires}=time()+30 if $phase eq 'farewell';
+ push @{$s->{messages}},$message if $phase =~ /^(starting|saving|farewell|closing)$/;
+ save_state($s);return $s;
+}
+sub terminal_state {
+ my($request,$phase,$message)=@_;my $lock=lock_file("$live/shutdown.lock");my $s=current_request($request);
+ return if ($s->{phase}//'') eq 'cancelled' && $phase ne 'cancelled';
+ $s->{phase}=$phase;$s->{message}=$message;$s->{updated}=time();delete @{$s}{qw(worker_pid worker_token)};
+ save_state($s);
+}
+sub quote_arg {my($s)=@_;$s =~ s/'/'"'"'/g;return "'$s'"}
+sub prompt {
+ my($s,$agent)=@_;
+ my $intro="Operator selected Exit MERCURY for this project. First check the request is still active with ".join(' ',map {quote_arg($_)} "$app/bin/mercury-shutdown",'status',$collab,$id,$s->{request_id}).". If it is not saving or launch differs, ignore this request. ";
+ if($agent ne $s->{lead}) {
+  return $intro."You are the reviewer. Stop starting new work and stand by for this session to close. Do not update project documentation or create a shutdown checkpoint. No reply is required. The lead ($s->{lead}) alone saves the documentation. Other project sessions are unaffected.";
+ }
+ my $path=checkpoint_path($s,$agent);my $ack=join(' ',map {quote_arg($_)} "$app/bin/mercury-shutdown",'acknowledge',$collab,$id,$s->{request_id},$agent,$path);
+ return $intro."You are the lead and the only agent responsible for updating documentation for this exit. Recheck mercury team status before editing; stop if you are no longer lead. Save current project progress, verification, open changes and next action in the project documents you own; preserve review boundaries, the reviewer's shards and project identity headers, and edit HANDOFF only if you hold it. Release your own finished edit claims and clearly mark unfinished work. Write $path with headers protocol_version: 1, author: $agent, request_id: $s->{request_id}, launch_id: $s->{launch_id}, each on its own line, followed by a useful resume checkpoint. Then run $ack with your existing agent binding. Do not acknowledge before saving. Do not start new work while shutdown remains active; Mercury will close this session after your lead checkpoint is saved. Other project sessions are unaffected.";
+}
+sub stop_session {
+ my($s)=@_;
+ # Serialize teardown/marker cleanup with launcher reservations; never remove the kernel lock file.
+ my $launchlock=lock_file("$live/launch.lock");my $roots=inspect_session($s);my $before=process_table();
+ my %targets=map {$_=>1} @$roots;my %protected=($$=>1);my $changed=1;
+ while($changed){$changed=0;for my $pid(keys %$before){for my $set(\%targets,\%protected){if(!$set->{$pid}&&$set->{$before->{$pid}{parent}}){$set->{$pid}=1;$changed=1}}}}
+ delete @targets{keys %protected};
+ my %records;
+ for my $name(qw(session mercury-live.pid instance.md launch.claim/claim)) {
+  my $raw=read_file("$live/$name");next unless defined $raw;
+  if($name eq 'session'){$raw eq "$s->{session}\n" or fail('runtime session record changed')}
+  elsif($name eq 'mercury-live.pid'){my $pid=$raw;$pid =~ s/\s+//g;$pid =~ /^\d+$/ && $targets{$pid} or fail('coordinator PID record is not owned by this session')}
+  else {my $f=fields($raw);($f->{session}//'') eq $s->{session} && ($f->{launch_id}//'') eq $s->{launch_id} or fail('runtime ownership record changed');
+   if($name eq 'launch.claim/claim' && exists $before->{$f->{pid}//''}){fail('a launch still owns this runtime')}}
+  $records{$name}=$raw;
+ }
+ for my $pid(sort {$b<=>$a} keys %targets){next unless exists $before->{$pid};my $now=process_table();next unless exists($now->{$pid})&&$now->{$pid}{token} eq $before->{$pid}{token};kill 'CONT',$pid;kill 'TERM',$pid}
+ my($exists)=tm($s,'has-session','-t',$s->{session_id});
+ if($exists){inspect_session($s,1);my($ok)=tm($s,'kill-session','-t',$s->{session_id});$ok or fail('cannot close session')}
+ my $end=time()+3;my @alive;
+ while(1){my $now=process_table();@alive=grep {exists($before->{$_})&&exists($now->{$_})&&$before->{$_}{token} eq $now->{$_}{token}} keys %targets;last unless @alive && time()<$end;sleep .1}
+ # Checkpoint is durable before any signal. Escalate only the same verified processes.
+ for my $pid(@alive){my $now=process_table();kill 'KILL',$pid if exists($now->{$pid})&&$now->{$pid}{token} eq $before->{$pid}{token}}
+ my $now=process_table();my @remaining=grep {exists($before->{$_})&&exists($now->{$_})&&$before->{$_}{token} eq $now->{$_}{token}} keys %targets;
+ if(@remaining){sleep .1;$now=process_table();@remaining=grep {exists($now->{$_})&&$before->{$_}{token} eq $now->{$_}{token}} @remaining}
+ @remaining and fail('session closed but owned processes remain');
+ for my $name(keys %records){my $raw=read_file("$live/$name");next unless defined $raw;$raw eq $records{$name} or fail('runtime record was replaced; preserving it');unlink("$live/$name") or fail('cannot clear runtime record')}
+ rmdir("$live/launch.claim") if exists $records{'launch.claim/claim'};
+}
+sub worker {
+ my($request)=@_;
+ $SIG{HUP}='IGNORE';$SIG{PIPE}='IGNORE';
+ my $delay=$ENV{MERCURY_SHUTDOWN_MESSAGE_SECONDS}//1; $delay=.25 if $delay !~ /^\d*(?:\.\d+)?$/ || $delay<.1 || $delay>5;
+ eval {
+  sleep $delay;my $s=change_phase($request,'saving','updating project documents');my %sent;
+  while(1) {
+   $s=current_request($request);($s->{phase}//'') eq 'saving' or fail('shutdown cancelled');
+   time()<$s->{expires} or fail('lead did not finish saving; Mercury remains open');
+   inspect_session($s);
+   last if exists $s->{acks}{$s->{lead}};
+   for my $agent(qw(codex claude-code)) {
+    next if $sent{$agent} || exists $s->{acks}{$agent};
+    local @ENV{qw(MERCURY_HOME MERCURY_COLLAB MERCURY_PROJECT_ID MERCURY_SESSION MERCURY_LAUNCH_ID MERCURY_LIVE_DIR MERCURY_CLAUDE_PANE MERCURY_CODEX_PANE TMUX)}=
+      ($root,$collab,$id,$s->{session},$s->{launch_id},$live,$s->{claude_pane},$s->{codex_pane},"$s->{socket},0,0");
+    my($ok)=command("$app/bin/mercury-live",'shutdown-notify',$request,$agent);$sent{$agent}=1 if $ok;
+   }
+   sleep .1;
+  }
+  # Only the lead's saved bytes authorize teardown; a reviewer checkpoint never substitutes.
+  my $lead=$s->{lead};my $ack=$s->{acks}{$lead};sha256_hex(checkpoint_bytes($s,$lead,$ack->{path})) eq $ack->{sha256} or fail('saved checkpoint changed after acknowledgement');
+  directory("$collab/state/shutdown");directory("$collab/state/shutdown/$request");
+  my $checkpoint="$collab/state/shutdown/$request/checkpoint.md";
+  write_file($checkpoint,"protocol_version: 1\nauthor: mercury\nrequest_id: $request\nlaunch_id: $s->{launch_id}\nlead: $lead\n\n# Saved session checkpoint\n\nThe lead saved project documentation before shutdown.\n\n- $lead: ".checkpoint_path($s,$lead)."\n");
+  {my $lock=lock_file("$live/shutdown.lock");$s=current_request($request);$s->{phase} eq 'saving' or fail('shutdown cancelled');$s->{checkpoint}=$checkpoint;save_state($s)}
+  inspect_session($s);change_phase($request,'farewell','bye for now');sleep $delay;
+  $s=change_phase($request,'closing','MERCURY');sleep $delay;
+  stop_session($s);terminal_state($request,'complete','MERCURY');
+  1;
+ } or do {my $error=$@||'shutdown interrupted';$error =~ s/\s+$//;eval{terminal_state($request,'failed',"Shutdown paused: $error")}};
+}
+validate_project();
+directory("$collab/state");directory($live);
+if($action eq 'start') {
+ @args==5 or fail('start requires session, agent panes, live directory and launch id');
+ my($session,$cp,$dp,$given_live,$launch)=@args;
+ $given_live eq $live && $cp =~ /^%\d+$/ && $dp =~ /^%\d+$/ && $launch =~ /^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/ or fail('invalid runtime binding');
+ my($socket)=($ENV{TMUX}//'') =~ /\A(.+),\d+,\d+\z/;defined($socket)&&$socket =~ m{\A/} or fail('missing tmux server binding');
+ my $s={protocol_version=>1,project_id=>$id,collab=>$collab,app=>$app,session=>$session,claude_pane=>$cp,codex_pane=>$dp,launch_id=>$launch,socket=>$socket};
+ my $team=current_team();@{$s}{qw(lead team_revision)}=@{$team}{qw(lead revision)};
+ my($ok,$raw)=tm($s,'list-sessions','-F','#{session_id}|#{session_created}|#{session_name}');
+ my($found)=grep {/\A\$\d+\|\d+\|\Q$session\E\z/} split /\n/,$raw;
+ $ok && defined($found) or fail('session unavailable');@{$s}{qw(session_id session_created)}=split /\|/,$found;
+ inspect_session($s);
+ my $lock=lock_file("$live/shutdown.lock");is_active(load_state()) and fail('shutdown already running');
+ my $timeout=$ENV{MERCURY_SHUTDOWN_TIMEOUT}//180;$timeout =~ /^\d+$/ && $timeout>=2 && $timeout<=3600 or fail('invalid checkpoint timeout');
+ my $request='exit-'.strftime('%Y%m%dT%H%M%SZ',gmtime())."-$$";
+ @{$s}{qw(request_id phase message created updated expires)}=($request,'starting','MERCURY is shutting down',time(),time(),time()+$timeout);
+ $s->{messages}=[$s->{message}];$s->{acks}={};
+ pipe(my $r,my $w) or fail('worker synchronization pipe');my $pid=fork();defined($pid) or fail('cannot start shutdown worker');
+ if(!$pid){close $w;close $lock;setsid();open STDIN,'<','/dev/null';open STDOUT,'>','/dev/null';open STDERR,'>','/dev/null';my $go;sysread($r,$go,1);close $r;worker($request) if ($go//'') eq '1';exit 0}
+ close $r;my $p=process_table();exists($p->{$pid}) or fail('shutdown worker disappeared');$s->{worker_pid}=$pid;$s->{worker_token}=$p->{$pid}{token};save_state($s);
+ close $lock;print {$w} '1';close $w;print $json->encode($s)."\n";exit 0;
+}
+if($action eq 'active') {my $s=load_state();exit(is_active($s)&&($s->{launch_id}//'') eq ($args[0]//'')?0:1)}
+@args>=1 or fail('request id required');my $request=shift @args;
+if($action eq 'status'){my $s=current_request($request);print $json->encode($s)."\n";exit 0}
+if($action eq 'prompt'){
+ my($agent)=@args;$agent && $agent =~ /^(codex|claude-code)$/ or fail('invalid agent');
+ my $s=current_request($request);$s->{phase} eq 'saving'&&is_active($s) or fail('request is not saving');inspect_session($s);print prompt($s,$agent)."\n";exit 0;
+}
+my $lock=lock_file("$live/shutdown.lock");my $s=current_request($request);
+if($action eq 'cancel'){
+ ($s->{phase}//'') =~ /^(starting|saving)$/ or fail('shutdown can no longer be cancelled');
+ $s->{phase}='cancelled';$s->{message}='Shutdown cancelled; Mercury remains open';$s->{updated}=time();
+ delete @{$s}{qw(worker_pid worker_token)};save_state($s);print "cancelled\n";exit 0;
+}
+if($action eq 'acknowledge'){
+ my($agent,$path)=@args;defined($path)&&$agent =~ /^(codex|claude-code)$/ && ($ENV{MERCURY_AGENT}//'') eq $agent && ($ENV{MERCURY_LAUNCH_ID}//'') eq $s->{launch_id} or fail('agent acknowledgement binding mismatch');
+ $s->{phase} eq 'saving'&&is_active($s) or fail('request is not saving');inspect_session($s);
+ $agent eq $s->{lead} or fail('only the current lead may acknowledge saved documentation');
+ my $raw=checkpoint_bytes($s,$agent,$path);$s->{acks}{$agent}={path=>$path,sha256=>sha256_hex($raw),saved_at=>time()};save_state($s);print "checkpoint saved\n";exit 0;
+}
+fail('unknown action');

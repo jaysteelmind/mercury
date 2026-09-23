@@ -773,7 +773,7 @@ A new Operator request cannot inherit an old task's DONE state. Parked plans rem
 CHECKS says NOT RECORDED when evidence is absent. A handoff's free-text verification is labelled
 REPORTED, never promoted to a verified green pass. REVIEW PENDING means review was requested;
 DONE alone does not establish independent acceptance. This release does not execute tests,
-produce evidence receipts, infer token/cost statistics, or control the agents from the panel.
+produce evidence receipts, infer token/cost statistics, or infer results from agent output.
 
 Row controls: select the dashboard pane, then use Up/Down to highlight a row (a marker and highlight
 show the selection), Left/Right to step through that row's options, and **y** to apply. Esc leaves
@@ -782,6 +782,18 @@ say so. The team row cycles Codex leads, Claude leads, and unassigned. Applying 
 through `mercury team set` with an expected revision, so a change made elsewhere in the meantime is
 refused rather than overwritten, and the history names the Operator. The coordinator then prompts
 both agents with their new roles. Choosing the current assignment changes nothing.
+
+<!-- codex — 2026-09-23 — protocol_version: 1 -->
+The last line offers **Exit MERCURY**. Select it with Left/Right and confirm with **y**.
+The dashboard clears and shows “MERCURY is shutting down”, then “updating project documents” while
+the current lead saves project documentation and a resume checkpoint. The reviewer stands by and
+makes no documentation updates. After the lead finishes, it shows “bye for now”, then “MERCURY”,
+closes both agents and this project's tmux session, and clears its runtime PID records.
+The tmux server exits when its last session closes; other sessions remain open. Esc cancels while
+saving. If the lead cannot finish within three minutes, shutdown pauses and Esc returns to the
+dashboard. Select a lead on the team row first if none is assigned. A role change during saving
+pauses shutdown so you can start it again under the new lead. Your documents and history remain
+available on the next launch.
 
 State collection runs separately with bounded probes; Git status is cached for ten seconds,
 uses local refs, performs no network fetch and disables optional Git locks and filesystem-monitor

@@ -1059,9 +1059,9 @@ The records, binding, first-contact, portability and migration suites also exerc
 Dashboard row controls — claude-code, 2026-09-22T19:04:49-05:00, protocol_version: 1:
 In an interactive panel the terminal is placed in non-canonical, no-echo mode (restored on exit).
 Up/Down select a rendered row, Left/Right step through that row's options, y applies and Esc leaves.
-A control is registered per row; only the team row has one. It cycles codex, claude-code and
+A control is registered per row; the team row and final footer have controls. It cycles codex, claude-code and
 unassigned, captures the team revision on the first step and applies with
-`team.pl COLLAB ID set VALUE --expect-revision N --operator-request TEXT` without MERCURY_AGENT, so
+`mercury-team set VALUE --expect-revision N --operator-request TEXT` without MERCURY_AGENT, so
 history attributes the Operator and a concurrent change is refused. `mercury team set unassigned`
 clears both roles (phase unassigned). The coordinator wakes both agents once per role revision with
 a role-specific prompt; revision 0 stays silent. Redirected (noninteractive) panels read no input.
@@ -1070,3 +1070,35 @@ Gate: tests/mercury-role-control.test.sh (private tmux, disposable HOME) and the
 The same acceptance run checks fresh source homes: mercury-init also copies packaging/panel-state.pl,
 so a new/copied home retains its dashboard collector and an immediate refresh validates without drift.
 This repairs an omission reproduced against v2026.9.22.4 as well as the pre-fix source.
+
+Dashboard graceful exit — codex, 2026-09-23, protocol_version: 1:
+The final footer cycles Keep Mercury running / Exit MERCURY with Left/Right; y confirms.
+Only a confirmed exit starts bin/mercury-shutdown with the panel's explicit project/session/pane/launch
+binding. The helper validates the project record and tmux socket, session identity, launch, app and
+pane ownership, rejects shared windows, and serializes lifecycle changes. Public team status supplies
+the lead and team revision; unassigned/invalid teams refuse exit. A changed team invalidates the request. A detached worker displays
+MERCURY is shutting down -> updating project documents -> bye for now -> MERCURY. Normal coordinator
+delivery, queue flushing, baton reconciliation and phase walking pause while this request is active.
+Shutdown prompts use existing handoff delivery preferences. Only the current lead receives a document
+update request and acknowledges its request/launch-bound note; the reviewer receives a stand-down
+notice that forbids documentation updates and needs no reply. Reviewer acknowledgements are refused.
+The worker verifies the lead's saved hash and writes a durable session checkpoint before teardown.
+Missing lead checkpoints time out after 180 seconds; Escape cancels
+before farewell. Failure/cancellation retains the session and queued work can resume.
+
+Teardown rechecks session ownership under the launch lock, stops only the captured pane process trees
+with matching process identities, and closes that exact session. It never invokes kill-server or an
+updater. The server exits naturally when empty; unrelated sessions/processes and project history remain.
+Only unchanged, verified session/PID/instance/launch-claim records are cleared; kernel locks remain.
+The worker's completed state and checkpoint links are retained as shutdown evidence.
+
+Internal commands: mercury-shutdown start COLLAB ID SESSION CLAUDE_PANE CODEX_PANE LIVE_DIR LAUNCH_ID;
+status/active/prompt/acknowledge/cancel operate on the same explicit project binding. Acknowledgement
+requires the current lead's MERCURY_AGENT/MERCURY_LAUNCH_ID, unchanged team revision and its own
+notes/shutdown-REQUEST.md with
+protocol_version, author, request_id and launch_id headers. No product state is changed by navigation.
+MERCURY_SHUTDOWN_TIMEOUT (2..3600 seconds) and MERCURY_SHUTDOWN_MESSAGE_SECONDS (0.1..5, default 1) are
+bounded lifecycle timing overrides. Required gate: tests/mercury-shutdown.test.sh, using disposable HOME,
+private tmux and inert agents, including saving, cancellation, stale identities, process ownership,
+message order, preserved peer sessions and last-session server exit. Lead-only checks cover both role
+assignments, reviewer rejection, no-lead refusal and a changed lead during saving.

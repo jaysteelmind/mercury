@@ -89,6 +89,18 @@ brief should point to this authority, not maintain a conflicting role assignment
 your own log, coordinate the current HANDOFF with its holder, and safely finish/release existing file
 claims before transferring work. Role changes apply in this session and on future launches.
 
+<!-- codex — 2026-09-23 — protocol_version: 1 -->
+The dashboard's last line offers **Exit MERCURY**. The current lead alone updates project documentation
+for shutdown. An exit request carries the selected lead and team revision; check the supplied status
+command and `mercury team status` before acting. Only while saving, on the matching launch and still
+as lead: save useful progress, verification, unfinished changes and the next action in project documents
+you own, preserving the reviewer's shards and the HANDOFF owner. Release your finished edit claims and
+mark unfinished work clearly. Write the requested lead checkpoint and run its acknowledgement only
+after saving. The reviewer receives a stand-down notice: do not update documentation, create a shutdown
+checkpoint or start more work. No reviewer reply is required. After the lead saves, Mercury closes
+both agents and this project's tmux session. Missing/changed roles, failure, timeout or cancellation
+keep the session open; assign a lead in the team row if none is selected. Other sessions are preserved.
+
 ## Do this now, in order
 1. **Identify yourself.** You were told your agent name. Use that name in every file you write and every
    commit.

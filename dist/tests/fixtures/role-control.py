@@ -107,7 +107,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-role-control-') as temp:
         key('Down')
         check('Down selects the first body row with a visible marker', 'REPO' in picked() and 'Esc done' in shot(), shot())
         key('Up')
-        check('Up wraps to the attention row', '◆' in picked(), shot())
+        check('Up wraps to the last dashboard line', 'powered by MERCURY' in picked(), shot())
         key('Down'); key('Down')
         check('rows without options say so and ignore Left/Right/y', 'TASK' in picked() and 'no options on this row' in shot(), shot())
         key('Right'); key('y')
