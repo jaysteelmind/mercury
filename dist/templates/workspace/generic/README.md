@@ -1,3 +1,4 @@
+<!-- codex — 2026-09-23 — protocol_version: 1: dashboard repository release status -->
 <!-- codex — 2026-09-23 — protocol_version: 1: shutdown fallback and confirmed interruption -->
 <!-- codex — 2026-09-21 — protocol_version: 1: verified update session shutdown -->
 <!-- codex — 2026-09-21 — protocol_version: 1: competition and persistent team roles -->
@@ -794,6 +795,12 @@ both agents with their new roles. Choosing the current assignment changes nothin
 The footer shows the running release, for example **powered by MERCURY v2.0**. It reads the
 physical application snapshot, so an open session keeps its version when another release is installed.
 Uninstalled source shows `dev`; missing or invalid installed version data shows `unknown`.
+Beside the version, the footer (line 8 in the full layout) shows **ok** when the running release is
+current, or **update now** when the configured Mercury repository has a newer release. It checks in
+the background on launch and every five minutes. **unknown** means it could not establish the current
+release status, for example while offline or without a configured channel. Narrow panes shorten the
+branding to keep the version and status visible; very small panes prioritize the version. This status
+uses Mercury's update repository and branch, independently of the project you are working on.
 The top identity line offers **Update project documents** (shortened to **Update documents** in narrow
 panes). Highlight that line with Up/Down, select the option with Left/Right, and press **y**.
 Mercury invokes the current project's lead to refresh its repository documentation and owned project

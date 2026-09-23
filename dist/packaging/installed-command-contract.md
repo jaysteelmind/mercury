@@ -1,3 +1,4 @@
+<!-- codex — 2026-09-23 — protocol_version: 1: dashboard repository release status -->
 <!-- codex — 2026-09-23 — protocol_version: 1: shutdown fallback and confirmed interruption -->
 <!-- codex — 2026-09-21 — protocol_version: 1: competition and persistent team roles -->
 <!-- codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric project menu. -->
@@ -1169,3 +1170,29 @@ output cannot block it. An interruption that does not produce an idle prompt lea
 No force action bypasses receipt, saved checkpoint/hash verification or normal owned-session teardown.
 The shutdown gate covers both agent layouts, real Esc delivery, fallback without role assignment,
 timeout retry, stale requests/launch/roles, resize, cancellation and protected input screens.
+
+Dashboard release status — codex, 2026-09-23, protocol_version: 1:
+The footer (line 8 in the ordinary full layout) pairs its pinned running release with lowercase ok or
+update now. Unknown/checking are neutral; stale collector observations or expired/mismatched check
+metadata cannot stay green. Compact panes shorten branding before hiding status; tiny panes retain
+the version. Existing footer Left/Right/y Exit MERCURY behaviour is unchanged; status is observational.
+
+The collector reads its physical application marker and that marker's install-root update.conf,
+independently of the current symlink target, inherited MERCURY_* overrides and selected project repo.
+Legacy markers use their physical versions directory as the root. A source-role installation without
+a consumer channel may use the recorded distribution checkout's origin. An uninstalled dev tree does
+not claim a release status. Unsafe/missing/invalid files and channels fail to unknown.
+
+A three-second, noninteractive Git ls-remote probe reads the configured branch/tag and version tags.
+A branch must have one unambiguous release tag at its head; a pinned version tag selects that release.
+Unrelated higher tags do not win. Date-based releases precede the decimal series, decimal components
+compare numerically, and an older channel never recommends a downgrade. This is advertised version
+status; normal update artifact/inventory verification still applies when the Operator runs the updater.
+No fetch, update-cache write, configuration change, project mutation or installation is performed.
+Collector memory caches the result for 300 seconds, invalidated when marker/config content changes.
+Network errors replace the result with unknown. Rendering and navigation stay independent of probes.
+
+Panel-state tests use private local Git repositories (annotated and lightweight tags), channel changes,
+version rollover, legacy dates, offline/slow probes, unsafe metadata, changed current pointers, source
+origins and cached polling. Panel-design tests cover footer status, compact widths, stale/expired or
+wrong-version observations and preserved exit controls. Neither test uses the production channel.

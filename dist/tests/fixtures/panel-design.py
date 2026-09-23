@@ -34,6 +34,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   return False
  def shot():return tx('capture-pane','-p','-t','%0')
  def frame(text):return [line for line in text.splitlines() if line.strip()]
+ def footer(text):return (frame(text) or [''])[-1]
  def numbered(text):return [int(m[1]) for line in frame(text) if (m:=re.match(r'^[╭│╰+|][ \[]*(\d+)[ \]]+',line))]
  def selected(text):return [int(m[1]) for line in frame(text) if (m:=re.match(r'^[╭│╰+|]\[ *(\d+)\]',line))]
  def together(text,*labels):return any(all(label in line for label in labels) for line in text.splitlines())
@@ -160,6 +161,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   shutil.copy2(src/'bin/mercury-panel',app/'bin/mercury-panel')
   snapshot={'protocol_version':1,'project_id':'sparkdev','name':'Sparkdev','repo':str(repo),'task':'Collecting diagnostics','stage':'WORK IN PROGRESS','next':'Codex','coordinator':{'label':'RUNNING','tone':'green'},'agents':{},'roles':{},'checks':{'label':'NOT RECORDED','tone':'muted'},'review':{'label':'PENDING','tone':'amber'},'attention':{'label':'NO ACTION REQUESTED','tone':'muted','detail':''},'git':{'label':'NO GIT','tone':'muted','branch':''}}
   import json
+  snapshot['mercury_update']={'current':'v2.0','latest':'v2.0','label':'ok','tone':'green','checked_at':int(time.time())}
   payload=json.dumps(snapshot)
   (app/'packaging/panel-state.pl').write_text("$|=1; print q{"+payload+"}.chr(10); sleep 600;\n")
   # Version belongs to the physical running app, independent of project/env/current symlink.
@@ -171,6 +173,28 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   tx('resize-window','-t','dashboard','-x','80','-y','14')
   tx('respawn-pane','-k','-t','%0','env MERCURY_APP='+shlex.quote(str(other))+' '+version_command)
   check('footer shows the actual running release',wait(lambda:'powered by MERCURY v2.0' in shot()) and 'v9.9' not in shot(),shot())
+  check('footer includes current release status on line eight',len(frame(shot()))==8 and 'v2.0' in footer(shot()) and 'ok' in footer(shot()),shot())
+  if preview:
+   (Path(preview)/'dashboard-current.txt').write_text(shot());(Path(preview)/'dashboard-current.ansi').write_text(tx('capture-pane','-e','-p','-t','%0'))
+  snapshot['mercury_update'].update(latest='v2.1',label='update now',tone='amber',checked_at=int(time.time()))
+  payload=json.dumps(snapshot);(app/'packaging/panel-state.pl').write_text("$|=1; print q{"+payload+"}.chr(10); sleep 600;\n")
+  tx('respawn-pane','-k','-t','%0',version_command)
+  check('new release status is visible on the footer',wait(lambda:'v2.0' in footer(shot()) and 'update now' in footer(shot())),shot())
+  if preview:
+   (Path(preview)/'dashboard-update.txt').write_text(shot());(Path(preview)/'dashboard-update.ansi').write_text(tx('capture-pane','-e','-p','-t','%0'))
+  tx('resize-window','-t','dashboard','-x','40','-y','7')
+  check('narrow footer keeps complete running version and update status',wait(lambda:'MERCURY v2.0' in footer(shot()) and 'update now' in footer(shot()) and all(cells(line)<=40 for line in shot().splitlines())),shot())
+  if preview:
+   (Path(preview)/'dashboard-update-compact.txt').write_text(shot());(Path(preview)/'dashboard-update-compact.ansi').write_text(tx('capture-pane','-e','-p','-t','%0'))
+  tx('send-keys','-t','%0','Up','Right')
+  check('release status leaves the existing footer exit selector available',wait(lambda:'Exit requires a live Mercury' in shot() or 'CONTROL UNAVAILABLE' in shot()),shot())
+  tx('send-keys','-t','%0','Escape')
+  tx('resize-window','-t','dashboard','-x','80','-y','14')
+  for label,values in [('wrong running release',{'current':'v9.9','checked_at':int(time.time())}),('expired check',{'current':'v2.0','checked_at':int(time.time())-400}),('future timestamp',{'current':'v2.0','checked_at':int(time.time())+3600})]:
+   snapshot['mercury_update'].update(label='ok',tone='green',**values)
+   payload=json.dumps(snapshot);(app/'packaging/panel-state.pl').write_text("$|=1; print q{"+payload+"}.chr(10); sleep 600;\n")
+   tx('respawn-pane','-k','-t','%0',version_command)
+   check(label+' cannot report ok in the footer',wait(lambda:'unknown' in footer(shot()) and 'ok' not in footer(shot())),shot())
   current.unlink();current.symlink_to(other,target_is_directory=True)
   tx('resize-window','-t','dashboard','-x','32','-y','6')
   check('running version stays pinned after another install becomes current',wait(lambda:'MERCURY v2.0' in shot() and len(shot().splitlines())==6),shot())
@@ -194,12 +218,16 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   marker.unlink();p=run(str(app/'bin/mercury-panel'),str(collab),'sparkdev')
   check('uninstalled source identifies itself as dev','MERCURY dev' in p.stdout,p.stdout)
   stalled=shlex.join([str(app/'bin/mercury-panel'),str(collab),'sparkdev'])
+  marker.write_text('protocol_version: 1\nrelease: v2.0\n')
+  snapshot['mercury_update'].update(latest='v2.0',label='ok',tone='green',checked_at=int(time.time()))
+  payload=json.dumps(snapshot);(app/'packaging/panel-state.pl').write_text("$|=1; print q{"+payload+"}.chr(10); sleep 600;\n")
   tx('resize-window','-t','dashboard','-x','80','-y','14')
   tx('respawn-pane','-k','-t','%0',stalled)
   check('collector starts with a labelled process observation',wait(lambda:'COORDINATOR RUNNING' in shot()),shot())
   deadline=time.monotonic()+14
   while time.monotonic()<deadline and 'STATUS STALE' not in shot():time.sleep(.2)
   check('stalled collector becomes visibly stale','STATUS STALE' in shot(),shot())
+  check('stale release observation cannot keep reporting ok','unknown' in footer(shot()) and 'ok' not in footer(shot()),shot())
   color=tx('capture-pane','-e','-p','-t','%0')
   check('stale observations lose green healthy styling','38;2;109;204;151' not in color,color)
   tx('resize-window','-t','dashboard','-x','40','-y','7')

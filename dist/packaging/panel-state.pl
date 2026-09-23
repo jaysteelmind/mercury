@@ -64,6 +64,67 @@ sub command {
  if (!defined($rc) || !$eof || length($data)>2097152) {kill 'TERM',-$pid;sleep .02;kill 'KILL',-$pid;waitpid($pid,0) unless defined $rc;$data=undef}
  delete $children{$pid};close $r;return defined($data) && defined($rc) && $rc==0?$data:undef;
 }
+# codex — 2026-09-23 — protocol_version: 1: read-only, bounded release status for this physical app.
+sub app_file {
+ my($path)=@_;return undef if -l $path || !-f $path;
+ sysopen(my $f,$path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or return undef;
+ my @st=stat($f);return undef unless @st && S_ISREG($st[2]) && $st[7]<=16384;
+ my $raw='';while(length($raw)<=16384){my $n=sysread($f,my $b,4096);return undef unless defined $n;last unless $n;$raw.=$b}
+ close $f;return length($raw)<=16384?$raw:undef;
+}
+sub release_valid {return length($_[0]//'')<=64 && ($_[0]//'') =~ /\Av[0-9]+(?:\.[0-9]+){1,3}\z/}
+sub release_compare {
+ my($x,$y)=@_;my @x=split /\./,substr($x,1);my @y=split /\./,substr($y,1);
+ # Mercury reset its date-based releases to v2.0, then v2.1 ... v2.9, v3.0.
+ my $xd=@x>=3 && $x[0] =~ /^20\d\d$/;my $yd=@y>=3 && $y[0] =~ /^20\d\d$/;
+ return $xd?-1:1 if $xd != $yd;
+ for my $i (0..(@x>@y?$#x:$#y)) {
+  my($a,$b)=($x[$i]//'0',$y[$i]//'0');s/^0+(?=\d)// for($a,$b);
+  my $c=length($a)<=>length($b) || $a cmp $b;return $c if $c;
+ }return 0;
+}
+my($update_key,$update_at,$update_cache)=('',0,undef);
+sub mercury_update {
+ my $u={label=>'unknown',tone=>'muted',current=>'unknown',latest=>'',checked_at=>int(time()),detail=>'Release status unavailable'};
+ my $raw=app_file("$app/.mercury-install-root");return $u unless defined $raw;
+ my %m;for(split /\n/,$raw){if(/^(protocol_version|release|version|current_link|source): (.*)$/){return $u if exists $m{$1};$m{$1}=$2}}
+ return $u unless ($m{protocol_version}//'') eq '1';
+ my $current=$m{release}//'';if(!$current){$current=$m{version}//'';$current =~ s/-[0-9a-f]{7,40}$//}
+ return $u unless release_valid($current);$u->{current}=$current;
+ my $link=$m{current_link}//'';
+ $link=dirname(dirname($app)).'/current' if !$link && dirname($app) =~ m{/versions$};
+ return $u unless $link =~ m{\A/} && $link !~ /[\x00-\x1f\x7f]/;
+ my $conf=dirname($link).'/update.conf';my $config=app_file($conf);
+ return $u if !defined($config) && (-e $conf || -l $conf);
+ my %c;for(split /\n/,$config//''){if(/^(channel|ref|role|source)=(.*)$/){return $u if exists $c{$1};$c{$1}=$2}}
+ my $key=$raw."\0".($config//'');
+ return {%$update_cache} if $watch && $key eq $update_key && time()>=$update_at && time()-$update_at<300 && $update_cache;
+ ($update_key,$update_at)=($key,time());$update_cache=$u;
+ my $channel=$c{channel}//'';my $ref=$c{ref}||'main';
+ return $u if ($c{role}//'') !~ /^(?:|source|consumer)$/;
+ # Source-role installs have no consumer channel. Their installed marker can identify the
+ # distribution checkout used to install them; read that checkout's origin, never the project repo.
+ if(!$channel && (!defined($config) || ($c{role}//'') eq 'source')) {
+  my $source=$m{source}//'';
+  if($source =~ m{\A/} && $source !~ /[\x00-\x1f\x7f]/ && -d $source){$channel=command(1,'git','-C',$source,'config','--get','remote.origin.url')//'';$channel =~ s/\s+$//}
+ }
+ return $u unless $channel =~ m{\A(?:/|(?:https?|ssh|git|file)://|[A-Za-z0-9_.-]+@[A-Za-z0-9.-]+:)} && $channel !~ /[\x00-\x1f\x7f]/ && $channel !~ m{://[^/]*@};
+ return $u unless $ref =~ m{\A(?:refs/(?:heads|tags)/)?[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\z} && $ref !~ /\.\.|\/\//;
+ my @heads=$ref =~ m{^refs/} ? ($ref) : ("refs/heads/$ref","refs/tags/$ref");
+ local @ENV{qw(GIT_ASKPASS SSH_ASKPASS GCM_INTERACTIVE)}=('/bin/false','/bin/false','Never');
+ my @patterns=(@heads,(map {"$_^{}"} grep {m{^refs/tags/}} @heads),'refs/tags/v[0-9]*');
+ my $out=command(3,'git','-C','/','-c','protocol.ext.allow=never','-c','credential.interactive=false','ls-remote','--exit-code','--',$channel,@patterns);
+ return $u unless defined $out;
+ my %refs;for(split /\n/,$out){if(/^([0-9a-f]{40}(?:[0-9a-f]{24})?)\t(refs\/\S+)$/){return $u if exists $refs{$2} && $refs{$2} ne $1;$refs{$2}=$1}}
+ my($head,$head_ref);for(@heads){$head=$refs{"$_^{}"}//$refs{$_};if(defined $head){$head_ref=$_;last}}return $u unless defined $head;
+ my @releases;
+ for my $name(keys %refs){next unless $name =~ m{\Arefs/tags/(v[0-9.]+)\z};my $v=$1;next unless release_valid($v);push @releases,$v if ($refs{"$name^{}"}//$refs{$name}) eq $head}
+ @releases=($1) if $head_ref =~ m{\Arefs/tags/(v[0-9.]+)\z} && release_valid($1);
+ return $u unless @releases==1;
+ my $latest=$releases[0];my $newer=release_compare($latest,$current)>0;
+ @{$u}{qw(label tone latest detail)}=($newer?'update now':'ok',$newer?'amber':'green',$latest,$newer?'A newer Mercury release is available':'Running Mercury is current or newer than this channel');
+ return $u;
+}
 sub epoch {
  my ($s)=@_;return 0 unless ($s//'') =~ /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d+)?(Z|[+-]\d\d:?\d\d)/;
  my ($y,$mo,$d,$h,$m,$sec,$z)=($1,$2,$3,$4,$5,$6,$7);my $t=eval{timegm($sec,$m,$h,$d,$mo-1,$y)};return 0 if $@;
@@ -146,6 +207,7 @@ sub runtime {
 }
 sub snapshot {
  my $s={protocol_version=>1,project_id=>$id,name=>'Project record unavailable',repo=>'',roles=>{codex=>'UNASSIGNED','claude-code'=>'UNASSIGNED'},team_detail=>'Roles not recorded',task=>'No handoff recorded',stage=>'NO HANDOFF',next=>'Unassigned',checks=>signal_value('NOT RECORDED','muted','No structured check results recorded'),review=>signal_value('NOT RECORDED','muted'),delivery=>signal_value('NOT RECORDED','muted'),attention=>signal_value('NO ACTION REQUESTED','muted',''),observed_at=>int(time())};
+ $s->{mercury_update}=mercury_update();
  my $identity=command(1,'bash','-c',q{. "$1"; mercury_project_validate "$2" "$3" >/dev/null || exit 1
 mercury_project_field "$2/project.md" project_name
 mercury_project_field "$2/project.md" repo_dir

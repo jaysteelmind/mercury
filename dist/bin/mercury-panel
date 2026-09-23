@@ -99,6 +99,14 @@ sub draw {
  if($total>$max && $max>0){$out.=($unicode?'…':'~');$remaining--}return ($out,$remaining);
 }
 sub row_kind {my $id=$_[0]//'';$id =~ s/:\d+$//;return $id}
+# codex — 2026-09-23 — protocol_version: 1: release status stays bound to the running snapshot.
+sub update_label {
+ my($s,$stale)=@_;return ('','muted') unless $version =~ /^v[0-9]+(?:\.[0-9]+){1,3}$/;
+ return ('checking','muted') unless keys %$s;
+ my $u=$s->{mercury_update}||{};my $at=$u->{checked_at}//0;my $label=$u->{label}//'';
+ return ('unknown','muted') if $stale || ($u->{current}//'') ne $version || $at !~ /^\d+$/ || time()-$at>330 || $at>time()+30 || $label !~ /^(ok|update now|unknown)$/;
+ return ($label,$label eq 'ok'?'green':$label eq 'update now'?'amber':'muted');
+}
 sub render {
  my ($s,$age,$stale,$ui)=@_;$ui||={};my $sep=$unicode?' · ':' | ';my $dot=$unicode?'●':'*';my $diamond=$unicode?'◆':'!';my $arrow=$unicode?'→':'>';
  my $name=$s->{name}//'Loading project';my $repo=$s->{repo}//'';my $task=$s->{task}//'Reading project state';my $stage=$s->{stage}//'LOADING';my $next=$s->{next}//'Unassigned';
@@ -110,6 +118,7 @@ sub render {
  my $git=$s->{git}||{label=>'UNAVAILABLE',branch=>'',tone=>'muted'};
  my $tone=sub{return $stale?'muted':($_[0]||'muted')};
  my $roles=$s->{roles}||{};my $agents=$s->{agents}||{};
+ my($update,$update_tone)=update_label($s,$stale);
  @visible_rows=();
  if($width<28 || $height<6){
   my @values=($name,'MERCURY '.$version,$host,$repo,$att->{label});splice @values,$height if @values>$height;
@@ -183,8 +192,15 @@ sub render {
  $row->($attention,$bg,'attention');
  $row->([piece($detail)],$bg,'attention') if $extra_attention;
  my @footer=(piece('powered by ','muted'),piece('MERCURY ','orange'),piece($version.' ','muted'));
- push @footer,piece($sep.($stale?'STALE ': 'observed ').$age.'s ago ','muted') if $limit>=47;
- push @footer,piece($sep.($unicode?'↑↓ select ':'arrows select '),'muted') if $limit>=62 && !defined($ui->{sel});
+ if($update) {
+  my @status=(piece($sep,'muted'),piece($update.' ',$update_tone));
+  shift @footer if cellwidth(plain([@footer,@status]))>$limit;
+  push @footer,@status if cellwidth(plain([@footer,@status]))<=$limit;
+ }
+ my $observed=$sep.($stale?'STALE ': 'observed ').$age.'s ago ';
+ push @footer,piece($observed,'muted') if $limit>=47 && cellwidth(plain(\@footer).$observed)<=$limit;
+ my $hint=$sep.($unicode?'↑↓ select ':'arrows select ');
+ push @footer,piece($hint,'muted') if $limit>=62 && !defined($ui->{sel}) && cellwidth(plain(\@footer).$hint)<=$limit;
  if(row_kind($ui->{sel}) eq 'exit') {
   if(defined $ui->{pending}) {
    my $choice=$ui->{pending};
@@ -366,7 +382,8 @@ while(1){
  if($worker && time()-($last_received>$started?$last_received:$started)>15){stop_worker()}
  if(!$interactive){
   if($state || time()-$begin>6){$state||={name=>'Project record unavailable',repo=>'',stage=>'Snapshot unavailable'};
-   print clean($state->{name})."\npowered by MERCURY $version\nHost: ".clean($host)."\nRepository: ".clean($state->{repo})."\nStage: ".clean($state->{stage})."\n";last}
+   my($update)=update_label($state,0);
+   print clean($state->{name})."\npowered by MERCURY $version".($update?($unicode?' · ':' | ').$update:'')."\nHost: ".clean($host)."\nRepository: ".clean($state->{repo})."\nStage: ".clean($state->{stage})."\n";last}
  }else{
   if($resized){dimensions();$resized=0;$last_draw=''}
   if($keys && $keys->can_read(0)){my $n=sysread(STDIN,my $chunk,256);if(defined($n) && $n){handle_keys($chunk)}else{$keys=undef}}

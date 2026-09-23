@@ -1,6 +1,6 @@
 # codex — 2026-09-22 — protocol_version: 1
 """Read-only dashboard facts, isolation, stale evidence and bounded command probes."""
-import hashlib,json,os,shlex,subprocess,sys,tempfile,time
+import hashlib,json,os,select,shlex,shutil,subprocess,sys,tempfile,time
 from pathlib import Path
 src=Path(sys.argv[1]).resolve(); passed=0
 
@@ -87,6 +87,64 @@ with tempfile.TemporaryDirectory(prefix='mercury-panel-state-') as temp:
  check('control characters stripped from status text','\x1b' not in json.dumps(s,ensure_ascii=False) and '\u001b' not in json.dumps(s),s)
  hand.unlink();os.mkfifo(hand);start=time.monotonic();s=state();check('FIFO is refused without blocking',time.monotonic()-start<4 and s['stage']=='NO HANDOFF',s);hand.unlink()
  hand.symlink_to(repo/'one');s=state();check('linked handoff not followed',s['stage']=='NO HANDOFF',s);hand.unlink()
+ # codex — 2026-09-23 — protocol_version: 1: compare the physical app with its own release channel.
+ install=home/'installation';app=install/'versions/v2.3';app.mkdir(parents=True)
+ for folder in ['bin','packaging']:shutil.copytree(src/folder,app/folder)
+ marker=app/'.mercury-install-root';config=install/'update.conf';current=install/'current';current.symlink_to(app,target_is_directory=True)
+ channel=home/'channel with spaces';channel.mkdir()
+ def release_git(*args):
+  p=run('/usr/bin/git','-C',str(channel),*args);assert p.returncode==0,p.stderr;return p.stdout.strip()
+ release_git('init','-q','-b','main');release_git('config','user.name','fixture');release_git('config','user.email','fixture@localhost')
+ def release(version):
+  (channel/'version').write_text(version);release_git('add','version');release_git('commit','-qm',version)
+  release_git('tag','-a',version,'-m',version)
+ def installed(version):marker.write_text('protocol_version: 1\nrelease: '+version+'\ncurrent_link: '+str(current)+'\nsource: '+str(channel)+'\n')
+ def configure(ref='main',target=None):config.write_text('channel='+str(target or channel)+'\nref='+ref+'\n')
+ def update_state():
+  p=run('perl',str(app/'packaging/panel-state.pl'),str(collab),collab.name);assert p.returncode==0,p.stderr
+  return json.loads(p.stdout).get('mercury_update',{})
+ release('v2.3');initial=release_git('rev-parse','HEAD');installed('v2.3');configure()
+ baseline={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for root in [install,channel,collab] for p in root.rglob('*') if p.is_file() and not p.is_symlink()}
+ u=update_state();check('matching running and channel releases show ok',u.get('label')=='ok' and u.get('current')==u.get('latest')=='v2.3',u)
+ observed={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for root in [install,channel,collab] for p in root.rglob('*') if p.is_file() and not p.is_symlink()}
+ check('release observation writes no install, repository or project files',observed==baseline)
+ other=install/'versions/v9.9';other.mkdir();(other/'.mercury-install-root').write_text('protocol_version: 1\nrelease: v9.9\n')
+ current.unlink();current.symlink_to(other,target_is_directory=True)
+ env.update(MERCURY_APP=str(other),MERCURY_CURRENT_LINK=str(home/'wrong/current'),MERCURY_UPDATE_FROM=str(repo))
+ release('v2.4');release_git('tag','v99.9',initial);release_git('branch','stable')
+ u=update_state();check('new channel head shows update now despite another current installation',u.get('label')=='update now' and u.get('current')=='v2.3' and u.get('latest')=='v2.4',u)
+ check('unrelated higher tags and selected project do not choose the release',u.get('latest')!='v99.9' and u.get('latest')=='v2.4',u)
+ for key in ['MERCURY_APP','MERCURY_CURRENT_LINK','MERCURY_UPDATE_FROM']:env.pop(key)
+ installed('v2.4');u=update_state();check('updated running release becomes ok',u.get('label')=='ok',u)
+ installed('v2.9');release('v3.0');u=update_state();check('decimal version rollover is newer',u.get('label')=='update now' and u.get('latest')=='v3.0',u)
+ installed('v2026.9.23.3');u=update_state();check('decimal releases supersede old date-numbered releases',u.get('label')=='update now',u)
+ installed('v3.1');u=update_state();check('older channel release never recommends a downgrade',u.get('label')=='ok',u)
+ installed('v2.3');configure('stable');u=update_state();check('configured branch selects its own tagged head',u.get('label')=='update now' and u.get('latest')=='v2.4',u)
+ configure('v2.3');u=update_state();check('configured annotated release tag is resolved correctly',u.get('label')=='ok' and u.get('latest')=='v2.3',u)
+ configure();release_git('tag','v99.8');u=update_state();check('ambiguous release tags cannot invent an available version',u.get('label')=='unknown',u);release_git('tag','-d','v99.8')
+ configure();(channel/'version').write_text('unreleased');release_git('commit','-qam','unreleased')
+ u=update_state();check('untagged branch head is unknown rather than current',u.get('label')=='unknown',u)
+ configure(target=home/'offline');u=update_state();check('unreachable repository never reports ok',u.get('label')=='unknown',u)
+ configure(ref='--upload-pack=unsafe');u=update_state();check('invalid channel ref is treated as data',u.get('label')=='unknown',u)
+ configure(target='ext::touch '+str(home/'EXECUTED'));u=update_state();check('external remote commands are refused',u.get('label')=='unknown' and not (home/'EXECUTED').exists(),u)
+ release_git('reset','--hard','v3.0');release_git('remote','add','origin',str(channel));config.write_text('role=source\nsource='+str(home/'unrelated-source')+'\n')
+ u=update_state();check('source-role install observes its recorded distribution origin',u.get('label')=='update now' and u.get('latest')=='v3.0',u)
+ config.unlink();config.symlink_to(home/'missing-config');u=update_state();check('linked channel config cannot silently use another channel',u.get('label')=='unknown',u);config.unlink();configure()
+ marker.unlink();os.mkfifo(marker);start=time.monotonic();u=update_state();check('nonregular install marker cannot block a version check',time.monotonic()-start<4 and u.get('label')=='unknown',u);marker.unlink();installed('v2.3')
+ refs=home/'remote-refs';refs.write_text(run('/usr/bin/git','ls-remote',str(channel)).stdout);calls=home/'remote-calls'
+ fake=tools/'git';fake.write_text('#!/bin/sh\ncase " $* " in *" ls-remote "*) echo probe >> '+shlex.quote(str(calls))+'; cat '+shlex.quote(str(refs))+';; *) exec /usr/bin/git "$@";; esac\n');fake.chmod(0o755)
+ watcher=subprocess.Popen(['perl',str(app/'packaging/panel-state.pl'),str(collab),collab.name,'--watch'],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+ try:
+  def next_update():
+   assert select.select([watcher.stdout],[],[],10)[0],'collector stalled'
+   return json.loads(watcher.stdout.readline())['mercury_update']
+  u=next_update();v=next_update()
+  check('watcher caches release probes between dashboard refreshes',u['label']==v['label']=='update now' and calls.read_text().splitlines()==['probe'],(u,v))
+  configure('v2.3');v=next_update();check('channel changes invalidate cached status',v['label']=='ok' and v['latest']=='v2.3' and len(calls.read_text().splitlines())==2,v)
+  configure(target='ext::bad');v=next_update();check('invalid new channel cannot reuse a previous ok result',v['label']=='unknown' and v['latest']=='',v)
+ finally:watcher.terminate();watcher.communicate(timeout=3)
+ configure();fake.write_text('#!/bin/sh\ncase " $* " in *" ls-remote "*) sleep 20;; *) exec /usr/bin/git "$@";; esac\n')
+ start=time.monotonic();u=update_state();check('slow release network probe is bounded and unknown',time.monotonic()-start<5.5 and u.get('label')=='unknown',u)
  fake=tools/'git';fake.write_text('#!/bin/sh\nsleep 20\n');fake.chmod(0o755);start=time.monotonic();s=state();check('slow Git is bounded and marked unavailable',time.monotonic()-start<5 and s['git']['label']=='UNAVAILABLE',s)
  p.write_text('protocol_version: 999\n');s=state();check('invalid project never keeps previous identity',s['name']=='Project record unavailable' and s['repo']=='',s)
 print(f'{passed} passed, 0 failed')
