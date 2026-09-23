@@ -1,5 +1,6 @@
 #!/usr/bin/env perl
 # codex — 2026-09-22 — protocol_version: 1
+# codex — 2026-09-23 — protocol_version: 1: numbered physical lines, strong number and softer row selection.
 # codex — 2026-09-23 — protocol_version: 1: top-row project document save.
 # Compact, regular-weight dashboard. The bounded collector cannot stall pane rendering.
 # claude-code — 2026-09-22 — protocol_version: 1: row navigation (Up/Down rows, Left/Right options, y apply).
@@ -43,16 +44,19 @@ my $version=running_version();
 my $host=decode('UTF-8',hostname());my ($height,$width,$screen)=(7,40,0);
 my ($worker,$pipe,$select,$buffer,$started,$last_start)=(0,undef,undef,'',0,0);
 my @retired;
-my ($base,$reset)=('','');my %paint=map {$_=>''} qw(orange muted white cyan green amber red attention redbg select);
+my ($base,$reset)=('','');my %paint=map {$_=>''} qw(orange muted white cyan green amber red attention redbg select number);
 if ($interactive && !$ENV{NO_COLOR}) {
  my $term=($ENV{COLORTERM}//'').':'.($ENV{TERM}//'');
  if ($term =~ /truecolor|24bit|-direct/) {
   $base="\e[22m\e[48;2;11;17;26m\e[38;2;176;186;200m";
+  $paint{number}="\e[22;48;2;77;214;208m\e[38;2;11;17;26m";
   @paint{qw(orange muted white cyan green amber red attention redbg select)}=("\e[22;38;2;204;85;0m","\e[22;38;2;130;145;165m","\e[22;38;2;241;245;249m","\e[22;38;2;77;214;208m","\e[22;38;2;109;204;151m","\e[22;38;2;240;189;101m","\e[22;38;2;240;123;123m","\e[48;2;41;34;24m","\e[48;2;43;27;35m","\e[48;2;24;38;56m");
  } elsif ($term =~ /256color/ || $ENV{TMUX}) {
   $base="\e[22m\e[48;5;234m\e[38;5;249m";
+  $paint{number}="\e[22;48;5;80m\e[38;5;234m";
   @paint{qw(orange muted white cyan green amber red attention redbg select)}=("\e[22;38;5;166m","\e[22;38;5;245m","\e[22;38;5;255m","\e[22;38;5;80m","\e[22;38;5;78m","\e[22;38;5;222m","\e[22;38;5;210m","\e[48;5;235m","\e[48;5;52m","\e[48;5;237m");
  } else {
+  $paint{number}="\e[22;46;30m";
   $base="\e[22;40;37m";@paint{qw(orange muted white cyan green amber red attention redbg select)}=("\e[22;33m","\e[22;37m","\e[22;37m","\e[22;36m","\e[22;32m","\e[22;33m","\e[22;31m","\e[40m","\e[40m","\e[44m");
  }
  $reset="\e[0m".$base;
@@ -94,6 +98,7 @@ sub draw {
  for my $p (@$parts) {my $s=clean($p->[0]);my $take='';for(split //,$s){my $n=cellwidth($_);last if $n>$budget;$take.=$_;$budget-=$n}$out.=($paint{$p->[1]}//'').$take.$reset.$bg;$remaining-=cellwidth($take);last unless $budget>0}
  if($total>$max && $max>0){$out.=($unicode?'…':'~');$remaining--}return ($out,$remaining);
 }
+sub row_kind {my $id=$_[0]//'';$id =~ s/:\d+$//;return $id}
 sub render {
  my ($s,$age,$stale,$ui)=@_;$ui||={};my $sep=$unicode?' · ':' | ';my $dot=$unicode?'●':'*';my $diamond=$unicode?'◆':'!';my $arrow=$unicode?'→':'>';
  my $name=$s->{name}//'Loading project';my $repo=$s->{repo}//'';my $task=$s->{task}//'Reading project state';my $stage=$s->{stage}//'LOADING';my $next=$s->{next}//'Unassigned';
@@ -106,25 +111,35 @@ sub render {
  my $tone=sub{return $stale?'muted':($_[0]||'muted')};
  my $roles=$s->{roles}||{};my $agents=$s->{agents}||{};
  @visible_rows=();
- if($width<28 || $height<6){my @out=($paint{white}.clip($name,$width-1).$reset,$paint{muted}.clip('powered by MERCURY '.$version,$width-1).$reset,clip($host,$width-1),clip($repo,$width-1),$paint{$att->{tone}}.clip($att->{label},$width-1).$reset);splice @out,$height if @out>$height;return @out}
- my $span=$width-1;my $limit=$span-4;
+ if($width<28 || $height<6){
+  my @values=($name,'MERCURY '.$version,$host,$repo,$att->{label});splice @values,$height if @values>$height;
+  return map {$paint{muted}.clip(sprintf('%2d ', $_+1),$width-1).$reset.clip($values[$_],$width-4)} 0..$#values;
+ }
+ my $span=$width-1;my $limit=$span-8;
  # Control hints carry a short form for narrow panes so every choice stays readable.
- if($att->{short} && cellwidth("  $att->{label}$sep$att->{detail}")>$limit && cellwidth($att->{detail})>$limit){$att={%$att,detail=>$att->{short}}}my ($bar,$rule)=$unicode?('│','─'):('|','-');my @out;
- # The selected row carries a marker (legible without colour) and a highlight background.
- my $row=sub{my($parts,$bg,$id)=@_;my $picked=defined($id) && $id eq ($ui->{sel}//'');$bg=$paint{$picked?'select':($bg//'')}//'';
-  my($body,$left)=draw($parts,$limit,$bg);push @out,$paint{muted}.$bar.$reset.($picked?$paint{cyan}.($unicode?'▸':'>').$reset:' ').$bg.$body.(' 'x $left).$reset.' '.$paint{muted}.$bar.$reset};
- my $edge=sub{my($left,$right,$parts)=@_;my($body,$space)=draw($parts,$span-4);push @out,$paint{orange}.$left.$paint{muted}.$rule.' '.$reset.$body.$paint{muted}.($rule x $space).$paint{orange}.$right.$reset};
+ if($att->{short} && cellwidth("  $att->{label}$sep$att->{detail}")>$limit){$att={%$att,detail=>$att->{short}}}my ($bar,$rule)=$unicode?('│','─'):('|','-');my @out;
+ # Number physical lines, while retaining semantic identities for controls and resize invalidation.
+ my(%occurrence,$number);$number=0;
+ my $line=sub{my($parts,$bg,$id,$left_edge,$right_edge,$edge)=@_;
+  my $key=$id.':'.($occurrence{$id}++);push @visible_rows,$key;
+  my $picked=$key eq ($ui->{sel}//'');$bg=$paint{$picked?'select':($bg//'')}//'';
+  my($body,$left)=draw($parts,$limit,$bg);my $label=sprintf($picked?'[%2d]':' %2d ',++$number);
+  my $border=$paint{$edge?'orange':'muted'};
+  push @out,$border.$left_edge.$reset.($picked?$paint{number}:$paint{muted}).$label.$reset.$bg.' '.$body.
+    ($edge?$paint{muted}.($rule x $left):' 'x$left).$bg.' '.$reset.$border.$right_edge.$reset;
+ };
+ my $row=sub{my($parts,$bg,$id)=@_;$line->($parts,$bg,$id,$bar,$bar,0)};
+ my $edge=sub{my($left,$right,$parts,$id)=@_;$line->($parts,undef,$id,$left,$right,1)};
  my @head=(piece($name,'white'),piece($sep.$host.' ','muted'));
- if(cellwidth(plain(\@head))+length($co->{label})+17<=$span-4){push @head,piece('  '.$dot.' COORDINATOR '.$co->{label}.' ',$tone->($co->{tone}))}
- if(($ui->{sel}//'') eq 'documents') {
-  unshift @head,piece($unicode?'▸ ':'> ','cyan');
+ if(cellwidth(plain(\@head))+length($co->{label})+17<=$limit){push @head,piece('  '.$dot.' COORDINATOR '.$co->{label}.' ',$tone->($co->{tone}))}
+ if(row_kind($ui->{sel}) eq 'documents') {
   if(defined $ui->{pending}) {
    my $choice=$ui->{pending};$choice =~ s/Update project documents/Update documents/ if $limit<32;
    $choice =~ s/Keep working/Continue/ if $limit<32;
-   @head=(piece($unicode?'▸ ◀ ':'> < ','cyan'),piece($choice,'white'),piece($unicode?' ▶':' >','cyan'));
+   @head=(piece($unicode?'◀ ':'< ','cyan'),piece($choice,'white'),piece($unicode?' ▶':' >','cyan'));
   }
  }
- $edge->($unicode?'╭':'+',$unicode?'╮':'+',\@head);
+ $edge->($unicode?'╭':'+',$unicode?'╮':'+',\@head,'documents');
  # Merge semantic fields only when both fit; narrow panes get separate rows.
  my $joined=sub{return [@{$_[0]},piece('   '),@{$_[1]}]};
  my $paired=sub{my $p=$joined->(@_);return cellwidth(plain($p))<=$limit?($p):@_};
@@ -142,7 +157,10 @@ sub render {
   push @agent_parts,[piece("$dot ",$tone->($health->{tone})),piece($a eq 'codex'?'CODEX ':'CLAUDE '),piece(($roles->{$a}//'UNASSIGNED').' ','muted'),piece($health->{label},$tone->($health->{tone}))];
  }
  my @team=$paired->(@agent_parts);
- if(($ui->{sel}//'') eq 'team' && defined $ui->{pending}){my($l,$r)=$unicode?('◀ ',' ▶'):('< ',' >');@team=([piece('ROLES ','muted'),piece($l,'cyan'),piece($ui->{pending},'white'),piece($r,'cyan')])}
+ if(($ui->{sel}//'') =~ /^team:(\d+)$/ && defined $ui->{pending} && defined $team[$1]) {
+  my $index=$1;my($l,$r)=$unicode?('◀ ',' ▶'):('< ',' >');
+  $team[$index]=[piece($limit>=36?'ROLES ':'','muted'),piece($l,'cyan'),piece($ui->{pending},'white'),piece($r,'cyan')];
+ }
  my $evidence=sub{my($label,$v)=@_;return [piece("$dot ",$tone->($v->{tone})),piece("$label ",'muted'),piece($v->{label},$tone->($v->{tone}))]};
  my @evidence_parts=($evidence->('CHECKS',$checks),$evidence->('REVIEW',$review));
  my @evidence=$paired->(@evidence_parts);
@@ -157,26 +175,24 @@ sub render {
  my $bg=$att->{tone} eq 'red'?'redbg':$att->{tone} eq 'amber'?'attention':'';
  my $attention=[piece("$diamond ".$att->{label},$att->{tone})];my $detail=$att->{detail}//'';
  my $inline=[@$attention,piece($sep.$detail)];
- if($detail && cellwidth(plain($inline))<=$limit){$attention=$inline;$detail=''}
+ if($detail && ($att->{short} || cellwidth(plain($inline))<=$limit)){$attention=$inline;$detail=''}
  # Free-text check evidence is still labelled REPORTED; keep it when room remains.
  my $extra_attention=$detail && @body<$height-3?1:0;
  if($checks->{label} eq 'REPORTED' && $checks->{detail} && @body+$extra_attention<$height-3){push @body,[piece('REPORTED ','muted'),piece($checks->{detail})];push @ids,'reported'}
  $row->($body[$_],undef,$ids[$_]) for 0..$#body;
  $row->($attention,$bg,'attention');
  $row->([piece($detail)],$bg,'attention') if $extra_attention;
- my %seen;@visible_rows=grep {!$seen{$_}++} 'documents',@ids,'attention','exit';
  my @footer=(piece('powered by ','muted'),piece('MERCURY ','orange'),piece($version.' ','muted'));
  push @footer,piece($sep.($stale?'STALE ': 'observed ').$age.'s ago ','muted') if $limit>=47;
  push @footer,piece($sep.($unicode?'↑↓ select ':'arrows select '),'muted') if $limit>=62 && !defined($ui->{sel});
- if(($ui->{sel}//'') eq 'exit') {
-  unshift @footer,piece($unicode?'▸ ':'> ','cyan');
+ if(row_kind($ui->{sel}) eq 'exit') {
   if(defined $ui->{pending}) {
    my $choice=$ui->{pending};
    $choice =~ s/Keep Mercury running/Keep running/ if $limit<34;
-   @footer=(piece($unicode?'▸ ◀ ':'> < ','cyan'),piece($choice,'white'),piece($unicode?' ▶':' >','cyan'));
+   @footer=(piece($unicode?'◀ ':'< ','cyan'),piece($choice,'white'),piece($unicode?' ▶':' >','cyan'));
   }
  }
- $edge->($unicode?'╰':'+',$unicode?'╯':'+',\@footer);
+ $edge->($unicode?'╰':'+',$unicode?'╯':'+',\@footer,'exit');
  return @out;
 }
 my $json=JSON::PP->new->utf8->canonical;my $state;my ($last_draw,$last_received)=('',0);
@@ -234,12 +250,14 @@ sub start_save {
 # codex — 2026-09-23 — protocol_version: 1: discard the selection and its pending revision together.
 sub leave {($sel,$pending,$ctl)=(undef,undef,{})}
 sub move {
- my ($d)=@_;return unless @visible_rows;($pending,$ctl,$notice)=(undef,{},undef);
+ my ($d)=@_;($pending,$ctl,$notice)=(undef,{},undef);
+ # Keys can arrive in one read; selection hints may have changed the layout since the last key.
+ render($state||{},0,0,ui());return unless @visible_rows;
  my ($i)=grep {$visible_rows[$_] eq ($sel//'')} 0..$#visible_rows;
  $sel=defined($i)?$visible_rows[($i+$d)%@visible_rows]:$visible_rows[$d>0?0:-1];
 }
 sub step {
- my ($d)=@_;return unless defined($sel) && $controls{$sel};my $c=$controls{$sel};$notice=undef;
+ my ($d)=@_;return unless defined($sel) && $controls{row_kind($sel)};my $c=$controls{row_kind($sel)};$notice=undef;
  if(!defined $pending){my ($v,$why)=$c->{begin}->();unless($v){say_notice('CONTROL UNAVAILABLE','amber',$why);return}$ctl=$v;$pending=$v->{current}}
  my @o=@{$c->{options}};my ($i)=grep {$o[$_] eq $pending} 0..$#o;$i//=($d>0?-1:0);$pending=$o[($i+$d)%@o];
 }
@@ -248,11 +266,11 @@ sub visible {
  dimensions();render($state||{},0,0,ui());return defined($sel) && grep {$_ eq $sel} @visible_rows;
 }
 sub apply {
- return unless defined($sel) && $controls{$sel} && defined($pending);
+ return unless defined($sel) && $controls{row_kind($sel)} && defined($pending);
  unless(visible()){leave();return}
- if($pending eq ($ctl->{current}//'')){say_notice('NO CHANGE','muted',$controls{$sel}{text}{$pending}.' is already current',4);$pending=undef;return}
- my ($ok,$msg)=$controls{$sel}{apply}->($ctl,$pending);$pending=undef;$ctl={};
- my $done=$controls{$sel}{done};$ok?say_notice($done,'green',$msg,10):say_notice('CHANGE REFUSED','red',$msg,12);
+ if($pending eq ($ctl->{current}//'')){say_notice('NO CHANGE','muted',$controls{row_kind($sel)}{text}{$pending}.' is already current',4);$pending=undef;return}
+ my ($ok,$msg)=$controls{row_kind($sel)}{apply}->($ctl,$pending);$pending=undef;$ctl={};
+ my $done=$controls{row_kind($sel)}{done};$ok?say_notice($done,'green',$msg,10):say_notice('CHANGE REFUSED','red',$msg,12);
  # Restart the collector now so the applied value replaces the old observation without waiting a cycle.
  if($ok){stop_worker();$last_start=0}
 }
@@ -297,7 +315,7 @@ sub ui {
  $notice=undef if $notice && time()>$notice->{until};
  my $ui={sel=>$sel};
  if(defined $sel){
-  my $c=$controls{$sel};
+  my $c=$controls{row_kind($sel)};
   if(defined $pending){my $t=$c->{text}{$pending}.($pending eq ($ctl->{current}//'')?' (current)':'');$ui->{pending}=$t}
   my ($lr,$ud,$dot)=$unicode?('←/→','↑/↓',' · '):('left/right','up/down',' | ');
   $ui->{att}=$notice||($c?{label=>'SELECTED',tone=>'cyan',detail=>"$lr choose${dot}y apply${dot}Esc done",short=>"$lr${dot}y apply${dot}Esc"}

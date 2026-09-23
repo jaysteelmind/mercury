@@ -1,6 +1,6 @@
 # codex — 2026-09-23 — protocol_version: 1
 """Graceful dashboard exit: disposable HOME, private tmux, inert agent processes."""
-import concurrent.futures, fcntl, json, os, shlex, signal, subprocess, sys, tempfile, time
+import concurrent.futures, fcntl, json, os, re, shlex, signal, subprocess, sys, tempfile, time
 from pathlib import Path
 src = Path(sys.argv[1]).resolve()
 passed = 0
@@ -108,7 +108,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
             before_markers={n:(live/n).read_bytes() for n in ['session','mercury-live.pid','instance.md']}
             before_inbox={a:len(inbox(a)) for a in ['codex','claude-code']}
             tx('send-keys','-t',panel,'Down')
-            check(lead+' first selectable row is the top identity line',wait(lambda:'▸' in shot(panel).splitlines()[0]),shot(panel))
+            check(lead+' first selectable row is the top identity line',wait(lambda:bool(re.match(r'^╭\[ *1\]',shot(panel).splitlines()[0]))),shot(panel))
             tx('send-keys','-t',panel,'Right')
             check(lead+' top line offers Update project documents',wait(lambda:'Update project documents' in shot(panel).splitlines()[0]),shot(panel))
             check(lead+' selecting documents alone does not invoke agents',not statefile.exists())
@@ -190,7 +190,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
         binding=setup();session,launch,cp,dp,panel=binding
         # The literal footer is the final selectable line. Merely choosing never exits.
         tx('send-keys','-t',panel,'Up')
-        check('Up wraps to selectable last dashboard line',wait(lambda:'▸' in next((x for x in shot(panel).splitlines() if 'powered by' in x),'')),shot(panel))
+        check('Up wraps to selectable last dashboard line',wait(lambda:bool(re.match(r'^╰\[ *\d+\]',next((x for x in shot(panel).splitlines() if 'powered by' in x),'')))),shot(panel))
         tx('send-keys','-t',panel,'Right')
         check('last line offers the exact Exit MERCURY label',wait(lambda:'Exit MERCURY' in shot(panel)),shot(panel))
         check('choice alone never starts shutdown',not statefile.exists() and exists(session))

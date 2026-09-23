@@ -778,8 +778,11 @@ REPORTED, never promoted to a verified green pass. REVIEW PENDING means review w
 DONE alone does not establish independent acceptance. This release does not execute tests,
 produce evidence receipts, infer token/cost statistics, or infer results from agent output.
 
-Row controls: select the dashboard pane, then use Up/Down to highlight a row (a marker and highlight
-show the selection), Left/Right to step through that row's options, and **y** to apply. Esc leaves
+<!-- codex — 2026-09-23 — protocol_version: 1: numbered dashboard lines -->
+Row controls: each visible dashboard line is numbered from top to bottom, including the header and
+footer. Select the dashboard pane, then use Up/Down to move one line at a time. The selected number
+has a bright cyan background, and its line has a softer highlight. Brackets around the selected number
+also identify it in terminals without colour. Left/Right steps through that line's options, and **y** applies. Esc leaves
 without changing anything; moving to another row discards an unapplied choice. Rows without options
 say so. The team row cycles Codex leads, Claude leads, and unassigned. Applying records your change
 through `mercury team set` with an expected revision, so a change made elsewhere in the meantime is

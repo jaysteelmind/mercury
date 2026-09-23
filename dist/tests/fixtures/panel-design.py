@@ -1,3 +1,4 @@
+# codex — 2026-09-23 — protocol_version: 1: numbered physical lines and selection contrast
 # codex — 2026-09-22 — protocol_version: 1: original small project name, compact body
 """Dashboard rendering on a private tmux server: identity, real handoff, sizes and terminal fallbacks."""
 import hashlib, os, re, shlex, shutil, socket, subprocess, sys, tempfile, time, unicodedata
@@ -33,6 +34,8 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   return False
  def shot():return tx('capture-pane','-p','-t','%0')
  def frame(text):return [line for line in text.splitlines() if line.strip()]
+ def numbered(text):return [int(m[1]) for line in frame(text) if (m:=re.match(r'^[╭│╰+|][ \[]*(\d+)[ \]]+',line))]
+ def selected(text):return [int(m[1]) for line in frame(text) if (m:=re.match(r'^[╭│╰+|]\[ *(\d+)\]',line))]
  def together(text,*labels):return any(all(label in line for label in labels) for line in text.splitlines())
  try:
   p=run(str(src/'bin/mercury-init'),str(home/'.mercury'));assert p.returncode==0,p.stderr
@@ -44,7 +47,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   tx('new-session','-d','-s','dashboard','-x','94','-y','18',command)
   check('project-first headline with Mercury signature',wait(lambda:'Sparkdev' in shot() and 'powered by MERCURY' in shot()),shot())
   large=shot()
-  check('project name appears only in the small header',large.count('Sparkdev')==1 and frame(large)[0].startswith('╭─ Sparkdev · ') and frame(large)[1].startswith('│ REPO '),large)
+  check('project name appears only in the small header',large.count('Sparkdev')==1 and frame(large)[0].startswith('╭  1  Sparkdev · ') and frame(large)[1].startswith('│  2  REPO '),large)
   check('dashboard has no enlarged lettering',not re.search(r'[▀-▟]',large),large)
   check('wide dashboard uses eight rows without section or padding rows',len(frame(large))==8 and not any('CURRENT WORK' in line or 'TEAM / HANDOFF' in line or re.fullmatch(r'│\s*│',line) for line in frame(large)),large)
   check('wide dashboard pairs stage with handoff',together(large,'NEXT Claude','HANDOFF','AWAITING PICKUP'),large)
@@ -59,9 +62,25 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   check('review uses labelled amber indicator','38;2;240;189;101' in color and 'PENDING' in large,color)
   check('attention uses a highlighted background','48;2;41;34;24' in color,color)
   check('dark dashboard and burnt orange accents','48;2;11;17;26' in color and '38;2;204;85;0' in color,color)
+  check('all visible lines carry consecutive numbers including both frame edges',numbered(large)==list(range(1,len(frame(large))+1)),large)
+  tx('send-keys','-t','%0','Down')
+  check('Down highlights only number one on the top line',wait(lambda:selected(shot())==[1]),shot())
+  color=tx('capture-pane','-e','-p','-t','%0')
+  check('selected number has a stronger background than its softly highlighted line','48;2;77;214;208' in color.splitlines()[0] and '48;2;24;38;56' in color.splitlines()[0],color)
+  check('selected line keeps regular font weight',not weighted(color),color)
   preview=os.environ.get('MERCURY_PANEL_PREVIEW_DIR')
   if preview:
-   Path(preview).mkdir(parents=True,exist_ok=True);(Path(preview)/'dashboard-wide.txt').write_text(large);(Path(preview)/'dashboard-wide.ansi').write_text(color)
+   Path(preview).mkdir(parents=True,exist_ok=True)
+   (Path(preview)/'dashboard-selected.txt').write_text(shot())
+   (Path(preview)/'dashboard-selected.ansi').write_text(color)
+
+  tx('send-keys','-t','%0','Down')
+  check('Down moves the number and line highlight to line two',wait(lambda:selected(shot())==[2]),shot())
+  color=tx('capture-pane','-e','-p','-t','%0')
+  check('previous line loses both selection backgrounds',all(code not in color.splitlines()[0] for code in ['48;2;77;214;208','48;2;24;38;56']),color)
+  tx('send-keys','-t','%0','Escape');assert wait(lambda:not selected(shot()))
+  if preview:
+   (Path(preview)/'dashboard-wide.txt').write_text(shot());(Path(preview)/'dashboard-wide.ansi').write_text(tx('capture-pane','-e','-p','-t','%0'))
   tx('resize-window','-t','dashboard','-x','110','-y','26')
   check('tall pane does not stretch the dashboard box',wait(lambda:len(frame(shot()))==8 and cells(frame(shot())[0])==109),shot())
   tx('resize-window','-t','dashboard','-x','44','-y','14')
@@ -69,8 +88,20 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   narrow=shot()
   check('narrow pane retains both complete agent health labels',all(together(narrow,a,'UNASSIGNED','NOT OBSERVED') for a in ('CODEX','CLAUDE')),narrow)
   check('narrow pane keeps handoff and fits terminal',all(s in narrow for s in ('HANDOFF','AWAITING PICKUP','powered by MERCURY')) and len(frame(narrow))<=14 and all(cells(s)<=44 for s in narrow.splitlines()),narrow)
+  tx('send-keys','-t','%0','Up','Up')
+  check('batched Up keys use the visible numbered layout after hints change',wait(lambda:selected(shot())==[len(frame(shot()))-1]),shot())
+  tx('send-keys','-t','%0','Escape');assert wait(lambda:not selected(shot()))
+  check('narrow split fields have distinct consecutive line numbers',numbered(narrow)==list(range(1,len(frame(narrow))+1)),narrow)
+  tx('send-keys','-t','%0','Down');assert wait(lambda:selected(shot())==[1])
+  count=len(frame(shot()))
+  for number in range(2,count+1):
+   tx('send-keys','-t','%0','Down')
+   check('narrow navigation highlights exactly physical line '+str(number),wait(lambda:selected(shot())==[number]),shot())
+  tx('send-keys','-t','%0','Down')
+  check('numbered last line wraps to first line',wait(lambda:selected(shot())==[1]),shot())
+  tx('send-keys','-t','%0','Escape');assert wait(lambda:not selected(shot()))
   tx('resize-window','-t','dashboard','-x','94','-y','18')
-  check('widening keeps the small header and clears rows below footer',wait(lambda:len(frame(shot()))==8 and frame(shot())[1].startswith('│ REPO ') and together(shot(),'CHECKS','REVIEW')),shot())
+  check('widening keeps the small header and clears rows below footer',wait(lambda:len(frame(shot()))==8 and frame(shot())[1].startswith('│  2  REPO ') and together(shot(),'CHECKS','REVIEW')),shot())
   tx('resize-window','-t','dashboard','-x','94','-y','10')
   check('ten-row pane keeps small identity and complete status',wait(lambda:len(frame(shot()))==8 and 'Sparkdev' in shot() and all(label in shot() for label in ('CODEX','CLAUDE','HANDOFF','CHECKS','REVIEW','powered by MERCURY'))),shot())
   tx('resize-window','-t','dashboard','-x','94','-y','9')
@@ -94,7 +125,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   handoff.unlink()
   check('missing handoff does not invent activity',wait(lambda:'No handoff recorded' in shot() and 'Kernel scheduling' not in shot()),shot())
   record.write_text(record.read_text().replace('project_name: Sparkdev','project_name: Atlas'))
-  check('record rename refreshes the small project header',wait(lambda:frame(shot())[0].startswith('╭─ Atlas · ') and 'Sparkdev' not in shot() and len(frame(shot()))==8),shot())
+  check('record rename refreshes the small project header',wait(lambda:frame(shot())[0].startswith('╭  1  Atlas · ') and 'Sparkdev' not in shot() and len(frame(shot()))==8),shot())
   long_name='WideProjectNameThatDoesNotFitTheBanner'
   record.write_text(record.read_text().replace('project_name: Atlas','project_name: '+long_name))
   check('long name stays literal in the small header',wait(lambda:long_name in frame(shot())[0] and 'Atlas' not in shot() and len(frame(shot()))==8),shot())
@@ -105,7 +136,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   p=run(str(src/'bin/mercury-panel'),str(collab),'sparkdev',extra={'NO_COLOR':'1'})
   check('noninteractive output is plain and identifies host',p.returncode==0 and 'powered by MERCURY' in p.stdout and socket.gethostname() in p.stdout and '\x1b' not in p.stdout,p.stdout)
   record.write_text(record.read_text().replace('project_name: 東京 $(touch NEVER)','project_name: Sparkdev'))
-  check('ordinary name returns without an enlarged heading',wait(lambda:frame(shot())[0].startswith('╭─ Sparkdev · ') and len(frame(shot()))==8),shot())
+  check('ordinary name returns without an enlarged heading',wait(lambda:frame(shot())[0].startswith('╭  1  Sparkdev · ') and len(frame(shot()))==8),shot())
   # Cover actual fallback output; clearing TMUX selects the basic ANSI palette.
   for mode,prefix,marker in (
    ('256-color','env COLORTERM= TERM=xterm-256color ','38;5;166'),
@@ -117,6 +148,8 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   tx('respawn-pane','-k','-t','%0','env NO_COLOR=1 '+command)
   check('NO_COLOR terminal preserves small identity and text',wait(lambda:'powered by MERCURY' in shot() and 'Sparkdev' in shot() and len(frame(shot()))==8))
   color=tx('capture-pane','-e','-p','-t','%0');check('NO_COLOR disables styling','\x1b[' not in color,color)
+  tx('send-keys','-t','%0','Down')
+  check('NO_COLOR selected number is visible with brackets',wait(lambda:selected(shot())==[1]) and '\x1b[' not in tx('capture-pane','-e','-p','-t','%0'),shot())
   tx('respawn-pane','-k','-t','%0','env LANG=C LC_ALL=C '+command)
   check('ASCII terminal uses legible fallback',wait(lambda:'powered by MERCURY' in shot() and '+' in shot() and '╭' not in shot() and len(frame(shot()))==8),shot())
   tx('resize-window','-t','dashboard','-x','24','-y','5')

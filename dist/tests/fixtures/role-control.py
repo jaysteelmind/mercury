@@ -5,7 +5,7 @@
 Disposable HOME, private tmux socket, inert agents. The dashboard runs with a hostile MERCURY_AGENT in its
 environment to prove changes are attributed to the Operator, never to an agent identity.
 """
-import json, os, shlex, subprocess, sys, tempfile, time
+import json, os, re, shlex, subprocess, sys, tempfile, time
 from pathlib import Path
 
 src = Path(sys.argv[1]).resolve(); passed = 0
@@ -88,8 +88,8 @@ with tempfile.TemporaryDirectory(prefix='mercury-role-control-') as temp:
         # for the next selection while Escape is still queued in the panel.
         if keys[-1:] == ('Escape',): assert wait(lambda: not picked()), shot()
     def revision(): return stored()['revision'] if team_file.exists() else 0
-    marker = '▸'
-    def picked(): return next((l for l in shot().splitlines() if marker in l), '')
+    marker = '[ '
+    def picked(): return next((l for l in shot().splitlines() if re.match(r'^[╭│╰+|]\[ *\d+\]',l)), '')
     def select_row(label, limit=12):
         for _ in range(limit):
             if label in picked(): return True
@@ -215,13 +215,19 @@ with tempfile.TemporaryDirectory(prefix='mercury-role-control-') as temp:
         select_row('CODEX'); key('Right')
         check('narrow pane shows the complete pending choice and hint', wait(lambda: 'Codex leads, Claude reviews' in picked()) and 'y apply' in shot() and all(len(l) <= 44 for l in shot().splitlines()), shot())
         key('Escape')
+        # Each split team line is independently selectable; choosing on the second must not collapse it.
+        select_row('CLAUDE');number=re.match(r'^[╭│╰+|]\[ *(\d+)\]',picked())[1]
+        key('Right')
+        check('second team line keeps its number while displaying options',wait(lambda:'Codex leads, Claude reviews' in picked()) and re.match(r'^[╭│╰+|]\[ *(\d+)\]',picked())[1]==number,shot())
+        previous=revision();tx('resize-window','-t','dash','-x','94','-y','18');key('y')
+        check('merged-away second team line cannot apply a hidden choice',revision()==previous and wait(lambda:not picked()),shot())
         check('project record untouched by navigation', (collab/'project.md').read_text().count('project_name: Rolecheck') == 1)
         # ASCII terminals keep a legible marker and hints.
         tx('respawn-pane', '-k', '-t', '%0', 'env LANG=C LC_ALL=C ' + command)
         tx('resize-window', '-t', 'dash', '-x', '94', '-y', '18')
         check('ASCII dashboard advertises selection', wait(lambda: 'arrows select' in shot()), shot())
         key('Down')
-        check('ASCII selection uses a plain marker', shot().splitlines()[0].startswith('+- > Rolecheck') and 'left/right' in shot(), shot())
+        check('ASCII selection uses a plain marker', shot().splitlines()[0].startswith('+[ 1] Rolecheck') and 'left/right' in shot(), shot())
     finally:
         run('tmux', '-S', str(sock), 'kill-server')
     # Redirected output never enters interactive mode or reads keys.

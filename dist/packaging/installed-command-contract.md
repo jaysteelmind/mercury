@@ -1141,3 +1141,15 @@ is shared). Ordinary coordinator delivery resumes when the request ends. The shu
 covers both assigned leads and unassigned fallback through real terminal receipt/save/acknowledgement,
 unchanged team state, peer silence, preserved live processes/records, overlapping requests, stale roles,
 invalid project/team state, busy/cancelled delivery and hidden selections after resizing.
+
+Numbered dashboard selection — codex, 2026-09-23, protocol_version: 1:
+Every visible physical dashboard line has a consecutive number, including header and footer. Up/Down
+moves one physical line, with a bright selected-number background and softer row background; all text
+remains regular weight. Bracketed numbers preserve selection in NO_COLOR and ASCII terminals. Split
+semantic rows retain separate selection identities and a choice on a second line does not collapse
+that line. Reflow discards a selection and pending choice when its physical line disappears. The
+number gutter is budgeted before fitting/clipping text; ordinary dashboard line count stays compact.
+Tiny fallback lines are numbered and read-only, retaining the running Mercury version. Redirected
+plain output is unchanged. Left/Right/y/Esc and document-update/exit confirmation remain. Panel-design,
+role-control and shutdown gates cover sequential numbers, single-line navigation and colour contrast,
+regular weight, split-line options, resize invalidation and real document/exit invocations.
