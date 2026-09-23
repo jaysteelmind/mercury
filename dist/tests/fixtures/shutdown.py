@@ -45,6 +45,10 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
         p=team('status');assert p.returncode==0,p.stderr
         p=team('set',agent,'--expect-revision',str(json.loads(p.stdout)['revision']),'--operator-request','Set test lead for exit checks.')
         assert p.returncode==0,p.stderr
+    def set_mode(value):
+        p=team('status');assert p.returncode==0,p.stderr
+        p=team('mode',value,'--expect-revision',str(json.loads(p.stdout)['revision']),'--operator-request','Choose the test active agent.')
+        assert p.returncode==0,p.stderr
     set_lead('codex')
     def tx(*args):return must('tmux','-S',str(sock),'-f','/dev/null',*args)
     def exists(name):return run('tmux','-S',str(sock),'has-session','-t','='+name).returncode==0
@@ -100,6 +104,40 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
     def kill(binding):
         if exists(binding[0]):tx('kill-session','-t','='+binding[0])
     try:
+        # Real terminal notifications: explicit assignment overrides disabled background wakes.
+        for selected in ['codex','claude-code']:
+            peer='claude-code' if selected=='codex' else 'codex'
+            set_lead(selected);set_mode(selected);binding=setup();peer_pane=binding[2] if peer=='claude-code' else binding[3]
+            agent_mode(binding,peer,'busy' if peer=='claude-code' else 'busy-before')
+            assert wait(lambda:'esc to interrupt' in shot(peer_pane))
+            p=coordinator(binding,'AUTO_HANDOFF=0; poll_team_state')
+            active=agent_control(binding,selected);standby=agent_control(binding,peer)
+            check(selected+' receives actual independent-work notice',p.returncode==0 and wait(lambda:(active/'prompt').exists()) and 'work independently' in (active/'prompt').read_text(),p.stderr)
+            check(peer+' busy standby queues notice without interrupting or typing',not (standby/'input').exists() and not (standby/'escapes').exists() and 'STAND DOWN' in (live/('queued-'+peer+'.prompts')).read_text())
+            agent_mode(binding,peer,'hold');assert wait(lambda:('gpt-test ready' if peer=='codex' else '? for shortcuts') in shot(peer_pane))
+            p=coordinator(binding,'flush_agent_queue '+peer)
+            check(peer+' receives stand-down notice at safe idle prompt',p.returncode==0 and wait(lambda:(standby/'prompt').exists()) and 'STAND DOWN' in (standby/'prompt').read_text(),p.stderr)
+            check(selected+' mode notices do not write documents or send Esc',not (active/'documents-saved').exists() and not (standby/'documents-saved').exists() and not (active/'escapes').exists() and not (standby/'escapes').exists())
+            set_mode('dual');p=coordinator(binding,'AUTO_HANDOFF=0; poll_team_state')
+            check(selected+' dual return tells both real agents their saved roles',p.returncode==0 and wait(lambda:'now the LEAD' in (active/'prompt').read_text() and 'now the REVIEWER' in (standby/'prompt').read_text()),p.stderr)
+            kill(binding)
+        # codex — 2026-09-23 — protocol_version: 1: solo agent saves even when the saved lead stands down.
+        for active in ['codex','claude-code']:
+            peer='claude-code' if active=='codex' else 'codex'
+            set_lead(peer);set_mode(active);binding=setup();before_team=team('status').stdout
+            p=start(binding,'start-documents')
+            check(active+' solo document request selects active agent',p.returncode==0 and state()['lead']==active,p.stderr)
+            check(active+' solo updater receives request while standby stays quiet',wait(lambda:state().get('phase')=='saving') and not (agent_control(binding,peer)/'input').exists(),state())
+            check(active+' save prompt acknowledges solo ownership','active single agent' in (agent_control(binding,active)/'prompt').read_text())
+            check(active+' standby cannot acknowledge document save',acknowledge(binding,peer).returncode!=0)
+            p=acknowledge(binding,active)
+            check(active+' solo save completes without closing session or changing roles',p.returncode==0 and wait(lambda:state().get('phase')=='complete') and exists(binding[0]) and team('status').stdout==before_team,state())
+            kill(binding);binding=setup(mode='auto');p=start(binding)
+            check(active+' solo shutdown uses active checkpoint',p.returncode==0 and wait(lambda:state().get('phase')=='complete',12) and state()['lead']==active and list(state()['acks'])==[active],state())
+        set_lead('codex');set_mode('claude-code');binding=setup();p=start(binding,'start-documents');assert p.returncode==0,p.stderr
+        assert wait(lambda:state().get('phase')=='saving');set_mode('dual')
+        check('mode change refuses old solo checkpoint',acknowledge(binding,'claude-code').returncode!=0 and wait(lambda:state().get('phase')=='failed') and exists(binding[0]))
+        kill(binding)
         # codex — 2026-09-23 — protocol_version: 1: real Esc, fresh receipt, checkpoint-first exit.
         for lead in ['unassigned','claude-code','codex']:
             set_lead(lead);binding=setup(mode='busy');panel=binding[4]

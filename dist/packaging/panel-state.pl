@@ -249,6 +249,7 @@ mercury_record_raw_field "$2/project.md" state},'mercury-panel',"$app/bin/mercur
  my $tv=$state_safe?command(.8,'perl',"$app/packaging/team.pl",$collab,$id,'status'):undef;
  my $team=defined($tv)?eval{$json->decode($tv)}:undef;
  if(ref($team) eq 'HASH' && ($team->{project_id}//'') eq $id) {
+  $s->{work_mode}=$team->{work_mode}//'dual';$s->{active_agent}=$team->{active_agent}//'unassigned';
   if(($team->{phase}//'') eq 'formed') {for(qw(codex claude-code)){$s->{roles}{$_}=($team->{lead}//'') eq $_?'LEAD':'REVIEWER'}$s->{team_detail}='Roles from Mercury team state'}
   elsif(($team->{phase}//'') =~ /^(submissions|scoring|awaiting-operator)$/) {
    my $phase=$team->{phase};$s->{stage}=$phase eq 'submissions'?'BLIND SUBMISSIONS':$phase eq 'scoring'?'INDEPENDENT SCORING':'COMPETITION DECISION';
@@ -258,6 +259,16 @@ mercury_record_raw_field "$2/project.md" state},'mercury-panel',"$app/bin/mercur
    $s->{checks}=signal_value('NOT RECORDED','muted');$s->{review}=signal_value('COMPETITION','cyan');$s->{delivery}=signal_value('INDEPENDENT PASSES','cyan');
   }
  } else {$s->{team_detail}='Team state unavailable';$s->{roles}={codex=>'UNKNOWN','claude-code'=>'UNKNOWN'};$s->{attention}=signal_value('TEAM STATE UNAVAILABLE','amber','Inspect mercury team status')}
+ # codex — 2026-09-23 — protocol_version: 1: assignment is distinct from saved lead/reviewer roles.
+ if(($s->{work_mode}//'') eq 'single') {
+  my $active=$s->{active_agent};my $name=$active eq 'codex'?'Codex':'Claude';
+  for(qw(codex claude-code)){$s->{roles}{$_}=$_ eq $active?'SOLO':'STAND BY'}
+  $s->{team_detail}="Single agent: $name; saved roles retained";$s->{next}=$name;
+  $s->{stage}='SINGLE AGENT' if $s->{stage} =~ /REVIEW|PICKUP/;
+  $s->{review}=signal_value('NOT REQUIRED','muted','Single-agent mode; no peer review requested');
+  $s->{delivery}=signal_value('PAUSED FOR SOLO','muted','Automatic handoff and review plans are suspended');
+  $s->{attention}=signal_value('SINGLE AGENT','cyan',"$name works independently; other agent standing down") if $s->{attention}{label} =~ /REVIEW|PICKUP/;
+ }
  my $active=readfile("$collab/state/active-plan");$active =~ s/\s+$// if defined $active;
  if(defined($active) && $active =~ /^[a-z0-9][a-z0-9-]{0,79}$/ && ($h->{plan_id}//'') eq $active && $s->{stage} ne 'NEW REQUEST') {
   my $plan=readfile("$collab/state/plans/$active.state.tsv")//'';my ($meta)=grep{/^_plan\t/}split /\n/,$plan;my @m=split /\t/,$meta//'';

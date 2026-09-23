@@ -1,3 +1,4 @@
+<!-- codex — 2026-09-23 — protocol_version: 1: single-agent operational assignment -->
 <!-- codex — 2026-09-23 — protocol_version: 1: dashboard repository release status -->
 <!-- codex — 2026-09-23 — protocol_version: 1: shutdown fallback and confirmed interruption -->
 <!-- codex — 2026-09-21 — protocol_version: 1: verified update session shutdown -->
@@ -801,6 +802,14 @@ the background on launch and every five minutes. **unknown** means it could not 
 release status, for example while offline or without a configured channel. Narrow panes shorten the
 branding to keep the version and status visible; very small panes prioritize the version. This status
 uses Mercury's update repository and branch, independently of the project you are working on.
+The agent assignment line (line 5 in the full layout) also offers **Single: Codex**, **Single: Claude**
+and **Dual agents**, alongside its lead/reviewer choices. Use Up/Down to highlight it, Left/Right to
+select an option, and **y** to confirm. The first single choice uses the saved lead, or Claude when
+unassigned. Single mode labels the selected agent **SOLO** and the other **STAND BY**. The active agent
+handles tasks without peer review; automatic handoffs and review plans pause. Both agents receive the
+assignment; busy agents receive it at their next safe empty prompt. Their panes stay open. Document
+updates and shutdown saves use the active agent. **Dual agents** restores the saved lead/reviewer
+roles and normal collaboration. The mode remains selected across launches until you change it.
 The top identity line offers **Update project documents** (shortened to **Update documents** in narrow
 panes). Highlight that line with Up/Down, select the option with Left/Right, and press **y**.
 Mercury invokes the current project's lead to refresh its repository documentation and owned project

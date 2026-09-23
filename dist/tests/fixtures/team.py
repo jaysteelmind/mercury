@@ -93,6 +93,27 @@ with tempfile.TemporaryDirectory(prefix='mercury-team-') as tmp:
     check('corrupt scores refuse rather than restart',team('status').returncode!=0)
     (c/'state/team.json').write_bytes(saved)
 
+    # codex — 2026-09-23 — protocol_version: 1: operational mode preserves permanent roles.
+    check('legacy teams default to dual mode',status().get('work_mode')=='dual' and status().get('active_agent')=='unassigned')
+    def mode(value):
+        return team('mode',value,'--expect-revision',str(status()['revision']),'--operator-request','Use this assignment for a quick task.')
+    p=mode('single');s=status()
+    check('single mode defaults to the recorded lead',p.returncode==0 and s['work_mode']=='single' and s['active_agent']=='claude-code',p.stderr)
+    check('single mode retains lead and reviewer',s['lead']=='claude-code' and s['reviewer']=='codex')
+    before=(c/'state/team.json').read_bytes()
+    check('stale mode change refuses without writes',team('mode','codex','--expect-revision','0','--operator-request','switch').returncode!=0 and (c/'state/team.json').read_bytes()==before)
+    check('mode requires actual Operator text',team('mode','dual','--expect-revision',str(s['revision']),'--operator-request',' ').returncode!=0)
+    p=mode('codex');s=status();check('reviewer can work alone without changing saved roles',p.returncode==0 and s['active_agent']=='codex' and s['lead']=='claude-code')
+    p=mode('dual');s=status();check('dual mode restores the saved role pair',p.returncode==0 and s['work_mode']=='dual' and s['active_agent']=='unassigned' and s['reviewer']=='codex')
+    data=json.loads((c/'state/team.json').read_text());check('mode audit records selected agent and preserves competition',data['history'][-2]['active_agent']=='codex' and len(data['submissions'])==2 and len(data['scores'])==2)
+    saved=(c/'state/team.json').read_bytes()
+    for values in [dict(work_mode='single',active_agent='invalid'),dict(work_mode='dual',active_agent='codex'),dict(work_mode='invalid'),dict(work_mode=None),dict(work_mode='single',active_agent='codex',mode_revision=0)]:
+        data=json.loads(saved);data.update(values);(c/'state/team.json').write_text(json.dumps(data));check('invalid operational mode fails closed '+str(values),team('status').returncode!=0)
+    (c/'state/team.json').write_bytes(saved)
+    team('set','unassigned','--expect-revision',str(status()['revision']),'--operator-request','Clear roles.')
+    p=mode('single');s=status();check('unassigned single default is Claude without assigning roles',p.returncode==0 and s['active_agent']=='claude-code' and s['phase']=='unassigned')
+    mode('dual')
+
     # Separate projects cover disagreement, ties and overriding an unfinished competition.
     for kind in ['disagree','tie','override','race']:
         env.pop('MERCURY_COLLAB'); env.pop('MERCURY_PROJECT_ID')
@@ -102,6 +123,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-team-') as tmp:
         env.update(MERCURY_COLLAB=str(c),MERCURY_PROJECT_ID=kind)
         (c/'state').mkdir(exist_ok=True)
         (c/'state/registration.json').write_text(json.dumps({**req,'project_name':kind,'repo_dir':str(r)}))
+        check('competition cannot silently switch to solo',team('mode','single','--expect-revision','0','--operator-request','Solo').returncode!=0)
         if kind=='race':
             def concurrent(command,file):
                 processes=[subprocess.Popen(['bash',str(src/'bin/mercury'),'team',command,str(file)],

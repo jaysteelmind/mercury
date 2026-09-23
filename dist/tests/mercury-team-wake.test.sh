@@ -5,6 +5,7 @@ set -euo pipefail
 ROOT="${MERCURY_SOURCE_ROOT_UNDER_TEST:-$(cd "$(dirname "$0")/.." && pwd -P)}"
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 export HOME="$WORK/home" MERCURY_HOME="$WORK/home/.mercury" MERCURY_COLLAB="$WORK/home/.mercury/projects/test"
+export MERCURY_LIVE_DIR="$MERCURY_COLLAB/state/live" MERCURY_PROJECT_ID=test MERCURY_TELEMETRY_DISABLE=1 MERCURY_FORENSICS=0
 mkdir -p "$MERCURY_COLLAB/state/live" "$WORK/bin"
 awk 'index($0, "case \"${1:-run}\"")==1 { exit } { print }' "$ROOT/bin/mercury-live" > "$WORK/functions"
 source "$WORK/functions"
@@ -71,3 +72,66 @@ if grep -q 'are now the' "$HOME/sent"; then echo "FAIL unexpected match: grep -q
 grep -q 'expected phase=formed revision=7' "$HOME/sent"
 echo 'PASS phase changes wake both agents once without blind content; malformed state ignored; disable respected'
 echo 'PASS role changes give each agent its own role once; cleared roles wake both; initial state stays silent; invalid roles get the generic prompt'
+# codex — 2026-09-23 — protocol_version: 1: single mode has explicit, revision-checked notifications.
+: > "$HOME/sent"
+AUTO_HANDOFF=0
+printf '{"revision":8,"phase":"formed","lead":"codex","reviewer":"claude-code","work_mode":"single","active_agent":"claude-code","mode_revision":8}\n' > "$HOME/status.json"
+poll_team_state
+test "$(wc -l < "$HOME/sent")" -eq 2
+grep '^codex ' "$HOME/sent" | grep -q 'STAND DOWN'
+grep -q 'assignment$' "$HOME/sent"
+grep '^claude-code ' "$HOME/sent" | grep -q 'work independently'
+grep '^claude-code ' "$HOME/sent" | grep -q 'without peer review'
+poll_team_state
+test "$(wc -l < "$HOME/sent")" -eq 2
+printf '{"revision":9,"phase":"formed","lead":"codex","reviewer":"claude-code","work_mode":"dual","active_agent":"unassigned","mode_revision":9}\n' > "$HOME/status.json"
+poll_team_state
+test "$(wc -l < "$HOME/sent")" -eq 4
+tail -n 2 "$HOME/sent" | grep -q 'Dual-agent mode'
+# Real delivery gate rejects automatic work to either agent in solo, before pane/inbox writes.
+printf '{"revision":10,"phase":"formed","lead":"codex","reviewer":"claude-code","work_mode":"single","active_agent":"claude-code","mode_revision":10}\n' > "$HOME/status.json"
+for a in codex claude-code; do
+ if send_prompt_to_agent "$a" 'OLD WORK' 'test' old - handoff; then echo 'FAIL solo dispatched work'; exit 1; else test "$?" -eq 5; fi
+ if send_prompt_to_agent "$a" 'STALE MODE' 'test' team:9:formed - handoff; then echo 'FAIL stale mode dispatched'; exit 1; else test "$?" -eq 5; fi
+done
+# Priority notices replace stale team notices and get ahead of old ordinary work.
+queue_prompt codex 'old ordinary work' - old handoff
+queue_prompt codex 'old mode' - team:9:formed handoff
+queue_prompt codex 'current mode' - team:10:formed handoff
+head -n 1 "$(queue_file codex)" | grep -q 'current mode'
+test "$(wc -l < "$(queue_file codex)")" -eq 2
+if grep -q 'old mode' "$(queue_file codex)"; then echo 'FAIL obsolete mode retained'; exit 1; fi
+resolve_agent_pane() { printf '%%1\n'; }
+pane_looks_busy() { return 0; }
+maybe_resume_codex_goal() { echo resumed > "$HOME/resumed"; }
+if send_prompt_to_agent codex 'stand down' 'test' team:10:formed - assignment; then echo 'FAIL busy notice delivered'; exit 1; else test "$?" -eq 2; fi
+test ! -e "$HOME/resumed"
+# Obsolete queued notices are dropped at use time, never sent after a newer switch.
+printf '{"revision":11,"phase":"formed","work_mode":"single","active_agent":"codex","mode_revision":11}\n' > "$HOME/status.json"
+flush_agent_queue codex
+if grep -q 'current mode' "$(queue_file codex)"; then echo 'FAIL stale notice not dropped'; exit 1; fi
+flush_agent_queue codex
+test ! -s "$(queue_file codex)"
+printf 'invalid\n' > "$HOME/status.json"
+if send_prompt_to_agent codex 'bad state' 'test' old - handoff; then exit 1; else test "$?" -eq 2; fi
+printf '{"revision":11,"phase":"formed","work_mode":"single","active_agent":"codex","mode_revision":11}\n' > "$HOME/status.json"
+shutdown_active() { return 1; }
+acquire_plan_lock() { echo touched >> "$HOME/plan-touched"; return 1; }
+# The walker must park before it allocates/advances any plan state.
+mkdir -p "$COLLAB/plans"
+printf 'quick\n' > "$COLLAB/state/active-plan"
+AUTO_HANDOFF=1
+plan_autonomy_on() { return 0; }
+active_plan_status() { printf "active\n"; }
+phase_walker_tick
+ test ! -e "$HOME/plan-touched"
+echo 'PASS single/dual notifications, stand-down delivery gate, stale notices and parked walker'
+# Solo does not repeatedly arm or redispatch a review baton behind the delivery gate.
+printf 'protocol_version: 1\ntask_id: solo\nfrom: operator\nto: codex\nstatus: ready\n' > "$COLLAB/HANDOFF.md"
+read_stable_handoff_snapshot() { echo touched > "$HOME/read-baton"; return 1; }
+dispatch_baton "$COLLAB/HANDOFF.md" 'solo|operator|codex|ready|now|hash'
+baton_reconcile_tick
+test ! -e "$HOME/read-baton"
+printf '{"revision":12,"phase":"formed","work_mode":"dual","active_agent":"unassigned","mode_revision":12}\n' > "$HOME/status.json"
+team_delivery_gate old handoff
+echo 'PASS dual delivery resumes and solo leaves baton reconciliation parked'

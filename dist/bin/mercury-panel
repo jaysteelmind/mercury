@@ -237,14 +237,18 @@ sub run_control {
 sub run_team {return run_control('mercury-team',@_)}
 sub first_line {my $t=clean((grep {/\S/} split /\n/,$_[0]//'')[0]//'unavailable');$t =~ s/^mercury team:\s*//;return $t}
 sub say_notice {my($label,$tone,$detail,$secs)=@_;$notice={label=>$label,tone=>$tone,detail=>$detail//'',until=>time()+($secs//8)}}
-my %role_text=(codex=>'Codex leads, Claude reviews','claude-code'=>'Claude leads, Codex reviews',unassigned=>'No lead or reviewer (unassigned)');
+my %role_text=(codex=>'Codex leads, Claude reviews','claude-code'=>'Claude leads, Codex reviews',unassigned=>'No lead or reviewer (unassigned)',
+ 'single-codex'=>'Single: Codex','single-claude-code'=>'Single: Claude',dual=>'Dual agents');
 my %controls=(team=>{
  options=>[qw(codex claude-code unassigned)], text=>\%role_text, done=>'ROLES UPDATED',
  begin=>sub{my ($rc,$out)=run_team('status');my $t=$rc==0?eval{$json->decode($out)}:undef;
   return (undef,first_line($out)) unless ref($t) eq 'HASH' && ($t->{project_id}//'') eq $binding[1] && defined($t->{revision});
   my $now=($t->{phase}//'') eq 'formed'?$t->{lead}:($t->{phase}//'') eq 'unassigned'?'unassigned':'';
-  return ({current=>$now,revision=>$t->{revision}},'')},
- apply=>sub{my ($c,$v)=@_;my ($rc,$out)=run_team('set',$v,'--expect-revision',$c->{revision},'--operator-request',"Operator changed roles from the Mercury dashboard: $role_text{$v}.");
+  my $lead=($t->{lead}//'') =~ /^(codex|claude-code)$/?$t->{lead}:'claude-code';my $peer=$lead eq 'codex'?'claude-code':'codex';
+  $now='single-'.$t->{active_agent} if ($t->{work_mode}//'dual') eq 'single';
+  return ({current=>$now,revision=>$t->{revision},options=>['codex','claude-code','single-'.$lead,'single-'.$peer,'dual','unassigned']},'')},
+ apply=>sub{my ($c,$v)=@_;my $value=$v;my $verb=$value =~ s/^single-// || $value eq 'dual'?'mode':'set';
+  my ($rc,$out)=run_team($verb,$value,'--expect-revision',$c->{revision},'--operator-request',"Operator changed assignment from the Mercury dashboard: $role_text{$v}.");
   return $rc==0?(1,"$role_text{$v}; Mercury will prompt both agents"):(0,first_line($out))},
 },documents=>{
  options=>[qw(stay update)],text=>{stay=>'Keep working',update=>'Update project documents'},done=>'DOCUMENT UPDATE REQUESTED',
@@ -275,7 +279,7 @@ sub move {
 sub step {
  my ($d)=@_;return unless defined($sel) && $controls{row_kind($sel)};my $c=$controls{row_kind($sel)};$notice=undef;
  if(!defined $pending){my ($v,$why)=$c->{begin}->();unless($v){say_notice('CONTROL UNAVAILABLE','amber',$why);return}$ctl=$v;$pending=$v->{current}}
- my @o=@{$c->{options}};my ($i)=grep {$o[$_] eq $pending} 0..$#o;$i//=($d>0?-1:0);$pending=$o[($i+$d)%@o];
+ my @o=@{$ctl->{options}||$c->{options}};my ($i)=grep {$o[$_] eq $pending} 0..$#o;$i//=($d>0?-1:0);$pending=$o[($i+$d)%@o];
 }
 sub visible {
  # Re-measure and re-lay out now: a SIGWINCH may be queued behind the keys being processed.

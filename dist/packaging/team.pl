@@ -56,13 +56,23 @@ sub initial {
         lead=>$lead, reviewer=>$reviewer, first_job=>$job, submissions=>{}, scores=>{}, history=>[]};
 }
 sub load_state {
-    return initial() unless -e $path || -l $path;
-    my $s = decode_json(read_file($path));
+    my $s = (-e $path || -l $path) ? decode_json(read_file($path)) : initial();
+    # codex — 2026-09-23 — protocol_version: 1: operational assignment leaves saved roles intact.
+    $s->{work_mode}='dual' unless exists $s->{work_mode};
+    $s->{active_agent}='unassigned' unless exists $s->{active_agent};
+    $s->{mode_revision}=0 unless exists $s->{mode_revision};
     ($s->{protocol_version}//0)==1 && ($s->{project_id}//'') eq $id &&
       defined($s->{revision}) && $s->{revision} =~ /\A\d+\z/ &&
       ($s->{phase}//'') =~ /\A(?:unassigned|submissions|scoring|awaiting-operator|formed)\z/ &&
       ref($s->{submissions}) eq 'HASH' && ref($s->{scores}) eq 'HASH' && ref($s->{history}) eq 'ARRAY'
       or fail('invalid team state; restore it rather than restarting the competition');
+    defined($s->{work_mode}) && !ref($s->{work_mode}) && defined($s->{active_agent}) && !ref($s->{active_agent}) &&
+    defined($s->{mode_revision}) && !ref($s->{mode_revision}) &&
+    ($s->{work_mode} eq 'dual' && $s->{active_agent} eq 'unassigned' ||
+      $s->{work_mode} eq 'single' && agent($s->{active_agent}) && $s->{phase} =~ /\A(?:formed|unassigned)\z/) &&
+      $s->{mode_revision} =~ /\A\d+\z/ && $s->{mode_revision}<=$s->{revision} &&
+      ($s->{work_mode} eq 'dual' || $s->{mode_revision}>0)
+      or fail('invalid operational assignment');
     if ($s->{phase} eq 'formed') {
         agent($s->{lead}) && agent($s->{reviewer}) && $s->{lead} ne $s->{reviewer} or fail('invalid team roles');
     } else {
@@ -86,7 +96,7 @@ sub load_state {
 }
 sub view {
     my ($s) = @_;
-    return { map {$_=>$s->{$_}} qw(protocol_version project_id revision phase lead reviewer) };
+    return { map {$_=>$s->{$_}} qw(protocol_version project_id revision phase lead reviewer work_mode active_agent mode_revision) };
 }
 sub status {
     my ($s) = @_;
@@ -118,9 +128,9 @@ sub form_team {
     my ($s,$winner)=@_;
     $s->{phase}='formed'; $s->{lead}=$winner; $s->{reviewer}=$winner eq 'codex' ? 'claude-code' : 'codex';
 }
-my %commands = map {$_=>1} qw(status guide reveal submit score decide set);
-$commands{$cmd} or fail('usage: mercury team status|guide|reveal|submit FILE|score FILE|decide AGENT --expect-revision N --operator-request TEXT|set AGENT|unassigned --expect-revision N --operator-request TEXT');
-my $mutates = $cmd =~ /\A(?:submit|score|decide|set)\z/;
+my %commands = map {$_=>1} qw(status guide reveal submit score decide set mode);
+$commands{$cmd} or fail('usage: mercury team status|guide|reveal|submit FILE|score FILE|decide AGENT|set AGENT|unassigned|mode single|codex|claude-code|dual --expect-revision N --operator-request TEXT');
+my $mutates = $cmd =~ /\A(?:submit|score|decide|set|mode)\z/;
 @args == ($mutates ? ($cmd eq 'submit' || $cmd eq 'score' ? 1 : 5) : 0) or fail('wrong arguments; run mercury team guide');
 -l $dir and fail('linked state directory');
 # Read-only commands never allocate state.
@@ -174,6 +184,18 @@ This sets the complementary reviewer, ends any unfinished competition, and retai
 `set unassigned` clears both roles the same way. The Operator can also change roles on the
 dashboard: Up/Down to the team row, Left/Right to choose, y to apply. Mercury then prompts both
 agents with their new roles.
+For a quick independent task, keep those roles and change the operational assignment:
+mercury team mode single --expect-revision N --operator-request 'actual instruction'
+Single defaults to the saved lead (Claude if unassigned). Use mode codex or mode claude-code to
+choose explicitly, and mode dual to restore normal lead/reviewer work. The dashboard team line
+offers Single: Codex, Single: Claude and Dual agents, alongside role choices. Confirm with y.
+In single mode the selected agent works independently without peer review and can complete its
+own task. The other agent must STAND DOWN: safely pause current work, release finished claims,
+record unfinished work in its own log, then wait. Do not take over another agent's locks or shards.
+Automatic handoff/review, peer wakes and plan walking are suspended; explicit document saving uses
+the active agent. Both panes remain open. New mode notices wait for safe input if an agent is busy.
+The mode persists until changed, including across launches. Dual restores the saved role pair;
+recheck current HANDOFF and status before continuing, never replay completed tasks.
 state/team.json is authoritative; do not hand-edit it or registration.json. project.md may summarize
 the assignment by linking that authority. Historical roles do not override current team status.
 Notify the peer via your own handoff log. Update the current HANDOFF with the baton holder's agreement,
@@ -212,17 +234,21 @@ if ($cmd eq 'submit' || $cmd eq 'score') {
 } else {
     my ($winner,$flag,$revision,$request,$instruction)=@args;
     my $clear = $cmd eq 'set' && defined($winner) && $winner eq 'unassigned';
-    ($clear || agent($winner)) && $flag eq '--expect-revision' && $revision =~ /\A\d+\z/ &&
+    ($clear || agent($winner) || $cmd eq 'mode' && $winner =~ /\A(?:single|dual)\z/) && $flag eq '--expect-revision' && $revision =~ /\A\d+\z/ &&
       $request eq '--operator-request' && text_value($instruction,12000) or fail('supply agent, expected revision and actual Operator instruction');
     $revision == $s->{revision} or fail('team changed meanwhile; read status and reconsider the Operator request');
     $cmd ne 'decide' || $s->{phase} eq 'awaiting-operator' or fail('no competition decision is awaiting the Operator');
     !$actor || agent($actor) or fail('invalid agent identity');
     $reason=$instruction;
-    if ($clear) { @{$s}{qw(phase lead reviewer)}=('unassigned','unassigned','unassigned') } else { form_team($s,$winner) }
+    if ($cmd eq 'mode') {
+        $s->{phase} =~ /\A(?:formed|unassigned)\z/ or fail('finish team selection before changing operational mode');
+        my $active=$winner eq 'single' ? (agent($s->{lead})?$s->{lead}:'claude-code') : $winner;
+        @{$s}{qw(work_mode active_agent mode_revision)}=($winner eq 'dual'?'dual':'single',$winner eq 'dual'?'unassigned':$active,$s->{revision}+1);
+    } elsif ($clear) { @{$s}{qw(phase lead reviewer)}=('unassigned','unassigned','unassigned') } else { form_team($s,$winner) }
 }
 $s->{revision}++;
 push @{$s->{history}}, {revision=>$s->{revision}, action=>$cmd, author=>$actor||'operator',
-    updated=>strftime('%Y-%m-%dT%H:%M:%SZ',gmtime), reason=>$reason, phase=>$s->{phase}, lead=>$s->{lead}, reviewer=>$s->{reviewer}};
+    updated=>strftime('%Y-%m-%dT%H:%M:%SZ',gmtime), reason=>$reason, phase=>$s->{phase}, lead=>$s->{lead}, reviewer=>$s->{reviewer}, work_mode=>$s->{work_mode}, active_agent=>$s->{active_agent}};
 my ($out,$stage)=tempfile('.team.XXXXXX',DIR=>$dir,UNLINK=>1);
 my $encoded=$json->encode($s);
 length($encoded)<=2097152 or fail('team history exceeds storage limit; retain it and ask the Operator to archive it');

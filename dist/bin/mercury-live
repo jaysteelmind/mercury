@@ -654,8 +654,8 @@ prompt_remainder_is_dim_placeholder() {
 pane_ready_for_auto_input() {
   local pane="$1" agent="${2:-}" glyph raw_recent recent prompt_record prompt_no prompt_line raw_prompt_line rest active_before_prompt goal_blocked trailing
   local capture_start=-60
-  # After an explicit Esc, old busy text in scrollback cannot describe the current input state.
-  [ "${3:-}" != shutdown ] || capture_start=0
+  # Shutdown and explicit assignment notices need the current screen, not historical busy text.
+  case "${3:-}" in shutdown|assignment) capture_start=0 ;; esac
   case "$agent" in
     claude-code) glyph="❯" ;;
     codex) glyph="›" ;;
@@ -1155,14 +1155,37 @@ shutdown_notify() {
   return "$rc"
 }
 
+# codex — 2026-09-23 — protocol_version: 1: gate every delivery, including queued work.
+team_live_status() {
+  if [ ! -e "$COLLAB/state/team.json" ] && [ ! -L "$COLLAB/state/team.json" ] &&
+     [ ! -e "$COLLAB/state/registration.json" ] && [ ! -L "$COLLAB/state/registration.json" ] && [ ! -L "$COLLAB/state" ]; then
+    printf '{"revision":0,"phase":"unassigned","work_mode":"dual","mode_revision":0}\n'
+  else
+    "$LIVE_SELF_DIR/mercury-team" status 2>/dev/null
+  fi
+}
+team_delivery_gate() {
+  local key="${1:-}" transport="${2:-default}" status
+  [ "$transport" != shutdown ] || return 0
+  status="$(team_live_status)" || return 2
+  printf '%s' "$status" | perl -MJSON::PP -0777 -e '
+    my($key)=@ARGV;my $s=eval{decode_json(<STDIN>)};exit 2 unless ref($s) eq "HASH";
+    if($key =~ /^team:([0-9]+):([a-z-]+)$/) {exit (($s->{revision}//-1)==$1 && ($s->{phase}//"") eq $2 ? 0 : 5)}
+    my $mode=$s->{work_mode}//"dual";exit($mode eq "dual"?0:$mode eq "single"?5:2);
+  ' "$key"
+}
+
 send_prompt_to_agent() {
   local agent="$1" prompt="$2" label="${3:-auto prompt}" cap_key="${4:-}" expected_fp="${5:--}" transport="${6:-default}"
   local target delivery_prompt inbox_file active_input
   LAST_DELIVERY_KIND=""
   LAST_INBOX_FILE=""
+  team_delivery_gate "$cap_key" "$transport" || return $?
   if [ "$transport" != shutdown ] && shutdown_active; then return 2; fi
   active_input=0
-  if [ "$transport" = "presence" ] && presence_auto_input_enabled; then
+  if [ "$transport" = assignment ]; then
+    active_input=1
+  elif [ "$transport" = "presence" ] && presence_auto_input_enabled; then
     active_input=1
   elif [ "$transport" = "presence-trigger" ] && presence_trigger_auto_input_enabled; then
     active_input=1
@@ -1180,7 +1203,7 @@ send_prompt_to_agent() {
 	    target="$(resolve_agent_pane "$agent")"
 	    [ -n "$target" ] || return 1
 	    if pane_looks_busy "$target" "$agent" "$transport"; then
-	      if [ "$agent" = "codex" ] && [ "$transport" != shutdown ]; then
+	      if [ "$agent" = "codex" ] && [ "$transport" != shutdown ] && [[ "$cap_key" != team:* ]]; then
 	        maybe_resume_codex_goal "$target" || true
 	      fi
 	      return 2
@@ -1201,6 +1224,7 @@ send_prompt_to_agent() {
     LAST_INBOX_FILE="$inbox_file"
     delivery_prompt="$(wake_prompt_for_inbox_file "$inbox_file")"
   fi
+  team_delivery_gate "$cap_key" "$transport" || return $?
   tmux send-keys -t "$target" C-u || return 1
   submit_text_to_agent "$agent" "$target" "$delivery_prompt" || return 1
   if [ "$agent" = "codex" ]; then
@@ -1221,7 +1245,14 @@ queue_prompt() {
     dispatch_log "queue-append-skipped agent=$agent transport=$transport (lock unavailable)"
     return 1
   fi
-  printf '%s\t%s\t%s\t%s\n' "$expected_fp" "$cap_key" "$transport" "$prompt" >> "$(queue_file "$agent")"
+  if [[ "$cap_key" == team:* ]]; then
+    local staged; staged="$(live_temp_file team-queue)"
+    printf '%s\t%s\t%s\t%s\n' "$expected_fp" "$cap_key" "$transport" "$prompt" > "$staged"
+    if [ -f "$(queue_file "$agent")" ]; then awk -F '\t' '$2 !~ /^team:/' "$(queue_file "$agent")" >> "$staged"; fi
+    mv "$staged" "$(queue_file "$agent")"
+  else
+    printf '%s\t%s\t%s\t%s\n' "$expected_fp" "$cap_key" "$transport" "$prompt" >> "$(queue_file "$agent")"
+  fi
   release_queue_lock "$agent"
 }
 
@@ -1241,6 +1272,10 @@ deliver_or_queue_prompt() {
     return 0
   else
     send_status=$?
+  fi
+  if [ "$send_status" -eq 5 ]; then
+    dispatch_log "assignment-suppressed agent=$agent label=$label transport=$transport"
+    return 0
   fi
   if [ "$send_status" -eq 4 ]; then
     printf '%s [mercury-live] recorded %s for %s in %s (auto input disabled)\n' \
@@ -1353,6 +1388,12 @@ flush_agent_queue() {
     return 0
   else
     send_status=$?
+  fi
+  if [ "$send_status" -eq 5 ]; then
+    drop_first_queue_entry "$file"
+    release_queue_lock "$agent"
+    dispatch_log "assignment-suppressed agent=$agent transport=$transport queued=1"
+    return 0
   fi
   if [ "$send_status" -eq 4 ]; then
     drop_first_queue_entry "$file"
@@ -1939,6 +1980,7 @@ setup_pipes() {
 }
 
 dispatch_baton() {
+  team_delivery_gate "" default || return 0
   local snapshot="$1" expected_fp="$2"
   local task_id from to status updated _hash
   IFS='|' read -r task_id from to status updated _hash <<EOF
@@ -2070,7 +2112,6 @@ watch_log_shard() {
 
 # codex — 2026-09-21 — protocol_version: 1: team events contain phase only, never blind content.
 poll_team_state() {
-  [ "$AUTO_HANDOFF" = 1 ] || return 0
   [ -f "$COLLAB/state/team.json" ] || [ -f "$COLLAB/state/registration.json" ] || return 0
   [ -x "$LIVE_SELF_DIR/mercury-team" ] || return 0
   local summary revision phase last agent stamp prompt
@@ -2081,17 +2122,28 @@ poll_team_state() {
     exit 1 if $r == 0 && ($p eq "formed" || $p eq "unassigned");
     my %ok=map {$_=>1} qw(codex claude-code);
     ($l,$v)=("-","-") unless $p eq "formed" && defined($l) && defined($v) && $ok{$l} && $ok{$v} && $l ne $v;
-    print "$r $p $l $v";
+    print "$r $p $l $v ".($s->{work_mode}//"dual")." ".($s->{active_agent}//"unassigned")." ".($s->{mode_revision}//0);
   ')" || return 0
   [ -n "$summary" ] || return 0
-  local lead reviewer role
-  read -r revision phase lead reviewer <<< "$summary"
+  local lead reviewer role mode active mode_revision transport
+  read -r revision phase lead reviewer mode active mode_revision <<< "$summary"
+  [ "$AUTO_HANDOFF" = 1 ] || [ "$mode_revision" -gt 0 ] || return 0
+  transport=handoff
+  [ "$mode_revision" -eq 0 ] || transport=assignment
   for agent in codex claude-code; do
     stamp="$LIVE_DIR/last-team-$agent"
     last="$(cat "$stamp" 2>/dev/null || true)"
     [ "$last" != "$summary" ] || continue
     # claude-code — 2026-09-22 — protocol_version: 1: role changes (dashboard, verbal or competition) name each
     # agent's own role. Wording is provenance-neutral: formation may come from agreeing ballots, not the Operator.
+    if [ "$mode" = single ]; then
+      if [ "$agent" = "$active" ]; then
+        role="You are the active single agent: work independently on the Operator task without peer review. Complete your own checks and record completion; do not wait for or request the other agent. Do not take over its locks, shards or unfinished task without a safe handoff."
+      else
+        role="STAND DOWN. $active is working independently. Safely pause current work, record unfinished work in your own log and release finished claims; then wait. Do not implement, review, dispatch work or update project documents until reassigned."
+      fi
+      prompt="Mercury assignment change: expected revision=$revision; Single-agent mode, active=$active. Run mercury team status first; if changed, follow current state and ignore this stale notice. $role Saved lead=$lead reviewer=$reviewer will resume when the Operator selects Dual agents. Acknowledge briefly; never restart completed work."
+    else
     case "$phase:$lead" in
       formed:codex|formed:claude-code)
         if [ "$agent" = "$lead" ]; then role=LEAD; else role=REVIEWER; fi
@@ -2101,7 +2153,9 @@ poll_team_state() {
       *)
     prompt="Mercury team update: expected phase=$phase revision=$revision. Run mercury team status and mercury team guide. If the revision or phase differs, use the current state and ignore stale instructions. Competition authorizes each independent pass without a HANDOFF baton; continue only your missing submission or score. Keep blind material private and never read state/team.json directly. If formed, honor current roles and coordinate the next authorized task through HANDOFF; never restart a completed first job. If awaiting-operator, only the bootstrap registrar asks the Operator to decide; both agents wait for that decision." ;;
     esac
-    if deliver_or_queue_prompt "$agent" "team phase=$phase revision=$revision" "$prompt" "-" "team:$revision:$phase" handoff; then
+    if [ "$mode_revision" -gt 0 ]; then prompt="Dual-agent mode restored. $prompt"; fi
+    fi
+    if deliver_or_queue_prompt "$agent" "team phase=$phase revision=$revision" "$prompt" "-" "team:$revision:$phase" "$transport"; then
       printf '%s\n' "$summary" > "$stamp"
     fi
   done
@@ -2168,6 +2222,7 @@ watch_handoff() {
 # static state). Returns 0 always; every action is durable (ledger + dispatch.log). On a fresh install
 # (no HANDOFF, no actionable baton) it does NOTHING: no ledger, no dispatch — that is the idle guarantee.
 baton_reconcile_tick() {
+  team_delivery_gate "" default || return 0
   shutdown_active && return 0
   local snapshot fp task_id from to status updated _hash now backoff shift_n attempts
   snapshot="$LIVE_DIR/handoff-reconcile-stable"
@@ -2568,6 +2623,7 @@ upsert_state() {
 # ONE reconcile-style tick of the phase walker. Idempotent, atomic, always returns 0 under set -e.
 # Idle on: AUTO_HANDOFF off | no active plan | autonomy off | plan terminal. Never touches a plain baton.
 phase_walker_tick() {
+  team_delivery_gate "" default || return 0
   shutdown_active && return 0
   [ "$AUTO_HANDOFF" = "1" ] || return 0
   local id; id="$(active_plan_id)"; [ -n "$id" ] || return 0
@@ -2589,6 +2645,7 @@ phase_walker_tick() {
   fi
 
   acquire_plan_lock "$id" || return 0
+  if ! team_delivery_gate "" default; then release_plan_lock "$id"; return 0; fi
 
   read_plan_meta "$id"
   # BOOTSTRAP: first sight of an active autonomy-on plan -> start at phase 1 (dispatch-pending).

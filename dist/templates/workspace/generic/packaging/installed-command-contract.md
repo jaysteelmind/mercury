@@ -1,3 +1,4 @@
+<!-- codex — 2026-09-23 — protocol_version: 1: single-agent operational assignment -->
 <!-- codex — 2026-09-23 — protocol_version: 1: dashboard repository release status -->
 <!-- codex — 2026-09-23 — protocol_version: 1: shutdown fallback and confirmed interruption -->
 <!-- codex — 2026-09-21 — protocol_version: 1: competition and persistent team roles -->
@@ -1196,3 +1197,22 @@ Panel-state tests use private local Git repositories (annotated and lightweight 
 version rollover, legacy dates, offline/slow probes, unsafe metadata, changed current pointers, source
 origins and cached polling. Panel-design tests cover footer status, compact widths, stale/expired or
 wrong-version observations and preserved exit controls. Neither test uses the production channel.
+
+Single-agent assignment — codex, 2026-09-23, protocol_version: 1:
+Team state stores work_mode (dual/single), active_agent and mode_revision alongside saved permanent
+lead/reviewer roles. Missing fields in legacy records default to dual/unassigned/0 without writes;
+invalid fields fail closed. Mode changes use the existing atomic lock/revision/history transaction.
+Single defaults to the lead or Claude if unassigned. Explicit agent choices are allowed; unresolved
+competition refuses mode changes. Roles and competition evidence survive every mode switch.
+The agent row offers single choices (lead first) and Dual agents using its existing Left/Right/y
+control; cancel, invalid record, stale revision and hidden-row protections apply to mode changes too.
+The collector shows SOLO/STAND BY, NOT REQUIRED review and paused automatic handoff in solo.
+Ordinary automated delivery is suppressed for both agents, including already queued work; current
+assignment notices still reach both with safe-input gating. New team notices replace older queued
+team notices and take priority. Delivery checks revision again before terminal submission. A notice
+never invokes Codex goal resume. The plan walker parks in solo and on unverifiable team status.
+The current single agent owns document updates/shutdown saves even when it is the saved reviewer;
+mode/role revision changes invalidate old receipts/checkpoints. Returning dual restores saved roles.
+STARTUP/PROTOCOL document the review waiver, safe stand-down, preserved locks/shards and current-state
+revalidation; the application never interrupts a busy turn merely to change mode. The team-wake
+fixture pins its runtime directory as well as HOME/COLLAB to prevent inherited live-state writes.

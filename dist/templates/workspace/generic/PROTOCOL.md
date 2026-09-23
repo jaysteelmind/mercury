@@ -1,3 +1,4 @@
+<!-- codex — 2026-09-23 — protocol_version: 1: single-agent operational assignment -->
 <!-- codex — 2026-09-21 — protocol_version: 1: competition and persistent team roles -->
 <!-- codex — 2026-09-18T19:13:35-05:00 — protocol_version: 1: canonical repository binding -->
 <!-- codex — 2026-09-18T14:45:36-05:00 — protocol_version: 1: Claude RD-1 through RD-4 accepted -->
@@ -83,6 +84,28 @@ record acceptance criteria and file claims in HANDOFF, then cooperate as lead an
 normal loop. Both must help improve the result; losing the competition does not discard good ideas.
 Role reassignment can interrupt competition at any time on explicit Operator direction; evidence is
 retained. Completed competitions never restart automatically on a later launch.
+
+## Single-agent work mode
+The Operator may temporarily choose one active agent through the dashboard assignment line or
+`mercury team mode single|codex|claude-code|dual --expect-revision N --operator-request 'actual instruction'`.
+The initial single choice is the saved lead, or Claude if unassigned; explicit agent choices override
+that default. `work_mode` and `active_agent` in team status govern this exception. Saved permanent
+lead/reviewer roles and competition evidence remain intact, and the mode persists until changed.
+Unfinished competition must be resolved or explicitly ended through role assignment first.
+
+In single mode the selected agent completes Operator-authorized work independently, with appropriate
+verification and documentation, without peer review or review handoffs. It can mark its own task done;
+report that the task used single-agent mode rather than claiming independent review. The other agent
+must safely pause, record unfinished work in its own log, release finished claims and stand down until
+reassigned. Existing locks, shards and unfinished batons are never silently transferred. Both panes
+remain open. Mercury suppresses ordinary automated work/peer/presence wakes and parks review plans;
+assignment notices still reach both agents at a safe prompt. It does not interrupt a running turn.
+Explicit document updates and shutdown saving use only the selected active agent.
+
+Returning to dual mode restores the saved lead/reviewer pair and the normal loop below. Check current
+team state and HANDOFF before proceeding, ignore obsolete notices, and never restart completed work.
+No review waiver applies when team state is invalid or when dual mode is active. This operational
+exception applies on Mercury itself as well as other projects, when the Operator selects it.
 
 ## Collaboration Loop
 The Mercury application role assignment above takes precedence where it differs from these defaults.

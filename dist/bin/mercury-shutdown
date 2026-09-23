@@ -59,6 +59,10 @@ sub current_team {
  local @ENV{qw(MERCURY_HOME MERCURY_COLLAB MERCURY_PROJECT_ID)}=($root,$collab,$id);
  my($ok,$raw)=command("$app/bin/mercury-team",'status');my $t=$ok?eval{$json->decode($raw)}:undef;
  ref($t) eq 'HASH' && ($t->{project_id}//'') eq $id && defined($t->{revision}) or fail('cannot verify the project lead');
+ if(($t->{work_mode}//'dual') eq 'single') {
+  ($t->{active_agent}//'') =~ /^(codex|claude-code)$/ or fail('cannot verify the active single agent');
+  return {%$t,lead=>$t->{active_agent}};
+ }
  if(($t->{phase}//'') eq 'unassigned') {
   # This is an Operator-authorized save assignee, not a persistent team reassignment.
   return {%$t,lead=>'claude-code'};
@@ -141,12 +145,13 @@ sub prompt {
  my $intro="Operator selected $choice for this project. First check the request is still active with ".join(' ',map {quote_arg($_)} "$app/bin/mercury-shutdown",'status',$collab,$id,$s->{request_id}).". If its phase is neither starting nor saving, or launch differs, ignore this request. ";
  if($agent ne $s->{lead}) {
   fail('only the save assignee receives a document update request') if $documents;
-  my $role=($s->{team_phase}//'') eq 'unassigned'?'No team roles are assigned; Claude is the document updater for this exit.':'You are the reviewer.';
+  my $role=($s->{work_mode}//'dual') eq 'single'?'You are standing down in single-agent mode.':($s->{team_phase}//'') eq 'unassigned'?'No team roles are assigned; Claude is the document updater for this exit.':'You are the reviewer.';
   return $intro."$role Stop starting new work and stand by for this session to close. Do not update project documentation or create a shutdown checkpoint. No reply is required. The selected updater ($s->{lead}) alone saves the documentation. Other project sessions are unaffected.";
  }
  my $begin=join(' ',map {quote_arg($_)} "$app/bin/mercury-shutdown",'begin',$collab,$id,$s->{request_id},$agent);
  my $path=checkpoint_path($s,$agent);my $ack=join(' ',map {quote_arg($_)} "$app/bin/mercury-shutdown",'acknowledge',$collab,$id,$s->{request_id},$agent,$path);
- my $role=($s->{team_phase}//'') eq 'unassigned'?
+ my $role=($s->{work_mode}//'dual') eq 'single'?
+  'You are the active single agent. Recheck mercury team status and stop if the active agent, mode or revision changed.':($s->{team_phase}//'') eq 'unassigned'?
   'No lead is assigned. The Operator explicitly defaults this document update to Claude; this does not assign team roles or transfer implementation ownership. Recheck that the team is still unassigned.':
   'You are the current lead. Recheck mercury team status and stop if the lead or revision changed.';
  if($documents) {
@@ -279,7 +284,7 @@ if($action eq 'start' || $action eq 'start-documents') {
  $given_live eq $live && $cp =~ /^%\d+$/ && $dp =~ /^%\d+$/ && $launch =~ /^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/ or fail('invalid runtime binding');
  my($socket)=($ENV{TMUX}//'') =~ /\A(.+),\d+,\d+\z/;defined($socket)&&$socket =~ m{\A/} or fail('missing tmux server binding');
  my $s={protocol_version=>1,purpose=>$purpose,project_id=>$id,collab=>$collab,app=>$app,session=>$session,claude_pane=>$cp,codex_pane=>$dp,launch_id=>$launch,socket=>$socket};
- my $team=current_team($purpose);@{$s}{qw(lead team_revision team_phase)}=@{$team}{qw(lead revision phase)};
+ my $team=current_team($purpose);@{$s}{qw(lead team_revision team_phase work_mode)}=@{$team}{qw(lead revision phase work_mode)};
  my($ok,$raw)=tm($s,'list-sessions','-F','#{session_id}|#{session_created}|#{session_name}');
  my($found)=grep {/\A\$\d+\|\d+\|\Q$session\E\z/} split /\n/,$raw;
  $ok && defined($found) or fail('session unavailable');@{$s}{qw(session_id session_created)}=split /\|/,$found;
@@ -309,7 +314,7 @@ if($action eq 'deliver') {
 if($action eq 'force') {
  ($s->{purpose}//'') eq 'shutdown' && ($s->{phase}//'') =~ /^(starting|failed)$/ && $s->{force_available} && !keys(%{$s->{acks}||{}}) or fail('Force shutdown is not available for this request');
  inspect_session($s);lead_probe($s);
- my $fresh={map {$_=>$s->{$_}} qw(protocol_version purpose project_id collab app session claude_pane codex_pane launch_id socket lead team_revision team_phase session_id session_created)};
+ my $fresh={map {$_=>$s->{$_}} qw(protocol_version purpose project_id collab app session claude_pane codex_pane launch_id socket lead team_revision team_phase work_mode session_id session_created)};
  $fresh->{forced_from}=$request;$fresh->{interrupt_pending}=1;
  launch_worker($fresh,$s->{timeout},$lock);
 }

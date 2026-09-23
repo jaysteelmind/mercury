@@ -1,3 +1,4 @@
+<!-- codex — 2026-09-23 — protocol_version: 1: single-agent operational assignment -->
 <!-- codex — 2026-09-23 — protocol_version: 1: shutdown fallback and confirmed interruption -->
 <!-- codex — 2026-09-21 — protocol_version: 1: competition and persistent team roles -->
 <!-- codex — 2026-09-21 — protocol_version: 1: free-form optional onboarding context -->
@@ -117,6 +118,28 @@ file claims, immutable facts and the HANDOFF holder. Record updated documents, v
 outstanding in the requested own-note checkpoint, then acknowledge only after saving. This action keeps
 both agents and tmux open. The reviewer receives no document-update request. Stale/cancelled requests
 must not be resumed; normal work can resume after completion or cancellation.
+
+## Single-agent assignment — check with team status
+`mercury team status` also reports `work_mode` and `active_agent`. Missing mode in older state means
+normal dual-agent collaboration. A single-agent assignment overrides the normal two-agent loop,
+review requirement, historical role assignment and automated HANDOFF continuation until changed.
+The dashboard assignment line offers **Single: Codex**, **Single: Claude** and **Dual agents**.
+The first single choice is the saved lead, or Claude when unassigned. Left/Right selects, y confirms.
+Saved lead/reviewer roles remain intact for the return to dual mode; the mode persists across launches.
+
+If `work_mode` is `single` and you are `active_agent`, handle the Operator's task independently,
+run appropriate checks, update your own records and report completion without waiting for peer review.
+You may mark your own authorized task done. Do not take another agent's locks, shards or unfinished
+baton silently. Explicit document updates and shutdown saves belong to you during this mode.
+If you are the other agent, **stand down**: safely pause current work, record unfinished work in your
+own log and release finished claims; then wait. Do not implement, review or update documents while
+standing down. Ignore old automated work wakes after checking the current assignment.
+Mercury suspends automatic handoffs, peer wakes and review plans in single mode. Both panes remain
+open; a busy agent receives its assignment notice at the next safe empty prompt, without forced Esc.
+When the Operator selects Dual agents, both agents recheck current status and HANDOFF, restore the
+saved lead/reviewer workflow and continue only outstanding authorized work. Never restart completed
+work or treat an obsolete queued notice as a new assignment. Invalid team state is a diagnostic,
+never permission to invent a mode or role.
 
 ## Do this now, in order
 1. **Identify yourself.** You were told your agent name. Use that name in every file you write and every
