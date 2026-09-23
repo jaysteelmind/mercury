@@ -153,13 +153,17 @@ sub run_team {
  pipe(my $r,my $w) or return (-1,'cannot create pipe');
  my $pid=fork();return (-1,'cannot start team command') unless defined $pid;
  # The Operator acts at this terminal: drop any inherited agent identity so history records the Operator.
- if(!$pid){setsid();close $r;open STDOUT,'>&',$w;open STDERR,'>&',$w;close $w;open STDIN,'<','/dev/null';delete $ENV{MERCURY_AGENT};
-  exec 'perl',"$RealBin/../packaging/team.pl",$binding[0],$binding[1],@args or POSIX::_exit(127);
+ # Status and changes go through bin/mercury-team, which validates the home, binding and project record
+ # (including provisional/invalid state) at use time, never a cached snapshot. Only explicit bindings pass.
+ if(!$pid){setsid();close $r;open STDOUT,'>&',$w;open STDERR,'>&',$w;close $w;open STDIN,'<','/dev/null';
+  my ($root)=$binding[0] =~ m{\A(/.+)/projects/\Q$binding[1]\E\z};defined($root) or POSIX::_exit(126);
+  delete @ENV{grep {/^MERCURY_/} keys %ENV};@ENV{qw(MERCURY_HOME MERCURY_COLLAB MERCURY_PROJECT_ID)}=($root,$binding[0],$binding[1]);
+  exec "$RealBin/mercury-team",@args or POSIX::_exit(127);
  }
  close $w;
  eval{local $SIG{ALRM}=sub{die "timeout\n"};alarm 6;local $/;$out=<$r>//'';alarm 0;waitpid($pid,0);$rc=$?>>8};alarm 0;
  if($@){kill 'TERM',-$pid;sleep .05;kill 'KILL',-$pid;waitpid($pid,0);($rc,$out)=(-1,'team command timed out')}
- close $r;return ($rc,$out);
+ close $r;$out='panel binding is not a Mercury project collaboration' if $rc==126;return ($rc,$out);
 }
 sub first_line {my $t=clean((grep {/\S/} split /\n/,$_[0]//'')[0]//'unavailable');$t =~ s/^mercury team:\s*//;return $t}
 sub say_notice {my($label,$tone,$detail,$secs)=@_;$notice={label=>$label,tone=>$tone,detail=>$detail//'',until=>time()+($secs//8)}}
@@ -173,6 +177,7 @@ my %controls=(team=>{
  apply=>sub{my ($c,$v)=@_;my ($rc,$out)=run_team('set',$v,'--expect-revision',$c->{revision},'--operator-request',"Operator changed roles from the Mercury dashboard: $role_text{$v}.");
   return $rc==0?(1,"$role_text{$v}; Mercury will prompt both agents"):(0,first_line($out))},
 });
+# codex — 2026-09-23 — protocol_version: 1: discard the selection and its pending revision together.
 sub leave {($sel,$pending,$ctl)=(undef,undef,{})}
 sub move {
  my ($d)=@_;return unless @visible_rows;($pending,$ctl,$notice)=(undef,{},undef);
@@ -184,20 +189,33 @@ sub step {
  if(!defined $pending){my ($v,$why)=$c->{begin}->();unless($v){say_notice('CONTROL UNAVAILABLE','amber',$why);return}$ctl=$v;$pending=$v->{current}}
  my @o=@{$c->{options}};my ($i)=grep {$o[$_] eq $pending} 0..$#o;$i//=($d>0?-1:0);$pending=$o[($i+$d)%@o];
 }
+sub visible {
+ # Re-measure and re-lay out now: a SIGWINCH may be queued behind the keys being processed.
+ dimensions();render($state||{},0,0,ui());return defined($sel) && grep {$_ eq $sel} @visible_rows;
+}
 sub apply {
  return unless defined($sel) && $controls{$sel} && defined($pending);
+ unless(visible()){leave();return}
  if($pending eq ($ctl->{current}//'')){say_notice('NO CHANGE','muted',$controls{$sel}{text}{$pending}.' is already current',4);$pending=undef;return}
  my ($ok,$msg)=$controls{$sel}{apply}->($ctl,$pending);$pending=undef;$ctl={};
  my $done=$controls{$sel}{done};$ok?say_notice($done,'green',$msg,10):say_notice('CHANGE REFUSED','red',$msg,12);
  # Restart the collector now so the applied value replaces the old observation without waiting a cycle.
  if($ok){stop_worker();$last_start=0}
 }
+# Input is a byte stream: sequences may split across reads. Keep unfinished input; an ESC with nothing
+# after it for ESC_WAIT seconds is a standalone Escape, while a stalled partial sequence is dropped.
+my ($inbuf,$in_at)=('',0);my $ESC_WAIT=.15;
 sub handle_keys {
- my ($chunk)=@_;$touched=time();
- while(length $chunk){
-  if($chunk =~ s/^\e[\[O]([0-9;]*)([A-Za-z~])//){my $k=$2;move(-1) if $k eq 'A';move(1) if $k eq 'B';step(1) if $k eq 'C';step(-1) if $k eq 'D';next}
-  if($chunk =~ s/^\e//){leave() if defined $sel;next}
-  my $k=substr($chunk,0,1,'');
+ my ($chunk)=@_;if(length $chunk){$inbuf.=$chunk;$in_at=time();$touched=time()}
+ $inbuf=substr($inbuf,-4096) if length($inbuf)>4096;
+ while(length $inbuf){
+  if($inbuf =~ s/^\e(?:\[[0-9;?]*|O)([A-Za-z~])//){my $k=$1;move(-1) if $k eq 'A';move(1) if $k eq 'B';step(1) if $k eq 'C';step(-1) if $k eq 'D';next}
+  if($inbuf =~ /^\e(?:\[[0-9;?]*|O)?\z/){
+   last if time()-$in_at<$ESC_WAIT;
+   leave() if $inbuf eq "\e" && defined $sel;$inbuf='';last;
+  }
+  if($inbuf =~ s/^\e//){leave() if defined $sel;next}
+  my $k=substr($inbuf,0,1,'');
   if(($k eq 'y' || $k eq 'Y')){apply()}
  }
 }
@@ -235,10 +253,13 @@ while(1){
   if($state || time()-$begin>6){$state||={name=>'Project record unavailable',repo=>'',stage=>'Snapshot unavailable'};
    print clean($state->{name})."\npowered by MERCURY\nHost: ".clean($host)."\nRepository: ".clean($state->{repo})."\nStage: ".clean($state->{stage})."\n";last}
  }else{
-  if($keys && $keys->can_read(0)){my $n=sysread(STDIN,my $chunk,256);if(defined($n) && $n){handle_keys($chunk)}else{$keys=undef}}
   if($resized){dimensions();$resized=0;$last_draw=''}
+  if($keys && $keys->can_read(0)){my $n=sysread(STDIN,my $chunk,256);if(defined($n) && $n){handle_keys($chunk)}else{$keys=undef}}
+  elsif(length $inbuf){handle_keys('')}
   my $age=$last_received?int(time()-$last_received):0;my $stale=$last_received?$age>10:time()-$begin>10;
-  my @lines=render($state||{},$age,$stale,ui());my $view=join("\r\n",@lines);
+  my @lines=render($state||{},$age,$stale,ui());
+  # A selected row that is no longer rendered (resize, collector change) loses its selection and choice.
+  if(defined($sel) && !grep {$_ eq $sel} @visible_rows){leave();@lines=render($state||{},$age,$stale,ui())}my $view=join("\r\n",@lines);
   if($view ne $last_draw){print $base,"\e[H",join("\r\n",map {$_ . "\e[K"} @lines),"\e[J";$last_draw=$view}
  }
  sleep .1;

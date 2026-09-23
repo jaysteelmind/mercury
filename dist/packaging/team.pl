@@ -171,8 +171,9 @@ file claims in HANDOFF.md; resume normal collaboration and review, with no conti
 At any time, if the Operator explicitly requests a role change, either agent reads current status
 and runs: mercury team set claude-code --expect-revision N --operator-request 'actual instruction'
 This sets the complementary reviewer, ends any unfinished competition, and retains its evidence.
-`set unassigned` clears both roles the same way. The Operator can also change roles from the
-dashboard (key r); Mercury then prompts both agents with their new roles.
+`set unassigned` clears both roles the same way. The Operator can also change roles on the
+dashboard: Up/Down to the team row, Left/Right to choose, y to apply. Mercury then prompts both
+agents with their new roles.
 state/team.json is authoritative; do not hand-edit it or registration.json. project.md may summarize
 the assignment by linking that authority. Historical roles do not override current team status.
 Notify the peer via your own handoff log. Update the current HANDOFF with the baton holder's agreement,

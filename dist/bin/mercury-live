@@ -2014,13 +2014,14 @@ poll_team_state() {
     stamp="$LIVE_DIR/last-team-$agent"
     last="$(cat "$stamp" 2>/dev/null || true)"
     [ "$last" != "$summary" ] || continue
-    # claude-code — 2026-09-22 — protocol_version: 1: role changes (dashboard or verbal) name each agent's own role.
+    # claude-code — 2026-09-22 — protocol_version: 1: role changes (dashboard, verbal or competition) name each
+    # agent's own role. Wording is provenance-neutral: formation may come from agreeing ballots, not the Operator.
     case "$phase:$lead" in
       formed:codex|formed:claude-code)
         if [ "$agent" = "$lead" ]; then role=LEAD; else role=REVIEWER; fi
-        prompt="Mercury role change: team revision=$revision sets lead=$lead reviewer=$reviewer; you ($agent) are now the $role. The Operator made this change. Run mercury team status to confirm; if the revision differs, use the current state. Apply the new roles from your next action: finish or hand off in-progress work through HANDOFF under the new roles, agree any file-lock transfer through your own log, and never restart completed work. Keep this acknowledgement brief." ;;
+        prompt="Mercury role change: team revision=$revision sets lead=$lead reviewer=$reviewer; you ($agent) are now the $role. Run mercury team status to confirm; if the revision differs, use the current state. Apply the new roles from your next action: finish or hand off in-progress work through HANDOFF under the new roles, agree any file-lock transfer through your own log, and never restart completed work. Keep this acknowledgement brief." ;;
       unassigned:*)
-        prompt="Mercury role change: team revision=$revision; roles are now unassigned (no lead or reviewer). The Operator made this change. Run mercury team status to confirm; if the revision differs, use the current state. Standing Operator assignments in the project brief or protocol still apply. Finish or safely pause in-progress work through HANDOFF and wait for Operator direction before new work. Keep this acknowledgement brief." ;;
+        prompt="Mercury role change: team revision=$revision; roles are now unassigned (no lead or reviewer). Run mercury team status to confirm; if the revision differs, use the current state. Standing Operator assignments in the project brief or protocol still apply. Finish or safely pause in-progress work through HANDOFF and wait for Operator direction before new work. Keep this acknowledgement brief." ;;
       *)
     prompt="Mercury team update: expected phase=$phase revision=$revision. Run mercury team status and mercury team guide. If the revision or phase differs, use the current state and ignore stale instructions. Competition authorizes each independent pass without a HANDOFF baton; continue only your missing submission or score. Keep blind material private and never read state/team.json directly. If formed, honor current roles and coordinate the next authorized task through HANDOFF; never restart a completed first job. If awaiting-operator, only the bootstrap registrar asks the Operator to decide; both agents wait for that decision." ;;
     esac

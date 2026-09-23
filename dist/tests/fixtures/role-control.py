@@ -1,4 +1,5 @@
 # claude-code — 2026-09-22 — protocol_version: 1: Operator role control from the dashboard
+# codex — 2026-09-23 — protocol_version: 1: inspect stored state while invalidating records; require visible stale candidate.
 """Role reassignment: team engine (unassigned option) and the dashboard control on a private tmux server.
 
 Disposable HOME, private tmux socket, inert agents. The dashboard runs with a hostile MERCURY_AGENT in its
@@ -44,6 +45,8 @@ with tempfile.TemporaryDirectory(prefix='mercury-role-control-') as temp:
     h = stored()['history'][-1]
     check('unassign recorded with reason and author', h['action'] == 'set' and h['lead'] == 'unassigned' and h['phase'] == 'unassigned' and 'Clear the roles' in h['reason'] and h['author'] == 'codex', h)
     check('unassigned state reloads as valid', team('status').returncode == 0 and team('guide').returncode == 0)
+    g = team('guide').stdout
+    check('guide describes the dashboard arrow sequence, not a stale key', 'Up/Down' in g and 'key r' not in g, g[-600:])
     check('unassign requires Operator text', team('set', 'unassigned', '--expect-revision', '2', '--operator-request', ' ').returncode != 0)
     check('decide cannot pick unassigned', team('decide', 'unassigned', '--expect-revision', '2', '--operator-request', 'x').returncode != 0)
     check('unknown role refused', team('set', 'operator', '--expect-revision', '2', '--operator-request', 'x').returncode != 0 and status()['revision'] == 2)
@@ -79,8 +82,12 @@ with tempfile.TemporaryDirectory(prefix='mercury-role-control-') as temp:
             if test(): return True
             time.sleep(.1)
         return False
-    def key(*keys): tx('send-keys', '-t', '%0', *keys); time.sleep(.3)
-    def revision(): return status()['revision']
+    def key(*keys):
+        tx('send-keys', '-t', '%0', *keys); time.sleep(.3)
+        # Escape has a bounded decoding delay. Do not inspect the old selected row and mistake it
+        # for the next selection while Escape is still queued in the panel.
+        if keys[-1:] == ('Escape',): assert wait(lambda: not picked()), shot()
+    def revision(): return stored()['revision'] if team_file.exists() else 0
     marker = '▸'
     def picked(): return next((l for l in shot().splitlines() if marker in l), '')
     def select_row(label, limit=12):
@@ -137,7 +144,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-role-control-') as temp:
         check('team state stays private', mode == 0o600, oct(mode))
         # A concurrent change between choosing and applying must not be overwritten.
         select_row('CODEX'); key('Left')
-        wait(lambda: 'Codex leads, Claude reviews' in picked())
+        check('stale-check candidate is visible before concurrent change', wait(lambda: 'Codex leads, Claude reviews' in picked()), shot())
         p = team('set', 'unassigned', '--expect-revision', str(start + 1), '--operator-request', 'Concurrent change by another path.')
         assert p.returncode == 0, p.stderr
         key('y')
@@ -150,6 +157,57 @@ with tempfile.TemporaryDirectory(prefix='mercury-role-control-') as temp:
         key('Escape'); wait(lambda: 'CODEX LEAD' in shot(), 12)
         select_row('CODEX'); key('Left'); key('y')
         check('dashboard can clear roles', wait(lambda: status()['phase'] == 'unassigned') and revision() == start + 4, status())
+        key('Escape')
+        base_rev = revision()
+        # R1: every status/apply goes through the validated mercury team boundary at use time.
+        record = collab/'project.md'; good_record = record.read_text()
+        select_row('CODEX'); key('Right')
+        check('choice pending before the record changes', wait(lambda: 'Codex leads, Claude reviews' in picked()), shot())
+        record.write_text(good_record.replace('state: ready', 'state: bogus'))
+        key('y')
+        check('invalid record refuses apply at use time', wait(lambda: 'CHANGE REFUSED' in shot()), shot())
+        check('invalid record leaves team state unchanged', revision() == base_rev and stored()['phase'] == 'unassigned')
+        key('Escape'); select_row('CODEX'); key('Right')
+        check('invalid record refuses to start a choice', wait(lambda: 'CONTROL UNAVAILABLE' in shot()) and 'Codex leads, Claude reviews' not in picked(), shot())
+        key('Escape')
+        record.write_text(good_record.replace('state: ready', 'state: provisional'))
+        select_row('CODEX'); key('Right')
+        check('provisional record refuses to start a choice', wait(lambda: 'CONTROL UNAVAILABLE' in shot()) and revision() == base_rev, shot())
+        key('Escape'); record.write_text(good_record)
+        wait(lambda: 'Rolecheck' in shot(), 6)
+        for label, original, invalid in (
+            ('unsupported schema', 'protocol_version: 1', 'protocol_version: 999'),
+            ('conflicting identity', 'project_id: rolecheck', 'project_id: another'),
+            ('provisional record', 'state: ready', 'state: provisional'),
+        ):
+            assert select_row('CODEX'), shot()
+            key('Right')
+            assert wait(lambda: 'Codex leads, Claude reviews' in picked()), shot()
+            before_state = team_file.read_bytes()
+            assert original in good_record
+            record.write_text(good_record.replace(original, invalid))
+            key('y')
+            check(label + ' refuses pending apply without changing state',
+                  wait(lambda: 'CHANGE REFUSED' in shot()) and team_file.read_bytes() == before_state, shot())
+            key('Escape'); record.write_text(good_record)
+        # R2: a choice whose row disappears is discarded and can never be applied.
+        select_row('CODEX'); key('Right')
+        wait(lambda: 'Codex leads, Claude reviews' in picked())
+        # Send y immediately after the resize, before waiting for the redraw.
+        tx('resize-window', '-t', 'dash', '-x', '24', '-y', '5')
+        key('y')
+        check('hidden choice is not applied after resize', revision() == base_rev, shot())
+        tx('resize-window', '-t', 'dash', '-x', '94', '-y', '18'); time.sleep(.6)
+        check('restored pane shows no stale selection or choice', wait(lambda: 'CODEX UNASSIGNED' in shot()) and 'ROLES ◀' not in shot() and marker not in shot(), shot())
+        key('y')
+        check('y after restore changes nothing', revision() == base_rev)
+        # R3: an arrow key split across the input read boundary still navigates; lone Escape still cancels.
+        tx('send-keys', '-t', '%0', '-l', 'x' * 255 + '\x1b[B'); time.sleep(.6)
+        check('arrow split across a read boundary selects a row', wait(lambda: 'REPO' in picked()), shot())
+        key('Escape')
+        check('standalone Escape still leaves selection', wait(lambda: marker not in shot()), shot())
+        tx('send-keys', '-t', '%0', '-l', 'x' * 254 + '\x1bOB')
+        check('SS3 arrow split across a read boundary selects a row', wait(lambda: 'REPO' in picked()), shot())
         key('Escape')
         # Narrow panes keep the selection, the choice and the hint within the width.
         tx('resize-window', '-t', 'dash', '-x', '44', '-y', '14')
@@ -168,5 +226,5 @@ with tempfile.TemporaryDirectory(prefix='mercury-role-control-') as temp:
         run('tmux', '-S', str(sock), 'kill-server')
     # Redirected output never enters interactive mode or reads keys.
     p = subprocess.run([str(src/'bin/mercury-panel'), str(collab), 'rolecheck'], input='\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\x1b[Cy', env=env, capture_output=True, text=True, timeout=20)
-    check('noninteractive panel ignores input', p.returncode == 0 and 'powered by MERCURY' in p.stdout and status()['phase'] == 'unassigned' and revision() == start + 4)
+    check('noninteractive panel ignores input', p.returncode == 0 and 'powered by MERCURY' in p.stdout and status()['phase'] == 'unassigned' and revision() == base_rev)
 print(f'{passed} passed, 0 failed')
