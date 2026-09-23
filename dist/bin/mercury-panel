@@ -1,6 +1,8 @@
 #!/usr/bin/env perl
 # codex — 2026-09-22 — protocol_version: 1
 # Compact, regular-weight dashboard. The bounded collector cannot stall pane rendering.
+# claude-code — 2026-09-22 — protocol_version: 1: row navigation (Up/Down rows, Left/Right options, y apply).
+# Rows gain actions through %controls; the team row changes roles through mercury team state.
 use strict;
 use warnings;
 use utf8;
@@ -21,17 +23,17 @@ my $unicode=($ENV{LC_ALL}||$ENV{LC_CTYPE}||$ENV{LANG}||'') =~ /utf-?8/i;
 my $host=decode('UTF-8',hostname());my ($height,$width,$screen)=(7,40,0);
 my ($worker,$pipe,$select,$buffer,$started,$last_start)=(0,undef,undef,'',0,0);
 my @retired;
-my ($base,$reset)=('','');my %paint=map {$_=>''} qw(orange muted white cyan green amber red attention redbg);
+my ($base,$reset)=('','');my %paint=map {$_=>''} qw(orange muted white cyan green amber red attention redbg select);
 if ($interactive && !$ENV{NO_COLOR}) {
  my $term=($ENV{COLORTERM}//'').':'.($ENV{TERM}//'');
  if ($term =~ /truecolor|24bit|-direct/) {
   $base="\e[22m\e[48;2;11;17;26m\e[38;2;176;186;200m";
-  @paint{qw(orange muted white cyan green amber red attention redbg)}=("\e[22;38;2;204;85;0m","\e[22;38;2;130;145;165m","\e[22;38;2;241;245;249m","\e[22;38;2;77;214;208m","\e[22;38;2;109;204;151m","\e[22;38;2;240;189;101m","\e[22;38;2;240;123;123m","\e[48;2;41;34;24m","\e[48;2;43;27;35m");
+  @paint{qw(orange muted white cyan green amber red attention redbg select)}=("\e[22;38;2;204;85;0m","\e[22;38;2;130;145;165m","\e[22;38;2;241;245;249m","\e[22;38;2;77;214;208m","\e[22;38;2;109;204;151m","\e[22;38;2;240;189;101m","\e[22;38;2;240;123;123m","\e[48;2;41;34;24m","\e[48;2;43;27;35m","\e[48;2;24;38;56m");
  } elsif ($term =~ /256color/ || $ENV{TMUX}) {
   $base="\e[22m\e[48;5;234m\e[38;5;249m";
-  @paint{qw(orange muted white cyan green amber red attention redbg)}=("\e[22;38;5;166m","\e[22;38;5;245m","\e[22;38;5;255m","\e[22;38;5;80m","\e[22;38;5;78m","\e[22;38;5;222m","\e[22;38;5;210m","\e[48;5;235m","\e[48;5;52m");
+  @paint{qw(orange muted white cyan green amber red attention redbg select)}=("\e[22;38;5;166m","\e[22;38;5;245m","\e[22;38;5;255m","\e[22;38;5;80m","\e[22;38;5;78m","\e[22;38;5;222m","\e[22;38;5;210m","\e[48;5;235m","\e[48;5;52m","\e[48;5;237m");
  } else {
-  $base="\e[22;40;37m";@paint{qw(orange muted white cyan green amber red attention redbg)}=("\e[22;33m","\e[22;37m","\e[22;37m","\e[22;36m","\e[22;32m","\e[22;33m","\e[22;31m","\e[40m","\e[40m");
+  $base="\e[22;40;37m";@paint{qw(orange muted white cyan green amber red attention redbg select)}=("\e[22;33m","\e[22;37m","\e[22;37m","\e[22;36m","\e[22;32m","\e[22;33m","\e[22;31m","\e[40m","\e[40m","\e[44m");
  }
  $reset="\e[0m".$base;
 }
@@ -42,7 +44,8 @@ sub stop_worker {
  }
  close $pipe if $pipe;($pipe,$select,$buffer)=(undef,undef,'');
 }
-END {stop_worker();print STDOUT "\e[0m\e[?25h\e[?1049l" if $screen}
+my $tty_mode='';my @visible_rows;
+END {stop_worker();print STDOUT "\e[0m\e[?25h\e[?1049l" if $screen;system('stty',$tty_mode) if $tty_mode}
 for(qw(INT TERM HUP QUIT)){$SIG{$_}=sub{exit 0}}
 my $resized=1;$SIG{WINCH}=sub{$resized=1};
 sub start_worker {
@@ -72,18 +75,24 @@ sub draw {
  if($total>$max && $max>0){$out.=($unicode?'…':'~');$remaining--}return ($out,$remaining);
 }
 sub render {
- my ($s,$age,$stale)=@_;my $sep=$unicode?' · ':' | ';my $dot=$unicode?'●':'*';my $diamond=$unicode?'◆':'!';my $arrow=$unicode?'→':'>';
+ my ($s,$age,$stale,$ui)=@_;$ui||={};my $sep=$unicode?' · ':' | ';my $dot=$unicode?'●':'*';my $diamond=$unicode?'◆':'!';my $arrow=$unicode?'→':'>';
  my $name=$s->{name}//'Loading project';my $repo=$s->{repo}//'';my $task=$s->{task}//'Reading project state';my $stage=$s->{stage}//'LOADING';my $next=$s->{next}//'Unassigned';
  my $att=$s->{attention}||{label=>'READING STATE',tone=>'muted',detail=>''};
  $att={label=>'STATUS STALE',tone=>'amber',detail=>'Collector unavailable; showing previous observation'} if $stale;
+ $att=$ui->{att} if $ui->{att};
  my $checks=$s->{checks}||{label=>'NOT RECORDED',tone=>'muted'};my $review=$s->{review}||{label=>'NOT RECORDED',tone=>'muted'};
  my $co=$s->{coordinator}||{label=>'NOT OBSERVED',tone=>'muted'};
  my $git=$s->{git}||{label=>'UNAVAILABLE',branch=>'',tone=>'muted'};
  my $tone=sub{return $stale?'muted':($_[0]||'muted')};
  my $roles=$s->{roles}||{};my $agents=$s->{agents}||{};
+ @visible_rows=();
  if($width<28 || $height<6){my @out=($paint{white}.clip($name,$width-1).$reset,$paint{muted}.clip('powered by MERCURY',$width-1).$reset,clip($host,$width-1),clip($repo,$width-1),$paint{$att->{tone}}.clip($att->{label},$width-1).$reset);splice @out,$height if @out>$height;return @out}
- my $span=$width-1;my $limit=$span-4;my ($bar,$rule)=$unicode?('│','─'):('|','-');my @out;
- my $row=sub{my($parts,$bg)=@_;$bg=$paint{$bg//''}//'';my($body,$left)=draw($parts,$limit,$bg);push @out,$paint{muted}.$bar.$reset.' '.$bg.$body.(' 'x $left).$reset.' '.$paint{muted}.$bar.$reset};
+ my $span=$width-1;my $limit=$span-4;
+ # Control hints carry a short form for narrow panes so every choice stays readable.
+ if($att->{short} && cellwidth("  $att->{label}$sep$att->{detail}")>$limit && cellwidth($att->{detail})>$limit){$att={%$att,detail=>$att->{short}}}my ($bar,$rule)=$unicode?('│','─'):('|','-');my @out;
+ # The selected row carries a marker (legible without colour) and a highlight background.
+ my $row=sub{my($parts,$bg,$id)=@_;my $picked=defined($id) && $id eq ($ui->{sel}//'');$bg=$paint{$picked?'select':($bg//'')}//'';
+  my($body,$left)=draw($parts,$limit,$bg);push @out,$paint{muted}.$bar.$reset.($picked?$paint{cyan}.($unicode?'▸':'>').$reset:' ').$bg.$body.(' 'x $left).$reset.' '.$paint{muted}.$bar.$reset};
  my $edge=sub{my($left,$right,$parts)=@_;my($body,$space)=draw($parts,$span-4);push @out,$paint{orange}.$left.$paint{muted}.$rule.' '.$reset.$body.$paint{muted}.($rule x $space).$paint{orange}.$right.$reset};
  my @head=(piece($name,'white'),piece($sep.$host.' ','muted'));
  if(cellwidth(plain(\@head))+length($co->{label})+17<=$span-4){push @head,piece('  '.$dot.' COORDINATOR '.$co->{label}.' ',$tone->($co->{tone}))}
@@ -105,34 +114,111 @@ sub render {
   push @agent_parts,[piece("$dot ",$tone->($health->{tone})),piece($a eq 'codex'?'CODEX ':'CLAUDE '),piece(($roles->{$a}//'UNASSIGNED').' ','muted'),piece($health->{label},$tone->($health->{tone}))];
  }
  my @team=$paired->(@agent_parts);
+ if(($ui->{sel}//'') eq 'team' && defined $ui->{pending}){my($l,$r)=$unicode?('◀ ',' ▶'):('< ',' >');@team=([piece('ROLES ','muted'),piece($l,'cyan'),piece($ui->{pending},'white'),piece($r,'cyan')])}
  my $evidence=sub{my($label,$v)=@_;return [piece("$dot ",$tone->($v->{tone})),piece("$label ",'muted'),piece($v->{label},$tone->($v->{tone}))]};
  my @evidence_parts=($evidence->('CHECKS',$checks),$evidence->('REVIEW',$review));
  my @evidence=$paired->(@evidence_parts);
- my @body;push @body,\@repo_parts if $height>=7;
- push @body,[piece('TASK ','muted'),piece($task)];
+ my (@body,@ids);if($height>=7){push @body,\@repo_parts;push @ids,'repo'}
+ push @body,[piece('TASK ','muted'),piece($task)];push @ids,'task';
  # Reserve headline, attention and footer before adding less urgent details.
  my $budget=$height-3-@body;
  @team=() if @workflow+@team+@evidence>$budget;
  @workflow=($stage_parts) if @workflow+@team+@evidence>$budget;
  @evidence=($joined->(@evidence_parts)) if @workflow+@team+@evidence>$budget;
- push @body,@workflow,@team,@evidence;
+ push @body,@workflow,@team,@evidence;push @ids,('workflow')x@workflow,('team')x@team,('evidence')x@evidence;
  my $bg=$att->{tone} eq 'red'?'redbg':$att->{tone} eq 'amber'?'attention':'';
  my $attention=[piece("$diamond ".$att->{label},$att->{tone})];my $detail=$att->{detail}//'';
  my $inline=[@$attention,piece($sep.$detail)];
  if($detail && cellwidth(plain($inline))<=$limit){$attention=$inline;$detail=''}
  # Free-text check evidence is still labelled REPORTED; keep it when room remains.
  my $extra_attention=$detail && @body<$height-3?1:0;
- if($checks->{label} eq 'REPORTED' && $checks->{detail} && @body+$extra_attention<$height-3){push @body,[piece('REPORTED ','muted'),piece($checks->{detail})]}
- $row->($_) for @body;
- $row->($attention,$bg);
- $row->([piece($detail)],$bg) if $extra_attention;
+ if($checks->{label} eq 'REPORTED' && $checks->{detail} && @body+$extra_attention<$height-3){push @body,[piece('REPORTED ','muted'),piece($checks->{detail})];push @ids,'reported'}
+ $row->($body[$_],undef,$ids[$_]) for 0..$#body;
+ $row->($attention,$bg,'attention');
+ $row->([piece($detail)],$bg,'attention') if $extra_attention;
+ my %seen;@visible_rows=grep {!$seen{$_}++} @ids,'attention';
  my @footer=(piece('powered by ','muted'),piece('MERCURY ','orange'));
  push @footer,piece($sep.($stale?'STALE ': 'observed ').$age.'s ago ','muted') if $limit>=47;
+ push @footer,piece($sep.($unicode?'↑↓ select ':'arrows select '),'muted') if $limit>=62 && !defined($ui->{sel});
  $edge->($unicode?'╰':'+',$unicode?'╯':'+',\@footer);
  return @out;
 }
 my $json=JSON::PP->new->utf8->canonical;my $state;my ($last_draw,$last_received)=('',0);
-if($interactive){$screen=1;print "\e[?1049h\e[?25l"}
+# Row navigation. Up/Down select a row, Left/Right step through that row's options, y applies, Esc leaves.
+# Nothing changes without y. A row control is {begin, options, text, apply}; begin captures the
+# current value (and any revision) when the Operator first steps, so apply can refuse stale changes.
+my ($sel,$pending,$ctl,$touched,$notice)=(undef,undef,{},0,undef);
+sub run_team {
+ my @args=@_;my ($out,$rc)=('',-1);
+ pipe(my $r,my $w) or return (-1,'cannot create pipe');
+ my $pid=fork();return (-1,'cannot start team command') unless defined $pid;
+ # The Operator acts at this terminal: drop any inherited agent identity so history records the Operator.
+ if(!$pid){setsid();close $r;open STDOUT,'>&',$w;open STDERR,'>&',$w;close $w;open STDIN,'<','/dev/null';delete $ENV{MERCURY_AGENT};
+  exec 'perl',"$RealBin/../packaging/team.pl",$binding[0],$binding[1],@args or POSIX::_exit(127);
+ }
+ close $w;
+ eval{local $SIG{ALRM}=sub{die "timeout\n"};alarm 6;local $/;$out=<$r>//'';alarm 0;waitpid($pid,0);$rc=$?>>8};alarm 0;
+ if($@){kill 'TERM',-$pid;sleep .05;kill 'KILL',-$pid;waitpid($pid,0);($rc,$out)=(-1,'team command timed out')}
+ close $r;return ($rc,$out);
+}
+sub first_line {my $t=clean((grep {/\S/} split /\n/,$_[0]//'')[0]//'unavailable');$t =~ s/^mercury team:\s*//;return $t}
+sub say_notice {my($label,$tone,$detail,$secs)=@_;$notice={label=>$label,tone=>$tone,detail=>$detail//'',until=>time()+($secs//8)}}
+my %role_text=(codex=>'Codex leads, Claude reviews','claude-code'=>'Claude leads, Codex reviews',unassigned=>'No lead or reviewer (unassigned)');
+my %controls=(team=>{
+ options=>[qw(codex claude-code unassigned)], text=>\%role_text, done=>'ROLES UPDATED',
+ begin=>sub{my ($rc,$out)=run_team('status');my $t=$rc==0?eval{$json->decode($out)}:undef;
+  return (undef,first_line($out)) unless ref($t) eq 'HASH' && ($t->{project_id}//'') eq $binding[1] && defined($t->{revision});
+  my $now=($t->{phase}//'') eq 'formed'?$t->{lead}:($t->{phase}//'') eq 'unassigned'?'unassigned':'';
+  return ({current=>$now,revision=>$t->{revision}},'')},
+ apply=>sub{my ($c,$v)=@_;my ($rc,$out)=run_team('set',$v,'--expect-revision',$c->{revision},'--operator-request',"Operator changed roles from the Mercury dashboard: $role_text{$v}.");
+  return $rc==0?(1,"$role_text{$v}; Mercury will prompt both agents"):(0,first_line($out))},
+});
+sub leave {($sel,$pending,$ctl)=(undef,undef,{})}
+sub move {
+ my ($d)=@_;return unless @visible_rows;($pending,$ctl,$notice)=(undef,{},undef);
+ my ($i)=grep {$visible_rows[$_] eq ($sel//'')} 0..$#visible_rows;
+ $sel=defined($i)?$visible_rows[($i+$d)%@visible_rows]:$visible_rows[$d>0?0:-1];
+}
+sub step {
+ my ($d)=@_;return unless defined($sel) && $controls{$sel};my $c=$controls{$sel};$notice=undef;
+ if(!defined $pending){my ($v,$why)=$c->{begin}->();unless($v){say_notice('CONTROL UNAVAILABLE','amber',$why);return}$ctl=$v;$pending=$v->{current}}
+ my @o=@{$c->{options}};my ($i)=grep {$o[$_] eq $pending} 0..$#o;$i//=($d>0?-1:0);$pending=$o[($i+$d)%@o];
+}
+sub apply {
+ return unless defined($sel) && $controls{$sel} && defined($pending);
+ if($pending eq ($ctl->{current}//'')){say_notice('NO CHANGE','muted',$controls{$sel}{text}{$pending}.' is already current',4);$pending=undef;return}
+ my ($ok,$msg)=$controls{$sel}{apply}->($ctl,$pending);$pending=undef;$ctl={};
+ my $done=$controls{$sel}{done};$ok?say_notice($done,'green',$msg,10):say_notice('CHANGE REFUSED','red',$msg,12);
+ # Restart the collector now so the applied value replaces the old observation without waiting a cycle.
+ if($ok){stop_worker();$last_start=0}
+}
+sub handle_keys {
+ my ($chunk)=@_;$touched=time();
+ while(length $chunk){
+  if($chunk =~ s/^\e[\[O]([0-9;]*)([A-Za-z~])//){my $k=$2;move(-1) if $k eq 'A';move(1) if $k eq 'B';step(1) if $k eq 'C';step(-1) if $k eq 'D';next}
+  if($chunk =~ s/^\e//){leave() if defined $sel;next}
+  my $k=substr($chunk,0,1,'');
+  if(($k eq 'y' || $k eq 'Y')){apply()}
+ }
+}
+sub ui {
+ leave() if defined($sel) && time()-$touched>120;
+ $notice=undef if $notice && time()>$notice->{until};
+ my $ui={sel=>$sel};
+ if(defined $sel){
+  my $c=$controls{$sel};
+  if(defined $pending){my $t=$c->{text}{$pending}.($pending eq ($ctl->{current}//'')?' (current)':'');$ui->{pending}=$t}
+  my ($lr,$ud,$dot)=$unicode?('←/→','↑/↓',' · '):('left/right','up/down',' | ');
+  $ui->{att}=$notice||($c?{label=>'SELECTED',tone=>'cyan',detail=>"$lr choose${dot}y apply${dot}Esc done",short=>"$lr${dot}y apply${dot}Esc"}
+    :{label=>'SELECTED',tone=>'cyan',detail=>"$ud move${dot}no options on this row${dot}Esc done",short=>"$ud${dot}Esc"});
+ } elsif($notice){$ui->{att}=$notice}
+ return $ui;
+}
+my $keys;
+if($interactive){$screen=1;print "\e[?1049h\e[?25l";
+ my $saved=`stty -g 2>/dev/null`;chomp $saved;
+ if($saved ne '' && system('stty','-icanon','-echo','min','1','time','0')==0){$tty_mode=$saved;$keys=IO::Select->new(\*STDIN)}
+}
 my $begin=time();
 while(1){
  @retired=grep {waitpid($_,WNOHANG)==0} @retired;
@@ -149,9 +235,10 @@ while(1){
   if($state || time()-$begin>6){$state||={name=>'Project record unavailable',repo=>'',stage=>'Snapshot unavailable'};
    print clean($state->{name})."\npowered by MERCURY\nHost: ".clean($host)."\nRepository: ".clean($state->{repo})."\nStage: ".clean($state->{stage})."\n";last}
  }else{
+  if($keys && $keys->can_read(0)){my $n=sysread(STDIN,my $chunk,256);if(defined($n) && $n){handle_keys($chunk)}else{$keys=undef}}
   if($resized){dimensions();$resized=0;$last_draw=''}
   my $age=$last_received?int(time()-$last_received):0;my $stale=$last_received?$age>10:time()-$begin>10;
-  my @lines=render($state||{},$age,$stale);my $view=join("\r\n",@lines);
+  my @lines=render($state||{},$age,$stale,ui());my $view=join("\r\n",@lines);
   if($view ne $last_draw){print $base,"\e[H",join("\r\n",map {$_ . "\e[K"} @lines),"\e[J";$last_draw=$view}
  }
  sleep .1;

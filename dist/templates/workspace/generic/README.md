@@ -744,6 +744,7 @@ does and the full agent/Operator I/O — for permanent history and as a future t
 ## Session layout
 
 <!-- codex — 2026-09-22 — protocol_version: 1: read-only engineering dashboard -->
+<!-- claude-code — 2026-09-22T19:04:49-05:00 — protocol_version: 1: dashboard row navigation and role control -->
 Claude Code and Codex occupy the top left and right panes. Below them, the dashboard sits on
 the left and live coordination logs on the right. The dashboard uses the project name and
 hostname as its headline, with burnt-orange **powered by MERCURY** branding. It shows the
@@ -763,7 +764,7 @@ A running process is not proof that an agent is making progress. Process checks 
 explicit project/session/pane binding and verify coordinator PID/start identity. On platforms
 where agent identity cannot be established, the status remains unknown.
 
-The dashboard is read-only. Project identity comes from its validated record; workflow state
+Apart from explicit row controls, the dashboard is read-only. Project identity comes from its validated record; workflow state
 comes from HANDOFF.md and the current Operator request. Team roles and competition progress use
 the public `mercury team status` view, without exposing sealed submissions or scores. Existing
 projects without structured roles display UNASSIGNED; Mercury does not guess roles from prose.
@@ -773,6 +774,14 @@ CHECKS says NOT RECORDED when evidence is absent. A handoff's free-text verifica
 REPORTED, never promoted to a verified green pass. REVIEW PENDING means review was requested;
 DONE alone does not establish independent acceptance. This release does not execute tests,
 produce evidence receipts, infer token/cost statistics, or control the agents from the panel.
+
+Row controls: select the dashboard pane, then use Up/Down to highlight a row (a marker and highlight
+show the selection), Left/Right to step through that row's options, and **y** to apply. Esc leaves
+without changing anything; moving to another row discards an unapplied choice. Rows without options
+say so. The team row cycles Codex leads, Claude leads, and unassigned. Applying records your change
+through `mercury team set` with an expected revision, so a change made elsewhere in the meantime is
+refused rather than overwritten, and the history names the Operator. The coordinator then prompts
+both agents with their new roles. Choosing the current assignment changes nothing.
 
 State collection runs separately with bounded probes; Git status is cached for ten seconds,
 uses local refs, performs no network fetch and disables optional Git locks and filesystem-monitor
@@ -786,7 +795,7 @@ attention, and Mercury signature. Related fields share a row only when both fit;
 split them. Extra room can show reported check evidence or a longer attention explanation, but
 the frame never adds empty padding to fill a tall pane. Small panes prioritize task, next actor,
 evidence labels and attention. Long text is clipped with an ellipsis. Select the panel and use
-tmux's zoom key (normally prefix then z) to see more. The panel has no action keys; NO_COLOR,
+tmux's zoom key (normally prefix then z) to see more. Arrow keys drive the row controls; NO_COLOR,
 basic colour, 256-colour, truecolour, Unicode and ASCII fallbacks are supported. Changes refresh
 automatically; the layout of the surrounding tmux panes is unchanged.
 
@@ -825,8 +834,9 @@ maintainability. The same winner in both evaluations becomes lead; the other age
 For ties or disagreement, Mercury has the agents present their evaluations for you to choose.
 
 After selection the competition ends. The team combines the strongest parts of both solutions and
-works together. Tell either agent whenever you want to change roles; it records your instruction with
-`mercury team set` and coordinates the handoff. The durable authority is
+works together. Tell either agent whenever you want to change roles, or change them on the dashboard's team row;
+either way Mercury records it with `mercury team set` (or `set unassigned` to clear both roles),
+prompts both agents with their new roles, and the agents coordinate the handoff. The durable authority is
 `$MERCURY_COLLAB/state/team.json`, exposed through `mercury team status`; the initial registration
 remains historical context. `mercury team guide` provides the exact submission, scoring and role-change
 commands. Phase changes wake both panes using the existing handoff transport; disabling automatic

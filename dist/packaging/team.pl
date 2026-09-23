@@ -1,5 +1,6 @@
 #!/usr/bin/env perl
 # codex — 2026-09-21 — protocol_version: 1
+# claude-code — 2026-09-22 — protocol_version: 1: Operator may clear roles (set unassigned)
 # One atomic state record; gated views provide procedural blindness, not an OS sandbox.
 use strict;
 use warnings;
@@ -118,7 +119,7 @@ sub form_team {
     $s->{phase}='formed'; $s->{lead}=$winner; $s->{reviewer}=$winner eq 'codex' ? 'claude-code' : 'codex';
 }
 my %commands = map {$_=>1} qw(status guide reveal submit score decide set);
-$commands{$cmd} or fail('usage: mercury team status|guide|reveal|submit FILE|score FILE|decide AGENT --expect-revision N --operator-request TEXT|set AGENT --expect-revision N --operator-request TEXT');
+$commands{$cmd} or fail('usage: mercury team status|guide|reveal|submit FILE|score FILE|decide AGENT --expect-revision N --operator-request TEXT|set AGENT|unassigned --expect-revision N --operator-request TEXT');
 my $mutates = $cmd =~ /\A(?:submit|score|decide|set)\z/;
 @args == ($mutates ? ($cmd eq 'submit' || $cmd eq 'score' ? 1 : 5) : 0) or fail('wrong arguments; run mercury team guide');
 -l $dir and fail('linked state directory');
@@ -170,6 +171,8 @@ file claims in HANDOFF.md; resume normal collaboration and review, with no conti
 At any time, if the Operator explicitly requests a role change, either agent reads current status
 and runs: mercury team set claude-code --expect-revision N --operator-request 'actual instruction'
 This sets the complementary reviewer, ends any unfinished competition, and retains its evidence.
+`set unassigned` clears both roles the same way. The Operator can also change roles from the
+dashboard (key r); Mercury then prompts both agents with their new roles.
 state/team.json is authoritative; do not hand-edit it or registration.json. project.md may summarize
 the assignment by linking that authority. Historical roles do not override current team status.
 Notify the peer via your own handoff log. Update the current HANDOFF with the baton holder's agreement,
@@ -207,12 +210,14 @@ if ($cmd eq 'submit' || $cmd eq 'score') {
     }
 } else {
     my ($winner,$flag,$revision,$request,$instruction)=@args;
-    agent($winner) && $flag eq '--expect-revision' && $revision =~ /\A\d+\z/ &&
+    my $clear = $cmd eq 'set' && defined($winner) && $winner eq 'unassigned';
+    ($clear || agent($winner)) && $flag eq '--expect-revision' && $revision =~ /\A\d+\z/ &&
       $request eq '--operator-request' && text_value($instruction,12000) or fail('supply agent, expected revision and actual Operator instruction');
     $revision == $s->{revision} or fail('team changed meanwhile; read status and reconsider the Operator request');
     $cmd ne 'decide' || $s->{phase} eq 'awaiting-operator' or fail('no competition decision is awaiting the Operator');
     !$actor || agent($actor) or fail('invalid agent identity');
-    $reason=$instruction; form_team($s,$winner);
+    $reason=$instruction;
+    if ($clear) { @{$s}{qw(phase lead reviewer)}=('unassigned','unassigned','unassigned') } else { form_team($s,$winner) }
 }
 $s->{revision}++;
 push @{$s->{history}}, {revision=>$s->{revision}, action=>$cmd, author=>$actor||'operator',

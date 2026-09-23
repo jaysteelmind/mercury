@@ -76,6 +76,10 @@ After formation, use the winning lead and complementary reviewer to synthesize t
 solutions, coordinate claims and handoff, and help each other deliver the best result. Competition
 ends there. A returning formed team never replays the historical first job without an active task.
 
+The Operator may also reassign roles at any time from the dashboard (select the team row, Left/Right,
+y). Mercury records it in team state and prompts both agents: `Mercury role change: ... you (<agent>)
+are now the LEAD|REVIEWER` or `roles are now unassigned`. Treat that prompt as authoritative: confirm
+with `mercury team status`, then finish or hand off in-progress work through HANDOFF under the new roles.
 If the Operator tells either agent to change roles, that agent reads current status and runs
 `mercury team set <lead> --expect-revision <N> --operator-request '<actual instruction>'`.
 Use `mercury team decide` with the same arguments for an awaited competition decision. Never invent

@@ -995,8 +995,8 @@ unlinked without reading or changing their contents.
 
 
 Engineering dashboard — codex, 2026-09-22, protocol_version: 1:
-`mercury-panel COLLAB ID [SESSION CLAUDE_PANE CODEX_PANE LIVE_DIR LAUNCH_ID]` renders a read-only
-terminal dashboard. The launcher passes only the explicit selected runtime binding to the panel;
+`mercury-panel COLLAB ID [SESSION CLAUDE_PANE CODEX_PANE LIVE_DIR LAUNCH_ID]` renders a
+terminal dashboard that is read-only apart from explicit Operator row controls (below). The launcher passes only the explicit selected runtime binding to the panel;
 agent startup commands, free-form registration, tmux layout and coordinator routing are unchanged.
 Two-argument standalone invocation retains identity/workflow data and reports runtime NOT OBSERVED.
 A separate `packaging/panel-state.pl` worker provides bounded JSON snapshots. Missing or malformed
@@ -1055,6 +1055,17 @@ Mandatory publisher gate: tests/mercury-shared-repository.test.sh uses a disposa
 server and inert agents/coordinator. It covers registration races, finalization/import, aliases, set-repo,
 diagnostics, independent roles/launch bindings, native resume refusal and deletion while peers stay live.
 The records, binding, first-contact, portability and migration suites also exercise the shared-path policy.
+
+Dashboard row controls — claude-code, 2026-09-22T19:04:49-05:00, protocol_version: 1:
+In an interactive panel the terminal is placed in non-canonical, no-echo mode (restored on exit).
+Up/Down select a rendered row, Left/Right step through that row's options, y applies and Esc leaves.
+A control is registered per row; only the team row has one. It cycles codex, claude-code and
+unassigned, captures the team revision on the first step and applies with
+`team.pl COLLAB ID set VALUE --expect-revision N --operator-request TEXT` without MERCURY_AGENT, so
+history attributes the Operator and a concurrent change is refused. `mercury team set unassigned`
+clears both roles (phase unassigned). The coordinator wakes both agents once per role revision with
+a role-specific prompt; revision 0 stays silent. Redirected (noninteractive) panels read no input.
+Gate: tests/mercury-role-control.test.sh (private tmux, disposable HOME) and the team-wake suite.
 
 The same acceptance run checks fresh source homes: mercury-init also copies packaging/panel-state.pl,
 so a new/copied home retains its dashboard collector and an immediate refresh validates without drift.
