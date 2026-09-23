@@ -102,6 +102,18 @@ checkpoint or start more work. No reviewer reply is required. After the lead sav
 both agents and this project's tmux session. Missing/changed roles, failure, timeout or cancellation
 keep the session open; assign a lead in the team row if none is selected. Other sessions are preserved.
 
+<!-- codex — 2026-09-23 — protocol_version: 1: project document update control -->
+The dashboard's top identity line offers **Update project documents**. This is an explicit Operator
+request to refresh all relevant documents for the currently selected project, including its repository
+and the collaboration records you own. The current lead alone handles it. If team status is unassigned,
+Claude handles this request by the Operator's default; that does not assign roles or transfer the baton.
+An active competition must finish team selection first. Validate the request status, launch and team
+revision, then run the supplied begin command before editing; stop if it refuses. Preserve peer shards,
+file claims, immutable facts and the HANDOFF holder. Record updated documents, verification and anything
+outstanding in the requested own-note checkpoint, then acknowledge only after saving. This action keeps
+both agents and tmux open. The reviewer receives no document-update request. Stale/cancelled requests
+must not be resumed; normal work can resume after completion or cancellation.
+
 ## Do this now, in order
 1. **Identify yourself.** You were told your agent name. Use that name in every file you write and every
    commit.

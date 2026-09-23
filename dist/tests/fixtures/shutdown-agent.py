@@ -42,11 +42,15 @@ try:
                 (control/'began').write_text('received and accepted\n')
                 sys.stdout.write('\x1b[2J\x1b[HWorking (1s · esc to interrupt)');sys.stdout.flush()
                 if mode != 'auto': continue
-                request = re.search(r'request_id: (exit-[^,\s]+)',prompt)[1]
+                request = re.search(r'request_id: ((?:exit|docs)-[^,\s]+)',prompt)[1]
                 launch = os.environ['MERCURY_LAUNCH_ID']
                 collab = Path(os.environ['MERCURY_COLLAB'])
-                note = collab/'notes'/agent/('shutdown-'+request+'.md');note.parent.mkdir(parents=True,exist_ok=True)
+                note = collab/'notes'/agent/(('documents-' if request.startswith('docs-') else 'shutdown-')+request+'.md');note.parent.mkdir(parents=True,exist_ok=True)
                 note.write_text('protocol_version: 1\nauthor: '+agent+'\nrequest_id: '+request+'\nlaunch_id: '+launch+'\n\nSaved project progress only after receiving the submitted request in the agent terminal.\n')
+                if request.startswith('docs-'):
+                    project_repo=Path(subprocess.check_output(['bash','-c','. "$1"; mercury_project_field "$2" repo_dir',
+                        'fixture',str(Path(os.environ['MERCURY_APP'])/'bin/mercury-resolve.sh'),str(collab/'project.md')],text=True).strip())
+                    (project_repo/'DOCUMENTATION.md').write_text('Project documentation saved by '+agent+' for '+request+'\n')
                 (control/'documents-saved').write_text(str(note))
                 command(prompt, 'acknowledge')
             elif char >= ' ': draft += char

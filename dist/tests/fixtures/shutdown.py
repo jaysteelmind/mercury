@@ -89,17 +89,95 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
         if with_foreign and not exists('foreign'):tx('new-session','-d','-s','foreign',sleeper)
         assert wait(lambda:'Exitcheck' in shot(panel)),shot(panel)
         return session,launch,cp,dp,panel
-    def start(binding):
+    def start(binding, action='start'):
         session,launch,cp,dp,panel=binding
-        return cmd('start',session,cp,dp,str(live),launch)
+        return cmd(action,session,cp,dp,str(live),launch)
     def acknowledge(binding,agent,request=None):
         request=request or state()['request_id'];launch=binding[1]
-        note=collab/'notes'/agent/('shutdown-'+request+'.md');note.parent.mkdir(parents=True,exist_ok=True)
+        note=collab/'notes'/agent/(('documents-' if request.startswith('docs-') else 'shutdown-')+request+'.md');note.parent.mkdir(parents=True,exist_ok=True)
         note.write_text('protocol_version: 1\nauthor: '+agent+'\nrequest_id: '+request+'\nlaunch_id: '+launch+'\n\nSaved task progress, verification and next action.\n')
         return cmd('acknowledge',request,agent,str(note),extra={'MERCURY_AGENT':agent,'MERCURY_LAUNCH_ID':launch})
     def kill(binding):
         if exists(binding[0]):tx('kill-session','-t','='+binding[0])
     try:
+        # codex — 2026-09-23 — protocol_version: 1: top-row save without shutdown.
+        # The same terminal delivery and receipt contract applies to a documents-only request.
+        for lead in ['unassigned','codex','claude-code']:
+            set_lead(lead);binding=setup(mode='auto');panel=binding[4]
+            before_team=team('status').stdout
+            before_markers={n:(live/n).read_bytes() for n in ['session','mercury-live.pid','instance.md']}
+            before_inbox={a:len(inbox(a)) for a in ['codex','claude-code']}
+            tx('send-keys','-t',panel,'Down')
+            check(lead+' first selectable row is the top identity line',wait(lambda:'▸' in shot(panel).splitlines()[0]),shot(panel))
+            tx('send-keys','-t',panel,'Right')
+            check(lead+' top line offers Update project documents',wait(lambda:'Update project documents' in shot(panel).splitlines()[0]),shot(panel))
+            check(lead+' selecting documents alone does not invoke agents',not statefile.exists())
+            tx('send-keys','-t',panel,'Escape')
+            assert wait(lambda:'Update project documents' not in shot(panel))
+            check(lead+' Escape discards the document choice',not statefile.exists())
+            tx('send-keys','-t',panel,'Down','Right','y')
+            chosen='claude-code' if lead=='unassigned' else lead
+            control=agent_control(binding,chosen)
+            check(lead+' documents request reaches the actual chosen agent terminal',wait(lambda:(control/'documents-saved').exists()),state())
+            check(lead+' agent acknowledgement completes documents-only request',wait(lambda:state().get('phase')=='complete') and state().get('purpose')=='documents',state())
+            prompt=(control/'prompt').read_text()
+            check(lead+' request covers this project documents and preserves ownership',str(collab) in prompt and 'all relevant project documents' in prompt and "reviewer's shards" in prompt and 'HANDOFF only if you hold it' in prompt,prompt)
+            peer='codex' if chosen=='claude-code' else 'claude-code'
+            check(lead+' reviewer receives no document request',len(inbox(peer))==before_inbox[peer] and not (agent_control(binding,peer)/'input').exists())
+            check(lead+' saves preserve session, processes and runtime markers',exists(binding[0]) and all((live/n).read_bytes()==v for n,v in before_markers.items()) and all(running(int(tx('display-message','-p','-t',pane,'#{pane_pid}'))) for pane in binding[2:5]))
+            check(lead+' agent saves into the repository bound by this project',('saved by '+chosen+' for '+state()['request_id']) in (repo/'DOCUMENTATION.md').read_text())
+            check(lead+' fallback leaves authoritative team assignment unchanged',team('status').stdout==before_team)
+            check(lead+' dashboard confirms documents saved',wait(lambda:'Project documents updated' in shot(panel)),shot(panel))
+            check(lead+' documents lifecycle has no farewell or closing phase',state()['messages']==['Requesting project document update','updating project documents','Project documents updated'],state())
+            tx('send-keys','-t',panel,'Escape')
+            check(lead+' Escape returns from document success to dashboard',wait(lambda:'REPO ' in shot(panel)),shot(panel))
+            kill(binding);statefile.unlink()
+        set_lead('unassigned');binding=setup(mode='hold')
+        p=start(binding,'start-documents');assert p.returncode==0,p.stderr
+        assert wait(lambda:state().get('phase')=='saving');req=state()['request_id']
+        p=start(binding,'start-documents')
+        check('repeated documents confirmation cannot start a duplicate',p.returncode!=0 and state()['request_id']==req,p.stderr)
+        p=acknowledge(binding,'codex')
+        check('unassigned fallback still refuses the other agent acknowledgement',p.returncode!=0 and not state()['acks'],p.stderr)
+        set_lead('claude-code')
+        p=acknowledge(binding,'claude-code')
+        check('assigning even the fallback lead invalidates its old request revision',p.returncode!=0 and wait(lambda:state().get('phase')=='failed') and exists(binding[0]),state())
+        check('documents failure names the document update rather than shutdown','Document update paused' in state()['message'],state())
+        kill(binding);statefile.unlink()
+        binding=setup(mode='busy');p=start(binding,'start-documents');assert p.returncode==0,p.stderr
+        req=state()['request_id'];p=start(binding)
+        check('exit cannot overlap an active documents update',p.returncode!=0 and 'already running' in p.stderr and state()['request_id']==req,p.stderr)
+        check('busy lead keeps documents request waiting for invocation',wait(lambda:'Waiting for Claude:' in state().get('detail','')) and state()['phase']=='starting',state())
+        req=state()['request_id'];p=cmd('cancel',req);assert p.returncode==0,p.stderr
+        check('document cancellation preserves the session and refuses later receipt',exists(binding[0]) and cmd('begin',req,'claude-code',extra={'MERCURY_AGENT':'claude-code','MERCURY_LAUNCH_ID':binding[1]}).returncode!=0)
+        kill(binding);statefile.unlink()
+        binding=setup();teamfile=collab/'state/team.json';good=teamfile.read_bytes();teamfile.write_text('invalid state')
+        p=start(binding,'start-documents')
+        check('invalid team never silently defaults document updates to Claude',p.returncode!=0 and not statefile.exists(),p.stderr)
+        teamfile.write_bytes(good)
+        record=collab/'project.md';good=record.read_text();record.write_text(good.replace('state: ready','state: bogus'))
+        p=start(binding,'start-documents')
+        check('invalid project cannot request document updates',p.returncode!=0 and not statefile.exists(),p.stderr)
+        record.write_text(good)
+        # A competing onboarding team is not an ordinary unassigned team.
+        teamfile=collab/'state/team.json';saved_team=teamfile.read_bytes();teamfile.unlink()
+        registration=collab/'state/registration.json'
+        registration.write_text(json.dumps(dict(project_name='Exitcheck',repo_dir=str(repo),first_job='Test task',
+            lead='competition',reviewer='unassigned',investigation_dir='',reference_url='',special_instructions='')))
+        p=start(binding,'start-documents')
+        check('blind competition does not silently pick a document updater',p.returncode!=0 and 'team selection' in p.stderr and not statefile.exists(),p.stderr)
+        registration.unlink();teamfile.write_bytes(saved_team)
+        # Reusing panes under a different launch or project must refuse before document delivery.
+        tx('set-environment','-t','='+binding[0],'MERCURY_PROJECT_ID','another-project')
+        p=start(binding,'start-documents')
+        check('document updates refuse a mismatched session project',p.returncode!=0 and not statefile.exists(),p.stderr)
+        tx('set-environment','-t','='+binding[0],'MERCURY_PROJECT_ID','exitcheck')
+        tx('send-keys','-t',binding[4],'Down','Right')
+        assert wait(lambda:'Update project documents' in shot(binding[4]))
+        tx('resize-window','-t','='+binding[0],'-x','25','-y','38')
+        tx('send-keys','-t',binding[4],'y');time.sleep(.4)
+        check('invisible document choice after shrinking cannot be applied',not statefile.exists())
+        kill(binding)
         # Lead must really receive a pane submission even with background auto-input disabled.
         set_lead('claude-code');binding=setup(mode='auto')
         tx('send-keys','-t',binding[4],'Up','Right','y')

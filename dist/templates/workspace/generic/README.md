@@ -790,6 +790,18 @@ both agents with their new roles. Choosing the current assignment changes nothin
 The footer shows the running release, for example **powered by MERCURY v2.0**. It reads the
 physical application snapshot, so an open session keeps its version when another release is installed.
 Uninstalled source shows `dev`; missing or invalid installed version data shows `unknown`.
+The top identity line offers **Update project documents** (shortened to **Update documents** in narrow
+panes). Highlight that line with Up/Down, select the option with Left/Right, and press **y**.
+Mercury invokes the current project's lead to refresh its repository documentation and owned project
+records. With no assigned lead, Claude handles the update; the team assignment stays unchanged.
+Only that agent receives the request. The dashboard shows delivery, acceptance and saving progress,
+then **Project documents updated** after the agent acknowledges its saved checkpoint. Esc returns to
+the dashboard. Both agents and the session remain open. Esc also cancels while waiting or saving;
+timeouts or changed roles show a paused update. Document requests allow ten minutes for delivery and
+ten minutes after acceptance to save. Invalid project/team records refuse the request; an active
+competition must finish team selection first. Peer-owned documents and in-progress file claims are
+preserved; the saving agent records any outstanding updates in its checkpoint.
+
 The last line offers **Exit MERCURY**. Select it with Left/Right and confirm with **y**.
 The dashboard clears and shows “MERCURY is shutting down” while it contacts the lead. Confirmation
 explicitly submits the request even when background auto-input is disabled. It waits for an idle, empty

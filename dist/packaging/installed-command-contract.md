@@ -1122,3 +1122,22 @@ Historical tags are never rewritten. Explicit new ids use vN.D (N >= 2, D = 0..9
 overrides remain supported for compatibility. Identical bytes are still a no-op. Consumer ordering
 continues to use verified commit ancestry and inventory, so the transition to v2.0 needs no downgrade
 flag or updater change. Panel-design, publisher and consumer tests cover these contracts.
+
+Dashboard project document update — codex, 2026-09-23, protocol_version: 1:
+The top identity line is selectable, cycling Keep working / Update project documents with Left/Right;
+y confirms. Narrow panes use Update documents. Unrendered choices cannot apply after a resize.
+The existing checkpoint lifecycle supports start-documents with the same explicit session binding,
+request receipt, acknowledgement, team revision and saved-byte validation. Documents requests share
+shutdown.json and its lock so document saving and exit cannot overlap. Their purpose is documents;
+request IDs begin docs-, own notes are documents-REQUEST.md, checkpoint links live under state/documents.
+Only this project's current lead receives the request. Public unassigned team status defaults to Claude
+for this request, with no authoritative role/baton changes. Invalid state and active competitions refuse.
+Role changes invalidate pending requests even if the new lead is the previous fallback. The prompt
+covers all relevant project documents while respecting file ownership and recording outstanding work.
+No reviewer prompt, farewell, process termination or runtime PID cleanup occurs. Completion shows
+Project documents updated and Escape returns to the dashboard; cancellation/timeout preserve the session.
+Document delivery and saving each default to 600 seconds (bounded MERCURY_SHUTDOWN_TIMEOUT override
+is shared). Ordinary coordinator delivery resumes when the request ends. The shutdown regression gate
+covers both assigned leads and unassigned fallback through real terminal receipt/save/acknowledgement,
+unchanged team state, peer silence, preserved live processes/records, overlapping requests, stale roles,
+invalid project/team state, busy/cancelled delivery and hidden selections after resizing.

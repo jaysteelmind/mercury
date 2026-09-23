@@ -105,10 +105,10 @@ with tempfile.TemporaryDirectory(prefix='mercury-role-control-') as temp:
         after = [l for l in shot().splitlines() if l.strip()]
         check('keys without a selected row change nothing and echo nothing', revision() == start and len(after) == len(before) and marker not in shot() and after[0] == before[0], shot())
         key('Down')
-        check('Down selects the first body row with a visible marker', 'REPO' in picked() and 'Esc done' in shot(), shot())
+        check('Down selects the top identity line with a visible marker', 'Rolecheck' in picked() and 'Esc done' in shot(), shot())
         key('Up')
         check('Up wraps to the last dashboard line', 'powered by MERCURY' in picked(), shot())
-        key('Down'); key('Down')
+        key('Down'); key('Down'); key('Down')
         check('rows without options say so and ignore Left/Right/y', 'TASK' in picked() and 'no options on this row' in shot(), shot())
         key('Right'); key('y')
         check('non-control row cannot change state', revision() == start and 'ROLES ◀' not in shot(), shot())
@@ -203,11 +203,11 @@ with tempfile.TemporaryDirectory(prefix='mercury-role-control-') as temp:
         check('y after restore changes nothing', revision() == base_rev)
         # R3: an arrow key split across the input read boundary still navigates; lone Escape still cancels.
         tx('send-keys', '-t', '%0', '-l', 'x' * 255 + '\x1b[B'); time.sleep(.6)
-        check('arrow split across a read boundary selects a row', wait(lambda: 'REPO' in picked()), shot())
+        check('arrow split across a read boundary selects a row', wait(lambda: 'Rolecheck' in picked()), shot())
         key('Escape')
         check('standalone Escape still leaves selection', wait(lambda: marker not in shot()), shot())
         tx('send-keys', '-t', '%0', '-l', 'x' * 254 + '\x1bOB')
-        check('SS3 arrow split across a read boundary selects a row', wait(lambda: 'REPO' in picked()), shot())
+        check('SS3 arrow split across a read boundary selects a row', wait(lambda: 'Rolecheck' in picked()), shot())
         key('Escape')
         # Narrow panes keep the selection, the choice and the hint within the width.
         tx('resize-window', '-t', 'dash', '-x', '44', '-y', '14')
@@ -221,7 +221,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-role-control-') as temp:
         tx('resize-window', '-t', 'dash', '-x', '94', '-y', '18')
         check('ASCII dashboard advertises selection', wait(lambda: 'arrows select' in shot()), shot())
         key('Down')
-        check('ASCII selection uses a plain marker', any(l.startswith('|>') for l in shot().splitlines()) and 'up/down' in shot(), shot())
+        check('ASCII selection uses a plain marker', shot().splitlines()[0].startswith('+- > Rolecheck') and 'left/right' in shot(), shot())
     finally:
         run('tmux', '-S', str(sock), 'kill-server')
     # Redirected output never enters interactive mode or reads keys.
