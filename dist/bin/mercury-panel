@@ -9,6 +9,7 @@ use warnings;
 use utf8;
 use Encode qw(decode);
 use FindBin qw($RealBin);
+use Fcntl qw(O_RDONLY O_NOFOLLOW O_NONBLOCK S_ISREG);
 use IO::Handle;
 use IO::Select;
 use JSON::PP ();
@@ -21,6 +22,23 @@ $binding[0] =~ m{^/} && $binding[1] =~ /^[a-z0-9][a-z0-9-]{0,39}$/ or die "inval
 binmode STDOUT, ':encoding(UTF-8)';STDOUT->autoflush(1);
 my $interactive=-t STDOUT && -t STDIN && ($ENV{TERM}//'dumb') ne 'dumb';
 my $unicode=($ENV{LC_ALL}||$ENV{LC_CTYPE}||$ENV{LANG}||'') =~ /utf-?8/i;
+# codex — 2026-09-23 — protocol_version: 1: version belongs to this physical app, not current or project.
+sub running_version {
+ my $path="$RealBin/../.mercury-install-root";
+ return 'dev' unless -e $path || -l $path;
+ return 'unknown' if -l $path;
+ sysopen(my $f,$path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or return 'unknown';
+ my @st=stat($f);return 'unknown' unless @st && S_ISREG($st[2]) && $st[7]<=16384;
+ my $raw='';while(length($raw)<=16384){my $n=sysread($f,my $b,4096);return 'unknown' unless defined $n;last unless $n;$raw.=$b}
+ return 'unknown' if length($raw)>16384;
+ my %v;for(split /\n/,$raw){$v{$1}=$2 if /^(protocol_version|release|version): (.*)$/}
+ return 'unknown' unless ($v{protocol_version}//'') eq '1';
+ my $release=$v{release}//'';
+ # Legacy installation markers may carry only the version directory label.
+ if(!$release){$release=$v{version}//'';$release =~ s/-[0-9a-f]{7,40}$//}
+ return $release =~ /\Av[0-9]+(?:\.[0-9]+){1,3}\z/?$release:'unknown';
+}
+my $version=running_version();
 my $host=decode('UTF-8',hostname());my ($height,$width,$screen)=(7,40,0);
 my ($worker,$pipe,$select,$buffer,$started,$last_start)=(0,undef,undef,'',0,0);
 my @retired;
@@ -87,7 +105,7 @@ sub render {
  my $tone=sub{return $stale?'muted':($_[0]||'muted')};
  my $roles=$s->{roles}||{};my $agents=$s->{agents}||{};
  @visible_rows=();
- if($width<28 || $height<6){my @out=($paint{white}.clip($name,$width-1).$reset,$paint{muted}.clip('powered by MERCURY',$width-1).$reset,clip($host,$width-1),clip($repo,$width-1),$paint{$att->{tone}}.clip($att->{label},$width-1).$reset);splice @out,$height if @out>$height;return @out}
+ if($width<28 || $height<6){my @out=($paint{white}.clip($name,$width-1).$reset,$paint{muted}.clip('powered by MERCURY '.$version,$width-1).$reset,clip($host,$width-1),clip($repo,$width-1),$paint{$att->{tone}}.clip($att->{label},$width-1).$reset);splice @out,$height if @out>$height;return @out}
  my $span=$width-1;my $limit=$span-4;
  # Control hints carry a short form for narrow panes so every choice stays readable.
  if($att->{short} && cellwidth("  $att->{label}$sep$att->{detail}")>$limit && cellwidth($att->{detail})>$limit){$att={%$att,detail=>$att->{short}}}my ($bar,$rule)=$unicode?('│','─'):('|','-');my @out;
@@ -138,7 +156,7 @@ sub render {
  $row->($attention,$bg,'attention');
  $row->([piece($detail)],$bg,'attention') if $extra_attention;
  my %seen;@visible_rows=grep {!$seen{$_}++} @ids,'attention','exit';
- my @footer=(piece('powered by ','muted'),piece('MERCURY ','orange'));
+ my @footer=(piece('powered by ','muted'),piece('MERCURY ','orange'),piece($version.' ','muted'));
  push @footer,piece($sep.($stale?'STALE ': 'observed ').$age.'s ago ','muted') if $limit>=47;
  push @footer,piece($sep.($unicode?'↑↓ select ':'arrows select '),'muted') if $limit>=62 && !defined($ui->{sel});
  if(($ui->{sel}//'') eq 'exit') {
@@ -290,7 +308,7 @@ while(1){
  if($worker && time()-($last_received>$started?$last_received:$started)>15){stop_worker()}
  if(!$interactive){
   if($state || time()-$begin>6){$state||={name=>'Project record unavailable',repo=>'',stage=>'Snapshot unavailable'};
-   print clean($state->{name})."\npowered by MERCURY\nHost: ".clean($host)."\nRepository: ".clean($state->{repo})."\nStage: ".clean($state->{stage})."\n";last}
+   print clean($state->{name})."\npowered by MERCURY $version\nHost: ".clean($host)."\nRepository: ".clean($state->{repo})."\nStage: ".clean($state->{stage})."\n";last}
  }else{
   if($resized){dimensions();$resized=0;$last_draw=''}
   if($keys && $keys->can_read(0)){my $n=sysread(STDIN,my $chunk,256);if(defined($n) && $n){handle_keys($chunk)}else{$keys=undef}}

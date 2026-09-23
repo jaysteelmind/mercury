@@ -16,7 +16,7 @@ no() { printf 'FAIL %s\n  %s\n' "$1" "${2:-}"; fail=$((fail+1)); }
 sha() { shasum -a 256 "$1" | awk '{print $1}'; }
 run() { env -i PATH="$PATH" HOME="$TEST_HOME" TMPDIR="$WORK" MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1 \
   GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t "$@"; }
-today="v$(date -u +%Y).$((10#$(date -u +%m))).$((10#$(date -u +%d)))"
+first_release="v2.0"
 
 # ---- fixture source: stub launcher (package build = copy; other package verbs -> the REAL packager) ----
 SRC="$WORK/src home"; mkdir -p "$SRC/bin" "$SRC/packaging" "$SRC/tests" "$SRC/templates/workspace/generic" "$SRC/notes"
@@ -58,6 +58,14 @@ printf 'legacy wrapper\n' > "$DIST/install.sh"; printf 'legacy hook\n' > "$DIST/
 ( cd "$DIST" && run git checkout -q main 2>/dev/null ) || true
 origin_main_before="$(run git -C "$ORIGIN" rev-parse main 2>/dev/null)"
 rel() { run MERCURY_DIST_DIR="$DIST" MERCURY_CURRENT_LINK="$WORK/no-install/current" "$TEST_SHELL" "$ROOT/bin/mercury-release" --source "$SRC" "$@"; }
+
+# codex — 2026-09-23 — protocol_version: 1: simplified versions preserve legacy tag history.
+for invalid in v2.10 v02.0 v2.00 v2.-1; do
+  out="$(rel --dry-run --allow-stale --version "$invalid" 2>&1)"; rc=$?
+  [ "$rc" -ne 0 ] && echo "$out" | grep -qi 'invalid version' && ok "V-invalid-$invalid" || no "V-invalid-$invalid" "rc=$rc $out"
+done
+out="$(rel --dry-run --allow-stale --version v2.0 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && echo "$out" | grep -q '^RELEASE version=v2.0 ' && ok V-explicit-v2.0 || no V-explicit-v2.0 "rc=$rc $out"
 
 # R9: canonical inventory + hash (before any release)
 inv="$(run "$ROOT/bin/mercury-package" inventory "$SRC" 2>&1)"; rc=$?
@@ -130,7 +138,7 @@ echo "$out" | grep -q 'RELEASE_WARN hook=pre-push state=absent' && [ "$rc" -eq 0
 # R1: dry-run writes nothing
 dist_before="$(cd "$DIST" && run git status --porcelain | wc -l)"; head_before="$(run git -C "$DIST" rev-parse HEAD)"
 out="$(rel --dry-run --allow-stale 2>&1)"; rc=$?
-if [ "$rc" -eq 0 ] && echo "$out" | grep -q "^RELEASE version=$today " && echo "$out" | grep -q '^RELEASE_DRY_RUN PASS writes=0' && echo "$out" | grep -q '^RELEASE_PLAN' \
+if [ "$rc" -eq 0 ] && echo "$out" | grep -q "^RELEASE version=$first_release " && echo "$out" | grep -q '^RELEASE_DRY_RUN PASS writes=0' && echo "$out" | grep -q '^RELEASE_PLAN' \
    && [ "$(cd "$DIST" && run git status --porcelain | wc -l)" = "$dist_before" ] && [ "$(run git -C "$DIST" rev-parse HEAD)" = "$head_before" ] && [ -z "$(run git -C "$DIST" tag -l)" ]; then
   ok R1-dry-run-plan-zero-writes; else no R1-dry-run-plan-zero-writes "rc=$rc $out"; fi
 
@@ -145,8 +153,8 @@ out="$(run MERCURY_DIST_DIR="$DIST" MERCURY_CURRENT_LINK="$WORK/fake-install/cur
 out="$(rel --confirm --allow-stale 2>&1)"; rc=$?
 commit="$(run git -C "$DIST" rev-parse HEAD)"; tag="$(run git -C "$DIST" tag -l | head -1)"
 ih="$(sha "$DIST/RELEASE-MANIFEST.tsv")"
-if [ "$rc" -eq 0 ] && [ "$(run git -C "$DIST" rev-list --count HEAD)" = 2 ] && [ "$tag" = "$today" ] && [ "$(run git -C "$DIST" cat-file -t "$tag")" = tag ] \
-   && grep -q "^inventory_hash: $ih$" "$DIST/PROVENANCE.txt" && grep -q '^provenance_format: 2$' "$DIST/PROVENANCE.txt" && grep -q "^version: $today$" "$DIST/PROVENANCE.txt" \
+if [ "$rc" -eq 0 ] && [ "$(run git -C "$DIST" rev-list --count HEAD)" = 2 ] && [ "$tag" = "$first_release" ] && [ "$(run git -C "$DIST" cat-file -t "$tag")" = tag ] \
+   && grep -q "^inventory_hash: $ih$" "$DIST/PROVENANCE.txt" && grep -q '^provenance_format: 2$' "$DIST/PROVENANCE.txt" && grep -q "^version: $first_release$" "$DIST/PROVENANCE.txt" \
    && grep -q '^state_schema: 1$' "$DIST/PROVENANCE.txt" && grep -q '^trust: ' "$DIST/PROVENANCE.txt" && ! grep -q "$commit" "$DIST/PROVENANCE.txt" \
    && run git -C "$DIST" log -1 --format=%B | grep -q "^Inventory-Hash: $ih$" && [ -z "$(cd "$DIST" && run git status --porcelain)" ] \
    && cmp -s "$DIST/dist/bin/mercury" "$SRC/bin/mercury" && [ ! -e "$DIST/dist/notes" ] && [ ! -e "$DIST/dist/packaging/frozen-repo" ] \
@@ -161,25 +169,25 @@ cmp -s "$WORK/recomputed.tsv" "$DIST/RELEASE-MANIFEST.tsv" && ok R2-manifest-mat
 # R3: idempotence (no new commit, tag, or metadata drift)
 prov_before="$(sha "$DIST/PROVENANCE.txt")"
 out="$(rel --confirm --allow-stale 2>&1)"; rc=$?
-[ "$rc" -eq 0 ] && echo "$out" | grep -q "^RELEASE result=no-op already_released=$today" && [ "$(run git -C "$DIST" rev-list --count HEAD)" = 2 ] && [ "$(run git -C "$DIST" tag -l | wc -l)" = 1 ] && [ "$(sha "$DIST/PROVENANCE.txt")" = "$prov_before" ] \
+[ "$rc" -eq 0 ] && echo "$out" | grep -q "^RELEASE result=no-op already_released=$first_release" && [ "$(run git -C "$DIST" rev-list --count HEAD)" = 2 ] && [ "$(run git -C "$DIST" tag -l | wc -l)" = 1 ] && [ "$(sha "$DIST/PROVENANCE.txt")" = "$prov_before" ] \
   && ok R3-identical-release-is-no-op || no R3-identical-release-is-no-op "rc=$rc $out"
 
 # R17: a committed release whose tag went missing is repaired on the next run, never re-released
-run git -C "$DIST" tag -d "$today" >/dev/null 2>&1
+run git -C "$DIST" tag -d "$first_release" >/dev/null 2>&1
 out="$(rel --confirm --allow-stale 2>&1)"; rc=$?
-[ "$rc" -eq 0 ] && echo "$out" | grep -q "^RELEASE_REPAIR tag=$today " && [ "$(run git -C "$DIST" rev-list --count HEAD)" = 2 ] && [ "$(run git -C "$DIST" rev-parse "$today^{commit}")" = "$(run git -C "$DIST" rev-parse HEAD)" ] \
+[ "$rc" -eq 0 ] && echo "$out" | grep -q "^RELEASE_REPAIR tag=$first_release " && [ "$(run git -C "$DIST" rev-list --count HEAD)" = 2 ] && [ "$(run git -C "$DIST" rev-parse "$first_release^{commit}")" = "$(run git -C "$DIST" rev-parse HEAD)" ] \
   && ok R17-missing-tag-repaired-without-new-release || no R17-missing-tag-repaired "rc=$rc $out"
 
 # R4: mode-only change -> new release with .1 suffix; dist file 755
 chmod +x "$SRC/tests/plain.test.sh"
 out="$(rel --confirm --allow-stale 2>&1)"; rc=$?
-[ "$rc" -eq 0 ] && [ "$(run git -C "$DIST" rev-list --count HEAD)" = 3 ] && run git -C "$DIST" tag -l | grep -qx "$today.1" && [ -x "$DIST/dist/tests/plain.test.sh" ] \
+[ "$rc" -eq 0 ] && [ "$(run git -C "$DIST" rev-list --count HEAD)" = 3 ] && run git -C "$DIST" tag -l | grep -qx "v2.1" && [ -x "$DIST/dist/tests/plain.test.sh" ] \
   && grep -q $'^f\t755\t[0-9a-f]*\ttests/plain.test.sh$' "$DIST/RELEASE-MANIFEST.tsv" && ok R4-mode-only-change-releases-with-suffix || no R4-mode-only-change "rc=$rc $(run git -C "$DIST" tag -l | tr '\n' ' ') $out"
 
 # R5: deleted source file -> removed from dist and manifest
 rm "$SRC/tests/empty file"
 out="$(rel --confirm --allow-stale 2>&1)"; rc=$?
-[ "$rc" -eq 0 ] && [ ! -e "$DIST/dist/tests/empty file" ] && ! grep -q 'empty file' "$DIST/RELEASE-MANIFEST.tsv" && run git -C "$DIST" tag -l | grep -qx "$today.2" && ok R5-deleted-file-removed || no R5-deleted-file-removed "rc=$rc $out"
+[ "$rc" -eq 0 ] && [ ! -e "$DIST/dist/tests/empty file" ] && ! grep -q 'empty file' "$DIST/RELEASE-MANIFEST.tsv" && run git -C "$DIST" tag -l | grep -qx "v2.2" && ok R5-deleted-file-removed || no R5-deleted-file-removed "rc=$rc $out"
 
 # R14: a change ONLY in the wrapper, then ONLY in the hook, each releases exactly once with the same
 # inventory_hash and a new furniture_hash; an unchanged rerun is a no-op again.
@@ -187,13 +195,13 @@ ih_before="$(sha "$DIST/RELEASE-MANIFEST.tsv")"; fh_before="$(sed -n 's/^furnitu
 printf '# wrapper fix\n' >> "$SRC/packaging/frozen-repo/install.sh"
 out="$(rel --confirm --allow-stale 2>&1)"; rc=$?
 fh_after="$(sed -n 's/^furniture_hash: //p' "$DIST/PROVENANCE.txt")"
-[ "$rc" -eq 0 ] && run git -C "$DIST" tag -l | grep -qx "$today.3" && [ "$(sha "$DIST/RELEASE-MANIFEST.tsv")" = "$ih_before" ] && [ "$fh_after" != "$fh_before" ] \
+[ "$rc" -eq 0 ] && run git -C "$DIST" tag -l | grep -qx "v2.3" && [ "$(sha "$DIST/RELEASE-MANIFEST.tsv")" = "$ih_before" ] && [ "$fh_after" != "$fh_before" ] \
   && tail -1 "$DIST/install.sh" | grep -q 'wrapper fix' && ok R14-wrapper-only-change-releases || no R14-wrapper-only-change "rc=$rc $out"
 printf '# hook fix\n' >> "$SRC/packaging/frozen-repo/pre-push"
 out="$(rel --confirm --allow-stale 2>&1)"; rc=$?
-[ "$rc" -eq 0 ] && run git -C "$DIST" tag -l | grep -qx "$today.4" && tail -1 "$DIST/git-hooks/pre-push" | grep -q 'hook fix' && ok R14-hook-only-change-releases || no R14-hook-only-change "rc=$rc $out"
+[ "$rc" -eq 0 ] && run git -C "$DIST" tag -l | grep -qx "v2.4" && tail -1 "$DIST/git-hooks/pre-push" | grep -q 'hook fix' && ok R14-hook-only-change-releases || no R14-hook-only-change "rc=$rc $out"
 out="$(rel --confirm --allow-stale 2>&1)"; rc=$?
-[ "$rc" -eq 0 ] && echo "$out" | grep -q "^RELEASE result=no-op already_released=$today.4" && ok R14-unchanged-after-furniture-is-no-op || no R14-unchanged-no-op "rc=$rc $out"
+[ "$rc" -eq 0 ] && echo "$out" | grep -q "^RELEASE result=no-op already_released=v2.4" && ok R14-unchanged-after-furniture-is-no-op || no R14-unchanged-no-op "rc=$rc $out"
 
 # R23 (B4): the source wrapper's own mode is irrelevant (contract mode 755): chmod 644 in the source is
 # a no-op release, and the stamped furniture is executable.
@@ -205,10 +213,22 @@ chmod 755 "$SRC/packaging/frozen-repo/install.sh"
 
 # R6: same version label with different bytes -> refused, nothing written
 printf 'changed\n' >> "$SRC/tests/plain.test.sh"; head_before="$(run git -C "$DIST" rev-parse HEAD)"
-out="$(rel --confirm --allow-stale --version "$today.2" 2>&1)"; rc=$?
+out="$(rel --confirm --allow-stale --version "v2.2" 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && [ "$(run git -C "$DIST" rev-parse HEAD)" = "$head_before" ] && [ -z "$(cd "$DIST" && run git status --porcelain)" ] && ok R6-reused-version-different-bytes-refused || no R6-reused-version "rc=$rc $out"
-out="$(rel --confirm --allow-stale --version "$today.9" 2>&1)"; rc=$?
-[ "$rc" -eq 0 ] && run git -C "$DIST" tag -l | grep -qx "$today.9" && ok R6-explicit-new-version-accepted || no R6-explicit-new-version "rc=$rc $out"
+out="$(rel --confirm --allow-stale --version "v2.9" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && run git -C "$DIST" tag -l | grep -qx "v2.9" && ok R6-explicit-new-version-accepted || no R6-explicit-new-version "rc=$rc $out"
+
+# Numeric carry, not calendar/date-tag sorting; dry-run must leave the current release untouched.
+cp -p "$SRC/tests/plain.test.sh" "$WORK/version-plain.keep"
+printf "next version\n" >> "$SRC/tests/plain.test.sh"
+run git -C "$DIST" tag v2099.12.31.9
+out="$(rel --dry-run --allow-stale 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && echo "$out" | grep -q '^RELEASE version=v3.0 ' && ok V-carry-v2.9-to-v3.0 || no V-carry-v2.9-to-v3.0 "rc=$rc $out"
+run git -C "$DIST" tag v9.9; run git -C "$DIST" tag v10.0
+out="$(rel --dry-run --allow-stale 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && echo "$out" | grep -q '^RELEASE version=v10.1 ' && ok V-numeric-order-across-major-digits || no V-numeric-order-across-major-digits "rc=$rc $out"
+run git -C "$DIST" tag -d v2099.12.31.9 v9.9 v10.0 >/dev/null
+cp -p "$WORK/version-plain.keep" "$SRC/tests/plain.test.sh"
 
 # R8b: dirty dist tree refused (unrelated file preserved); wrong branch refused
 printf 'unrelated\n' > "$DIST/scratch.txt"; head_before="$(run git -C "$DIST" rev-parse HEAD)"; printf 'more\n' >> "$SRC/tests/plain.test.sh"
@@ -230,8 +250,8 @@ HOOK="$DIST/git-hooks/pre-push"; good="$(run git -C "$DIST" rev-parse HEAD)"; le
 hook() { ( cd "$DIST" && printf '%s\n' "$1" | run MERCURY_DIST_REMOTE_ALLOWLIST="$ORIGIN" MERCURY_VERIFIER="$ROOT/bin/mercury-package" "$TEST_SHELL" "$HOOK" origin "$ORIGIN" ); }
 hook "refs/heads/main $good refs/heads/main $legacy" >/dev/null 2>&1 && ok R10-hook-accepts-release-commit || no R10-hook-accepts-release-commit
 hook "refs/heads/main $legacy refs/heads/main 0000000000000000000000000000000000000000" >/dev/null 2>&1; [ $? -ne 0 ] && ok R10-hook-refuses-pre-release-commit || no R10-hook-refuses-pre-release-commit
-tagsha="$(run git -C "$DIST" rev-parse "$today.9")"
-hook "refs/tags/$today.9 $tagsha refs/tags/$today.9 0000000000000000000000000000000000000000" >/dev/null 2>&1 && ok R10-hook-peels-annotated-tag || no R10-hook-peels-annotated-tag
+tagsha="$(run git -C "$DIST" rev-parse "v2.9")"
+hook "refs/tags/v2.9 $tagsha refs/tags/v2.9 0000000000000000000000000000000000000000" >/dev/null 2>&1 && ok R10-hook-peels-annotated-tag || no R10-hook-peels-annotated-tag
 printf 'tamper\n' >> "$DIST/dist/bin/mercury"; ( cd "$DIST" && run git commit -q -am 'tamper' ); bad="$(run git -C "$DIST" rev-parse HEAD)"
 hook "refs/heads/main $bad refs/heads/main $good" >/dev/null 2>&1; [ $? -ne 0 ] && ok R10-hook-refuses-tampered-payload || no R10-hook-refuses-tampered-payload
 hook "refs/heads/main $good refs/heads/main $legacy" >/dev/null 2>&1 && ok R10-hook-verifies-oid-not-worktree || no R10-hook-verifies-oid-not-worktree
@@ -261,7 +281,7 @@ hook "refs/heads/main $t3 refs/heads/main $good" >/dev/null 2>&1; [ $? -ne 0 ] &
 ( cd "$DIST" && run git reset -q --hard "$good" )
 push() { ( cd "$DIST" && run MERCURY_DIST_REMOTE_ALLOWLIST="$ORIGIN" git push -q origin "$@" ); }
 push "$good:refs/heads/pushed-release" >/dev/null 2>&1 && [ "$(run git -C "$ORIGIN" rev-parse refs/heads/pushed-release)" = "$good" ] && ok R22-real-push-accepts-release-commit || no R22-real-push-accepts-release-commit
-push "$today.9" >/dev/null 2>&1 && [ "$(run git -C "$ORIGIN" rev-parse "$today.9^{commit}")" = "$(run git -C "$DIST" rev-parse "$today.9^{commit}")" ] && ok R22-real-push-accepts-annotated-tag || no R22-real-push-accepts-annotated-tag
+push "v2.9" >/dev/null 2>&1 && [ "$(run git -C "$ORIGIN" rev-parse "v2.9^{commit}")" = "$(run git -C "$DIST" rev-parse "v2.9^{commit}")" ] && ok R22-real-push-accepts-annotated-tag || no R22-real-push-accepts-annotated-tag
 push "$t1:refs/heads/pushed-tamper" >/dev/null 2>&1; prc=$?
 [ "$prc" -ne 0 ] && ! run git -C "$ORIGIN" rev-parse --verify -q refs/heads/pushed-tamper >/dev/null 2>&1 && ok R22-real-push-refuses-tampered-commit || no R22-real-push-refuses-tampered-commit "rc=$prc"
 
@@ -270,11 +290,11 @@ CLONE="$WORK/consumer clone"; run git clone -q "$DIST" "$CLONE" 2>/dev/null
 H2="$WORK/home2"; mkdir -p "$H2/.local/share/mercury/versions/dev"; printf 'protocol_version: 1\nversion: dev\n' > "$H2/.local/share/mercury/versions/dev/.mercury-install-root"; printf 'active\n' > "$H2/.local/share/mercury/versions/dev/sentinel"; ln -s "$H2/.local/share/mercury/versions/dev" "$H2/.local/share/mercury/current"
 sha_short="$(run git -C "$CLONE" rev-parse --short HEAD)"
 out="$(cd "$CLONE" && env -i PATH="$PATH" HOME="$H2" TMPDIR="$WORK" MERCURY_TELEMETRY_DISABLE=1 "$TEST_SHELL" ./install.sh --dry-run --bin-dir "$WORK/bin2" 2>&1)"; rc=$?
-if [ "$rc" -eq 0 ] && echo "$out" | grep -q "INSTALL_DRY_RUN version=$today.9-$sha_short " && echo "$out" | grep -q "^PLAN bin_dir=$WORK/bin2$" && echo "$out" | grep -q '^WRAPPER integrity=verified'; then
+if [ "$rc" -eq 0 ] && echo "$out" | grep -q "INSTALL_DRY_RUN version=v2.9-$sha_short " && echo "$out" | grep -q "^PLAN bin_dir=$WORK/bin2$" && echo "$out" | grep -q '^WRAPPER integrity=verified'; then
   ok R11-wrapper-dry-run-version-and-forwarded-override; else no R11-wrapper-dry-run "rc=$rc $(echo "$out" | head -4)"; fi
 out="$(cd "$CLONE" && env -i PATH="$PATH" HOME="$H2" TMPDIR="$WORK" MERCURY_TELEMETRY_DISABLE=1 "$TEST_SHELL" ./install.sh --bin-dir "$WORK/bin2" --project "$WORK" 2>&1)"; rc=$?
-if [ "$rc" -eq 0 ] && [ -d "$H2/.local/share/mercury/versions/$today.9-$sha_short" ] && [ "$(cat "$H2/.local/share/mercury/versions/dev/sentinel")" = active ] \
-   && [ "$(readlink "$H2/.local/share/mercury/current")" = "$H2/.local/share/mercury/versions/$today.9-$sha_short" ]; then
+if [ "$rc" -eq 0 ] && [ -d "$H2/.local/share/mercury/versions/v2.9-$sha_short" ] && [ "$(cat "$H2/.local/share/mercury/versions/dev/sentinel")" = active ] \
+   && [ "$(readlink "$H2/.local/share/mercury/current")" = "$H2/.local/share/mercury/versions/v2.9-$sha_short" ]; then
   ok R11-wrapper-legacy-dev-retained-fresh-version; else no R11-wrapper-legacy "rc=$rc $(echo "$out" | tail -4)"; fi
 out="$(cd "$CLONE" && env -i PATH="$PATH" HOME="$H2" TMPDIR="$WORK" MERCURY_TELEMETRY_DISABLE=1 "$TEST_SHELL" ./install.sh --bin-dir "$WORK/bin2" --project "$WORK" 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && echo "$out" | grep -qi 'immutable\|already exists' && ok R11-wrapper-repeat-install-refused-not-overwritten || no R11-wrapper-repeat "rc=$rc $out"

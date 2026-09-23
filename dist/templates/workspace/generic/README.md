@@ -680,6 +680,9 @@ into Mercury with its context intact:
   `PROVENANCE.txt` (format 2: version, `inventory_hash`, `export_hash`, `built_from`, `state_schema`,
   `trust`), syncs `dist/`, stamps the wrapper `install.sh` and `git-hooks/pre-push` from the source-only
   `packaging/frozen-repo/`, verifies the git index against the inventory, then commits and tags.
+  Release numbering starts at **v2.0**, advances through **v2.9**, then **v3.0**, and continues
+  with one minor digit. Automatic numbering uses the highest new-format release; historical date tags
+  remain intact. `--version vN.D` selects an explicit id; legacy date-form overrides remain supported.
   Identical bytes are a no-op whatever the version; a version id is never re-bound to different bytes;
   the source must be up-to-date with the installed snapshot unless `--allow-stale`. It never pushes:
   it prints `git push origin main --follow-tags` for the Operator.
@@ -784,6 +787,9 @@ refused rather than overwritten, and the history names the Operator. The coordin
 both agents with their new roles. Choosing the current assignment changes nothing.
 
 <!-- codex — 2026-09-23 — protocol_version: 1 -->
+The footer shows the running release, for example **powered by MERCURY v2.0**. It reads the
+physical application snapshot, so an open session keeps its version when another release is installed.
+Uninstalled source shows `dev`; missing or invalid installed version data shows `unknown`.
 The last line offers **Exit MERCURY**. Select it with Left/Right and confirm with **y**.
 The dashboard clears and shows “MERCURY is shutting down” while it contacts the lead. Confirmation
 explicitly submits the request even when background auto-input is disabled. It waits for an idle, empty

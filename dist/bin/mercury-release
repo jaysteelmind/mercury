@@ -59,8 +59,8 @@ Options:
   --source DIR       Mercury source tree to export (default: MERCURY_HOME, the source home)
   --dist DIR         distribution git checkout to update (default: MERCURY_DIST_DIR; required)
   --branch NAME      branch the checkout must be on (default: main)
-  --version vX.Y.Z[.N]
-                     release id (default: v<UTC year>.<month>.<day>[.N]); an id is never re-bound to
+  --version vN.D
+                     release id (default: v2.0, v2.1, ... v2.9, v3.0, ...); an id is never re-bound to
                      different bytes; identical bytes are a no-op whatever the id
   --allow-stale      release a source that is not the installed snapshot (default: refuse — we
                      publish what we dogfood)
@@ -95,7 +95,7 @@ while [ $# -gt 0 ]; do
     --dist=*) DIST="${1#--dist=}"; shift ;;
     --branch) [ $# -ge 2 ] || die "--branch requires NAME"; BRANCH="$2"; shift 2 ;;
     --branch=*) BRANCH="${1#--branch=}"; shift ;;
-    --version) [ $# -ge 2 ] || die "--version requires vX.Y.Z[.N]"; VERSION="$2"; shift 2 ;;
+    --version) [ $# -ge 2 ] || die "--version requires vN.D (for example v2.0)"; VERSION="$2"; shift 2 ;;
     --version=*) VERSION="${1#--version=}"; shift ;;
     --note) [ $# -ge 2 ] || die "--note requires TEXT"; NOTE="$2"; shift 2 ;;
     --note=*) NOTE="${1#--note=}"; shift ;;
@@ -122,11 +122,10 @@ for f in install.sh pre-push; do
   [ -f "$SOURCE/packaging/frozen-repo/$f" ] || die "distribution furniture missing in the source: $SOURCE/packaging/frozen-repo/$f"
 done
 case "${NOTE:-}" in *$'\n'*) die "--note must be one line" ;; esac
+# codex — 2026-09-23 — protocol_version: 1: decimal release sequence; legacy overrides remain readable.
 if [ -n "$VERSION" ]; then
-  case "$VERSION" in
-    v[0-9]*.[0-9]*.[0-9]*) case "$VERSION" in *[!v0-9.]*|*..*|*.) die "invalid version id: $VERSION" ;; esac ;;
-    *) die "invalid version id (expected vX.Y.Z or vX.Y.Z.N): $VERSION" ;;
-  esac
+  perl -e 'exit($ARGV[0] =~ /\A(?:v(?:[2-9]|[1-9][0-9]+)\.[0-9]|v[0-9]+(?:\.[0-9]+){2,3})\z/ ? 0 : 1)' "$VERSION" \
+    || die "invalid version id (expected vN.D, N >= 2 and D = 0..9): $VERSION"
 fi
 
 SOURCE="$(mercury_physical_path "$SOURCE")"
@@ -504,13 +503,20 @@ CHANGED="$(LC_ALL=C join -t "$(printf '\t')" "$WORK/old.rows" "$WORK/new.rows" |
 
 # ---- version id ---------------------------------------------------------------------------------
 if [ -z "$VERSION" ]; then
-  y="$(date -u +%Y)"; m="$(date -u +%m)"; d="$(date -u +%d)"
-  base="v$y.$((10#$m)).$((10#$d))"
-  VERSION="$base"
-  n=0
-  while [ -n "$(git_dist tag -l "$VERSION")" ]; do
-    n=$((n + 1)); VERSION="$base.$n"
-  done
+  # Old calendar tags do not compete with the new two-part sequence. Include provenance in case
+  # the current tag was removed; preserve all existing tags and choose above the highest new id.
+  VERSION="$( { printf '%s\n' "$OLD_VERSION"; git_dist tag -l; } | perl -MMath::BigInt -e '
+    my $latest = Math::BigInt->new(19);
+    while (<STDIN>) {
+      chomp; next unless /\Av([1-9][0-9]*)\.([0-9])\z/;
+      my $n = Math::BigInt->new($1)->bmul(10)->badd($2);
+      $latest = $n if $n > $latest;
+    }
+    $latest->binc();
+    my $major = $latest->copy()->bdiv(10);
+    my $minor = $latest->copy()->bmod(10);
+    print "v$major.$minor\n";
+  ')"
 elif [ -n "$(git_dist tag -l "$VERSION")" ]; then
   die "version $VERSION is already released with different bytes; an id is never re-bound (pick a new id or omit --version)"
 fi

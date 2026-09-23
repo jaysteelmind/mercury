@@ -1109,3 +1109,16 @@ message order, preserved peer sessions and last-session server exit. Lead-only c
 assignments, reviewer rejection, no-lead refusal and a changed lead during saving. Terminal agent
 fixtures consume actual submitted wakes, confirm receipt, write a checkpoint and acknowledge it;
 busy prompts, drafts, dialogs, disabled background input and missing receipts are exercised.
+
+Dashboard version and simplified releases — codex, 2026-09-23, protocol_version: 1:
+The footer displays MERCURY plus the release from this executable's physical application install
+marker. It never follows the mutable current symlink or trusts inherited/project version strings.
+The version is captured at panel startup and remains readable in compact layouts. Uninstalled source
+shows dev; invalid/nonregular/linked metadata shows unknown without blocking or terminal controls.
+Legacy release labels are preserved; old markers without release can use their version directory label.
+Automatic publishing starts at v2.0, advances one minor digit, and carries v2.9 to v3.0, v3.9 to v4.0,
+and so on. It chooses above existing two-part tags and current provenance, ignoring calendar labels.
+Historical tags are never rewritten. Explicit new ids use vN.D (N >= 2, D = 0..9); legacy three/four-part
+overrides remain supported for compatibility. Identical bytes are still a no-op. Consumer ordering
+continues to use verified commit ancestry and inventory, so the transition to v2.0 needs no downgrade
+flag or updater change. Panel-design, publisher and consumer tests cover these contracts.

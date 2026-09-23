@@ -18,7 +18,7 @@ sha() { shasum -a 256 "$1" | awk '{print $1}'; }
 run() { env -i PATH="$PATH" HOME="$H" TMPDIR="$WORK/tmp" MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1 \
   GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t "$@"; }
 ROOTDIR="$H/.local/share/mercury"; CUR="$ROOTDIR/current"; UBIN="$H/.local/bin"
-today="v$(date -u +%Y).$((10#$(date -u +%m))).$((10#$(date -u +%d)))"
+next_release="v2.0"
 
 # ---- fixture source (stub launcher whose package verbs delegate to the REAL packager; build = copy) ----
 SRC="$WORK/src home"; mkdir -p "$SRC/bin" "$SRC/packaging/frozen-repo" "$SRC/tests" "$SRC/templates/workspace/generic"
@@ -51,12 +51,12 @@ printf '1\n' > "$SRC/PROTOCOL_VERSION"; printf 'r1\n' > "$SRC/tests/t.sh"; print
 REMOTE="$WORK/remote.git"; DIST="$WORK/dist"; run git init -q --bare "$REMOTE"; run git -C "$REMOTE" symbolic-ref HEAD refs/heads/main; run git clone -q "$REMOTE" "$DIST" 2>/dev/null
 ( cd "$DIST" && printf 'MIT\n' > LICENSE && printf '# d\n' > README.md && run git add -A && run git commit -q -m init && run git branch -q -M main && run git push -q origin main 2>/dev/null )
 release() { run MERCURY_DIST_DIR="$DIST" MERCURY_CURRENT_LINK="$WORK/none/current" "$TEST_SHELL" "$ROOT/bin/mercury-release" --source "$SRC" --confirm --allow-stale "$@" > "$WORK/release.log" 2>&1 && ( cd "$DIST" && run MERCURY_DIST_REMOTE_ALLOWLIST="$REMOTE" git push -q origin main --follow-tags 2>/dev/null ); }
-release || { echo "FATAL: first release failed:"; grep -vE '^(INCLUDE|EXCLUDE|ADDED|LINK_OK)' "$WORK/release.log" | tail -25; exit 1; }
+release --version v2026.9.23.3 || { echo "FATAL: first release failed:"; grep -vE '^(INCLUDE|EXCLUDE|ADDED|LINK_OK)' "$WORK/release.log" | tail -25; exit 1; }
 R1="$(run git -C "$DIST" rev-parse HEAD)"
 # ---- consumer bootstrap through the OUTER wrapper from a fresh clone (legacy path)
 CLONE="$WORK/clone"; run git clone -q "$REMOTE" "$CLONE" 2>/dev/null
 ( cd "$CLONE" && run "$TEST_SHELL" ./install.sh --bin-dir "$UBIN" --project "$WORK" > "$WORK/bootstrap.log" 2>&1 ) || { echo "FATAL: bootstrap install failed: $(tail -5 "$WORK/bootstrap.log")"; exit 1; }
-V1="$(readlink "$CUR")"; [ -n "$V1" ] && ok C0-bootstrap-install-via-wrapper || no C0-bootstrap "$(tail -3 "$WORK/bootstrap.log")"
+V1="$(readlink "$CUR")"; grep -q "^release: v2026.9.23.3$" "$V1/.mercury-install-root" && ok V-legacy-bootstrap || no V-legacy-bootstrap; [ -n "$V1" ] && ok C0-bootstrap-install-via-wrapper || no C0-bootstrap "$(tail -3 "$WORK/bootstrap.log")"
 upd() { run "$TEST_SHELL" "$CUR/bin/mercury-update" "$@"; }   # the INSTALLED updater, as PATH would resolve it
 digest() { ( cd "$1" && find . \( -type f -o -type l \) -print | LC_ALL=C sort | while IFS= read -r f; do if [ -L "$f" ]; then printf 'L %s %s\n' "$f" "$(readlink "$f")"; else printf 'F %s %s %s\n' "$f" "$(sha "$f")" "$( [ -x "$f" ] && echo x || echo - )"; fi; done ) | shasum -a 256 | awk '{print $1}'; }
 mkdir -p "$H/.claude/projects/-home-x" "$H/.mercury-proj"; printf 'native\n' > "$H/.claude/projects/-home-x/transcript.jsonl"; printf 'collab\n' > "$H/.mercury-proj/HANDOFF.md"; printf 'row\n' > "$H/.config/mercury/projects.tsv"
@@ -76,7 +76,7 @@ before_ret="$(retained)"
 # B1/B5: the wrapper bootstrapped the channel from its clone's origin into the INSTALL ROOT's update.conf
 CONF="$ROOTDIR/update.conf"
 if [ -f "$CONF" ] && [ "$(stat -c %a "$CONF")" = 600 ] && grep -q "^channel=$REMOTE$" "$CONF" && grep -q '^ref=main$' "$CONF" && [ ! -e "$H/.config/mercury/update.conf" ]; then ok B1-wrapper-bootstraps-channel-under-install-root; else no B1-wrapper-bootstrap "$(cat "$CONF" 2>/dev/null)"; fi
-grep -q "^inventory_hash: [0-9a-f]\{64\}$" "$V1/.mercury-install-root" && grep -q "^channel_commit: $R1$" "$V1/.mercury-install-root" && grep -q "^release: $today" "$V1/.mercury-install-root" && ok B1-bootstrap-marker-carries-identity || no B1-bootstrap-marker "$(cat "$V1/.mercury-install-root")"
+grep -q "^inventory_hash: [0-9a-f]\{64\}$" "$V1/.mercury-install-root" && grep -q "^channel_commit: $R1$" "$V1/.mercury-install-root" && grep -q "^release: v2026.9.23.3$" "$V1/.mercury-install-root" && ok B1-bootstrap-marker-carries-identity || no B1-bootstrap-marker "$(cat "$V1/.mercury-install-root")"
 
 # C3: credentials in a channel URL refused before any network; token never in conf/output; mixed modes refused
 out="$(upd --check --from 'https://user:tok3n@example.invalid/mercury.git' 2>&1)"; rc=$?
@@ -118,8 +118,8 @@ printf 'x\n' >> "$SRC/tests/t.sh"   # keep source moving for later releases
 sentinel="$WORK/ran-before-verify"
 out="$(run SENTINEL_ON_EXEC="$sentinel" "$TEST_SHELL" "$CUR/bin/mercury-update" --defer 2>&1)"; rc=$?
 V2="$(readlink "$CUR")"
-if [ "$rc" -eq 0 ] && [ "$V2" != "$V1" ] && [ -f "$V2/.mercury-install-root" ] && grep -q '^inventory_hash: [0-9a-f]\{64\}$' "$V2/.mercury-install-root" && grep -q "^release: $today" "$V2/.mercury-install-root" && grep -q "^channel_commit: $R2$" "$V2/.mercury-install-root" \
-   && case "$(basename "$V2")" in "$today"*-"$(run git -C "$DIST" rev-parse --short HEAD)") true;; *) false;; esac && grep -q 'result=success' "$ROOTDIR/update.log"; then ok C2-one-command-update-installs-release; else no C2-apply "rc=$rc V2=$V2 $(echo "$out" | tail -4)"; fi
+if [ "$rc" -eq 0 ] && [ "$V2" != "$V1" ] && [ -f "$V2/.mercury-install-root" ] && grep -q '^inventory_hash: [0-9a-f]\{64\}$' "$V2/.mercury-install-root" && grep -q "^release: $next_release$" "$V2/.mercury-install-root" && grep -q "^channel_commit: $R2$" "$V2/.mercury-install-root" \
+   && case "$(basename "$V2")" in "$next_release"*-"$(run git -C "$DIST" rev-parse --short HEAD)") true;; *) false;; esac && grep -q 'result=success' "$ROOTDIR/update.log"; then ok C2-one-command-update-installs-release; else no C2-apply "rc=$rc V2=$V2 $(echo "$out" | tail -4)"; fi
 echo "$out" | grep -q 'UPDATE_PACKAGE mode=prebuilt-release' && ! echo "$out" | grep -q 'BUILD PASS' && ok FAST-release-skips-rebuild || no FAST-release-rebuilt "$out"
 echo "$out" | grep -q 'VERIFY source_check' && echo "$out" | grep -q 'VERIFY installed_mercury_sha' && ok FAST-local-install-checks-retained || no FAST-missing-install-checks "$out"
 [ "$(run "$V2/bin/mercury-package" hash --skip-marker "$V2" | sed -n 's/^inventory_hash=//p')" = "$(run git -C "$DIST" show "$R2:RELEASE-MANIFEST.tsv" | shasum -a 256 | awk '{print $1}')" ] && ok FAST-installed-bytes-match-release || no FAST-inventory-mismatch
