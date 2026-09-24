@@ -1,3 +1,4 @@
+<!-- codex — 2026-09-24 — protocol_version: 1: returning-project task authorization and receipts -->
 <!-- codex — 2026-09-23 — protocol_version: 1: single-agent operational assignment -->
 <!-- codex — 2026-09-21 — protocol_version: 1: competition and persistent team roles -->
 <!-- codex — 2026-09-18T19:13:35-05:00 — protocol_version: 1: canonical repository binding -->
@@ -48,6 +49,27 @@ weak designs, and express the mission through evidence, architecture, tests, and
 adversarial review. The mission RAISES the bar for evidence and adversarial scrutiny; it never lowers
 it. Authority and ambition are inputs to scrutiny, not exemptions from it — accept a design only because
 it survived attempts to break it, never because of who proposed it or how ambitious it sounds.
+
+## Returning-project authorization and delivery
+With `MERCURY_WORKFLOW=1`, orientation precedes work. Both required agents read current context and
+record `mercury workflow ready`; only the lead (active single agent, or documented standing lead)
+claims the one `workflow ask` notice and asks what is next or whether to finish unfinished work.
+A bootstrap, old task, empty prompt or peer log does not authorize implementation or review.
+Follow STARTUP's exact workflow commands. The lead records the actual Operator instruction with
+`workflow start TASK --operator-request TEXT`. The default restart policy asks before resumption;
+`--resume-policy automatic` requires explicit authorization for continuing that scope across launches.
+Pause, completion and done/blocked checkpoints stop automatic restart. Existing autonomous review
+plans remain available and use their plan ID as the authorization scope.
+
+Authorization is distinct from transport. An authorized lead passes work by writing HANDOFF; the
+coordinator retries until its recipient records `workflow ack REQUEST_ID` for that exact revision,
+before marking it in progress. Incidental mentions in logs never count as acceptance. Stale wakes
+and receipts grant nothing. The reviewer returns findings through the same HANDOFF mechanism; no
+Operator relay or blank prompt is needed. Routine acknowledgements stay in local logs without wakes.
+Mode and role notices still deliver, but active agents must refresh readiness after assignment changes.
+Shutdown/document-save requests keep their own explicit receipt and acknowledgement contracts.
+The initial registration first job retains its existing authorization; on a returning competition,
+both read only permitted common/own context, then the coordinator asks whether to finish it.
 
 ## Persistent project roles and onboarding competition
 At every startup and before taking new work, run `mercury team status`. Current roles recorded by

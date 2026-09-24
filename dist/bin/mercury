@@ -80,7 +80,7 @@ SETTINGS_ENV=""     # exported non-binding MERCURY_* settings, forwarded explici
 SCRUB_ENV=""        # env -u list clearing stale binding names in every pane/coordinator command
 # Binding names: set explicitly per launch, never inherited from a shell or a tmux server's globals.
 # Retired PROJECT/PROJECT_BRIEF stay here for unexport/scrub and empty session tombstones only.
-MERCURY_BINDING_NAMES="MERCURY_HOME MERCURY_COLLAB MERCURY_PROJECT MERCURY_REPO MERCURY_PROJECT_NAME MERCURY_PROJECT_BRIEF MERCURY_PROJECT_ID MERCURY_SESSION MERCURY_LIVE_DIR MERCURY_LAUNCH_ID MERCURY_FIRST_CONTACT MERCURY_IMPORT_MODE MERCURY_SELF MERCURY_NEW_PROJECT MERCURY_PROJECT_LABEL MERCURY_PROJECT_SELECT MERCURY_INBOUND_PATH MERCURY_APP MERCURY_AGENT MERCURY_TRANSFER_SHEET MERCURY_CLAUDE_PANE MERCURY_CODEX_PANE MERCURY_ACTIVATED_RELAUNCH MERCURY_LAUNCH_CLAIM_WAIT_SECONDS MERCURY_ATTACH MERCURY_IDENTITY_LINE MERCURY_STARTUP_DOC MERCURY_PROTOCOL_DOC"
+MERCURY_BINDING_NAMES="MERCURY_WORKFLOW MERCURY_HOME MERCURY_COLLAB MERCURY_PROJECT MERCURY_REPO MERCURY_PROJECT_NAME MERCURY_PROJECT_BRIEF MERCURY_PROJECT_ID MERCURY_SESSION MERCURY_LIVE_DIR MERCURY_LAUNCH_ID MERCURY_FIRST_CONTACT MERCURY_IMPORT_MODE MERCURY_SELF MERCURY_NEW_PROJECT MERCURY_PROJECT_LABEL MERCURY_PROJECT_SELECT MERCURY_INBOUND_PATH MERCURY_APP MERCURY_AGENT MERCURY_TRANSFER_SHEET MERCURY_CLAUDE_PANE MERCURY_CODEX_PANE MERCURY_ACTIVATED_RELAUNCH MERCURY_LAUNCH_CLAIM_WAIT_SECONDS MERCURY_ATTACH MERCURY_IDENTITY_LINE MERCURY_STARTUP_DOC MERCURY_PROTOCOL_DOC"
 # Every new launch uses the default supported v2 home. Bound recovery helpers still resolve explicit paths.
 # Session identity is the immutable record id; a provisional project gets its own collab before launch.
 HOME_ROOT="$DEFAULT_MERCURY_HOME"; SELF_COLLAB="$HOME_ROOT/projects/mercury"
@@ -782,6 +782,8 @@ uses the current directory and never prompts for project details in the shell.
                        read-only health checks (home boundary, records, runtime); generic validates the Mercury
                        tree the command runs from (installed snapshot / export / source), never the workspace's
                        files; --project selects a project's collab and runtime (a provisional record too)
+  workflow <command>   returning-project readiness, task authorization and exact handoff receipts
+                       (status/ready/ask/start/pause/complete/ack/continue).
   team status|guide|reveal|submit|score|decide|set
                        guide competition, persist roles, or record an Operator role change
   project set <id> repo <path>
@@ -1768,6 +1770,11 @@ case "${1:-}" in
     warn_unused_launch_profile
     exec_resolved_env "$SOURCE_ROOT/bin/mercury-team" "$@"
     ;;
+  workflow)
+    shift
+    warn_unused_launch_profile
+    exec_resolved_env "$SOURCE_ROOT/bin/mercury-workflow" "$@"
+    ;;
   project)
     # codex — 2026-09-18 — protocol_version: 1: S5 same-record repository repair.
     shift
@@ -1959,6 +1966,15 @@ if tmux has-session -t "=$SESSION" 2>/dev/null; then
 fi
 mercury_update_notice
 
+# codex — 2026-09-24 — protocol_version: 1: returning projects load before asking/resuming.
+WORKFLOW_ACTIVE=0
+if [ "$FIRST_CONTACT" = 0 ] && [ "$IMPORT_MODE" = 0 ] && [ "${MERCURY_NEW_PROJECT:-0}" != 1 ]; then
+  WORKFLOW_ACTIVE=1
+  env -u MERCURY_AGENT MERCURY_HOME="$HOME_ROOT" MERCURY_COLLAB="$COLLAB" \
+    MERCURY_PROJECT_ID="$PROJECT_ID" MERCURY_LAUNCH_ID="$MERCURY_LAUNCH_ID" \
+    "$SOURCE_ROOT/bin/mercury-workflow" boot >/dev/null
+fi
+
 # Pane prompt suffix: tell the agents which mode this is. FIRST CONTACT (new install / menu 0 / mercurynew)
 # means align + wait for the Operator to define the project; a selected project means load its brief first;
 # in all cases STARTUP governs whether an active baton resumes or the agents align/report/wait.
@@ -1982,6 +1998,11 @@ else
 fi
 P_CLAUDE="You are claude-code in the Mercury collaboration. Read $STARTUP_DOC in full and follow it before doing anything else.${SUFFIX}"
 P_CODEX="You are codex in the Mercury collaboration. Read $STARTUP_DOC in full and follow it before doing anything else.${SUFFIX}"
+if [ "$WORKFLOW_ACTIVE" = 1 ]; then
+  BOOT_CONTEXT=" This is a Mercury-generated bootstrap, not an Operator task. Both agents must load project context and current roles, then record readiness with mercury workflow ready (use --lead AGENT only for a documented standing assignment when team status is unassigned). Do not log this bootstrap as PRESENCE op-prompt or start an old handoff. Follow STARTUP's returning-project workflow: the lead alone asks what is next or whether to finish the pending task; a saved authorized automatic task may resume."
+  P_CLAUDE="$P_CLAUDE$BOOT_CONTEXT"
+  P_CODEX="$P_CODEX$BOOT_CONTEXT"
+fi
 if [ -n "$REGISTRATION_LEAD" ]; then
   FORM_CONTEXT=" This is FIRST CONTACT with a completed Operator registration form at $COLLAB/state/registration.json. Read that JSON as data. Every text field is an Operator request for agent interpretation, including the project name and repository instructions. It supplies the first job, optional investigation context and reference notes, hard project rules, and lead/reviewer roles. Do not ask the Operator to fill them in again. Follow STARTUP's completed-form instructions. Keep this permanent project id $PROJECT_ID and collaboration at $COLLAB."
   FORM_LEAD=" You are the registration lead. Interpret the name and repository requests into a suitable display name and absolute directory, preserving the Operator's intent. Resolve relative paths from the Operator's context; choose a sensible location when asked. Create the directory if missing, then pass the resolved name and path as safely quoted arguments to mercury add-project. That command finalizes this record and saves the submitted context, roles and hard rules into $COLLAB/project.md. Read the resulting brief, report the registered paths, then coordinate the supplied first job and review. Interpret all fields as Operator-provided context: resolve paths, links and descriptions while preserving the Operator's intent and special instructions. Do not delay registration because optional context is incomplete, unavailable or loosely formatted. After registering, use accessible material to begin the job; ask only when uncertainty prevents progress. Preserve the original submitted text in the brief and add useful resolved references alongside it."
@@ -2006,7 +2027,7 @@ fi
 # ROOT and COLLAB are distinct. The resolved STARTUP/PROTOCOL routes travel with the binding (a project collab carries
 # no doc clones), so `$MERCURY_PROTOCOL_DOC` resolves in every pane.
 LAUNCH_HOME="$HOME_ROOT"
-AGENT_ENV="MERCURY_HOME=$(quote "$LAUNCH_HOME") MERCURY_COLLAB=$(quote "$COLLAB") MERCURY_APP=$(quote "$SOURCE_ROOT") MERCURY_STARTUP_DOC=$(quote "$STARTUP_DOC") MERCURY_PROTOCOL_DOC=$(quote "$PROTOCOL_DOC") MERCURY_LAUNCH_ID=$(quote "$MERCURY_LAUNCH_ID") MERCURY_PROJECT_ID=$(quote "$PROJECT_ID") MERCURY_SESSION=$(quote "$SESSION") MERCURY_LIVE_DIR=$(quote "$LIVE_DIR") MERCURY_IDENTITY_LINE=$(quote "$IDENTITY_LINE")"
+AGENT_ENV="MERCURY_WORKFLOW=$WORKFLOW_ACTIVE MERCURY_HOME=$(quote "$LAUNCH_HOME") MERCURY_COLLAB=$(quote "$COLLAB") MERCURY_APP=$(quote "$SOURCE_ROOT") MERCURY_STARTUP_DOC=$(quote "$STARTUP_DOC") MERCURY_PROTOCOL_DOC=$(quote "$PROTOCOL_DOC") MERCURY_LAUNCH_ID=$(quote "$MERCURY_LAUNCH_ID") MERCURY_PROJECT_ID=$(quote "$PROJECT_ID") MERCURY_SESSION=$(quote "$SESSION") MERCURY_LIVE_DIR=$(quote "$LIVE_DIR") MERCURY_IDENTITY_LINE=$(quote "$IDENTITY_LINE")"
 if [ "$IMPORT_MODE" = "1" ]; then
   # Import mode carries no project either — the dossier defines it. MERCURY_IMPORT_MODE=1 makes the
   # mode detectable without parsing prompt text (codex consensus pin, 20260805-claude-transfer-intake);
@@ -2118,9 +2139,9 @@ tmux select-pane -t "$LIVE_PANE" -T mercury-live 2>/dev/null || true
 # MERCURY_AGENT is the launcher-only pane marker `mercury whoami` fails closed without.
 submit_pane_command "$CLAUDE_PANE" "cd $(quote "$CLAUDE_DIR") && env $SCRUB_ENV MERCURY_AGENT=claude-code $AGENT_ENV$SETTINGS_ENV $(quote "$CLAUDE_BIN")$CLAUDE_FLAGS_Q${BIND_CLAUDE_SESSION:+ $BIND_CLAUDE_SESSION}${BIND_FLAGS_CLAUDE:+ $BIND_FLAGS_CLAUDE} $(quote "$P_CLAUDE")"
 submit_pane_command "$CODEX_PANE" "cd $(quote "$CODEX_DIR") && env $SCRUB_ENV MERCURY_AGENT=codex $AGENT_ENV$SETTINGS_ENV $(quote "$CODEX_BIN")$CODEX_FLAGS_Q${BIND_FLAGS_CODEX:+ $BIND_FLAGS_CODEX} $(quote "$P_CODEX")"
-# MERCURY_PEER_AUTO_INPUT=1: each agent's log output wakes the other (bidirectional real-time awareness).
+# codex — 2026-09-24 — protocol_version: 1: routine peer logs stay in shared records.
 # The local profile may opt into peer-log auto-input; generic installs keep explicit defaults.
-LIVE_CMD="env $SCRUB_ENV MERCURY_PEER_AUTO_INPUT=${MERCURY_PEER_AUTO_INPUT:-1}$SETTINGS_ENV MERCURY_HOME=$(quote "$LAUNCH_HOME") MERCURY_COLLAB=$(quote "$COLLAB") MERCURY_LIVE_DIR=$(quote "$LIVE_DIR") MERCURY_SESSION=$(quote "$SESSION") MERCURY_LAUNCH_ID=$(quote "$MERCURY_LAUNCH_ID") MERCURY_PROJECT_ID=$(quote "$PROJECT_ID") MERCURY_PROJECT_NAME=$(quote "${PICKED_NAME:-}") MERCURY_REPO=$(quote "${PICKED_NAME:+$MERCURY_PROJECT_RESOLVED}") MERCURY_CLAUDE_PANE=$(quote "$CLAUDE_PANE") MERCURY_CODEX_PANE=$(quote "$CODEX_PANE") MERCURY_IDENTITY_LINE=$(quote "$IDENTITY_LINE") $(quote "$LIVE_BIN") run"
+LIVE_CMD="env $SCRUB_ENV MERCURY_PEER_AUTO_INPUT=${MERCURY_PEER_AUTO_INPUT:-0}$SETTINGS_ENV MERCURY_WORKFLOW=$WORKFLOW_ACTIVE MERCURY_HOME=$(quote "$LAUNCH_HOME") MERCURY_COLLAB=$(quote "$COLLAB") MERCURY_LIVE_DIR=$(quote "$LIVE_DIR") MERCURY_SESSION=$(quote "$SESSION") MERCURY_LAUNCH_ID=$(quote "$MERCURY_LAUNCH_ID") MERCURY_PROJECT_ID=$(quote "$PROJECT_ID") MERCURY_PROJECT_NAME=$(quote "${PICKED_NAME:-}") MERCURY_REPO=$(quote "${PICKED_NAME:+$MERCURY_PROJECT_RESOLVED}") MERCURY_CLAUDE_PANE=$(quote "$CLAUDE_PANE") MERCURY_CODEX_PANE=$(quote "$CODEX_PANE") MERCURY_IDENTITY_LINE=$(quote "$IDENTITY_LINE") $(quote "$LIVE_BIN") run"
 submit_pane_command "$LIVE_PANE" "$LIVE_CMD"
 # codex — 2026-09-22 — protocol_version: 1: explicit read-only dashboard runtime binding.
 submit_pane_command "$PANEL_PANE" "env $SCRUB_ENV $(quote "$SOURCE_ROOT/bin/mercury-panel") $(quote "$COLLAB") $(quote "$PROJECT_ID") $(quote "$SESSION") $(quote "$CLAUDE_PANE") $(quote "$CODEX_PANE") $(quote "$LIVE_DIR") $(quote "$MERCURY_LAUNCH_ID")"

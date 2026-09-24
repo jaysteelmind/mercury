@@ -1226,3 +1226,37 @@ and then applies the existing busy/draft/dialog guards. Confirmed force also exi
 probing and sending any agent Esc. Ordinary scrolling/selection remains available. A tmux command
 prompt already opened by the user is dismissed with Escape by the user; Mercury does not send
 client-wide keys. Shutdown tests use real private tmux modes, compact panes and actual save receipts.
+
+
+<!-- codex — 2026-09-24 — protocol_version: 1 -->
+## Returning-project lifecycle and acknowledged delivery
+Returning registered launches export `MERCURY_WORKFLOW=1` to both agents and the coordinator, and
+call coordinator-owned `mercury workflow boot` with the fresh launch ID. First contact/import keep
+`MERCURY_WORKFLOW=0`; their explicit initial instructions retain the established path. Binding scrub
+includes this flag. `bin/mercury-workflow` resolves a supported v2 project and gated team status;
+`packaging/workflow.pl` publishes private atomic, locked `state/workflow.json`. Status is read-only;
+malformed or linked state refuses. Boot in the same launch is idempotent; a new launch clears readiness,
+question/continuation claims and receipts, preserving task scope and its recorded resume policy.
+
+Readiness is tied to operational roles/mode, not every competition submission revision. Both agents
+must be ready in dual mode, only the active agent in single mode. One named agent atomically claims
+`ask`; a stale/repeated claim exits 3. A saved authorized in-progress task instead gets an owner-only
+`continue` claim. The lead/active agent records the actual request through `start TASK --operator-request
+TEXT [--resume-policy ask|automatic]`. Automatic resumption is explicit and scope-bound; paused,
+complete and matching done/blocked checkpoints never restart automatically. `gate [TASK]` controls
+handoff delivery and plan walking. Role changes require refreshed readiness without discarding the task.
+
+The recipient acknowledges SHA256 of the exact current HANDOFF bytes through `ack REQUEST_ID`
+before editing the baton. It must target that agent, have an actionable status and match the granted
+task/plan ID. `received AGENT` is checked by delivery and reconciliation; task mentions in logs are
+not receipts. Quiet reconciler polling survives missed events and retries at existing bounded backoff.
+Queued copies are checked again before delivery. Queues include launch ID; legacy queues remain
+parked. Workflow notices supersede queued notices and retry at most once per 45 seconds until claimed.
+Observer/peer/presence transports and the prompt listener are suppressed for lifecycle launches;
+NBSP-only prompt text is empty even on the compatibility path. The launcher no longer defaults peer
+log auto-input on. Explicit shutdown, document saving and role/mode notices retain their own gates.
+Historical current-task presence summaries are not lifecycle authorization; workflow status is authority.
+
+`tests/mercury-workflow.test.sh` checks the state machine and actual coordinator functions, then runs
+private-tmux returning-project startup with inert agents, safe busy-pane delivery, missing receipts,
+retries and quiet completion. It is a mandatory package setup gate. No model or live home is used.

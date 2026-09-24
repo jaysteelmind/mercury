@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# codex — 2026-09-24 — protocol_version: 1: startup authorization and exact delivery receipts
 # codex — 2026-09-21 — protocol_version: 1: competition team workflow
 # mercury-live - visible Mercury pane feed + automated baton dispatcher.
 set -euo pipefail
@@ -228,6 +229,10 @@ other_agent() {
 }
 
 queue_file() {
+  if workflow_enabled; then
+    printf '%s/queued-%s-%s.prompts\n' "$LIVE_DIR" "$1" "$MERCURY_LAUNCH_ID"
+    return
+  fi
   local agent="$1"
   printf '%s/queued-%s.prompts\n' "$LIVE_DIR" "$agent"
 }
@@ -301,6 +306,7 @@ LEDGER_EOF
 # PICKUP PROOF: the protocol requires agents to log every pickup/progress with the task id, so a shard
 # line mentioning the task id APPENDED AFTER the dispatch baseline is the delivery acknowledgment.
 baton_picked_up() {
+  if workflow_enabled; then workflow_command received "$2" >/dev/null 2>&1; return $?; fi
   local fp="$1" target="$2" baseline="$3" task_id file total
   task_id="${fp%%|*}"
   [ -n "$task_id" ] || return 1
@@ -671,6 +677,7 @@ pane_ready_for_auto_input() {
   local pane="$1" agent="${2:-}" glyph raw_recent recent prompt_record prompt_no prompt_line raw_prompt_line rest active_before_prompt goal_blocked trailing
   pane_accepts_input "$pane" || return 1
   local capture_start=-60
+  workflow_enabled && capture_start=0
   # Shutdown and explicit assignment notices need the current screen, not historical busy text.
   case "${3:-}" in shutdown|assignment) capture_start=0 ;; esac
   case "$agent" in
@@ -778,7 +785,8 @@ pane_has_generated_prompt_draft() {
     *) glyph="" ;;
   esac
   [ -n "$glyph" ] || return 1
-  recent="$(tmux capture-pane -p -e -t "$pane" -S -60 2>/dev/null \
+  # Submitted prompts in scrollback are not input drafts.
+  recent="$(tmux capture-pane -p -e -t "$pane" -S 0 2>/dev/null \
     | tail -n 40 \
     | strip_ansi \
     | perl -CS -pe 's/\x{00a0}/ /g; s/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]//g' || true)"
@@ -1030,6 +1038,7 @@ ensure_codex_generated_prompt_submitted() {
     fi
     sleep "$(codex_submit_retry_seconds)"
     pane_accepts_input "$pane" || return 1
+    pane_has_generated_prompt_draft "$pane" codex || return 0
     tmux send-keys -t "$pane" C-m
     sleep "$CODEX_SUBMIT_VERIFY_SECONDS"
     tries=$((tries + 1))
@@ -1195,9 +1204,67 @@ team_live_status() {
     "$LIVE_SELF_DIR/mercury-team" status 2>/dev/null
   fi
 }
+
+# codex — 2026-09-24 — protocol_version: 1: authorization and delivery are separate.
+workflow_enabled() { [ "${MERCURY_WORKFLOW:-0}" = 1 ]; }
+workflow_command() { "$LIVE_SELF_DIR/mercury-workflow" "$@"; }
+workflow_work_allowed() {
+  workflow_enabled || return 0
+  workflow_command gate "$@" >/dev/null 2>&1
+}
+workflow_handoff_allowed() {
+  workflow_enabled || return 0
+  local file="${1:-$(handoff_file)}" task
+  task="$(field_value "$file" plan_id)"
+  [ -n "$task" ] || task="$(field_value "$file" task_id)"
+  [ -n "$task" ] && workflow_work_allowed "$task"
+}
+workflow_question() {
+  workflow_command status 2>/dev/null | perl -MJSON::PP -0777 -ne '
+    my $s=eval{decode_json($_)};exit 1 unless $s && $s->{notice};
+    print "$s->{notice}{agent} workflow:$s->{launch}:$s->{revision}:$s->{notice}{kind}";
+  '
+}
+workflow_delivery_gate() {
+  workflow_enabled || return 0
+  local transport="$1" key="$2" agent="${3:-}" notice
+  case "$transport" in
+    shutdown|assignment) return 0 ;;
+    workflow)
+      notice="$(workflow_question)" || return 5
+      [ "${notice#* }" = "$key" ] || return 5 ;;
+    handoff)
+      case "$key" in team:*) workflow_work_allowed || return 2 ;;
+        *) workflow_handoff_allowed || return 2
+          if [ -n "$agent" ] && workflow_command received "$agent" >/dev/null 2>&1; then return 5; fi ;; esac ;;
+    *) return 5 ;;
+  esac
+}
+workflow_receipt_instruction() {
+  workflow_enabled || return 0
+  local rid
+  rid="$(shasum -a 256 "${1:-$(handoff_file)}" | awk '{print $1}')" || return 1
+  printf ' Before pickup, acknowledge this exact request with mercury workflow ack %s; continue only if it succeeds.' "$rid"
+}
+workflow_tick() {
+  workflow_enabled || return 0
+  local notice agent key stamp last now
+  notice="$(workflow_question)" || return 0
+  agent="${notice%% *}"; key="${notice#* }"; now="$(date +%s)"
+  stamp="$LIVE_DIR/workflow-notice"; last="$(cat "$stamp" 2>/dev/null || true)"
+  if [[ "$last" == "$key "* ]] && [ $((now - ${last##* })) -lt 45 ]; then return 0; fi
+  local instruction
+  case "$key" in
+    *:continue) instruction='Mercury authorized continuation: required agents have loaded context. Read mercury workflow status and HANDOFF.md. Run mercury workflow continue; only if it succeeds, continue the saved authorized task from its checkpoint. Preserve other agents locks and unfinished ownership; never restart completed work. Do not log this notice as an Operator prompt.' ;;
+    *) instruction='Mercury startup ready: both required agents have loaded context and roles. Run mercury workflow ask. Only if it succeeds, ask the Operator what task is next, or summarize unfinished work and ask whether to finish it. This is startup coordination, not task authorization; never create a PRESENCE marker for this notice. If the request is obsolete, wait silently.' ;;
+  esac
+  deliver_or_queue_prompt "$agent" 'startup ready' "$instruction" \
+    - "$key" workflow
+  printf '%s %s\n' "$key" "$now" > "$stamp"
+}
 team_delivery_gate() {
   local key="${1:-}" transport="${2:-default}" status
-  [ "$transport" != shutdown ] || return 0
+  case "$transport" in shutdown|workflow) return 0 ;; esac
   status="$(team_live_status)" || return 2
   printf '%s' "$status" | perl -MJSON::PP -0777 -e '
     my($key)=@ARGV;my $s=eval{decode_json(<STDIN>)};exit 2 unless ref($s) eq "HASH";
@@ -1211,10 +1278,11 @@ send_prompt_to_agent() {
   local target delivery_prompt inbox_file active_input
   LAST_DELIVERY_KIND=""
   LAST_INBOX_FILE=""
+  workflow_delivery_gate "$transport" "$cap_key" "$agent" || return $?
   team_delivery_gate "$cap_key" "$transport" || return $?
   if [ "$transport" != shutdown ] && shutdown_active; then return 2; fi
   active_input=0
-  if [ "$transport" = assignment ]; then
+  if [ "$transport" = assignment ] || [ "$transport" = workflow ]; then
     active_input=1
   elif [ "$transport" = "presence" ] && presence_auto_input_enabled; then
     active_input=1
@@ -1240,7 +1308,7 @@ send_prompt_to_agent() {
 	      return 2
 	    fi
 	  fi
-  if ! reserve_auto_send "$agent" "$label" "$cap_key"; then
+  if [ "$transport" != workflow ] && ! reserve_auto_send "$agent" "$label" "$cap_key"; then
     return 3
   fi
   if [ "$active_input" -ne 1 ]; then
@@ -1256,6 +1324,7 @@ send_prompt_to_agent() {
     delivery_prompt="$(wake_prompt_for_inbox_file "$inbox_file")"
   fi
   team_delivery_gate "$cap_key" "$transport" || return $?
+  workflow_delivery_gate "$transport" "$cap_key" "$agent" || return $?
   pane_accepts_input "$target" || return 2
   tmux send-keys -t "$target" C-u || return 1
   submit_text_to_agent "$agent" "$target" "$delivery_prompt" || return $?
@@ -1277,11 +1346,27 @@ queue_prompt() {
     dispatch_log "queue-append-skipped agent=$agent transport=$transport (lock unavailable)"
     return 1
   fi
+  if [[ "$cap_key" == workflow:* ]]; then
+    local current_queue staged_workflow
+    current_queue="$(queue_file "$agent")"; staged_workflow="$(live_temp_file workflow-queue)"
+    printf '%s\t%s\t%s\t%s\n' "$expected_fp" "$cap_key" "$transport" "$prompt" > "$staged_workflow"
+    if [ -f "$current_queue" ]; then awk -F '\t' '$2 !~ /^workflow:/' "$current_queue" >> "$staged_workflow"; fi
+    mv "$staged_workflow" "$current_queue"
+    release_queue_lock "$agent"
+    return 0
+  fi
   if [[ "$cap_key" == team:* ]]; then
     local staged; staged="$(live_temp_file team-queue)"
     printf '%s\t%s\t%s\t%s\n' "$expected_fp" "$cap_key" "$transport" "$prompt" > "$staged"
     if [ -f "$(queue_file "$agent")" ]; then awk -F '\t' '$2 !~ /^team:/' "$(queue_file "$agent")" >> "$staged"; fi
     mv "$staged" "$(queue_file "$agent")"
+  elif workflow_enabled && [ "$transport" = handoff ]; then
+    local staged_handoff; staged_handoff="$(live_temp_file handoff-queue)"
+    if [ -f "$(queue_file "$agent")" ]; then
+      awk -F '\t' -v fp="$expected_fp" '!($1 == fp && $3 == "handoff")' "$(queue_file "$agent")" > "$staged_handoff"
+    fi
+    printf '%s\t%s\t%s\t%s\n' "$expected_fp" "$cap_key" "$transport" "$prompt" >> "$staged_handoff"
+    mv "$staged_handoff" "$(queue_file "$agent")"
   else
     printf '%s\t%s\t%s\t%s\n' "$expected_fp" "$cap_key" "$transport" "$prompt" >> "$(queue_file "$agent")"
   fi
@@ -1390,6 +1475,12 @@ flush_agent_queue() {
     printf '%s [mercury-live] suppressed queued presence update for %s: actionable handoff will dispatch\n' \
       "$(date '+%H:%M:%S')" "$agent"
     return 0
+  fi
+  if workflow_enabled; then
+    case "$transport" in
+      presence|presence-trigger|peer|default)
+        drop_first_queue_entry "$file"; release_queue_lock "$agent"; return 0 ;;
+    esac
   fi
   if queued_handoff_changed "$expected_fp"; then
     handoff_status=0
@@ -1720,6 +1811,7 @@ clear_presence_pending_marker() {
 }
 
 dispatch_presence_update() {
+  workflow_enabled && return 0
   local source="$1" raw_summary="$2" origin="$3" offset="$4"
   [ "$PRESENCE_LISTENER" = "1" ] || return 0
   local target_agent summary fingerprint label prompt task_brief transport notification
@@ -1807,6 +1899,8 @@ is_mercury_generated_input() {
 
 is_presence_trigger_line() {
   local source="$1" line="$2" raw="${3:-$2}"
+  # NBSP is terminal spacing, not an Operator submission.
+  line="${line//$'\xc2\xa0'/ }"
   is_mercury_generated_input "$line" && return 1
   # SGR-dim anywhere in the raw capture means UI chrome -- a placeholder hint, an unsubmitted ghost
   # preview, or a transcript-history glyph decoration. A live submission echoes in plain/palette
@@ -2014,6 +2108,7 @@ setup_pipes() {
 dispatch_baton() {
   team_delivery_gate "" default || return 0
   local snapshot="$1" expected_fp="$2"
+  workflow_handoff_allowed "$snapshot" || return 0
   local task_id from to status updated _hash
   IFS='|' read -r task_id from to status updated _hash <<EOF
 $expected_fp
@@ -2057,14 +2152,17 @@ EOF
   # Arm the delivery ledger BEFORE sending: baseline = the target shard length now, so any later shard
   # line mentioning the task id proves pickup. The reconciler re-dispatches on this ledger until pickup.
   local baseline
+  if workflow_enabled && baton_picked_up "$expected_fp" "$to" 0; then return 0; fi
   baseline="$(line_count "$(log_shard "$to")")"
   write_baton_ledger "$expected_fp" "$to" 1 "$(date +%s)" "$baseline" sent
   dispatch_log "edge-dispatch fp=$expected_fp target=$to baseline=$baseline"
   local prompt="Mercury automated handoff: execute the current HANDOFF.md baton now. Expected task=$task_id to=$to status=$status updated=$updated. Read $COLLAB/HANDOFF.md; if it still matches exactly and is actionable for you, continue per PROTOCOL with short progress updates. If it differs or is done, silently ignore this dispatch and wait."
+  prompt="$prompt$(workflow_receipt_instruction "$snapshot")"
   deliver_or_queue_prompt "$to" "handoff task=$task_id status=$status" "$prompt" "$expected_fp" "handoff:$expected_fp" "handoff"
 }
 
 dispatch_peer_update() {
+  workflow_enabled && return 0
   local source="$1" line="$2"
   [ "$PEER_LISTENER" = "1" ] || return 0
   [ -n "${line//[[:space:]]/}" ] || return 0
@@ -2082,6 +2180,7 @@ dispatch_peer_update() {
 }
 
 dispatch_peer_reconcile() {
+  workflow_enabled && return 0
   local source="$1" missed_count="$2"
   [ "$PEER_LISTENER" = "1" ] || return 0
   [ "$missed_count" -gt 0 ] || return 0
@@ -2162,6 +2261,26 @@ poll_team_state() {
   [ "$AUTO_HANDOFF" = 1 ] || [ "$mode_revision" -gt 0 ] || return 0
   transport=handoff
   [ "$mode_revision" -eq 0 ] || transport=assignment
+  if workflow_enabled; then
+    case "$phase" in formed|unassigned) transport=assignment ;; esac
+    # Saved roles are learned during bootstrap. Notify only changes observed in this launch.
+    if [ "$(cat "$LIVE_DIR/team-watch-launch" 2>/dev/null || true)" != "$MERCURY_LAUNCH_ID" ]; then
+      for agent in codex claude-code; do printf '%s\n' "$summary" > "$LIVE_DIR/last-team-$agent"; done
+      printf '%s\n' "$MERCURY_LAUNCH_ID" > "$LIVE_DIR/team-watch-launch"
+      return 0
+    fi
+    case "$phase" in
+      submissions|scoring|awaiting-operator)
+        workflow_work_allowed || return 0
+        # Authorization of a saved phase is an event even if team state did not change.
+        local grant
+        grant="$(workflow_command status 2>/dev/null | perl -MJSON::PP -MDigest::SHA=sha256_hex -0777 -ne '
+          my $s=eval{decode_json($_)};exit 1 unless $s && $s->{task};
+          print sha256_hex(JSON::PP->new->canonical->encode($s->{task}));
+        ')" || return 0
+        summary="$summary $grant" ;;
+    esac
+  fi
   for agent in codex claude-code; do
     stamp="$LIVE_DIR/last-team-$agent"
     last="$(cat "$stamp" 2>/dev/null || true)"
@@ -2187,6 +2306,9 @@ poll_team_state() {
     esac
     if [ "$mode_revision" -gt 0 ]; then prompt="Dual-agent mode restored. $prompt"; fi
     fi
+    if workflow_enabled && [ "$transport" = assignment ]; then
+      prompt="$prompt If you are active, reload the changed assignment and run mercury workflow ready, then check mercury workflow status. Assignment alone never authorizes a new task."
+    fi
     if deliver_or_queue_prompt "$agent" "team phase=$phase revision=$revision" "$prompt" "-" "team:$revision:$phase" "$transport"; then
       printf '%s\n' "$summary" > "$stamp"
     fi
@@ -2196,6 +2318,7 @@ poll_team_state() {
 watch_team_state() {
   while true; do
     poll_team_state || true
+    workflow_tick || true
     sleep "$POLL_SECONDS"
   done
 }
@@ -2261,6 +2384,7 @@ baton_reconcile_tick() {
   [ "$AUTO_HANDOFF" = "1" ] || return 0
   [ -f "$(handoff_file)" ] || return 0
   read_stable_handoff_snapshot "$snapshot" 2>/dev/null || return 0
+  workflow_handoff_allowed "$snapshot" || return 0
   fp="$(current_fingerprint "$snapshot" 2>/dev/null || true)"
   [ -n "$fp" ] || return 0
   IFS='|' read -r task_id from to status updated _hash <<RECON_EOF
@@ -2287,7 +2411,11 @@ RECON_EOF
     dispatch_log "reconcile-armed fp=$fp target=$to"
     return 0
   fi
-  [ "$L_STATE" = "pickup" ] && return 0
+  if [ "$L_STATE" = pickup ]; then
+    if ! workflow_enabled || baton_picked_up "$fp" "$to" "$L_BASELINE"; then return 0; fi
+    write_baton_ledger "$fp" "$to" 0 "$(date +%s)" "$(line_count "$(log_shard "$to")")" armed
+    return 0
+  fi
   if baton_picked_up "$fp" "$to" "$L_BASELINE"; then
     write_baton_ledger "$fp" "$to" "$L_ATTEMPTS" "$L_LAST" "$L_BASELINE" pickup
     dispatch_log "pickup-verified fp=$fp target=$to attempts=$L_ATTEMPTS"
@@ -2303,7 +2431,7 @@ RECON_EOF
   write_baton_ledger "$fp" "$to" "$attempts" "$now" "$L_BASELINE" sent
   dispatch_log "reconcile-redispatch fp=$fp target=$to attempt=$attempts idle=$((now - L_LAST))s"
   deliver_or_queue_prompt "$to" "handoff task=$task_id status=$status (reconcile #$attempts)" \
-    "Mercury automated handoff (reconcile attempt $attempts): execute the current HANDOFF.md baton now. Expected task=$task_id to=$to status=$status updated=$updated. Read $COLLAB/HANDOFF.md; if it still matches exactly and is actionable for you, continue per PROTOCOL with short progress updates. If it differs or is done, silently ignore this dispatch and wait." \
+    "Mercury automated handoff (reconcile attempt $attempts): execute the current HANDOFF.md baton now. Expected task=$task_id to=$to status=$status updated=$updated. Read $COLLAB/HANDOFF.md; if it still matches exactly and is actionable for you, continue per PROTOCOL with short progress updates. If it differs or is done, silently ignore this dispatch and wait.$(workflow_receipt_instruction "$snapshot")" \
     "$fp" "reconcile:$fp:$attempts" "handoff" || true
   return 0
 }
@@ -2659,6 +2787,7 @@ phase_walker_tick() {
   shutdown_active && return 0
   [ "$AUTO_HANDOFF" = "1" ] || return 0
   local id; id="$(active_plan_id)"; [ -n "$id" ] || return 0
+  workflow_work_allowed "$id" || return 0
   plan_autonomy_on "$id" || return 0
   # C2: LOCK-FREE terminal short-circuit. paused/aborted/operator-review/complete plans never pay the
   # 1-5s in-lock stable HANDOFF read below, so a CLI control verb contends for the lock at most briefly.
@@ -3169,7 +3298,7 @@ run_feed() {
   sup_register queue-codex       "watch_agent_queue codex"       ""
   sup_register baton-reconcile   "watch_baton_reconcile"         ""
   sup_register phase-walker      "watch_phase_walker"            ""
-  sup_register presence-trigger  "watch_presence_triggers"       '[ "$PRESENCE_LISTENER" = "1" ] && [ "$PRESENCE_TRIGGER" = "1" ]'
+  sup_register presence-trigger  "watch_presence_triggers"       '! workflow_enabled && [ "$PRESENCE_LISTENER" = "1" ] && [ "$PRESENCE_TRIGGER" = "1" ]'
   sup_register forensics         "run_forensics_module"          '[ "$MERCURY_FORENSICS" = "1" ] && [ -x "$FORENSICS_BIN" ]'
   local i
   for i in "${!SUP_LABELS[@]}"; do sup_spawn "$i"; done

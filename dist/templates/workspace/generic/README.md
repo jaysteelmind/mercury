@@ -1,3 +1,4 @@
+<!-- codex — 2026-09-24 — protocol_version: 1: returning-project task authorization and receipts -->
 <!-- codex — 2026-09-23 — protocol_version: 1: single-agent operational assignment -->
 <!-- codex — 2026-09-23 — protocol_version: 1: dashboard repository release status -->
 <!-- codex — 2026-09-23 — protocol_version: 1: shutdown fallback and confirmed interruption -->
@@ -32,6 +33,12 @@ Locations (the binding every launch exports into the agent panes and the coordin
 workspace: HANDOFF.md, logs, notes, memory, locks, state), APP = `$MERCURY_APP` (the Mercury application tree
 the session runs from). `MERCURY_HOME` is a legacy alias — of COLLAB in a legacy home, of the home ROOT in a v2
 home; docs and tools anchor paths on the three names above, never on it.
+
+When you reopen a project, both agents first read its saved context and current roles. The lead then
+asks what to do next, or whether to finish the pending task; the reviewer waits. Once you give a task,
+review handoffs run automatically and missed deliveries retry until the recipient acknowledges them.
+Blank prompts and routine log updates do not wake the other agent. Tasks ask before resuming after a
+restart by default; explicit permission to continue a particular task across restarts can be saved.
 
 ## Development ownership of the Mercury application
 As directed by the Operator on 2026-09-18, **Codex is Mercury's main engineer** and owns development,
@@ -604,6 +611,9 @@ into Mercury with its context intact:
   executable permissions and link targets under one manifest, without inferring version order.
 - `mercury migrate layout --dry-run|--confirm|--rollback` / `mercury migrate status` — the explicit,
   journaled, reversible conversion of a legacy home into a v2 home (see "Layout migration" below).
+- `mercury workflow status|ready|ask|start|pause|complete|ack|continue` — returning-project readiness,
+  scoped task authorization and exact handoff receipts. Agents record real Operator instructions;
+  `start TASK --operator-request TEXT [--resume-policy ask|automatic]` defaults to asking on restart.
 - `mercury plan <command>` — plan instances + the autonomous phase walker (`init`/`list`/`show`/
   `validate`/`status`/`start`/`pause`/`resume`/`advance`/`abort`; run `mercury plan` for usage).
 - `mercury --check [--profile generic]` / `mercury doctor [--project <id|name|mercury>]` — verify the install /

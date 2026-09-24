@@ -1,3 +1,4 @@
+<!-- codex — 2026-09-24 — protocol_version: 1: returning-project task authorization and receipts -->
 <!-- codex — 2026-09-23 — protocol_version: 1: single-agent operational assignment -->
 <!-- codex — 2026-09-23 — protocol_version: 1: shutdown fallback and confirmed interruption -->
 <!-- codex — 2026-09-21 — protocol_version: 1: competition and persistent team roles -->
@@ -67,7 +68,8 @@ Do not silently recover from an invalid team state by inventing roles; report th
 
 If phase is `submissions` or `scoring`, this competition overrides the normal baton requirement,
 peer-context reads and implementer selection below. The first job in the form/brief authorizes both
-agents' independent passes. Before both submissions exist, read only the common brief, Operator
+agents' independent passes on first contact. On returning launches, follow the returning-project
+authorization gate before resuming this competition. Before both submissions exist, read only the common brief, Operator
 context, repository and your own scratch; do not read peer reasoning, notes, logs, memory or pane
 output. After submissions are revealed, evaluate both independently without reading the peer's score.
 Never read `$MERCURY_COLLAB/state/team.json` directly during the blind stages; use the gated commands.
@@ -146,7 +148,8 @@ never permission to invent a mode or role.
    commit.
 2. **Read `$MERCURY_PROTOCOL_DOC`** end to end. It is your operating contract. Internalise: the
    Collaboration Loop, the Quality Bar, Scope Discipline, and the Guardrails.
-3. **Read `$MERCURY_COLLAB/HANDOFF.md`** — the current baton.
+3. **Read `$MERCURY_COLLAB/HANDOFF.md`** — the current baton. On a returning launch with
+   `MERCURY_WORKFLOW=1`, load context first and follow the returning-project gate below before pickup.
    - If `to:` is you and status is `ready` / `needs-revision`: pick it up (set `in-progress`).
    - If `to:` is you and status is `needs-validation`: validate by falsification (try to break it).
    - Otherwise: it is not your turn — prepare, review, or do a blind pass if one is owed.
@@ -160,12 +163,14 @@ never permission to invent a mode or role.
 5. **Know where things live:** REPO = `$MERCURY_REPO`; COLLAB = `$MERCURY_COLLAB`; APP = `$MERCURY_APP`.
 
 ## How the agents coordinate (Mercury mechanics)
+For `MERCURY_WORKFLOW=1`, the returning-project rules below take precedence over the legacy
+observer behavior in this section. A wake transports a request; it does not authorize a task.
 - A `mercury-live` coordinator mirrors both agent panes and dispatches the actionable `HANDOFF.md` baton
   to the target agent. Treat an inbox/`Mercury wake:` dispatch as Operator-approved continuation: read the
   referenced `$MERCURY_COLLAB/state/inbox/<agent>/*.md` and the current `HANDOFF.md`, and continue per
   PROTOCOL if it is still actionable; otherwise wait silently. Keep short progress updates visible.
 - On every direct Operator turn addressed to you (not a Mercury automated handoff, peer update, reconcile,
-  observer, or presence update), your first durable action is to append one concise marker to your own log
+  observer, presence update, or generated startup bootstrap), your first durable action is to append one concise marker to your own log
   shard: `<ts> <agent>: PRESENCE op-prompt: <<=160-char summary> | baton=<task/status>`. Summarize the
   ask; do not paste raw private prompt text. Mercury turns that marker into a real-summary wake to the
   other agent and into `$MERCURY_COLLAB/state/current-task.md` (a shared task brief).
@@ -273,16 +278,55 @@ Operator wants to transfer a project from an external Claude session. Do ONLY th
 This OVERRIDES the "If no baton" path below.
 
 ## Returning project
-If your launch prompt names a selected project + brief, FIRST read that brief and orient in the repo (its
-`CLAUDE.md`/`AGENTS.md` + the area named), then continue with the startup sequence above.
-Honor the brief's Collaboration Roles and Special Instructions (Operator hard rules) on every launch.
-The saved First Job is historical context: do not restart completed work just because it is in the brief.
+If your launch prompt names a selected project + brief, read that brief and orient in the repo
+(`CLAUDE.md`/`AGENTS.md` and the named area). Honor its current roles and special instructions.
+The saved First Job and old HANDOFF are context, not a new request to restart work.
+
+When the launcher exports `MERCURY_WORKFLOW=1`:
+1. Both required agents load the operating documents, current team status, project brief, HANDOFF,
+   repository and relevant memory/log context. Preserve competition's blind-read restrictions.
+   Do not treat the generated bootstrap, empty prompts, routine peer logs or readiness notices as
+   Operator tasks. Do not create `PRESENCE op-prompt` markers for them.
+2. Record `mercury workflow ready` after orientation. If team status is unassigned and the project
+   has a documented standing lead, both agents use `ready --lead <that-agent>`; Mercury itself has
+   Codex as its standing lead. Otherwise Claude coordinates the one startup question without
+   assigning permanent roles. In single mode only the active agent records readiness.
+3. Read `mercury workflow status`. If phase is `loading`, wait for the other required agent.
+   When the notice says `ask`, only its named agent runs `mercury workflow ask`. Only on success
+   ask the Operator once: what is next, or summarize unfinished work and ask whether to finish it.
+   The reviewer waits. The coordinator delivers this notice if the lead became idle first.
+4. A real Operator task or resume instruction authorizes the lead/active agent to record
+   `mercury workflow start <task-id> --operator-request '<actual instruction>'` and proceed.
+   Use the HANDOFF task ID (or the parent plan ID for a review plan). Do not invent consent or
+   ask again for a task already assigned in this session. If a different task is still active,
+   pause or complete it first. An ordinary reply such as a status question does not start work.
+5. The lead writes the actionable HANDOFF when work is ready for the reviewer. The coordinator
+   delivers it and quietly retries missed delivery. Before changing HANDOFF to `in-progress`,
+   the recipient runs the exact `mercury workflow ack <request-id>` command supplied in the wake,
+   or uses `request_id` from fresh workflow status. Continue only if the command succeeds.
+   A log mention, blank prompt or readiness acknowledgement is never proof of pickup.
+6. Interactive tasks use `--resume-policy ask` by default. Only explicit Operator authorization
+   to continue this task across launches permits `--resume-policy automatic`. After orientation,
+   saved automatic work resumes only its own scope. An actionable handoff uses normal receipt
+   delivery; an in-progress checkpoint gets a `continue` notice to its owner. That agent runs
+   `mercury workflow continue` once before resuming. A done/blocked checkpoint is not restarted.
+   `mercury workflow pause` stops the grant; `complete` closes it after applicable acceptance.
+   Autonomous plan walking also requires a grant for that plan ID; existing plan controls remain.
+7. After a role/mode change, recheck context and run `ready` again if active. Preserve locks and
+   existing ownership; a role notice is not authorization for a new task. Read workflow status
+   before acting on an old wake. Old-launch queues are parked and do not replay.
+
+The durable workflow state is `$MERCURY_COLLAB/state/workflow.json`; use the commands, not hand edits.
+It is the current task authority for these launches. Historical `current-task.md` presence briefs
+are context only. Routine logs remain available for deliberate reads but do not wake the other agent.
+New-project registration, an explicitly supplied first job and import retain their first-contact path;
+this returning-project gate does not demand a second approval for those initial instructions.
 
 ## If no baton is assigned to you
 Default to WAIT, not work. If there is no active actionable baton AND the Operator has not stated a next job
 for this session: align, give a short orientation (where the repo is + current state), and WAIT for the
-Operator's next job. Do NOT auto-start code work. (An active actionable baton always resumes; first contact
-overrides this — see above.)
+Operator's next job. Do NOT auto-start code work. (On returning launches, an old actionable baton requires the task authorization above; first contact
+follows its explicitly supplied instructions.)
 
 Propose the next high-value improvement ONLY when the Operator asks for a proposal (or has stated a goal to
 pursue). When proposing, follow the Collaboration Loop: write the proposal to `$MERCURY_COLLAB/tasks/BOARD.<you>.md`
