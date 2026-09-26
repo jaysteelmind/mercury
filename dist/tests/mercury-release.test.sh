@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# codex — 2026-09-19 — protocol_version: 1: fixture state READMEs come from canonical templates.
-# claude-code — 2026-09-09 — protocol_version: 1
+# 2026-09-19 — protocol_version: 1: fixture state READMEs come from canonical templates.
+# 2026-09-09 — protocol_version: 1
 # Publisher slice: `mercury release`, canonical inventory, PROVENANCE format 2, distribution furniture
 # (wrapper + pre-push hook). Hermetic: temp HOME, a local bare "origin" and a clone as the dist repo.
 # Fixture source with a stub launcher for the fast cases; ONE real release from this source tree at the end.
@@ -59,7 +59,7 @@ printf 'legacy wrapper\n' > "$DIST/install.sh"; printf 'legacy hook\n' > "$DIST/
 origin_main_before="$(run git -C "$ORIGIN" rev-parse main 2>/dev/null)"
 rel() { run MERCURY_DIST_DIR="$DIST" MERCURY_CURRENT_LINK="$WORK/no-install/current" "$TEST_SHELL" "$ROOT/bin/mercury-release" --source "$SRC" "$@"; }
 
-# codex — 2026-09-23 — protocol_version: 1: simplified versions preserve legacy tag history.
+# 2026-09-23 — protocol_version: 1: simplified versions preserve legacy tag history.
 for invalid in v2.10 v02.0 v2.00 v2.-1; do
   out="$(rel --dry-run --allow-stale --version "$invalid" 2>&1)"; rc=$?
   [ "$rc" -ne 0 ] && echo "$out" | grep -qi 'invalid version' && ok "V-invalid-$invalid" || no "V-invalid-$invalid" "rc=$rc $out"
@@ -435,7 +435,7 @@ hook "refs/heads/main $bad3 refs/heads/main $good" >/dev/null 2>&1; hrc=$?
 ( cd "$DIST" && run git reset -q --hard "$good" )
 push "$good:refs/heads/pushed-still-valid" >/dev/null 2>&1 && ok R25-valid-release-still-pushes || no R25-valid-release-still-pushes
 
-# codex — 2026-09-09T21:40:34-05:00 — protocol_version: 1
+# 2026-09-09T21:40:34-05:00 — protocol_version: 1
 # R27: a clean checkout can still contain ignored files or tracked output symlinks.
 # Refuse before touching either; external targets are disposable fixture files only.
 printf 'destination guard payload\n' >> "$SRC/tests/plain.test.sh"

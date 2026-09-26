@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Codex-authored S0 oracle: freeze normalized coordination behavior before S1 moves runtime constants.
-# protocol_version: 1; author: codex; date: 2026-08-27T21:54:00-0500
+# protocol_version: 1; date: 2026-08-27T21:54:00-0500
 set -uo pipefail
 
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"

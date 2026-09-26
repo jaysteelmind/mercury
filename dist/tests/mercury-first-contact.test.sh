@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# codex — 2026-09-22 — protocol_version: 1: multiple projects may share a repository.
-# codex — 2026-09-21 — protocol_version: 1: capture direct tmux startup payloads.
-# codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
-# codex — 2026-09-18T21:09:00-05:00 — protocol_version: 1: operational v2 coverage
-# codex — 2026-09-18 — protocol_version: 1: v2 first-contact coverage; legacy launch assertions become refusals
-# codex — 2026-09-18T20:26:51-05:00 — protocol_version: 1: new-project admission and retained recovery coverage
-# codex — 2026-09-18T19:13:35-05:00 — protocol_version: 1: canonical binding assertions retain brief prompt coverage.
-# codex — 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
-# codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1
+# 2026-09-22 — protocol_version: 1: multiple projects may share a repository.
+# 2026-09-21 — protocol_version: 1: capture direct tmux startup payloads.
+# 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
+# 2026-09-18T21:09:00-05:00 — protocol_version: 1: operational v2 coverage
+# 2026-09-18 — protocol_version: 1: v2 first-contact coverage; legacy launch assertions become refusals
+# 2026-09-18T20:26:51-05:00 — protocol_version: 1: new-project admission and retained recovery coverage
+# 2026-09-18T19:13:35-05:00 — protocol_version: 1: canonical binding assertions retain brief prompt coverage.
+# 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
+# 2026-09-09T19:03:27-05:00 — protocol_version: 1
 # Falsification battery for the Mercury first-contact / bootstrap flow (task 20260628-mercury-first-contact).
 # Hermetic: temp registry + temp brief dir + local profile disabled (simulates a generic install). Run from
 # anywhere; targets the canonical source launcher at $MERCURY_SOURCE_ROOT (default: repo root of this file).
@@ -21,7 +21,7 @@ for candidate in /usr/bin/true /bin/true "$TRUE"; do
   [ -n "$candidate" ] && [ -x "$candidate" ] && { TRUE_EXEC="$candidate"; break; }
 done
 [ -n "$TRUE_EXEC" ] || TRUE_EXEC="$TRUE"
-# codex — 2026-09-22 — protocol_version: 1: copied-home smoke must not depend on installed agent CLIs.
+# 2026-09-22 — protocol_version: 1: copied-home smoke must not depend on installed agent CLIs.
 export MERCURY_CLAUDE_BIN="${MERCURY_CLAUDE_BIN:-$TRUE_EXEC}" MERCURY_CODEX_BIN="${MERCURY_CODEX_BIN:-$TRUE_EXEC}"
 pass=0 fail=0 skipn=0
 ok() { printf 'PASS %s\n' "$1"; pass=$((pass+1)); }
@@ -103,7 +103,7 @@ rc=$?
 # (bin/mercury, templates/, tests/), not just collaboration state.
 SELF_HOME="$WORK/homeSelf"
 mkdir -p "$SELF_HOME"
-# codex — 2026-09-18 — protocol_version: 1: real pre-v2 initializer for retained legacy fixtures.
+# 2026-09-18 — protocol_version: 1: real pre-v2 initializer for retained legacy fixtures.
 . "$ROOT/tests/fixtures/older-initializers/legacy-app.sh"
 LEGACY_APP="$WORK/legacy-fixture-app"
 mercury_test_legacy_app "$ROOT" "$LEGACY_APP" || exit 2
@@ -514,7 +514,7 @@ echo "$dout" | grep -q '^PASS generic.verify' \
 # ---- T30 family (task 20260827-project-home-layout, slice S0: app-tree execution + whoami) ----
 # The launcher, every subcommand and the live coordinator must execute from the launcher's OWN tree
 # ($SOURCE_ROOT/bin), never from a copy inside the collab; a collab holding only project state (no bin/,
-# codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1
+# 2026-09-09T19:03:27-05:00 — protocol_version: 1
 export HOME="$WORK/home30"; mkdir -p "$HOME" "$WORK/rG" "$WORK/cEmpty" "$WORK/rH" "$WORK/rM"
 env -u MERCURY_HOME -u MERCURY_COLLAB "$ROOT/bin/mercury-init" --layout v2 >/dev/null 2>&1
 run add-project Alpha "$WORK/rA" >/dev/null 2>&1
@@ -548,7 +548,7 @@ echo "$dout" | grep -q '^PASS generic.verify' \
 # T30c: whoami is fail-closed outside an agent pane and prints the binding inside one. The gate is the
 # launcher-only MERCURY_AGENT marker: MERCURY_HOME alone (an Operator export, a profile, a tmux window
 # that inherited the server env) must NOT count as bound. Every probe scrubs inherited pane env first.
-# codex — 2026-09-18 — protocol_version: 1: preserve source paths with spaces in shipped smoke.
+# 2026-09-18 — protocol_version: 1: preserve source paths with spaces in shipped smoke.
 WHO=(env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME -u MERCURY_AGENT -u MERCURY_APP -u MERCURY_SELF -u MERCURY_FIRST_CONTACT -u MERCURY_IMPORT_MODE -u MERCURY_PROJECT_BRIEF -u MERCURY_PROJECT_NAME -u MERCURY_LAUNCH_ID MERCURY_DISABLE_LOCAL_PROFILE=1 "MERCURY_SOURCE_ROOT=$ROOT")
 werr="$("${WHO[@]}" "$MERC" whoami 2>&1 >/dev/null)"; wrc=$?
 [ "$wrc" = "2" ] && echo "$werr" | grep -qi 'no project bound' \

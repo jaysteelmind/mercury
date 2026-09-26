@@ -1,4 +1,4 @@
-# codex — 2026-09-24 — protocol_version: 1
+# 2026-09-24 — protocol_version: 1
 """Startup authorization and review delivery, isolated from the live collaboration."""
 import hashlib, json, os, subprocess, sys, tempfile
 from pathlib import Path

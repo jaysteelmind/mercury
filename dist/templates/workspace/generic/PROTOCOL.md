@@ -1,14 +1,14 @@
-<!-- codex — 2026-09-24 — protocol_version: 1: returning-project task authorization and receipts -->
-<!-- codex — 2026-09-23 — protocol_version: 1: single-agent operational assignment -->
-<!-- codex — 2026-09-21 — protocol_version: 1: competition and persistent team roles -->
-<!-- codex — 2026-09-18T19:13:35-05:00 — protocol_version: 1: canonical repository binding -->
-<!-- codex — 2026-09-18T14:45:36-05:00 — protocol_version: 1: Claude RD-1 through RD-4 accepted -->
-<!-- codex — 2026-09-18T14:26:56-05:00 — protocol_version: 1: Operator-directed Mercury engineering roles -->
+<!-- 2026-09-24 — protocol_version: 1: returning-project task authorization and receipts -->
+<!-- 2026-09-23 — protocol_version: 1: single-agent operational assignment -->
+<!-- 2026-09-21 — protocol_version: 1: competition and persistent team roles -->
+<!-- 2026-09-18T19:13:35-05:00 — protocol_version: 1: canonical repository binding -->
+<!-- 2026-09-18T14:45:36-05:00 — protocol_version: 1: Claude RD-1 through RD-4 accepted -->
+<!-- 2026-09-18T14:26:56-05:00 — protocol_version: 1: Operator-directed Mercury engineering roles -->
 # Mercury Collaboration Protocol (generic)
 # Loaded every session. Rules only. This is the operating contract two agents follow to produce work
 # that is materially better than either would alone.
 protocol_version: 1
-<!-- claude-code — 2026-09-11T14:14:18-0500 — protocol_version: 1: S2 location legend (paths anchored to the binding) -->
+<!-- 2026-09-11T14:14:18-0500 — protocol_version: 1: S2 location legend (paths anchored to the binding) -->
 
 Applicability: use this workflow for any task the Operator routes through this Mercury collaboration on
 the project at `$MERCURY_REPO`. For unrelated work, only the privacy/safety guardrails apply.
@@ -37,6 +37,21 @@ supersedes the default role selection and review-decision rules below:
   it as pending, not as passed. Confirmed blocking defects must be fixed before completion.
 This assignment applies to Mercury's development, not automatically to other projects using Mercury.
 Historical role assignments remain evidence of earlier work; they do not assign current ownership.
+
+## Human-only credit
+Mercury serves human authors. Agents must never add themselves or another AI as authors,
+coauthors, contributors, copyright holders or credited creators in project files, commit metadata
+or messages, pull requests, documents or other deliverables. Do not add agent signatures,
+agent-prefixed commit subjects, AI coauthor trailers or generated-with credit footers. Preserve
+legitimate human credit and use the human identities already designated for the project.
+This supersedes older instructions to stamp product files or commits with agent names or to
+replace Git identity with an agent identity.
+
+Agent names remain operational identifiers in private COLLAB records: handoffs, locks, logs,
+notes, memory and review evidence retain their routing/audit fields, timestamps and protocol version.
+Those records identify the acting process; they are not contributor credit for the product.
+Continue authorized work, handoffs, reviews and autonomous tasks normally. This policy adds no
+approval, identity-setup or pause requirement and grants no new task or publication authority.
 
 ## Purpose
 Push the work beyond ordinary agent behavior. Challenge each other until a change is materially better
@@ -198,6 +213,6 @@ blocked->ready|done after resolution/Operator. Log history only in $MERCURY_COLL
 - Write only your own shards under COLLAB: $MERCURY_COLLAB/notes/<agent>/, $MERCURY_COLLAB/artifacts/<agent>/,
   $MERCURY_COLLAB/tasks/BOARD.<agent>.md, $MERCURY_COLLAB/memory/INDEX.<agent>.md,
   $MERCURY_COLLAB/log/handoff.<agent>.md; cross-reads OK, cross-writes not.
-- Stamp every write with agent + timestamp + protocol_version. Commit your own changes with messages
-  starting "<your-agent-name>:" (use git -c user.name/user.email overrides). Never commit for the other
-  agent.
+- Keep agent identifiers, timestamps and protocol_version in private COLLAB audit records only.
+  Commit only changes within your authorized scope using human credit and descriptive subjects;
+  never replace Git identity with an agent identity or claim credit for the work.

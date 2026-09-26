@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# codex — 2026-09-21 — protocol_version: 1
+# 2026-09-21 — protocol_version: 1
 set -euo pipefail
 SCRIPT="$(perl -MCwd=realpath -e 'print realpath($ARGV[0])' -- "${BASH_SOURCE[0]}")"
 APP="$(cd "$(dirname "$SCRIPT")/.." && pwd -P)"

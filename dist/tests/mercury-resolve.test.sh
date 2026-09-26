@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
-# codex — 2026-09-19 — protocol_version: 1: fixture state READMEs come from canonical templates.
-# codex — 2026-09-18T21:09:00-05:00 — protocol_version: 1: operational v2 coverage
-# codex — 2026-09-18 — protocol_version: 1: record-based operational fixtures
-# codex — 2026-09-18T20:26:51-05:00 — protocol_version: 1: new-project admission and retained recovery coverage
-# codex — 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
-# claude-code — 2026-09-11 — protocol_version: 1
+# 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
+# 2026-09-19 — protocol_version: 1: fixture state READMEs come from canonical templates.
+# 2026-09-18T21:09:00-05:00 — protocol_version: 1: operational v2 coverage
+# 2026-09-18 — protocol_version: 1: record-based operational fixtures
+# 2026-09-18T20:26:51-05:00 — protocol_version: 1: new-project admission and retained recovery coverage
+# 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
+# 2026-09-11 — protocol_version: 1
 # S3a (20260827-project-home-layout S3, first cut; task 20260909-easy-updates): ONE shared resolver
 # (bin/mercury-resolve.sh, a sibling library located by BASH_SOURCE) gives every consumer the same three
 # anchors — the running APP tree, the HOME root and the SELECTED COLLAB — with one precedence and one default;

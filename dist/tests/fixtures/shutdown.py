@@ -1,4 +1,4 @@
-# codex — 2026-09-23 — protocol_version: 1
+# 2026-09-23 — protocol_version: 1
 """Graceful dashboard exit: disposable HOME, private tmux, inert agent processes."""
 import concurrent.futures, fcntl, json, os, pty, re, select, shlex, signal, struct, subprocess, sys, tempfile, termios, time
 from pathlib import Path
@@ -105,7 +105,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
     def kill(binding):
         if exists(binding[0]):tx('kill-session','-t','='+binding[0])
     try:
-        # codex — 2026-09-23 — protocol_version: 1: compact force control and copy-mode regression.
+        # 2026-09-23 — protocol_version: 1: compact force control and copy-mode regression.
         for panel_height in [8,9,4]:
             set_lead('claude-code');binding=setup(mode='busy');panel=binding[4]
             tx('resize-pane','-t',panel,'-y','8')
@@ -174,7 +174,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
             set_mode('dual');p=coordinator(binding,'AUTO_HANDOFF=0; poll_team_state')
             check(selected+' dual return tells both real agents their saved roles',p.returncode==0 and wait(lambda:'now the LEAD' in (active/'prompt').read_text() and 'now the REVIEWER' in (standby/'prompt').read_text()),p.stderr)
             kill(binding)
-        # codex — 2026-09-23 — protocol_version: 1: solo agent saves even when the saved lead stands down.
+        # 2026-09-23 — protocol_version: 1: solo agent saves even when the saved lead stands down.
         for active in ['codex','claude-code']:
             peer='claude-code' if active=='codex' else 'codex'
             set_lead(peer);set_mode(active);binding=setup();before_team=team('status').stdout
@@ -191,7 +191,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
         assert wait(lambda:state().get('phase')=='saving');set_mode('dual')
         check('mode change refuses old solo checkpoint',acknowledge(binding,'claude-code').returncode!=0 and wait(lambda:state().get('phase')=='failed') and exists(binding[0]))
         kill(binding)
-        # codex — 2026-09-23 — protocol_version: 1: real Esc, fresh receipt, checkpoint-first exit.
+        # 2026-09-23 — protocol_version: 1: real Esc, fresh receipt, checkpoint-first exit.
         for lead in ['unassigned','claude-code','codex']:
             set_lead(lead);binding=setup(mode='busy');panel=binding[4]
             chosen='claude-code' if lead=='unassigned' else lead
@@ -297,7 +297,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
             check(mode+' cancelled request cannot force or save',cmd('force',req).returncode!=0 and acknowledge(binding,'claude-code',req).returncode!=0 and exists(binding[0]))
             kill(binding);statefile.unlink()
 
-        # codex — 2026-09-23 — protocol_version: 1: top-row save without shutdown.
+        # 2026-09-23 — protocol_version: 1: top-row save without shutdown.
         # The same terminal delivery and receipt contract applies to a documents-only request.
         for lead in ['unassigned','codex','claude-code']:
             set_lead(lead);binding=setup(mode='auto');panel=binding[4]

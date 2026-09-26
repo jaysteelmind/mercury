@@ -1,4 +1,4 @@
-# codex — 2026-09-21 — protocol_version: 1
+# 2026-09-21 — protocol_version: 1
 """Real tmux shutdown on a private socket; never targets the caller's HOME/server."""
 import fcntl, json, os, shlex, shutil, subprocess, sys, tempfile, time
 from pathlib import Path

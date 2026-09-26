@@ -1,4 +1,4 @@
-# codex — 2026-09-21 — protocol_version: 1
+# 2026-09-21 — protocol_version: 1
 """Key-level PTY tests; stdout is the selected number, no agents are launched."""
 from pathlib import Path
 import errno,fcntl,os,pty,re,select,signal,struct,subprocess,sys,tempfile,termios,time

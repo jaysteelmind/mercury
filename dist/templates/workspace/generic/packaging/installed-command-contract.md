@@ -1,9 +1,9 @@
-<!-- codex — 2026-09-23 — protocol_version: 1: single-agent operational assignment -->
-<!-- codex — 2026-09-23 — protocol_version: 1: dashboard repository release status -->
-<!-- codex — 2026-09-23 — protocol_version: 1: shutdown fallback and confirmed interruption -->
-<!-- codex — 2026-09-21 — protocol_version: 1: competition and persistent team roles -->
-<!-- codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric project menu. -->
-<!-- codex — 2026-09-20 — protocol_version: 1: migration reference and memory continuity -->
+<!-- 2026-09-23 — protocol_version: 1: single-agent operational assignment -->
+<!-- 2026-09-23 — protocol_version: 1: dashboard repository release status -->
+<!-- 2026-09-23 — protocol_version: 1: shutdown fallback and confirmed interruption -->
+<!-- 2026-09-21 — protocol_version: 1: competition and persistent team roles -->
+<!-- 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric project menu. -->
+<!-- 2026-09-20 — protocol_version: 1: migration reference and memory continuity -->
 # Current migration continuity boundary
 
 The manual upgrade runs `mercury migrate references --dry-run` and `--confirm` after layout commit,
@@ -22,7 +22,7 @@ The upgrade distinguishes partial layout recovery, reference recovery and post-c
 custom prefixes keep their version store beside the current link. Unwritable moved directories refuse
 migration preflight without making unreadable regular files a copy/hash requirement.
 
-<!-- codex — 2026-09-18 — protocol_version: 1: default-v2 initialization and home targeting -->
+<!-- 2026-09-18 — protocol_version: 1: default-v2 initialization and home targeting -->
 # Current initializer boundary — S6b, 2026-09-18
 
 Plain init creates a v2 home. An explicit DIR wins; otherwise MERCURY_HOME or HOME/.mercury selects
@@ -37,7 +37,7 @@ invoke this mode instead of copying an application and removing it. The root app
 Legacy recovery tests use the provenance-pinned older initializer in an isolated test app; current init
 has no legacy-creation mode. Historical initialization descriptions below are superseded by this section.
 
-<!-- codex — 2026-09-18T21:22:00-05:00 — protocol_version: 1: operational v2 home requirement -->
+<!-- 2026-09-18T21:22:00-05:00 — protocol_version: 1: operational v2 home requirement -->
 # Current operational boundary — S6b, 2026-09-18
 
 Launch (including dry-run/new/import onboarding), registration and import require a supported complete
@@ -54,13 +54,12 @@ migrated by this change. Legacy recovery fixtures use the shipped historical ini
 The dated sections below record earlier implementation stages. Any description of operational legacy
 registry/bootstrap support is historical and superseded by this boundary.
 
-<!-- codex — 2026-09-18T20:02:14-05:00 — protocol_version: 1: scope alias emission contract -->
-<!-- codex — 2026-09-18T18:20:56-05:00 — protocol_version: 1: F1 export-compatible wording -->
+<!-- 2026-09-18T20:02:14-05:00 — protocol_version: 1: scope alias emission contract -->
+<!-- 2026-09-18T18:20:56-05:00 — protocol_version: 1: F1 export-compatible wording -->
 # Installed Command Drift Contract
 
 protocol_version: 1
 task_id: 20260614-mercury-packaging-boundary
-author: codex
 created: 2026-06-14T21:27:00-0700
 
 Mercury installers must make installed commands equal to the verified export, not a hand-copied local
@@ -101,7 +100,7 @@ That drift remains intentionally unmodified. Default install does not touch `/us
 is a separate explicit Operator opt-in.
 
 ## Retention and recovery
-updated: 2026-09-09T19:03:27-05:00 by codex; protocol_version: 1
+updated: 2026-09-09T19:03:27-05:00; protocol_version: 1
 
 Existing workspace files are never refreshed by install/update, including the Mercury development
 source home. Every version directory is immutable, whether active or retained for rollback. Writable
@@ -113,7 +112,7 @@ an interrupted transaction under the same lock; unknown residues are retained. P
 renames on the destination filesystem. A fresh workspace gets neutral startup files before publication.
 
 ## Release identity and distribution
-updated: 2026-09-09T20:45:00-0500 by claude-code; protocol_version: 1
+updated: 2026-09-09T20:45:00-0500; protocol_version: 1
 
 A release is bound to its canonical inventory (`RELEASE-MANIFEST.tsv`: type, git-style mode 644/755,
 sha256 or link target, path; `inventory_hash` = sha256 of that file). `mercury release` builds through the
@@ -135,7 +134,7 @@ never an archive view or code from the commit. Releases are unsigned: these chec
 not identity.
 
 ## Consumer update, deferred activation, rollback and prune
-updated: 2026-09-09T22:55:00-0500 by claude-code; protocol_version: 1
+updated: 2026-09-09T22:55:00-0500; protocol_version: 1
 
 Every consumer artifact lives under the selected install root (the directory of the current link):
 `update.conf` (channel, ref, optional `role=source` + `source=`; 0600; written once by the distribution
@@ -185,8 +184,8 @@ immediately before each deletion; `--keep N` counts managed versions newest-firs
 Precedence: `--source` > `--from` > saved channel; a workspace's existence never makes a host a source
 host; an update never changes project selection or registration.
 
-### Revision after independent validation (codex B1-B5/N1, 2026-09-09)
-updated: 2026-09-09T23:50:00-0500 by claude-code; protocol_version: 1
+### Revision after independent validation (B1-B5/N1, 2026-09-09)
+updated: 2026-09-09T23:50:00-0500; protocol_version: 1
 
 `--dry-run` is a read-only preview for every verb: rollback, pending activation, discard and save print
 their plan and change nothing; a channel preview discloses `writes=cache`. Pending records are installer
@@ -203,8 +202,8 @@ is authoritative: after a full fetch of the ref it must be present in the cache 
 the candidate, else the check is unverifiable (rewind or a different channel) unless `--allow-rewind`;
 a deleted cache is rebuilt 0700 and changes nothing. Scratch is allocated only after the lock's exec.
 
-### Pending publication guard (codex revalidation, 2026-09-09)
-updated: 2026-09-10T00:20:00-0500 by claude-code; protocol_version: 1
+### Pending publication guard (revalidation, 2026-09-09)
+updated: 2026-09-10T00:20:00-0500; protocol_version: 1
 
 One pending intent per install root. The shared record writer re-reads the record at publication time,
 under the install owner lock, for BOTH writers (a stage-only install and `--record-pending`): a record
@@ -213,7 +212,7 @@ install then rolls back only the candidate directory and stages it owns (existin
 previous are untouched), so a rollback staged while a new version was being built still activates.
 
 ## Runtime scoping and session identity (S1, 2026-09-10)
-updated: 2026-09-10T01:30:00-0500 by claude-code; protocol_version: 1
+updated: 2026-09-10T01:30:00-0500; protocol_version: 1
 
 The coordinator runtime of a collab is `<collab>/state/live` (mercury-live, doctor, session, mercurynew,
 recorder resolve it identically; `MERCURY_LIVE_DIR` overrides; the launcher passes it explicitly on the
@@ -230,8 +229,8 @@ spawning tmux and binds the session with `-e` (set-environment fallback). The do
 predicate is scoped per collab (attribution by the coordinator's working directory; unattributable
 extra coordinators warn, never fail). `state/live/` is ignored by git and stays local-state.
 
-### Revision after independent validation (codex B1-B3, 2026-09-10)
-updated: 2026-09-10T12:30:00-0500 by claude-code; protocol_version: 1
+### Revision after independent validation (B1-B3, 2026-09-10)
+updated: 2026-09-10T12:30:00-0500; protocol_version: 1
 
 A session name is never proof of ownership. Launch ids are unique per registry: the slug of the name,
 with the reserved ids (`mercury`, `bootstrap`) and any earlier row's id disambiguated deterministically in
@@ -252,8 +251,8 @@ with `env -u` before its explicit assignments; exported non-binding `MERCURY_*` 
 `MERCURY_FORENSICS`, `MERCURY_LIVE_POLL_SECONDS`) are captured before un-exporting and forwarded
 explicitly to the coordinator and the panes; the server's globals and other sessions are never mutated.
 
-### Revision round 3 (codex revalidation RB3a/RB3b, 2026-09-10)
-updated: 2026-09-10T13:40:00-0500 by claude-code; protocol_version: 1
+### Revision round 3 (revalidation RB3a/RB3b, 2026-09-10)
+updated: 2026-09-10T13:40:00-0500; protocol_version: 1
 
 The reservation records its holder the instant it is acquired and then RE-READS the runtime while holding
 it: a coordinator that became live in between owns the runtime, the attempt releases only its own claim
@@ -264,8 +263,8 @@ session id (never a bare name another owner may hold, e.g. two collabs launched 
 `--session`); a failed creation removes nothing; an owned session whose later split/send step failed is
 still removed, together with only this launch's reservation and session file.
 
-### Revision round 4 (codex round-3 validation: stale-reclaimer race, 2026-09-10)
-updated: 2026-09-10T14:40:00-0500 by claude-code; protocol_version: 1
+### Revision round 4 (round-3 validation: stale-reclaimer race, 2026-09-10)
+updated: 2026-09-10T14:40:00-0500; protocol_version: 1
 
 Every decision about the runtime reservation (is the claim live, reclaim it, create mine, release mine)
 runs under a kernel lock on `<runtime>/launch.lock` — a regular file that is never unlinked — inside a
@@ -279,7 +278,7 @@ Dead-holder recovery, the runtime recheck under reservation and the exact create
 unchanged; uncontended acquisition leaves no parked residue.
 
 ### Source-role live-session policy (S1 transition preparation, 2026-09-10)
-updated: 2026-09-10T15:20:00-0500 by claude-code; protocol_version: 1
+updated: 2026-09-10T15:20:00-0500; protocol_version: 1
 
 A source-role host (`update.conf` role=source) follows the same live-session policy as a channel consumer:
 while a session is live, `mercury update` installs the new version and records it as pending (current is
@@ -288,7 +287,7 @@ installed launcher does the same at an idle launch, and `--activate-now` overrid
 version makes a repeated `mercury update` a no-op that names the pending candidate.
 
 ### Live/defer decided at activation (transition R1, 2026-09-10)
-updated: 2026-09-10T16:40:00-0500 by claude-code; protocol_version: 1
+updated: 2026-09-10T16:40:00-0500; protocol_version: 1
 
 The stage-vs-publish decision is taken by the installer AFTER the candidate's own checks, under the install
 owner lock (`install.sh --defer-if-live`, passed by the updater on the channel path, the source-role path
@@ -301,7 +300,7 @@ that very version as pending. The transition verifier exits non-zero on any fail
 compares against a retention baseline recorded immediately before the update.
 
 ### Installer liveness scan (transition round 3, 2026-09-10)
-updated: 2026-09-10T17:55:00-0500 by claude-code; protocol_version: 1
+updated: 2026-09-10T17:55:00-0500; protocol_version: 1
 
 The installer's process-table scan records a match explicitly (a variable set inside a loop that runs in the
 installer's own shell), never through the exit status of a pipeline; a process outside the installer's own
@@ -310,7 +309,7 @@ trees counts as live even without a runtime pid or reservation in this workspace
 table, still counts as live.
 
 ### S2 persistent project identity (2026-09-11; revision 2 2026-09-11T15:35:16-0500)
-updated: 2026-09-11T15:35:16-0500 by claude-code; protocol_version: 1
+updated: 2026-09-11T15:35:16-0500; protocol_version: 1
 
 Identity channel. Every launch composes ONE ASCII identity line from its binding —
 `MERCURY identity: project_id=<id> mode=<self|project|first-contact|import> collab=<COLLAB> app=<APP>
@@ -328,8 +327,8 @@ element carrying the sentinel is the effective slot; absent slot = nothing confi
 composes to the line alone), each render bounded by an alarm of MERCURY_IDENTITY_RENDER_TIMEOUT seconds
 (default 15); scratch files are always removed. Unavailable/failed/timed-out renderer => the codex flag is
 OMITTED with a notice; the launcher never replaces the Operator's configuration silently. Identity and
-provenance are computed before any runtime reservation or tmux work. `MERCURY_IDENTITY_FLAGS=0` removes the
-two instruction flags; `MERCURY_CLAUDE_FLAGS` / `MERCURY_CODEX_FLAGS` replace only the autonomy flags; the
+provenance are computed before any runtime reservation or tmux work. `MERCURY_IDENTITY_FLAGS=0` removes project identity text while retaining
+human-only credit instructions; `MERCURY_CLAUDE_FLAGS` / `MERCURY_CODEX_FLAGS` replace only the autonomy flags; the
 trusted profile carries no bind flags. The typed launch prompt keeps its exact phrase and stays the last
 argument. `MERCURY_IDENTITY_LINE` is a binding name (scrubbed when inherited; exported explicitly into both
 panes and onto LIVE_CMD).
@@ -347,7 +346,7 @@ writes it after `current_baton:` in the packet FILE (stdout's last line remains 
 variable the files are byte-identical to the pre-S2 shape. R1 (the one output-format change Q1 allows): the
 plan baton names the required validation artifact as `<COLLAB>/<declaration>` inside the safe case arm; the
 redaction predicate and the done gate are unchanged (walker B1 absolute, B1c/B1d redacted, B1e
-counterfactual). The trace-parity fixture changed on exactly its two artifact lines (codex-applied).
+counterfactual). The trace-parity fixture changed on exactly its two artifact lines.
 
 `mercury memory <verb>` runs `<app>/bin/mercury-memory` against the bound collab.
 
@@ -369,8 +368,8 @@ Mercury never reads or writes either configuration for this purpose and never re
 coordinator's readiness gate (`pane_ready_for_auto_input` / `pane_looks_busy`) does not type into the dialog:
 with the captured 0.153.4 dialog screen (tests/fixtures/codex-trust-dialog-0.153.4.ansi) the pane is
 not-ready and busy, and every dispatch transport (handoff, presence, presence-trigger, peer, default)
-returns 2 with zero sends; a ready prompt control returns 0 with two sends (identity suite S2-11, codex's
-measured evidence artifacts/codex/20260911-s2-validation/native-gate.log). Detection of other CLI
+returns 2 with zero sends; a ready prompt control returns 0 with two sends (identity suite S2-11, archived
+verification evidence artifacts/codex/20260911-s2-validation/native-gate.log). Detection of other CLI
 versions' dialogs is not guaranteed by the fixture; the gate's contract is "the prompt glyph is the last
 content line".
 
@@ -407,7 +406,7 @@ enforces it (array-based paths; supported prefixes may contain spaces). Suites: 
 tests/mercury-docs-lint.test.sh, tests/mercury-walker.test.sh (B1/B1e).
 
 ### S3a shared resolver (2026-09-11)
-updated: 2026-09-11T18:00:29-0500 by claude-code; protocol_version: 1
+updated: 2026-09-11T18:00:29-0500; protocol_version: 1
 
 `bin/mercury-resolve.sh` is the ONE resolution of APP / ROOT / COLLAB for every shipped tool (launcher,
 coordinator, doctor, init, mercurynew, memory, session, package, verify, plan, release, update, recorder,
@@ -437,7 +436,7 @@ override, legacy fallback, unbound refusal, launcher arm), R11 (doctor --project
 installer), R13 (registration note).
 
 ### S3b project records, directory-backed menu, 2-argument registration, layout boundary (2026-09-11T20:08:18-0500)
-updated: 2026-09-11T20:08:18-0500 by claude-code; protocol_version: 1
+updated: 2026-09-11T20:08:18-0500; protocol_version: 1
 
 Layout boundary: `<home>/.mercury-home` (content `protocol_version: 1`, `layout: 2`) marks a v2 home. Without it a
 home is legacy: registry (`~/.config/mercury/projects.tsv`), briefs and the three-argument `add-project` behave
@@ -474,8 +473,8 @@ The three FSM suites' real-state canary now guards the record tree too (absence 
 Gate: tests/mercury-records.test.sh (V1 validator, V2 boundary/menu, V3 registration incl. concurrency, V4 import,
 V5 sessions namespace, V6 init --layout v2, V7 doctor).
 
-### S3b revision 2 — records/registration hardening after codex R1-R6 (2026-09-11T21:12:20-05:00)
-updated: 2026-09-11T21:12:20-05:00 by claude-code; protocol_version: 1
+### S3b revision 2 — records/registration hardening after review R1-R6 (2026-09-11T21:12:20-05:00)
+updated: 2026-09-11T21:12:20-05:00; protocol_version: 1
 
 R1 Publish only validated state: `mercury_v2_registration_preflight HOME NAME REPO` (bin/mercury-resolve.sh; read-only)
 validates every input before any write — no control bytes in name or repo (shell pattern, so an embedded newline is
@@ -506,8 +505,8 @@ is the registered id). R6 The FSM canaries hash the full owned tree (paths, cont
 records suite's retention snapshots include contents and modes; direct library calls use `$TEST_SHELL`.
 Gate: tests/mercury-records.test.sh V8-V13 (+ V1 helper) on bash 5 and 3.2.57; canaries in walker/plan-control/handoff.
 
-### S3b revision 3 — after codex RC1-RC3 (+ N2) (2026-09-11T22:04:45-05:00)
-updated: 2026-09-11T22:04:45-05:00 by claude-code; protocol_version: 1
+### S3b revision 3 — after review RC1-RC3 (+ N2) (2026-09-11T22:04:45-05:00)
+updated: 2026-09-11T22:04:45-05:00; protocol_version: 1
 
 RC1 `MERCURY_STARTUP_DOC` and `MERCURY_PROTOCOL_DOC` are BINDING names (MERCURY_BINDING_NAMES): set explicitly per
 launch in panes, session environment and coordinator, excluded from settings forwarding, un-exported and scrubbed
@@ -540,8 +539,8 @@ every real build and the export dry-run of this source tree. A control byte in a
 reason (the existing inventory policy, now also at classification); reports render control bytes as `?`. Gate:
 tests/mercury-release.test.sh R29 (both shells) + R13's real build of this tree.
 
-### S3b revision 4 — after codex RD1-RD2 (2026-09-11T23:11:19-05:00)
-updated: 2026-09-11T23:11:19-05:00 by claude-code; protocol_version: 1
+### S3b revision 4 — after review RD1-RD2 (2026-09-11T23:11:19-05:00)
+updated: 2026-09-11T23:11:19-05:00; protocol_version: 1
 
 RD1 The self-record repair scaffolds its baseline with lstat semantics (bin/mercury-init `repair_self_record`): every
 baseline component (memory/ log/ notes/ reviews/ artifacts/ tasks/ locks/, HANDOFF.md, memory/INDEX.<agent>.md,
@@ -563,7 +562,7 @@ home. Gate: tests/mercury-records.test.sh V17-V18 (both shells; red on the froze
 107/15 bash 3.2.57 - two rollback cases behave differently under the OLD cleanup code by shell).
 
 ### S3c — journaled reversible layout migration, installer/init/doctor legacy gates, fresh-install v2 default (2026-09-15T18:13:42-05:00)
-updated: 2026-09-15T18:13:42-05:00 by claude-code; protocol_version: 1
+updated: 2026-09-15T18:13:42-05:00; protocol_version: 1
 
 Tool: `bin/mercury-migrate` (launcher verb `mercury migrate layout|status`, delegated with the resolved ROOT). `layout
 --dry-run` is read-only (no lock, journal, scratch or log; refusals before any write); `layout --confirm` re-derives the
@@ -608,8 +607,8 @@ interruption at publish boundaries + partial-journal refusal + rollback, M8 refu
 rows-only, M10 rollback with a changed record, M11 identity history, M12 installer gates + first-run menu, M13 doctor)
 on bash 5 and 3.2.57; red on the S3b-accepted bytes.
 
-### S3c revision 2 — after codex R1-R8 (2026-09-17T11:36:16-05:00)
-updated: 2026-09-17T11:36:16-05:00 by claude-code; protocol_version: 1
+### S3c revision 2 — after review R1-R8 (2026-09-17T11:36:16-05:00)
+updated: 2026-09-17T11:36:16-05:00; protocol_version: 1
 
 R1 Journal rows: `PREP<TAB>n<TAB>op<TAB>src<TAB>dst<TAB>label` BEFORE every mutation (op in rename|mkdir|copy|write), `DONE<TAB>n<TAB>extra`
 after it (copy -> its staged manifest file; write -> sha256), `UNDONE<TAB>n<TAB>result` appended by a rollback; `format`
@@ -643,8 +642,8 @@ app install fails later); neither -> staged legacy workspace reported `layout=le
 nothing or fails after a partial write fails the install with the stage removed. Gate: tests/mercury-migrate.test.sh
 R1-R8 cases (both shells; red on the frozen S3c copy artifacts/codex/20260915-s3c-validation/source).
 
-### S3c revision 3 — after codex RC1-RC6 (2026-09-17T12:51:33-05:00)
-updated: 2026-09-17T12:51:33-05:00 by claude-code; protocol_version: 1
+### S3c revision 3 — after review RC1-RC6 (2026-09-17T12:51:33-05:00)
+updated: 2026-09-17T12:51:33-05:00; protocol_version: 1
 
 RC1 An incomplete copy (PREP without DONE) is recovered per object from its durable inventory - the source manifest
 written before the copy (relpaths `projects/<a>` looked up as `sessions/<a>` after the archive move): objects that match
@@ -674,8 +673,8 @@ their sha256) overlaid on a ship-only copy of the current tree; the suite verifi
 provenance. Gate: tests/mercury-migrate.test.sh RC1-RC6 cases (both shells; red on the frozen revision-2 copy
 artifacts/codex/20260917-s3c-r2-validation/source).
 
-### S3c revision 4 — after codex D1/D2/V1 (2026-09-17T19:52:31-05:00)
-updated: 2026-09-17T19:52:31-05:00 by claude-code; protocol_version: 1
+### S3c revision 4 — after review D1/D2/V1 (2026-09-17T19:52:31-05:00)
+updated: 2026-09-17T19:52:31-05:00; protocol_version: 1
 
 D1 `restore_object SRC DST` is the only way an object returns to a name during recovery (unpark of parked files and
 trees; reverse renames of original state): a regular file is `link(2)`ed then its source unlinked, a symlink is
@@ -693,7 +692,7 @@ removed. Gate: tests/mercury-migrate.test.sh D1/D2/V1 cases (both shells; red on
 artifacts/codex/20260917-s3c-r3-validation/source).
 
 ### S4 — permanent project binding before launch (finalize in place) (2026-09-17T21:34:31-05:00)
-updated: 2026-09-17T21:34:31-05:00 by claude-code; protocol_version: 1
+updated: 2026-09-17T21:34:31-05:00; protocol_version: 1
 
 Registration form extension — codex, 2026-09-21, protocol_version: 1:
 Interactive menu choice 0 opens `bin/mercury-register-form` (core Perl, no additional UI framework).
@@ -778,8 +777,8 @@ registration. Gate: tests/mercury-binding.test.sh (68 cases, both shells; red on
 artifacts/codex/20260917-s3c-r4-validation/source), records V2 retargeted to the plan, docs pair (STARTUP first
 contact / import steps rewritten for the bound record; README S4 section).
 
-### S4 revision 2 — after codex R1/R2 (2026-09-17T22:50:42-05:00)
-updated: 2026-09-17T22:50:42-05:00 by claude-code; protocol_version: 1
+### S4 revision 2 — after review R1/R2 (2026-09-17T22:50:42-05:00)
+updated: 2026-09-17T22:50:42-05:00; protocol_version: 1
 
 R1 A NEW project (a provisional record this launch allocates: menu `0`, `1`, `mercury new`) has no prior native
 conversation of its own; the binding that will actually launch does not exist yet and the planned generated id may
@@ -805,8 +804,8 @@ and confirm; different copy is a conflict for both; pre-existing provenance kept
 the peer pane) - red on codex's frozen S4 source artifacts/codex/20260917-s4-validation/source; codex's probes.py
 replayed against the corrected source (both shells) under artifacts/claude-code/20260918-s4/r2/codex-probes-replay/.
 
-### S4 revision 3 — after codex RC1 (2026-09-18T12:24:21-05:00)
-updated: 2026-09-18T12:24:21-05:00 by claude-code; protocol_version: 1
+### S4 revision 3 — after review RC1 (2026-09-18T12:24:21-05:00)
+updated: 2026-09-18T12:24:21-05:00; protocol_version: 1
 
 RC1 The revision-2 cleanup compared the placed dossier copy and then removed that PUBLIC name (`rm -f`), so an edit or a
 replacement arriving after the comparison was lost. Revision 3 takes the recovery option the R2 acceptance allowed:
@@ -823,7 +822,7 @@ source artifacts/codex/20260917-s4-r2-validation/source; codex's probes.py and c
 the corrected source under artifacts/claude-code/20260918-s4/r3/.
 
 ### S3b rollback publication window — 2026-09-12T00:10:29-05:00
-updated: 2026-09-12T00:10:29-05:00 by codex; protocol_version: 1
+updated: 2026-09-12T00:10:29-05:00; protocol_version: 1
 
 A rollback fingerprint of a published path is only a preliminary check. Before deleting an unchanged
 file addition, repair atomically parks that name in its private stage and rechecks the parked object.
@@ -886,12 +885,12 @@ refresh overlay/backup/restore implementation is removed. The home root may reta
 files; project collabs remain state-only. S6b legacy launch/default/alias retirement is still pending.
 Tests: mercury-source-home.test.sh on both shells, relevant installer/record/package/consumer gates.
 
-<!-- codex — 2026-09-18 — protocol_version: 1 -->
+<!-- 2026-09-18 — protocol_version: 1 -->
 S6b default-home step: app provenance no longer selects a different default home. Explicit ROOT/COLLAB
 bindings remain supported, including old locations used by migration/recovery. Resolving does not move
 an older legacy `collab` workspace under the home directory. Source-launch testing requires a disposable HOME just like installed-launch testing.
 
-<!-- codex — 2026-09-18T19:13:35-05:00 — protocol_version: 1 -->
+<!-- 2026-09-18T19:13:35-05:00 — protocol_version: 1 -->
 S6b binding exports: agent commands and coordinator commands carry canonical MERCURY_REPO; new
 launches do not forward MERCURY_PROJECT or MERCURY_PROJECT_BRIEF values. Both names remain in the
 stale-binding scrub set. Session environments use empty overrides to mask old server globals, and
@@ -902,7 +901,7 @@ input alias becomes an emitted agent/coordinator binding or nonempty session val
 plumbing still passes compatible older names; its retirement belongs with input-alias retirement.
 Historical contracts above describe prior release behavior.
 
-<!-- codex — 2026-09-18T20:26:51-05:00 — protocol_version: 1 -->
+<!-- 2026-09-18T20:26:51-05:00 — protocol_version: 1 -->
 S6b new-project entry: `mercury new` / `mercurynew` checks the default home before launch, dry-run or
 no-launch. Inherited HOME/COLLAB cannot approve another home. Missing homes name explicit init;
 legacy homes name migration; unsupported markers refuse; incomplete supported homes name repair.
@@ -937,7 +936,7 @@ is a remaining step; historical archive/reset clauses above describe the previou
   `tests/mercury-registration-form.test.sh`. The helper and support file ship through package/install/update.
 
 
-### Default update stops owned sessions (codex — 2026-09-21 — protocol_version: 1)
+### Default update stops owned sessions (2026-09-21 — protocol_version: 1)
 
 This supersedes the default deferral policy in the earlier dated sections. Normal `mercury update`
 (and `mercury --update`) verifies the candidate, stops Mercury sessions owned by the selected install
@@ -1041,7 +1040,7 @@ are used; percentage font scaling is not implemented by the portable character-c
 NO_COLOR retains plain output. Panel-design captures real terminal output across color modes.
 
 ### Shared repositories (2026-09-22)
-updated: 2026-09-22 by codex; protocol_version: 1
+updated: 2026-09-22; protocol_version: 1
 
 Project ids and collaboration directories remain unique; repository paths are reusable. Registration,
 bound provisional finalization, bound/unbound import (including dry-run) and project set-repo accept
@@ -1228,7 +1227,7 @@ prompt already opened by the user is dismissed with Escape by the user; Mercury 
 client-wide keys. Shutdown tests use real private tmux modes, compact panes and actual save receipts.
 
 
-<!-- codex — 2026-09-24 — protocol_version: 1 -->
+<!-- 2026-09-24 — protocol_version: 1 -->
 ## Returning-project lifecycle and acknowledged delivery
 Returning registered launches export `MERCURY_WORKFLOW=1` to both agents and the coordinator, and
 call coordinator-owned `mercury workflow boot` with the fresh launch ID. First contact/import keep
@@ -1260,3 +1259,31 @@ Historical current-task presence summaries are not lifecycle authorization; work
 `tests/mercury-workflow.test.sh` checks the state machine and actual coordinator functions, then runs
 private-tmux returning-project startup with inert agents, safe busy-pane delivery, missing receipts,
 retries and quiet completion. It is a mandatory package setup gate. No model or live home is used.
+
+## Human-only credit at launch
+
+Every launch prompt carries the human-only credit policy after mode/registration context, including
+returning projects, recorded native Claude resumes and trusted custom launchers. The policy overrides
+old agent-signature guidance without rewriting collaboration-local documents. Private routing/audit
+identifiers, task grants, review receipts and restart policy remain operational and unchanged.
+
+Generic native launches also compose the rule after the Operator's existing Claude append prompt and
+Codex developer instructions. `MERCURY_IDENTITY_FLAGS=0` removes project identity text only; it keeps
+credit instructions. Codex resolution remains bounded and preserves configured instructions on failure;
+the launch continues with credit guidance in the startup prompt. No undocumented Codex toggle is used.
+Trusted custom wrappers keep their CLI contract and receive policy through the startup prompt.
+
+Claude gets `attribution.commit=""`, `attribution.pr=""`, and `attribution.sessionUrl=false` in an
+additional session settings argument. Existing user/project settings keep their native merge behavior.
+An explicit `--settings` JSON object or file is merged only at the attribution keys into a private
+mode-0600 `COLLAB/state/credit-settings.<launch-id>.*` file. This keeps settings-file contents out of the
+pane command. Original files are never modified; generated copies stay in local collaboration state.
+If composition fails, Mercury keeps the original settings and the credit instructions and continues.
+Native managed settings retain their own precedence; this is guidance and native attribution control,
+not a content filter or a Git/publication enforcement boundary.
+
+No new identity, approval, pause or publication requirement is introduced. This does not authorize new
+work, bypass existing workflow gates, rewrite Git history or change the running installed snapshot.
+Regression coverage is in `tests/mercury-identity.test.sh` and is included in package smoke checks.
+Historical initializer fixtures preserve their original bytes as test inputs; maintained source and
+documents no longer carry agent author signatures.

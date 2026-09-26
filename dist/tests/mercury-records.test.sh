@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# codex — 2026-09-22 — protocol_version: 1: multiple projects may share a repository.
-# codex — 2026-09-21 — protocol_version: 1: capture direct tmux startup payloads.
-# codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
-# codex — 2026-09-18T21:15:00-05:00 — protocol_version: 1: retired launch controls refuse with recovery route
-# codex — 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
-# codex — 2026-09-18 — protocol_version: 1: default-root fixtures use .mercury; explicit project collabs unchanged.
-# claude-code — 2026-09-11 — protocol_version: 1
+# 2026-09-22 — protocol_version: 1: multiple projects may share a repository.
+# 2026-09-21 — protocol_version: 1: capture direct tmux startup payloads.
+# 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
+# 2026-09-18T21:15:00-05:00 — protocol_version: 1: retired launch controls refuse with recovery route
+# 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
+# 2026-09-18 — protocol_version: 1: default-root fixtures use .mercury; explicit project collabs unchanged.
+# 2026-09-11 — protocol_version: 1
 # S3b (20260827-project-home-layout S3, second cut; task 20260909-easy-updates): strict project RECORDS
 # (projects/<id>/project.md, one parser, one validator), a directory-backed MENU behind an explicit layout
 # boundary (the `.mercury-home` marker: a v2 home reads records; a legacy home keeps the registry, no implicit
@@ -59,7 +59,7 @@ base() { # HOME-FIXTURE cmd... -> run under a hermetic HOME; the launcher's root
 dry() { base "$1" "$TEST_SHELL" "$MERC" --select "$2" --dry-run 2>"$WORK/dry.err"; }
 field() { printf '%s\n' "$1" | awk -v k="$2=" 'index($0,k)==1{print substr($0,length(k)+1); exit}'; }
 # ---- a LEGACY home fixture (registry + collabs, as today) and a V2 home fixture (marker + records) ----
-# codex — 2026-09-18 — protocol_version: 1: real pre-v2 initializer for retained legacy fixtures.
+# 2026-09-18 — protocol_version: 1: real pre-v2 initializer for retained legacy fixtures.
 . "$ROOT/tests/fixtures/older-initializers/legacy-app.sh"
 LEGACY_APP="$WORK/legacy-fixture-app"
 mercury_test_legacy_app "$ROOT" "$LEGACY_APP" || exit 2
@@ -463,7 +463,7 @@ rm -f "$gate/perl" "$SELF10/project.md"
 out="$(base "$H10" "$TEST_SHELL" "$INIT" "$H10/.mercury" --layout v2 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ -f "$SELF10/project.md" ] && [ -f "$SELF10/HANDOFF.md" ] && [ -d "$SELF10/log" ] && [ -f "$SELF10/log/handoff.codex.md" ] && ok V17-ordinary-repair-control-scaffolds-absent-baseline || no V17-ordinary-repair-control-scaffolds-absent-baseline "rc=$rc"
 
-# codex — 2026-09-11T23:52:47-05:00 — protocol_version: 1
+# 2026-09-11T23:52:47-05:00 — protocol_version: 1
 # V19: record ownership BEFORE publishing a baseline file. An edit just after link(2) succeeds is
 # Operator content, even if it precedes the repair's next command; rollback must not adopt/delete it.
 cat > "$gate/perl" <<'GATE'
@@ -506,7 +506,7 @@ out="$(base "$H10" env MTEST_OWNERSHIP_MODE=retained-dir MTEST_LATE_TARGET="$SEL
 [ -f "$WORK/ownership.hit" ] && [ "$rc" -ne 0 ] && [ "$(cat "$SELF10/notes/keep" 2>/dev/null)" = 'Operator new note' ] && printf '%s' "$out" | grep -q 'retained (' && ! printf '%s' "$out" | grep -q 'No such file or directory' && ! compgen -G "$H10/.mercury/projects/.repair-*" >/dev/null && ok V19-retained-directory-reported-before-stage-cleanup || no V19-retained-directory-reported-before-stage-cleanup "gate=$([ -f "$WORK/ownership.hit" ] && echo hit || echo miss) rc=$rc $(printf '%s' "$out" | tail -n 2 | tr '\n' '|')"
 rm -f "$gate/perl"
 
-# codex — 2026-09-12T00:07:52-05:00 — protocol_version: 1
+# 2026-09-12T00:07:52-05:00 — protocol_version: 1
 # V20: the public pathname can change after the complete rollback fingerprint. Park, recheck,
 # and restore changed content without replacing a writer that claims the original name meanwhile.
 cat > "$gate/perl" <<'GATE'

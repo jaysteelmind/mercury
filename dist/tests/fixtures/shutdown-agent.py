@@ -1,4 +1,4 @@
-# codex — 2026-09-23 — protocol_version: 1
+# 2026-09-23 — protocol_version: 1
 """Inert terminal agent: acts only after an actual submitted Mercury wake."""
 import json, os, re, select, shlex, subprocess, sys, termios, time, tty
 from pathlib import Path
@@ -33,7 +33,7 @@ try:
         if not select.select([0], [], [], .05)[0]: continue
         data = os.read(0, 4096).decode('utf-8', errors='replace')
         for char in data:
-            # codex — 2026-09-23 — protocol_version: 1: observe the actual interruption key.
+            # 2026-09-23 — protocol_version: 1: observe the actual interruption key.
             if char == '\x1b':
                 with (control/'escapes').open('a') as f: f.write('Esc\n')
                 if (control/'after-escape').exists():

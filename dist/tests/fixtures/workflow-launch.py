@@ -1,4 +1,4 @@
-# codex — 2026-09-24 — protocol_version: 1
+# 2026-09-24 — protocol_version: 1
 """Real returning-project launch, inert agents, private tmux, no model/API calls."""
 import json, os, re, shlex, shutil, subprocess, sys, tempfile, time
 from pathlib import Path

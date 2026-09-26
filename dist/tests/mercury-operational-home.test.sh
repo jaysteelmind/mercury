@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
-# codex — 2026-09-18 — protocol_version: 1: operational legacy retirement boundary.
+# 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
+# 2026-09-18 — protocol_version: 1: operational legacy retirement boundary.
 set -uo pipefail
 ROOT="${MERCURY_SOURCE_ROOT_UNDER_TEST:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)}"
 SH="${MERCURY_TEST_OLDBASH:-bash}"; WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT

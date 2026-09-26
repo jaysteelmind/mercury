@@ -1,4 +1,4 @@
-# codex — 2026-09-21 — protocol_version: 1
+# 2026-09-21 — protocol_version: 1
 """Durable competition transitions through the real bound launcher; disposable HOME."""
 import json
 import os
@@ -93,7 +93,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-team-') as tmp:
     check('corrupt scores refuse rather than restart',team('status').returncode!=0)
     (c/'state/team.json').write_bytes(saved)
 
-    # codex — 2026-09-23 — protocol_version: 1: operational mode preserves permanent roles.
+    # 2026-09-23 — protocol_version: 1: operational mode preserves permanent roles.
     check('legacy teams default to dual mode',status().get('work_mode')=='dual' and status().get('active_agent')=='unassigned')
     def mode(value):
         return team('mode',value,'--expect-revision',str(status()['revision']),'--operator-request','Use this assignment for a quick task.')

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # mercury-memory - local memory integrity, active index, recall, promotion, and state pruning.
-# codex — 2026-09-20 — protocol_version: 1: fail closed on obsolete/root memory scopes.
+# 2026-09-20 — protocol_version: 1: fail closed on obsolete/root memory scopes.
 set -euo pipefail
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"

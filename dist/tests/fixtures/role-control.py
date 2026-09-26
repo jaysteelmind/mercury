@@ -1,5 +1,5 @@
-# claude-code — 2026-09-22 — protocol_version: 1: Operator role control from the dashboard
-# codex — 2026-09-23 — protocol_version: 1: inspect stored state while invalidating records; require visible stale candidate.
+# 2026-09-22 — protocol_version: 1: Operator role control from the dashboard
+# 2026-09-23 — protocol_version: 1: inspect stored state while invalidating records; require visible stale candidate.
 """Role reassignment: team engine (unassigned option) and the dashboard control on a private tmux server.
 
 Disposable HOME, private tmux socket, inert agents. The dashboard runs with a hostile MERCURY_AGENT in its
@@ -142,7 +142,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-role-control-') as temp:
         check('dashboard shows the new roles', wait(lambda: 'CLAUDE LEAD' in shot() and 'CODEX REVIEWER' in shot(), 12), shot())
         mode = team_file.stat().st_mode & 0o777
         check('team state stays private', mode == 0o600, oct(mode))
-        # codex — 2026-09-23 — protocol_version: 1: single choices prefer lead; dual preserves saved roles.
+        # 2026-09-23 — protocol_version: 1: single choices prefer lead; dual preserves saved roles.
         select_row('CODEX');key('Right')
         check('first single option defaults to Claude lead','Single: Claude' in picked(),shot())
         solo_base=revision();key('Escape')

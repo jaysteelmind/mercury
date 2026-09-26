@@ -1,4 +1,4 @@
-# codex — 2026-09-21 — protocol_version: 1
+# 2026-09-21 — protocol_version: 1
 """Real PTY form and launcher tests; all state lives in a disposable HOME."""
 import errno
 import fcntl

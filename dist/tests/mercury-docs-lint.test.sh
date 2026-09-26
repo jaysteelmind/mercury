@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# codex — 2026-09-19 — protocol_version: 1: canonical state documentation lives in templates.
-# claude-code — 2026-09-11 — protocol_version: 1
+# 2026-09-19 — protocol_version: 1: canonical state documentation lives in templates.
+# 2026-09-11 — protocol_version: 1
 # S2 docs anchoring lint (20260827-project-home-layout S2 / D-5): the shipped agent-facing docs name locations
 # through the binding variables, never through `$MERCURY_HOME` (whose meaning S3 changes) or bare relative
 # paths that only resolve under one cwd. Rules — L1: STARTUP/PROTOCOL/README open with the legend
@@ -33,7 +33,7 @@ for d in "${DOCS[@]}"; do
   bad="$(perl -ne 'print "$.: $_" if /(?<!\$MERCURY_COLLAB\/)(?<![\w\/.-])(notes|locks)\// || /(?<!\$MERCURY_APP\/)(?<![\w\/.-])bin\/mercury-memory/' "$d" 2>/dev/null || true)"
   [ -z "$bad" ] && ok "L3-anchored-paths-$n" || no "L3-anchored-paths-$n" "$(printf '%s' "$bad" | head -n 3 | cut -c1-120 | tr '\n' '|')"
 done
-# codex — 2026-09-18T20:01:52-05:00 — protocol_version: 1: L5 canonical repository binding, no retired alias guidance.
+# 2026-09-18T20:01:52-05:00 — protocol_version: 1: L5 canonical repository binding, no retired alias guidance.
 for d in "${DOCS[@]}"; do
   n="${d#$ROOT/}"
   bad="$(grep -nE '\$MERCURY_PROJECT([^A-Z_]|$)|\$MERCURY_PROJECT_BRIEF([^A-Z_]|$)' "$d" || true)"
@@ -58,7 +58,7 @@ for d in "$ROOT/templates/workspace/generic/STARTUP.md" "$ROOT/templates/workspa
  if grep -q 'add-project "<name>" "<collab_dir>"' "$d"; then no "L7-no-retired-registration-${d##*/}"; else ok "L7-no-retired-registration-${d##*/}"; fi
 done
 if printf '%s\n' "$usage" | grep -q 'add-project <name> <collab> <repo>'; then no L7-no-retired-registration-usage; else ok L7-no-retired-registration-usage; fi
-# codex — 2026-09-18 — protocol_version: 1: usable default home and home-target semantics.
+# 2026-09-18 — protocol_version: 1: usable default home and home-target semantics.
 for d in "$ROOT/README.md" "$ROOT/STARTUP.md" "$ROOT/packaging/installed-command-contract.md"; do
  if grep -q 'Plain init creates a v2 home' "$d"; then ok "L8-default-v2-${d##*/}"; else no "L8-default-v2-${d##*/}" 'missing default initialization guidance'; fi
 done

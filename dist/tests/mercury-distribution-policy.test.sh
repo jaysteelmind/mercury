@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# codex — 2026-09-20 — protocol_version: 1: repository governance survives release verification.
+# 2026-09-20 — protocol_version: 1: repository governance survives release verification.
 set -euo pipefail
 ROOT="${MERCURY_SOURCE_ROOT_UNDER_TEST:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)}"
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT

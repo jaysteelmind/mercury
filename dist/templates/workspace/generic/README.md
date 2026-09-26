@@ -1,29 +1,29 @@
-<!-- codex — 2026-09-24 — protocol_version: 1: returning-project task authorization and receipts -->
-<!-- codex — 2026-09-23 — protocol_version: 1: single-agent operational assignment -->
-<!-- codex — 2026-09-23 — protocol_version: 1: dashboard repository release status -->
-<!-- codex — 2026-09-23 — protocol_version: 1: shutdown fallback and confirmed interruption -->
-<!-- codex — 2026-09-21 — protocol_version: 1: verified update session shutdown -->
-<!-- codex — 2026-09-21 — protocol_version: 1: competition and persistent team roles -->
-<!-- codex — 2026-09-21 — protocol_version: 1: free-form optional onboarding context -->
-<!-- codex — 2026-09-21 — protocol_version: 1: creation wording and investigation files -->
-<!-- codex — 2026-09-21 — protocol_version: 1: registration form -->
-<!-- codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric project menu. -->
-<!-- codex — 2026-09-19 — protocol_version: 1: canonical state docs and portable upgrade checks -->
-<!-- codex — 2026-09-19 — protocol_version: 1: update alias -->
-<!-- codex — 2026-09-18 — protocol_version: 1: migration size accounting -->
-<!-- codex — 2026-09-18 — protocol_version: 1: default-v2 initialization and home targeting -->
-<!-- codex — 2026-09-18T21:22:00-05:00 — protocol_version: 1: operational v2 home requirement -->
-<!-- codex — 2026-09-18T20:26:51-05:00 — protocol_version: 1: new-project legacy retirement -->
-<!-- codex — 2026-09-18T19:13:35-05:00 — protocol_version: 1: canonical repository binding -->
-<!-- codex — 2026-09-18T18:20:56-05:00 — protocol_version: 1: F1 export-compatible wording -->
-<!-- codex — 2026-09-18 — protocol_version: 1: one default home -->
-<!-- codex — 2026-09-18 — protocol_version: 1: S6a source-home update and refresh -->
-<!-- codex — 2026-09-18 — protocol_version: 1: S5 review F-A/F-B and N1/N2/N3/N6 -->
-<!-- codex — 2026-09-18T14:40:50-05:00 — protocol_version: 1: S5 portability workflow -->
-<!-- codex — 2026-09-18T14:26:56-05:00 — protocol_version: 1: Operator-directed Mercury engineering roles -->
-<!-- codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1 -->
-<!-- Revised by codex at 2026-09-09T19:30:55-05:00; protocol_version: 1 -->
-<!-- claude-code — 2026-09-11T14:14:18-0500 — protocol_version: 1: S2 project identity + location legend -->
+<!-- 2026-09-24 — protocol_version: 1: returning-project task authorization and receipts -->
+<!-- 2026-09-23 — protocol_version: 1: single-agent operational assignment -->
+<!-- 2026-09-23 — protocol_version: 1: dashboard repository release status -->
+<!-- 2026-09-23 — protocol_version: 1: shutdown fallback and confirmed interruption -->
+<!-- 2026-09-21 — protocol_version: 1: verified update session shutdown -->
+<!-- 2026-09-21 — protocol_version: 1: competition and persistent team roles -->
+<!-- 2026-09-21 — protocol_version: 1: free-form optional onboarding context -->
+<!-- 2026-09-21 — protocol_version: 1: creation wording and investigation files -->
+<!-- 2026-09-21 — protocol_version: 1: registration form -->
+<!-- 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric project menu. -->
+<!-- 2026-09-19 — protocol_version: 1: canonical state docs and portable upgrade checks -->
+<!-- 2026-09-19 — protocol_version: 1: update alias -->
+<!-- 2026-09-18 — protocol_version: 1: migration size accounting -->
+<!-- 2026-09-18 — protocol_version: 1: default-v2 initialization and home targeting -->
+<!-- 2026-09-18T21:22:00-05:00 — protocol_version: 1: operational v2 home requirement -->
+<!-- 2026-09-18T20:26:51-05:00 — protocol_version: 1: new-project legacy retirement -->
+<!-- 2026-09-18T19:13:35-05:00 — protocol_version: 1: canonical repository binding -->
+<!-- 2026-09-18T18:20:56-05:00 — protocol_version: 1: F1 export-compatible wording -->
+<!-- 2026-09-18 — protocol_version: 1: one default home -->
+<!-- 2026-09-18 — protocol_version: 1: S6a source-home update and refresh -->
+<!-- 2026-09-18 — protocol_version: 1: S5 review F-A/F-B and N1/N2/N3/N6 -->
+<!-- 2026-09-18T14:40:50-05:00 — protocol_version: 1: S5 portability workflow -->
+<!-- 2026-09-18T14:26:56-05:00 — protocol_version: 1: Operator-directed Mercury engineering roles -->
+<!-- 2026-09-09T19:03:27-05:00 — protocol_version: 1 -->
+<!-- Revised at 2026-09-09T19:30:55-05:00; protocol_version: 1 -->
+<!-- 2026-09-11T14:14:18-0500 — protocol_version: 1: S2 project identity + location legend -->
 # Mercury Workspace
 
 Generic local workspace for Mercury collaboration tooling.
@@ -39,6 +39,18 @@ asks what to do next, or whether to finish the pending task; the reviewer waits.
 review handoffs run automatically and missed deliveries retry until the recipient acknowledges them.
 Blank prompts and routine log updates do not wake the other agent. Tasks ask before resuming after a
 restart by default; explicit permission to continue a particular task across restarts can be saved.
+
+## Human-only credit
+
+Mercury serves human authors. Both agents receive a human-only credit rule on each launch:
+no AI authorship, contributor credit, bylines, coauthor trailers or generated-with credit footers
+in project deliverables. Legitimate human credit is preserved. Agent identifiers stay in private
+collaboration records for routing, review and audit.
+
+This changes attribution only. Authorized tasks, review handoffs and autonomous continuation keep
+working; no new approval, Git identity setup or publication gate is introduced. Native Claude launches
+disable commit/PR attribution, while Codex receives the rule in its composed instructions. Startup
+prompts also carry it for resumed sessions and older project documents. Personal settings are preserved.
 
 ## Development ownership of the Mercury application
 As directed by the Operator on 2026-09-18, **Codex is Mercury's main engineer** and owns development,
@@ -113,7 +125,7 @@ Nothing happens implicitly: no migration, id rename, install or push. `mercury n
 resets session state. Diagnostics, update/package and explicit migration/archive recovery remain available.
 
 ## Several Mercury projects in one repository
-<!-- codex — 2026-09-22 — protocol_version: 1 -->
+<!-- 2026-09-22 — protocol_version: 1 -->
 Project identity is independent of the repository path. Register several projects against the same
 checkout, either through menu **0** or directly:
 
@@ -228,7 +240,7 @@ direct v2 for an S3b-era initializer, a reported legacy workspace for older ones
 home migrates in S6's no-live window.
 
 ## Upgrading existing installations
-<!-- codex — 2026-09-20 — protocol_version: 1: portable manual upgrade entry -->
+<!-- 2026-09-20 — protocol_version: 1: portable manual upgrade entry -->
 For the first upgrade to the new project layout, close Mercury's agents and tmux sessions, then
 run these commands in your distribution checkout from a separate terminal:
 
@@ -254,7 +266,7 @@ for resolving its diagnostic and rerunning, not automatically rolling back the l
 After success, reopen Mercury with fresh conversations and verify each project's identity, saved
 checkpoint and handoff/reply. Native conversations bound to the old collaboration path stay historical.
 
-<!-- codex — 2026-09-20 — protocol_version: 1: migrated evidence discovery and reversible reference repair -->
+<!-- 2026-09-20 — protocol_version: 1: migrated evidence discovery and reversible reference repair -->
 `mercury migrate references --dry-run|--confirm|--rollback` uses retained committed layout journals
 as its relocation map. It repairs exact known references in project brief bodies, memory indexes,
 task boards and top-level repository READMEs. Historical facts, raw logs, artifacts, native-session
@@ -425,13 +437,13 @@ repo are labelled as such because the project RECORD is the source of truth for 
 Both agents receive it every turn, after the Operator's own instructions: Claude Code as the LAST
 `--append-system-prompt` (an `--append-system-prompt` of your own in `MERCURY_CLAUDE_FLAGS` is kept as the
 first part), Codex as the LAST `-c developer_instructions=` whose TOML string is
-`<effective developer_instructions>\n<identity line>`. The effective value is what codex itself renders for
+`<effective developer_instructions>\n<identity line>\n<human-only credit policy>`. The effective value is what codex itself renders for
 the pane: `codex <the pane's exact argument vector> debug prompt-input`, run from the pane's working
 directory (so global, profile, project-local `.codex/config.toml` and your own `-c` overrides all count),
 bounded by `MERCURY_IDENTITY_RENDER_TIMEOUT` seconds (default 15), and run before the launcher reserves the
 runtime or touches tmux. If the renderer is unavailable, fails or times out, the codex flag is omitted with a
-notice — your configuration is never replaced silently. `MERCURY_IDENTITY_FLAGS=0` removes the two
-instruction flags (kill switch); `MERCURY_CLAUDE_FLAGS` / `MERCURY_CODEX_FLAGS` replace only the autonomy
+notice — your configuration is never replaced silently. `MERCURY_IDENTITY_FLAGS=0` removes project identity text while retaining human-only credit
+instructions; `MERCURY_CLAUDE_FLAGS` / `MERCURY_CODEX_FLAGS` replace only the autonomy
 flags.
 
 Launch flags have ONE interpretation. `MERCURY_CLAUDE_FLAGS` / `MERCURY_CODEX_FLAGS` are split once by the
@@ -474,7 +486,7 @@ transport returns without sending (regression fixture tests/fixtures/codex-trust
 ready prompt dispatches normally. Dialog detection for other CLI versions is not guaranteed by that fixture.
 
 ## Launcher project menu
-<!-- codex — 2026-09-21 — protocol_version: 1: arrow and numeric menu selection -->
+<!-- 2026-09-21 — protocol_version: 1: arrow and numeric menu selection -->
 The interactive menu has a compact three-line Mercury wordmark in burnt orange and the tagline
 “For real engineers that code without limits”. Registration/import and existing projects have separate
 headings with no blank spacer rows. Use Up/Down to move the highlight and Enter to open that choice. You can also type a number and
@@ -759,15 +771,15 @@ does and the full agent/Operator I/O — for permanent history and as a future t
 
 ## Session layout
 
-<!-- codex — 2026-09-22 — protocol_version: 1: read-only engineering dashboard -->
-<!-- claude-code — 2026-09-22T19:04:49-05:00 — protocol_version: 1: dashboard row navigation and role control -->
+<!-- 2026-09-22 — protocol_version: 1: read-only engineering dashboard -->
+<!-- 2026-09-22T19:04:49-05:00 — protocol_version: 1: dashboard row navigation and role control -->
 Claude Code and Codex occupy the top left and right panes. Below them, the dashboard sits on
 the left and live coordination logs on the right. The dashboard uses the project name and
 hostname as its headline, with burnt-orange **powered by MERCURY** branding. It shows the
 repository and local Git status when space allows, current task and next actor, team roles,
 handoff acknowledgement, evidence labels, and a highlighted attention row.
 
-<!-- codex — 2026-09-22 — protocol_version: 1: regular-weight typography -->
+<!-- 2026-09-22 — protocol_version: 1: regular-weight typography -->
 All dashboard text uses regular weight. The body uses a softer foreground, while the project
 name has brighter contrast; status lights keep their meaning and warning colors. Mercury does
 not change the terminal font or font size. The portable tmux display uses the terminal's fixed
@@ -791,7 +803,7 @@ REPORTED, never promoted to a verified green pass. REVIEW PENDING means review w
 DONE alone does not establish independent acceptance. This release does not execute tests,
 produce evidence receipts, infer token/cost statistics, or infer results from agent output.
 
-<!-- codex — 2026-09-23 — protocol_version: 1: numbered dashboard lines -->
+<!-- 2026-09-23 — protocol_version: 1: numbered dashboard lines -->
 Row controls: each visible dashboard line is numbered from top to bottom, including the header and
 footer. Select the dashboard pane, then use Up/Down to move one line at a time. The selected number
 has a bright cyan background, and its line has a softer highlight. Brackets around the selected number
@@ -802,7 +814,7 @@ through `mercury team set` with an expected revision, so a change made elsewhere
 refused rather than overwritten, and the history names the Operator. The coordinator then prompts
 both agents with their new roles. Choosing the current assignment changes nothing.
 
-<!-- codex — 2026-09-23 — protocol_version: 1 -->
+<!-- 2026-09-23 — protocol_version: 1 -->
 The footer shows the running release, for example **powered by MERCURY v2.0**. It reads the
 physical application snapshot, so an open session keeps its version when another release is installed.
 Uninstalled source shows `dev`; missing or invalid installed version data shows `unknown`.
@@ -849,7 +861,7 @@ the documents to be saved before closing; drafts and permission dialogs remain p
 change pauses shutdown so you can start it again under the new lead. Your documents and history remain
 available on the next launch.
 
-<!-- codex — 2026-09-23 — protocol_version: 1: compact recovery and tmux input -->
+<!-- 2026-09-23 — protocol_version: 1: compact recovery and tmux input -->
 Force shutdown remains visible in compact dashboards, down to four lines. Scrolling or selecting
 text in an agent pane may open tmux copy mode; background messages wait until normal input resumes.
 An explicit document update or exit closes that copy view before checking the updater's current
@@ -861,7 +873,7 @@ hooks. Collector failures show STATUS STALE and remove green health styling from
 The displayed observation age refers to the snapshot, not to agent activity. Missing state remains
 explicitly unknown. The panel never runs doctor, scans full logs or writes project state on refresh.
 
-<!-- codex — 2026-09-22 — protocol_version: 1: compact dashboard rows -->
+<!-- 2026-09-22 — protocol_version: 1: compact dashboard rows -->
 Wide panes normally use eight rows: identity, repository, task, stage/handoff, team, checks/review,
 attention, and Mercury signature. Related fields share a row only when both fit; narrower panes
 split them. Extra room can show reported check evidence or a longer attention explanation, but
@@ -895,7 +907,7 @@ This layout applies to newly launched sessions. Attaching to an existing session
   half-built tmux session is present — run `tmux kill-session -t mercury`, then launch again. Current
   versions remove half-built sessions automatically when session setup fails.
 
-<!-- codex — 2026-09-12T00:10:29-05:00 — protocol_version: 1: repair rollback recovery-path contract -->
+<!-- 2026-09-12T00:10:29-05:00 — protocol_version: 1: repair rollback recovery-path contract -->
 
 ## Competition and changing the team
 Menu **0** offers Claude lead, Codex lead, or **Competition** in the agent selector (Space/arrows).

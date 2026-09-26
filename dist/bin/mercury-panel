@@ -1,11 +1,11 @@
 #!/usr/bin/env perl
-# codex — 2026-09-22 — protocol_version: 1
-# codex — 2026-09-23 — protocol_version: 1: numbered physical lines, strong number and softer row selection.
-# codex — 2026-09-23 — protocol_version: 1: top-row project document save.
+# 2026-09-22 — protocol_version: 1
+# 2026-09-23 — protocol_version: 1: numbered physical lines, strong number and softer row selection.
+# 2026-09-23 — protocol_version: 1: top-row project document save.
 # Compact, regular-weight dashboard. The bounded collector cannot stall pane rendering.
-# claude-code — 2026-09-22 — protocol_version: 1: row navigation (Up/Down rows, Left/Right options, y apply).
+# 2026-09-22 — protocol_version: 1: row navigation (Up/Down rows, Left/Right options, y apply).
 # Rows gain actions through %controls; the team row changes roles through mercury team state.
-# codex — 2026-09-23 — protocol_version: 1: checkpoint-first exit on the last dashboard line.
+# 2026-09-23 — protocol_version: 1: checkpoint-first exit on the last dashboard line.
 use strict;
 use warnings;
 use utf8;
@@ -24,7 +24,7 @@ $binding[0] =~ m{^/} && $binding[1] =~ /^[a-z0-9][a-z0-9-]{0,39}$/ or die "inval
 binmode STDOUT, ':encoding(UTF-8)';STDOUT->autoflush(1);
 my $interactive=-t STDOUT && -t STDIN && ($ENV{TERM}//'dumb') ne 'dumb';
 my $unicode=($ENV{LC_ALL}||$ENV{LC_CTYPE}||$ENV{LANG}||'') =~ /utf-?8/i;
-# codex — 2026-09-23 — protocol_version: 1: version belongs to this physical app, not current or project.
+# 2026-09-23 — protocol_version: 1: version belongs to this physical app, not current or project.
 sub running_version {
  my $path="$RealBin/../.mercury-install-root";
  return 'dev' unless -e $path || -l $path;
@@ -99,7 +99,7 @@ sub draw {
  if($total>$max && $max>0){$out.=($unicode?'…':'~');$remaining--}return ($out,$remaining);
 }
 sub row_kind {my $id=$_[0]//'';$id =~ s/:\d+$//;return $id}
-# codex — 2026-09-23 — protocol_version: 1: release status stays bound to the running snapshot.
+# 2026-09-23 — protocol_version: 1: release status stays bound to the running snapshot.
 sub update_label {
  my($s,$stale)=@_;return ('','muted') unless $version =~ /^v[0-9]+(?:\.[0-9]+){1,3}$/;
  return ('checking','muted') unless keys %$s;
@@ -267,7 +267,7 @@ sub start_save {
  return(0,first_line($out)) unless ref($s) eq 'HASH' && $s->{request_id};
  $operation=$s;($force_selected,$force_visible,$force_error)=(0,0,'');return(1,'Contacting the agent to save project documents');
 }
-# codex — 2026-09-23 — protocol_version: 1: discard the selection and its pending revision together.
+# 2026-09-23 — protocol_version: 1: discard the selection and its pending revision together.
 sub leave {($sel,$pending,$ctl)=(undef,undef,{})}
 sub move {
  my ($d)=@_;($pending,$ctl,$notice)=(undef,{},undef);
@@ -345,7 +345,7 @@ sub operation_lines {
  if(($operation->{phase}//'') =~ /^(starting|saving)$/){push @lines,'',clip(($operation->{purpose}//'') eq 'documents'?'Esc cancels document update':'Esc cancels shutdown',$width-1)}
  elsif(($operation->{phase}//'') =~ /^(failed|cancelled|complete)$/){push @lines,'',clip('Esc returns to the dashboard',$width-1)}
  $force_visible=0;
- # codex — 2026-09-23 — protocol_version: 1: recovery controls fit the normal compact pane.
+ # 2026-09-23 — protocol_version: 1: recovery controls fit the normal compact pane.
  if(($operation->{purpose}//'') eq 'shutdown' && $operation->{force_available} && ($operation->{phase}//'') =~ /^(starting|failed)$/ && $width>=32 && $height>=4) {
   $force_visible=1;
   @lines=($paint{orange}.clip($message,$width-1).$reset);

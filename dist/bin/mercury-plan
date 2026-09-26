@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# codex — 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
+# 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
 # mercury-plan — plan schema, inspection, and control CLI (20260703 slice 2 + control verbs).
 #
 # A PLAN is a durable multi-phase spec the coordinator can walk autonomously (phase 1 -> complete

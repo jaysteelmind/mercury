@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
-# codex — 2026-09-18 — protocol_version: 1
+# 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
+# 2026-09-18 — protocol_version: 1
 # S6b first step: one default home regardless of source/installed entry point. Disposable HOME only.
 set -uo pipefail
 ROOT="${MERCURY_SOURCE_ROOT_UNDER_TEST:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)}"

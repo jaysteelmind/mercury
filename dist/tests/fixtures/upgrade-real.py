@@ -1,5 +1,5 @@
-# codex — 2026-09-20 — protocol_version: 1: real downloaded wrapper -> installer -> migration -> restart.
-# codex — 2026-09-20T19:25:00-05:00 — protocol_version: 1: permission-denied retained artifact through wrapper.
+# 2026-09-20 — protocol_version: 1: real downloaded wrapper -> installer -> migration -> restart.
+# 2026-09-20T19:25:00-05:00 — protocol_version: 1: permission-denied retained artifact through wrapper.
 from pathlib import Path
 import tempfile, subprocess, shutil, os, sys, hashlib, shlex
 source, export, shell=Path(sys.argv[1]),Path(sys.argv[2]),sys.argv[3]

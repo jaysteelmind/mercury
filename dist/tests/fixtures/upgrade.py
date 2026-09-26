@@ -1,4 +1,4 @@
-# codex — 2026-09-20 — protocol_version: 1: all writes confined to a disposable home.
+# 2026-09-20 — protocol_version: 1: all writes confined to a disposable home.
 from pathlib import Path
 import os, sys, subprocess, tempfile, shutil, hashlib
 

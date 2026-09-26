@@ -1,7 +1,7 @@
 #!/usr/bin/env perl
-# codex — 2026-09-21 — protocol_version: 1
-# codex — 2026-09-21 — protocol_version: 1: creation wording and investigation documents.
-# codex — 2026-09-21 — protocol_version: 1: free-form optional context, interpreted by agents.
+# 2026-09-21 — protocol_version: 1
+# 2026-09-21 — protocol_version: 1: creation wording and investigation documents.
+# 2026-09-21 — protocol_version: 1: free-form optional context, interpreted by agents.
 # Core Perl only. JSON is data, never shell source. The launcher owns allocation.
 use strict;
 use warnings;
@@ -35,7 +35,7 @@ sub validate {
         $v !~ $controls or fail("$k contains control characters");
     }
     for my $k (qw(project_name repo_dir first_job)) { $r->{$k} =~ /\S/ or fail("$k is required") }
-    # codex — 2026-09-21 — protocol_version: 1: every field is an agent-interpreted request.
+    # 2026-09-21 — protocol_version: 1: every field is an agent-interpreted request.
     # Preserve text without path parsing, filesystem checks, or shell evaluation.
     $r->{lead} =~ /\A(?:codex|claude-code|competition)\z/ or fail('invalid lead');
     $r->{reviewer} eq ($r->{lead} eq 'competition' ? 'unassigned' : $r->{lead} eq 'codex' ? 'claude-code' : 'codex') or fail('reviewer must be the other agent');
@@ -128,7 +128,7 @@ sub dimensions {
 dimensions();
 my $resized = 0;
 $SIG{WINCH} = sub { $resized = 1 };
-# codex — 2026-09-21 — protocol_version: 1: match the compact Mercury menu theme.
+# 2026-09-21 — protocol_version: 1: match the compact Mercury menu theme.
 my $unicode = ($ENV{LC_ALL} || $ENV{LC_CTYPE} || $ENV{LANG} || '') =~ /utf-?8/i
               && ($ENV{TERM} || 'dumb') ne 'dumb';
 my ($orange, $muted, $reset) = ('', '', '');

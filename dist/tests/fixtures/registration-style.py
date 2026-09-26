@@ -1,4 +1,4 @@
-# codex — 2026-09-21 — protocol_version: 1
+# 2026-09-21 — protocol_version: 1
 """Registration presentation and viewport checks on a real PTY, with no agent launches."""
 from pathlib import Path
 import errno,fcntl,os,pty,re,select,signal,struct,subprocess,sys,tempfile,termios,time,unicodedata

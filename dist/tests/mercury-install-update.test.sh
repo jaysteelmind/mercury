@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# codex — 2026-09-09T18:25:00-05:00 — protocol_version: 1
+# 2026-09-09T18:25:00-05:00 — protocol_version: 1
 # Execute the real installer transaction with a fixture application/checker; all targets temporary.
 set -uo pipefail
 ROOT="${MERCURY_SOURCE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -13,7 +13,7 @@ ok() { printf 'PASS %s\n' "$1"; pass=$((pass+1)); }
 no() { printf 'FAIL %s\n%s\n' "$1" "${2:-}"; fail=$((fail+1)); }
 cat > "$APP/bin/mercury" <<'APP'
 #!/usr/bin/env bash
-# codex fixture; 2026-09-09; protocol_version: 1
+# Test fixture; 2026-09-09; protocol_version: 1
 case "$1" in
   package) printf 'COVERAGE PASS\n' ;;
   init) printf 'overwritten\n' > "$MERCURY_HOME/tests/user-test" ;;
@@ -130,7 +130,7 @@ if [ "$rc" -ne 0 ] && [ ! -e "$WS/nested-app" ]; then
   ok U8-workspace-destination-overlap-refused
 else no U8-workspace-destination-overlap-refused "rc=$rc $out"; fi
 
-# codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1
+# 2026-09-09T19:03:27-05:00 — protocol_version: 1
 # U9: SIGKILL bypasses shell traps; the next operation recovers the owned candidate.
 ln -sfn "$PREFIX/versions/old" "$PREFIX/current"
 gate="$WORK/kill-gate"
@@ -162,7 +162,7 @@ if [ "$rc" -ne 0 ] && [ ! -e "$WS/hidden-app" ]; then
   ok U10-alias-overlap-refused
 else no U10-alias-overlap-refused "rc=$rc $out"; fi
 
-# codex — 2026-09-09T19:03:00-05:00 — protocol_version: 1
+# 2026-09-09T19:03:00-05:00 — protocol_version: 1
 old_current="$(readlink "$PREFIX/current")"
 old_command="$(readlink "$USER_BIN/mercury")"
 out="$(TEST_OBSTRUCT_LINK="$USER_BIN/mercurynew" install_run --install-dir "$PREFIX/versions/link-fail" --version link-fail 2>&1)"; rc=$?
@@ -172,7 +172,7 @@ if [ "$rc" -ne 0 ] && [ "$(readlink "$PREFIX/current")" = "$old_current" ] && \
   ok U11-partial-command-publication-rolled-back
 else no U11-partial-command-publication-rolled-back "$out"; fi
 
-# codex — 2026-09-09T19:07:00-05:00 — protocol_version: 1
+# 2026-09-09T19:07:00-05:00 — protocol_version: 1
 # Kill immediately after the atomic current rename. That publication is the commit point; a
 # subsequent install must not delete the version a newly launched process could already be using.
 rm -f "$USER_BIN/mercurynew"
@@ -200,7 +200,7 @@ if [ "$killed_rc" -ne 0 ] && [ "$activated_before" = "$PREFIX/versions/activated
   ok U12-current-publication-is-commit-point
 else no U12-current-publication-is-commit-point "killed_rc=$killed_rc rc=$rc $out $recover_out"; fi
 
-# codex — 2026-09-09T19:29:00-05:00 — protocol_version: 1; U0 B1/B2 regression tests.
+# 2026-09-09T19:29:00-05:00 — protocol_version: 1; U0 B1/B2 regression tests.
 out="$(TEST_LINGER_FILE="$WORK/lingering.pid" install_run --install-dir "$PREFIX/versions/linger" --version linger 2>&1)"; rc1=$?
 out2="$(install_run --install-dir "$PREFIX/versions/after-linger" --version after-linger 2>&1)"; rc2=$?
 if [ -f "$WORK/lingering.pid" ]; then kill "$(cat "$WORK/lingering.pid")" 2>/dev/null || true; fi

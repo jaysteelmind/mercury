@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# codex — 2026-09-09T18:40:00-05:00 — protocol_version: 1
-# Revised by codex at 2026-09-09T19:30:55-05:00; protocol_version: 1
+# 2026-09-09T18:40:00-05:00 — protocol_version: 1
+# Revised at 2026-09-09T19:30:55-05:00; protocol_version: 1
 # Filesystem transaction primitives shared by install and registration. No effects when sourced.
 mercury_atomic_rename() {
   perl -e 'rename($ARGV[0],$ARGV[1]) or die "mercury: rename: $!\n"' "$1" "$2"
@@ -105,7 +105,7 @@ mercury_journal_get() {
   cat "$1/$2"
 }
 
-# codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1
+# 2026-09-09T19:03:27-05:00 — protocol_version: 1
 # Write-ahead undo journal. Only exact device/inode identities created by this transaction may
 # be removed. Paths are data, never sourced shell. Caller holds the kernel lock throughout.
 mercury_file_identity() {

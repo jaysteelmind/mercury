@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# codex — 2026-09-18T22:04:42-05:00 — protocol_version: 1: supported launch fixture before retention baseline
-# codex — 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
-# claude-code — 2026-09-09 — protocol_version: 1
+# 2026-09-18T22:04:42-05:00 — protocol_version: 1: supported launch fixture before retention baseline
+# 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
+# 2026-09-09 — protocol_version: 1
 # Consumer slice: `mercury update --check | (apply) | --from | --rollback | --prune | --activate-pending`,
 # object-level verification with the installed tool, deferred activation, doctor WARNs, launch banner.
 # Hermetic: temp HOME, a local "remote" produced by `mercury release` from a fixture source, a consumer
@@ -61,7 +61,7 @@ upd() { run "$TEST_SHELL" "$CUR/bin/mercury-update" "$@"; }   # the INSTALLED up
 digest() { ( cd "$1" && find . \( -type f -o -type l \) -print | LC_ALL=C sort | while IFS= read -r f; do if [ -L "$f" ]; then printf 'L %s %s\n' "$f" "$(readlink "$f")"; else printf 'F %s %s %s\n' "$f" "$(sha "$f")" "$( [ -x "$f" ] && echo x || echo - )"; fi; done ) | shasum -a 256 | awk '{print $1}'; }
 mkdir -p "$H/.claude/projects/-home-x" "$H/.mercury-proj"; printf 'native\n' > "$H/.claude/projects/-home-x/transcript.jsonl"; printf 'collab\n' > "$H/.mercury-proj/HANDOFF.md"; printf 'row\n' > "$H/.config/mercury/projects.tsv"
 retained() { digest "$H/.mercury"; digest "$H/.mercury-proj"; digest "$H/.claude"; sha "$H/.config/mercury/projects.tsv"; }
-# codex — 2026-09-18T18:20:56-05:00 — protocol_version: 1: F4 scaffold once BEFORE retention baseline.
+# 2026-09-18T18:20:56-05:00 — protocol_version: 1: F4 scaffold once BEFORE retention baseline.
 mkdir -p "$H/.mercury"; printf 'startup\n' > "$H/.mercury/STARTUP.md"; printf 'proto\n' > "$H/.mercury/PROTOCOL.md"; printf '1\n' > "$H/.mercury/PROTOCOL_VERSION"
 # The older-wrapper fixture above deliberately creates a legacy scaffold. Operational launch probes
 # need a complete v2 boundary. Prepare its marker/self record with the REAL initializer, naming the
@@ -98,7 +98,7 @@ out="$(upd --check --from "$WORK/does-not-exist.git" 2>&1)"; rc=$?
 printf 'r2\n' > "$SRC/tests/t.sh"; release || no C1-second-release "$(tail -3 "$WORK/release.log")"; R2="$(run git -C "$DIST" rev-parse HEAD)"
 out="$(upd --check 2>&1)"; rc=$?
 [ "$rc" -eq 10 ] && echo "$out" | grep -q 'result=available' && echo "$out" | grep -q "commit=$R2" && [ "$(readlink "$CUR")" = "$V1" ] && ok C1-check-available-exit-10 || no C1-available "rc=$rc $out"
-# codex — 2026-09-21 — protocol_version: 1: release updates reuse the verified distribution.
+# 2026-09-21 — protocol_version: 1: release updates reuse the verified distribution.
 out="$(upd --dry-run 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && echo "$out" | grep -q 'prebuilt-release' && ! echo "$out" | grep -q 'COMMAND.*package build' && ok FAST-dry-run-plans-prebuilt-install || no FAST-dry-run "rc=$rc $out"
 # C8: launch banner from the cache, no network (git shim that fails on fetch is NOT invoked by dry-run)
@@ -154,7 +154,7 @@ out="$(run MERCURY_HOME="$H/.mercury-proj" MERCURY_PROJECT="$WORK/stale" "$TEST_
 echo "$out" | grep -q 'COMMAND.*package build' && ! echo "$out" | grep -q 'prebuilt-release' && ok FAST-source-keeps-build-gate || no FAST-source-skipped-gates "$out"
 [ "$(retained)" = "$before_ret" ] && ok A2-inherited-bindings-change-nothing || no A2-inherited "digest changed"
 
-# codex — 2026-09-21 — protocol_version: 1: deferral is now explicit; normal shutdown is tested by mercury-update-stop.
+# 2026-09-21 — protocol_version: 1: deferral is now explicit; normal shutdown is tested by mercury-update-stop.
 # C4: live coordinator + --defer -> staged + pending; --activate-now publishes; activate-pending when idle; revalidation
 printf 'r3\n' > "$SRC/tests/t.sh"; release || no C4-third-release "$(tail -3 "$WORK/release.log")"; R3="$(run git -C "$DIST" rev-parse HEAD)"
 LIVE="$WORK/live"; mkdir -p "$LIVE"; sleep 300 & lp=$!; printf '%s\n' "$lp" > "$LIVE/mercury-live.pid"

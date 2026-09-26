@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# codex — 2026-09-22 — protocol_version: 1: multiple projects may share a repository.
-# codex — 2026-09-21 — protocol_version: 1: capture direct tmux startup payloads.
-# codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
-# codex — 2026-09-18T21:15:00-05:00 — protocol_version: 1: legacy operation refusal with retention
-# codex — 2026-09-18T20:26:51-05:00 — protocol_version: 1: new-project admission and retained recovery coverage
-# codex — 2026-09-18T18:20:56-05:00 — protocol_version: 1: F2 remaining default fixtures.
-# codex — 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
-# claude-code — 2026-09-18 — protocol_version: 1
+# 2026-09-22 — protocol_version: 1: multiple projects may share a repository.
+# 2026-09-21 — protocol_version: 1: capture direct tmux startup payloads.
+# 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
+# 2026-09-18T21:15:00-05:00 — protocol_version: 1: legacy operation refusal with retention
+# 2026-09-18T20:26:51-05:00 — protocol_version: 1: new-project admission and retained recovery coverage
+# 2026-09-18T18:20:56-05:00 — protocol_version: 1: F2 remaining default fixtures.
+# 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
+# 2026-09-18 — protocol_version: 1
 # S4 (20260827-project-home-layout decision 3; task 20260909-easy-updates; reviews/.../codex.s4.blind.md): permanent
 # project binding BEFORE agent launch. In a v2 home, menu 0 / 1 / `mercury new [label]` allocate the project's
 # permanent id, record (`state: provisional`) and state-only collab under the home lock before the first tmux
@@ -29,7 +29,7 @@ MERC="$ROOT/bin/mercury"; INIT="$ROOT/bin/mercury-init"; LIB="$ROOT/bin/mercury-
 H="$WORK/home"; mkdir -p "$H" "$WORK/tmp"
 for r in rA rNew r6a r6b rDup rImp rPlain rAlpha rStale r11 r12 rRes rNamed r7; do mkdir -p "$WORK/$r"; done
 # the launcher's default home for the tree under test (never an inherited path)
-HR="$H/.mercury"   # codex — 2026-09-18 — protocol_version: 1: unified default
+HR="$H/.mercury"   # 2026-09-18 — protocol_version: 1: unified default
 P="$HR/projects"
 SHIM="$WORK/shim"; mkdir -p "$SHIM"
 # tmux shim: every call is logged with the ids that carry a record in the tree at that instant (ordering proof);
@@ -281,7 +281,7 @@ out="$(base "$TEST_SHELL" "$MERC" import --finalize label-twelve "$WORK/d-twelve
 
 # ---- B12: a legacy home is retained for explicit migration; operational commands refuse ----
 HL="$WORK/homeL"; mkdir -p "$HL/.config/mercury"; LC="$HL/.mercury"
-# codex — 2026-09-18 — protocol_version: 1: real pre-v2 initializer for retained legacy fixtures.
+# 2026-09-18 — protocol_version: 1: real pre-v2 initializer for retained legacy fixtures.
 . "$ROOT/tests/fixtures/older-initializers/legacy-app.sh"
 LEGACY_APP="$WORK/legacy-fixture-app"
 mercury_test_legacy_app "$ROOT" "$LEGACY_APP" || exit 2

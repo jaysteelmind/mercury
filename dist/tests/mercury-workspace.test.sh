@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# codex — 2026-09-22 — protocol_version: 1: shared physical repositories are valid.
-# codex — 2026-09-18 — protocol_version: 1: v2 registration failures and explicit recovery
-# codex — 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
-# codex — 2026-09-09T18:25:00-05:00 — protocol_version: 1
+# 2026-09-22 — protocol_version: 1: shared physical repositories are valid.
+# 2026-09-18 — protocol_version: 1: v2 registration failures and explicit recovery
+# 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
+# 2026-09-09T18:25:00-05:00 — protocol_version: 1
 # Real registration/init failure tests in a disposable HOME; no tmux or agent launch.
 set -uo pipefail
 ROOT="${MERCURY_SOURCE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -60,7 +60,7 @@ if [ "$rc" -eq 0 ] && [ -f "$WORK/explicit target/STARTUP.md" ] && [ ! -e "$WORK
 else no W7-explicit-init-target "rc=$rc $out"; fi
 
 # W8: explicit refresh keeps source-only publishing tools, custom helpers and local instructions.
-# codex — 2026-09-18 — protocol_version: 1: real pre-v2 initializer for retained legacy fixtures.
+# 2026-09-18 — protocol_version: 1: real pre-v2 initializer for retained legacy fixtures.
 . "$ROOT/tests/fixtures/older-initializers/legacy-app.sh"
 LEGACY_APP="$WORK/legacy-fixture-app"
 mercury_test_legacy_app "$ROOT" "$LEGACY_APP" || exit 2
@@ -82,7 +82,7 @@ if [ "$rc" -eq 0 ] && [ "$(cat "$refresh_target/packaging/frozen-repo/tool" 2>/d
   ok W8-refresh-preserves-owned-files
 else no W8-refresh-preserves-owned-files "rc=$rc $out"; fi
 
-# codex — 2026-09-20 — protocol_version: 1: verify the actual v2 collaboration memory scope.
+# 2026-09-20 — protocol_version: 1: verify the actual v2 collaboration memory scope.
 # W9: a completed scaffold can follow startup's required reads without fabricating active work.
 baseline_target="$WORK/baseline"
 run env MERCURY_HOME="$baseline_target" "$ROOT/bin/mercury-init" > "$WORK/baseline.log" 2>&1

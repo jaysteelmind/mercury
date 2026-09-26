@@ -1,4 +1,4 @@
-<!-- codex — 2026-09-18T20:02:14-05:00 — protocol_version: 1: canonical lock repository -->
+<!-- 2026-09-18T20:02:14-05:00 — protocol_version: 1: canonical lock repository -->
 # Locks — same-file mutual exclusion (create/delete files only; never shared-edit a blob)
 Filename: <task-id>--<area>.lock.md
 Schema (YAML frontmatter):

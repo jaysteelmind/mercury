@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# claude-code — 2026-09-09 — protocol_version: 1
+# 2026-09-09 — protocol_version: 1
 # mercury-release - publish the dogfooded Mercury source as ONE verified distribution commit.
 # Builds the export through the existing package gates, writes a canonical inventory + PROVENANCE, stamps
 # the distribution furniture (wrapper + pre-push hook) and makes one commit + one annotated tag in a
@@ -44,7 +44,7 @@ SYNCED=0
 COMMITTED=0
 # Everything a distribution tree may contain at its root. Anything else refuses (nothing unintended is
 # ever published); the pre-push hook enforces the same list on the pushed commits.
-# codex — 2026-09-20 — protocol_version: 1: preserve the repository's existing owner-review policy.
+# 2026-09-20 — protocol_version: 1: preserve the repository's existing owner-review policy.
 ROOT_ALLOWLIST="dist RELEASE-MANIFEST.tsv PROVENANCE.txt install.sh git-hooks README.md LICENSE .gitignore .github"
 RELEASE_PATHS="dist RELEASE-MANIFEST.tsv PROVENANCE.txt install.sh git-hooks"
 
@@ -122,7 +122,7 @@ for f in install.sh pre-push; do
   [ -f "$SOURCE/packaging/frozen-repo/$f" ] || die "distribution furniture missing in the source: $SOURCE/packaging/frozen-repo/$f"
 done
 case "${NOTE:-}" in *$'\n'*) die "--note must be one line" ;; esac
-# codex — 2026-09-23 — protocol_version: 1: decimal release sequence; legacy overrides remain readable.
+# 2026-09-23 — protocol_version: 1: decimal release sequence; legacy overrides remain readable.
 if [ -n "$VERSION" ]; then
   perl -e 'exit($ARGV[0] =~ /\A(?:v(?:[2-9]|[1-9][0-9]+)\.[0-9]|v[0-9]+(?:\.[0-9]+){2,3})\z/ ? 0 : 1)' "$VERSION" \
     || die "invalid version id (expected vN.D, N >= 2 and D = 0..9): $VERSION"
@@ -133,7 +133,7 @@ DIST="$(mercury_physical_path "$DIST")"
 mercury_paths_overlap "$SOURCE" "$DIST" && die "source and distribution checkout overlap: $SOURCE / $DIST"
 
 git_dist() { mercury_without_lock git -C "$DIST" "$@"; }
-# codex — 2026-09-09T21:40:34-05:00 — protocol_version: 1
+# 2026-09-09T21:40:34-05:00 — protocol_version: 1
 # Allocate only AFTER the lock's same-process exec, which does not run EXIT traps.
 trap '[ -z "$WORK" ] || rm -rf -- "$WORK"' EXIT
 make_scratch() {
@@ -304,7 +304,7 @@ cleanup() {
   exit "$rc"
 }
 
-# codex — 2026-09-09T21:40:34-05:00 — protocol_version: 1
+# 2026-09-09T21:40:34-05:00 — protocol_version: 1
 # Git clean status omits ignored files and accepts committed symlinks. Neither grants
 # ownership to delete local files or to write through links outside this checkout.
 check_destinations() {

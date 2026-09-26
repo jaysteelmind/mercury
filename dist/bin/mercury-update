@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1
-# codex — 2026-09-21 — protocol_version: 1: install verified channel exports without rebuilding.
+# 2026-09-09T19:03:27-05:00 — protocol_version: 1
+# 2026-09-21 — protocol_version: 1: install verified channel exports without rebuilding.
 # mercury-update - manually update an installed Mercury snapshot through verified export/install.
-# codex — 2026-09-21 — protocol_version: 1: stop owned sessions before normal update activation.
+# 2026-09-21 — protocol_version: 1: stop owned sessions before normal update activation.
 set -euo pipefail
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
@@ -52,7 +52,7 @@ PROFILE="${MERCURY_UPDATE_PROFILE:-${MERCURY_INSTALL_PROFILE:-generic}}"
 VERSION="${MERCURY_UPDATE_VERSION:-}"
 DRY_RUN=0
 CONFIRM=0
-# claude-code — 2026-09-09 — protocol_version: 1 (consumer slice)
+# 2026-09-09 — protocol_version: 1 (consumer slice)
 ORIGINAL_ARGS=("$@")
 SOURCE_EXPLICIT=0; [ -n "${MERCURY_UPDATE_SOURCE:-}" ] && SOURCE_EXPLICIT=1
 WORKSPACE_EXPLICIT=0; { [ -n "${MERCURY_UPDATE_WORKSPACE:-}" ] || [ -n "${MERCURY_INSTALL_WORKSPACE:-}" ]; } && WORKSPACE_EXPLICIT=1
@@ -301,7 +301,7 @@ done
 
 [ "$DRY_RUN" -eq 0 ] || [ "$CONFIRM" -eq 0 ] || die "--dry-run and --confirm are mutually exclusive"
 
-# ===== consumer verbs (claude-code — 2026-09-09 — protocol_version: 1) ==============================
+# ===== consumer verbs (2026-09-09 — protocol_version: 1) ==============================
 # Every piece of consumer state lives under the SELECTED install root (dirname of the current link):
 # update.conf (channel/ref/role), dist (private push-disabled cache), dist.lock, update-check.tsv
 # (one cached status line), pending (a staged release, bound to its hash + expected current), previous
@@ -548,7 +548,7 @@ if [ "$SOURCE_EXPLICIT" -eq 1 ]; then
   :
 else
   role="$(conf_get role)"
-  # codex — 2026-09-18 — protocol_version: 1: only an unconfigured publishing source home defaults locally.
+  # 2026-09-18 — protocol_version: 1: only an unconfigured publishing source home defaults locally.
   # Generic exports/consumer clones lack this source-only release-tool pair. Never fall back from a config/channel.
   HOME_SOURCE_DEFAULT=""
   if [ ! -e "$CONF" ] && [ ! -L "$CONF" ] && [ -z "$FROM" ] &&

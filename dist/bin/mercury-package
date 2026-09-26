@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# codex — 2026-09-24 — protocol_version: 1: workflow gate
-# codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1
+# 2026-09-24 — protocol_version: 1: workflow gate
+# 2026-09-09T19:03:27-05:00 — protocol_version: 1
 # mercury-package - classify and dry-run a generic Mercury package export.
 set -euo pipefail
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 
-# claude-code — 2026-09-09 — protocol_version: 1: sibling library for physical-path resolution (inventory).
+# 2026-09-09 — protocol_version: 1: sibling library for physical-path resolution (inventory).
 resolve_script_path() {
   local source="$1" dir target
   while [ -L "$source" ]; do
@@ -101,7 +101,7 @@ rel_files() {
   local source="$1"
   if git -C "$source" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     local path
-    # codex — 2026-09-18 — protocol_version: 1: retain listing failures through pipefail.
+    # 2026-09-18 — protocol_version: 1: retain listing failures through pipefail.
     git -C "$source" ls-files -z --cached --others --exclude-standard |
       while IFS= read -r -d '' path; do
         [ -e "$source/$path" ] || [ -L "$source/$path" ] || continue
@@ -153,7 +153,7 @@ copy_rel() {
   cp -pP "$source/$path" "$dest/$path"
 }
 
-# claude-code — 2026-09-09 — protocol_version: 1 (B2): before any byte is copied into an export, every
+# 2026-09-09 — protocol_version: 1 (B2): before any byte is copied into an export, every
 # shipped symlink must be relative, must resolve inside the source tree, and must point at a path that
 # is itself shipped (so it cannot dangle or pull external bytes into the export). Absolute or escaping
 # links refuse the whole build. Reads the classification file: class<TAB>path<TAB>reason.
@@ -257,7 +257,7 @@ run_leak_scan() {
       failures=$((failures + 1))
     fi
     case "$path" in
-      # codex — 2026-09-19 — protocol_version: 1: workspace documents are state; only their templates ship.
+      # 2026-09-19 — protocol_version: 1: workspace documents are state; only their templates ship.
       HANDOFF.md|state/*|projects/*|plans/*|log/*|memory/*|notes/*|reviews/*|artifacts/*|tasks/*|locks/*|verification/BASELINE.md|local-profile/*)
         printf 'PATH_LEAK\t%s\n' "$path" >> "$leak_file"
         failures=$((failures + 1))
@@ -283,7 +283,7 @@ run_leak_scan() {
   printf 'LEAK_SCAN PASS\n'
 }
 
-# codex — 2026-09-21 — protocol_version: 1: visible, timed source/release build checks.
+# 2026-09-21 — protocol_version: 1: visible, timed source/release build checks.
 smoke_step() {
   local step="$1" log="$2" started=$SECONDS status=0
   shift 2
@@ -298,7 +298,7 @@ run_generic_smoke() {
   local check_status doctor_status
   mkdir -p "$smoke_dir"
   empty_project="$smoke_dir/empty-project"
-  # FRESH-INSTALL PROOF (codex): pin HOME + the project registry/brief to a temp root so the smoke runs
+  # FRESH-INSTALL PROOF (isolation): pin HOME + the project registry/brief to a temp root so the smoke runs
   # as a clean new install and can NEVER read the real ~/.config/mercury/projects.tsv. Pinning
   # MERCURY_HOME alone is insufficient because bin/mercury defaults the registry to $HOME/.config/...
   fake_home="$smoke_dir/fresh-home"
@@ -377,13 +377,13 @@ run_generic_smoke() {
   done
   # Installation/registration gates include the complete empty-startup proof (W9).
   # mercury-update-chain is intentionally battery-only: it itself invokes this build gate.
-  # codex — 2026-09-21 — protocol_version: 1: mandatory menu/onboarding regression gates.
+  # 2026-09-21 — protocol_version: 1: mandatory menu/onboarding regression gates.
   # These run for publishing/source builds; verified channel updates retain their fast verification path.
   local setup_test
-  # codex — 2026-09-22 — protocol_version: 1: keep shared-repository isolation in the publication gate.
-  # claude-code — 2026-09-22 — protocol_version: 1: dashboard role control and role-change wakes gate publication.
-  # codex — 2026-09-23 — protocol_version: 1: checkpointed dashboard exit gates publication.
-  local setup_tests=(mercury-workspace mercury-install-update mercury-first-contact mercury-import mercury-package-docs mercury-project-actions mercury-menu-navigation mercury-registration-form mercury-inject-launch mercury-team mercury-team-wake mercury-workflow mercury-panel-state mercury-panel-design mercury-management-pane mercury-role-control mercury-shutdown mercury-shared-repository)
+  # 2026-09-22 — protocol_version: 1: keep shared-repository isolation in the publication gate.
+  # 2026-09-22 — protocol_version: 1: dashboard role control and role-change wakes gate publication.
+  # 2026-09-23 — protocol_version: 1: checkpointed dashboard exit gates publication.
+  local setup_tests=(mercury-workspace mercury-install-update mercury-first-contact mercury-import mercury-package-docs mercury-project-actions mercury-menu-navigation mercury-registration-form mercury-inject-launch mercury-identity mercury-team mercury-team-wake mercury-workflow mercury-panel-state mercury-panel-design mercury-management-pane mercury-role-control mercury-shutdown mercury-shared-repository)
   for setup_test in "${setup_tests[@]}"; do
     smoke_step "$setup_test" "$smoke_dir/$setup_test.test.txt" env -u MERCURY_INIT_BIN -u MERCURY_INTAKE_BIN MERCURY_SOURCE_ROOT="$export_dir" MERCURY_SOURCE_ROOT_UNDER_TEST="$export_dir" MERCURY_TELEMETRY_DISABLE=1 \
       bash "$export_dir/tests/$setup_test.test.sh" || test_status=1
@@ -578,7 +578,7 @@ sha256_of() {
   shasum -a 256 "$1" 2>/dev/null | awk '{ print $1 }'
 }
 
-# codex — 2026-09-18 — protocol_version: 1: compare two source trees under this app's manifest.
+# 2026-09-18 — protocol_version: 1: compare two source trees under this app's manifest.
 # Classification is captured through stdout; no source/reference or scratch path is written.
 cmd_compare() (
   local source="$SOURCE" reference="" source_class reference_class source_ship reference_ship rel a b changed=0 added=0 removed=0 bad=0 manifest_diff=0
@@ -690,7 +690,7 @@ cmd_status() {
     fi
     s_sha="$(sha256_of "$SOURCE/$rel")"
     i_sha="$(sha256_of "$installed_real/$rel")"
-    # claude-code — 2026-09-09: canonical exec bit is part of identity (mode-only releases must not
+    # 2026-09-09: canonical exec bit is part of identity (mode-only releases must not
     # read as up-to-date; git preserves exactly this bit and nothing else).
     s_mode="$(canonical_mode "$SOURCE/$rel")"
     i_mode="$(canonical_mode "$installed_real/$rel")"
@@ -727,7 +727,7 @@ cmd_status() {
   return 0
 }
 
-# ---- release inventory + hashes (claude-code — 2026-09-09 — protocol_version: 1) --------------------
+# ---- release inventory + hashes (2026-09-09 — protocol_version: 1) --------------------
 canonical_mode() {
   if [ -x "$1" ]; then printf '755\n'; else printf '644\n'; fi
 }
@@ -788,7 +788,7 @@ inventory_of() {
   done < <(cd "$phys" && find . -mindepth 1 \( -type f -o -type l \) -print0 | LC_ALL=C sort -z)
 }
 
-# ---- consumer-side verifier over git objects (claude-code — 2026-09-09 — protocol_version: 1) -------
+# ---- consumer-side verifier over git objects (2026-09-09 — protocol_version: 1) -------
 link_target_inside_tree() { # $1 tree path of the link, $2 target bytes; textual walk, git-safe
   local path="$1" target="$2" depth comp rest
   case "$target" in ''|/*) return 1 ;; esac
@@ -819,7 +819,7 @@ cmd_verify_commit() {
   while IFS=$'\t' read -r meta path; do
     mode="${meta%% *}"; type="$(printf '%s' "$meta" | awk '{ print $2 }')"
     case "$path" in
-      # codex — 2026-09-20 — protocol_version: 1: governance is preserved, never executed.
+      # 2026-09-20 — protocol_version: 1: governance is preserved, never executed.
       dist|git-hooks|.github) [ "$type" = tree ] || vc_refuse "root-$path-not-a-directory" ;;
       RELEASE-MANIFEST.tsv|PROVENANCE.txt|README.md|LICENSE|.gitignore) [ "$type" = blob ] && [ "$mode" = 100644 ] || vc_refuse "root-$path-type-or-mode" ;;
       install.sh) [ "$type" = blob ] && [ "$mode" = 100755 ] || vc_refuse "install.sh-type-or-mode" ;;

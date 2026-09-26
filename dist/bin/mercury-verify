@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# codex — 2026-09-24 — protocol_version: 1: verify workflow helper
-# codex — 2026-09-21 — protocol_version: 1: competition team workflow
+# 2026-09-24 — protocol_version: 1: verify workflow helper
+# 2026-09-21 — protocol_version: 1: competition team workflow
 # Verify Mercury collaboration assets without launching interactive agents.
 set -euo pipefail
 

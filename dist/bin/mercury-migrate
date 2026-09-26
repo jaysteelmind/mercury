@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# claude-code — 2026-09-15 — protocol_version: 1 (S3c revision 2: intent-before-mutation journal, ownership-aware
+# 2026-09-15 — protocol_version: 1 (S3c revision 2: intent-before-mutation journal, ownership-aware
 # restartable recovery, validated journal data, complete read-only preflight, shared launch admission)
-# codex — 2026-09-18 — protocol_version: 1: logical migration sizes and early same-filesystem preflight.
-# codex — 2026-09-20T19:23:00-05:00 — protocol_version: 1: validate renamed state without reading file contents.
-# codex — 2026-09-20 — protocol_version: 1: separate reversible reference maintenance.
+# 2026-09-18 — protocol_version: 1: logical migration sizes and early same-filesystem preflight.
+# 2026-09-20T19:23:00-05:00 — protocol_version: 1: validate renamed state without reading file contents.
+# 2026-09-20 — protocol_version: 1: separate reversible reference maintenance.
 # mercury-migrate — explicit, journaled, reversible layout migration of a Mercury home (S3c).
 #
 #   mercury migrate layout --dry-run     read-only plan (no lock, no journal, no scratch, no log); refusals before writes
@@ -252,7 +252,7 @@ derive_plan() {
         case "$rp" in "$cp"/*) refuse "registry row ${P_NAME[$j]}: collab nested inside ${P_NAME[$i]}'s collab" ;; esac
         case "$cp" in "$rp"/*) refuse "registry row ${P_NAME[$i]}: collab nested inside ${P_NAME[$j]}'s collab" ;; esac
       fi
-      # codex — 2026-09-22 — protocol_version: 1: shared repositories need no warning or repair.
+      # 2026-09-22 — protocol_version: 1: shared repositories need no warning or repair.
       j=$((j + 1))
     done
     i=$((i + 1))

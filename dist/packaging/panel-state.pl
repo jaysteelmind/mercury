@@ -1,5 +1,5 @@
 #!/usr/bin/env perl
-# codex — 2026-09-22 — protocol_version: 1
+# 2026-09-22 — protocol_version: 1
 # Read-only dashboard snapshot. No pane scraping, inference calls or workflow writes.
 use strict;
 use warnings;
@@ -64,7 +64,7 @@ sub command {
  if (!defined($rc) || !$eof || length($data)>2097152) {kill 'TERM',-$pid;sleep .02;kill 'KILL',-$pid;waitpid($pid,0) unless defined $rc;$data=undef}
  delete $children{$pid};close $r;return defined($data) && defined($rc) && $rc==0?$data:undef;
 }
-# codex — 2026-09-23 — protocol_version: 1: read-only, bounded release status for this physical app.
+# 2026-09-23 — protocol_version: 1: read-only, bounded release status for this physical app.
 sub app_file {
  my($path)=@_;return undef if -l $path || !-f $path;
  sysopen(my $f,$path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or return undef;
@@ -259,7 +259,7 @@ mercury_record_raw_field "$2/project.md" state},'mercury-panel',"$app/bin/mercur
    $s->{checks}=signal_value('NOT RECORDED','muted');$s->{review}=signal_value('COMPETITION','cyan');$s->{delivery}=signal_value('INDEPENDENT PASSES','cyan');
   }
  } else {$s->{team_detail}='Team state unavailable';$s->{roles}={codex=>'UNKNOWN','claude-code'=>'UNKNOWN'};$s->{attention}=signal_value('TEAM STATE UNAVAILABLE','amber','Inspect mercury team status')}
- # codex — 2026-09-23 — protocol_version: 1: assignment is distinct from saved lead/reviewer roles.
+ # 2026-09-23 — protocol_version: 1: assignment is distinct from saved lead/reviewer roles.
  if(($s->{work_mode}//'') eq 'single') {
   my $active=$s->{active_agent};my $name=$active eq 'codex'?'Codex':'Claude';
   for(qw(codex claude-code)){$s->{roles}{$_}=$_ eq $active?'SOLO':'STAND BY'}

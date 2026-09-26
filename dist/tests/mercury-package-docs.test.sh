@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# codex — 2026-09-19 — protocol_version: 1: workspace documents must not change the application ship-set.
+# 2026-09-19 — protocol_version: 1: workspace documents must not change the application ship-set.
 set -uo pipefail
 ROOT="${MERCURY_SOURCE_ROOT_UNDER_TEST:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)}"
 TEST_SHELL="${MERCURY_TEST_OLDBASH:-bash}"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# codex — 2026-09-21 — protocol_version: 1: default update stops owned sessions.
-# codex — 2026-09-18T20:56:39-05:00 — protocol_version: 1: explicit operational home boundary; legacy path retirement
+# 2026-09-21 — protocol_version: 1: default update stops owned sessions.
+# 2026-09-18T20:56:39-05:00 — protocol_version: 1: explicit operational home boundary; legacy path retirement
 # mercury-doctor - read-only runtime health checks for Mercury live coordination.
 set -euo pipefail
 
@@ -45,7 +45,7 @@ DOCTOR_MODE="${MERCURY_DOCTOR_MODE:-generic}"
 # S1: the coordinator runtime is the collab's own <collab>/state/live (recomputed after --project below).
 LIVE_DIR="${MERCURY_LIVE_DIR:-$COLLAB/state/live}"
 DOCTOR_PROJECT=""
-DOCTOR_ALL=0 # codex — 2026-09-18 — protocol_version: 1: explicit destination inventory
+DOCTOR_ALL=0 # 2026-09-18 — protocol_version: 1: explicit destination inventory
 # Sibling tools next to this script (the tree the doctor itself runs from), never a collab copy.
 MEMORY_BIN="${MERCURY_MEMORY_BIN:-$SCRIPT_DIR/mercury-memory}"
 VERIFY_BIN="${MERCURY_VERIFY_BIN:-$SCRIPT_DIR/mercury-verify}"
@@ -738,7 +738,7 @@ path_contains() {
 # S3b: in a v2 home (`.mercury-home` beside the resolved ROOT) every projects/<id>/project.md must validate (FAIL
 # names the reason); a legacy registry with rows beside a v2 home is a WARN (`mercury migrate layout` upgrades it).
 check_project_records() {
-  # codex — 2026-09-22 — protocol_version: 1: a shared repo is valid; validate each project independently.
+  # 2026-09-22 — protocol_version: 1: a shared repo is valid; validate each project independently.
   local home="$MERCURY_HOME_RESOLVED" d id reason n=0 reg rows=0 nm c _rest state repo resolution
   mercury_home_is_v2 "$home" || { emit WARN records.layout "legacy home (registry layout) home=$home; migrate explicitly: mercury migrate layout --dry-run"; return; }
   # S3b r2 (R4): the home boundary itself - marker content, projects/ and the REQUIRED self record - is a check
@@ -797,7 +797,7 @@ check_registry_bindings() {
   fi
 }
 
-# Slice 3 consumer (claude-code — 2026-09-09 — protocol_version: 1), read-only and offline: the cached
+# Slice 3 consumer (2026-09-09 — protocol_version: 1), read-only and offline: the cached
 # result of the last `mercury update --check`, a staged release awaiting activation, and installer residue.
 # Never fetches; names the owner and the next command; never suggests broad deletion.
 check_update_state() {

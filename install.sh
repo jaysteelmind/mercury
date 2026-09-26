@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# claude-code — 2026-09-09 — protocol_version: 1
+# 2026-09-09 — protocol_version: 1
 # Mercury one-step installer — the friendly front door for the frozen distribution. SOURCE-OWNED furniture
 # (packaging/frozen-repo/install.sh); `mercury release` stamps it into the distribution repo root.
 #
@@ -42,7 +42,7 @@ if ! "$PKG" inventory "$HERE/dist" 2>/dev/null | cmp -s - "$MAN"; then
 fi
 printf 'WRAPPER integrity=verified version=%s inventory_hash=%s trust=integrity-only verifier=bundled\n' "$version" "$declared"
 
-# codex — 2026-09-20 — protocol_version: 1: explicit portable transition, after integrity verification.
+# 2026-09-20 — protocol_version: 1: explicit portable transition, after integrity verification.
 sha="$(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || true)"
 label="$version-${sha:-nogit}"
 if [ "${1:-}" = --upgrade ]; then

@@ -157,7 +157,7 @@ has "PLAN_VALID " "$(plan validate okartifact 2>&1)" && ok "validate-accepts-saf
 # show/validate on a missing plan errors (not a crash)
 plan show ghost >/dev/null 2>&1 && bad "show-missing-ok" || ok "show-missing-errors"
 
-# B1 (codex): init substitution is LITERAL + ATOMIC. sed metacharacters in a title round-trip verbatim;
+# B1 (isolation): init substitution is LITERAL + ATOMIC. sed metacharacters in a title round-trip verbatim;
 # a plan id literally "TITLE" does not collide with the title placeholder.
 plan init p-amp --title 'A&B' >/dev/null 2>&1
 has "title: A&B" "$(cat "$MERCURY_HOME/plans/p-amp.md" 2>/dev/null)" && ok "init-title-ampersand-literal" || bad "init-title-ampersand-literal"
@@ -167,7 +167,7 @@ plan init TITLE --title Renamed >/dev/null 2>&1
 has "plan_id: TITLE" "$(cat "$MERCURY_HOME/plans/TITLE.md" 2>/dev/null)" && ok "init-id-TITLE-no-collision" || bad "init-id-TITLE-no-collision"
 plan validate TITLE >/dev/null 2>&1 && ok "init-id-TITLE-validates" || bad "init-id-TITLE-validates"
 
-# B2 (codex): an empty/missing field must not shift later fields. A phase missing `title` yields an
+# B2 (isolation): an empty/missing field must not shift later fields. A phase missing `title` yields an
 # EXPLICIT empty-title error (not a field-shifted false error), and validate still fails.
 mk notitle "plan_id: notitle
 autonomy: off
@@ -181,7 +181,7 @@ notitle_out="$(plan validate notitle 2>&1)"
 has "has empty title" "$notitle_out" && ok "validate-missing-title-explicit" || bad "validate-missing-title-explicit"
 has "not claude-code|codex" "$notitle_out" && bad "validate-missing-title-field-shift" || ok "validate-missing-title-no-shift"
 
-# B3 (codex): mercury-doctor must WARN (not PASS) on a malformed/traversing active-plan pointer.
+# B3 (isolation): mercury-doctor must WARN (not PASS) on a malformed/traversing active-plan pointer.
 DOCTOR_BIN="$SELF_DIR/../bin/mercury-doctor"
 if [ -x "$DOCTOR_BIN" ]; then
   mkdir -p "$MERCURY_HOME/state"

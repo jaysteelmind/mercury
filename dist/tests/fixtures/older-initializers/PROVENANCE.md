@@ -1,4 +1,4 @@
-# Older initializers — shipped test fixtures (S3c revision 3, claude-code, 2026-09-17)
+# Older initializers — shipped test fixtures (S3c revision 3, 2026-09-17)
 protocol_version: 1
 
 These are the byte-exact `bin/mercury-init` of two ACCEPTED Mercury cuts, kept so the installer's capability-aware

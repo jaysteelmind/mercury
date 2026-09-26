@@ -1,4 +1,4 @@
-# codex — 2026-09-21 — protocol_version: 1
+# 2026-09-21 — protocol_version: 1
 """Real four-pane launch on a private tmux socket, with inert agent/coordinator stubs."""
 import hashlib, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
@@ -56,7 +56,7 @@ sleep 600 & wait
         ps = panes()
         check('four named panes', set(ps)=={'claude-code','codex','mercury-panel','mercury-live'}, ps)
         a,b,c,d = (ps[n] for n in ('claude-code','codex','mercury-panel','mercury-live'))
-        # codex — 2026-09-23 — protocol_version: 1: launch leaves normal input; mouse scrolling remains available.
+        # 2026-09-23 — protocol_version: 1: launch leaves normal input; mouse scrolling remains available.
         check('fresh Mercury panes start in normal input mode',all(tx('display-message','-p','-t',p['id'],'#{pane_in_mode}').strip()=='0' for p in ps.values()))
         check('agents above management and logs', a['top']==b['top']==0 and c['top']==d['top']>0 and a['left']==c['left']==0 and b['left']==d['left']>0, ps)
         check('bottom row keeps configured share', 4<=c['height']<=8 and c['height']==d['height'], ps)

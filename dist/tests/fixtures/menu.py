@@ -1,4 +1,4 @@
-# codex — 2026-09-21 — protocol_version: 1
+# 2026-09-21 — protocol_version: 1
 """Exercise real menu output on a PTY without launching agents or a tmux server."""
 import errno, fcntl, os, pty, re, select, struct, subprocess, sys, tempfile, termios, time
 from pathlib import Path

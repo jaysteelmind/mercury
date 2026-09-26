@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# codex — 2026-09-21T04:02:56.908653+00:00 — protocol_version: 1: fresh homes retain migration support.
-# codex — 2026-09-18 — protocol_version: 1: default-v2 home and explicit state-only baseline.
+# 2026-09-21T04:02:56.908653+00:00 — protocol_version: 1: fresh homes retain migration support.
+# 2026-09-18 — protocol_version: 1: default-v2 home and explicit state-only baseline.
 set -uo pipefail
 ROOT="${MERCURY_SOURCE_ROOT_UNDER_TEST:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)}"
 FIX_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"

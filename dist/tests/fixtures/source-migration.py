@@ -1,4 +1,4 @@
-# codex — 2026-09-19 — protocol_version: 1: multi-project retention and source ship-set continuity.
+# 2026-09-19 — protocol_version: 1: multi-project retention and source ship-set continuity.
 from pathlib import Path
 import subprocess, tempfile, os, stat, hashlib, json, time, shutil, sys, re
 APP=Path(sys.argv[1]).resolve()

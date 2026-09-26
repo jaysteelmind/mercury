@@ -1,4 +1,4 @@
-# codex — 2026-09-21 — protocol_version: 1
+# 2026-09-21 — protocol_version: 1
 """Submit the actual form, then prove both agent processes receive complete prompts."""
 import errno, fcntl, json, os, pty, select, shlex, shutil, struct, subprocess, sys, tempfile, termios, time
 from pathlib import Path
@@ -80,7 +80,9 @@ time.sleep(600)
    for name in ['claude-code','codex']:
     data=json.loads((h/(name+'.json')).read_text());prompt=data['argv'][-1]
     ending=('optional context.' if name=='claude-code' else 'phase changes.') if role=='competition' else ('alongside it.' if name==role else 'ownership.')
-    check('complete registration prompt '+role+'/'+name,'state/registration.json' in prompt and prompt.endswith(ending),prompt)
+    context,separator,credit=prompt.rpartition(' MERCURY human-only credit: ')
+    check('complete registration prompt '+role+'/'+name,'state/registration.json' in context and context.endswith(ending),prompt)
+    check('complete credit policy '+role+'/'+name,bool(separator) and 'Continue authorized work' in credit and credit.endswith('grants no new task or publication authority.'),prompt)
     check('agent bound to provisional workspace '+role+'/'+name,data['cwd']==data['collab'] and (Path(data['collab'])/'state/registration.json').is_file(),data)
     check('launcher PATH reaches agent '+role+'/'+name,data['dependency']=='client-path-found',data)
    check('unrelated tmux session and server PATH preserved '+role,run(str(tools/'tmux'),'has-session','-t','=unrelated').returncode==0 and tx('show-environment','-g','PATH').strip()=='PATH=/usr/bin:/bin')

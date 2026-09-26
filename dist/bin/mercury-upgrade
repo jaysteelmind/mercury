@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# codex — 2026-09-20 — protocol_version: 1: portable, explicit manual upgrade.
+# 2026-09-20 — protocol_version: 1: portable, explicit manual upgrade.
 # Run from a downloaded release: ./install.sh --upgrade (or this helper in a generic export).
 # Reuse the install/migration transactions; reference repair touches only allowlisted current documents.
 set -euo pipefail

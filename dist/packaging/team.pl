@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
-# codex — 2026-09-21 — protocol_version: 1
-# claude-code — 2026-09-22 — protocol_version: 1: Operator may clear roles (set unassigned)
+# 2026-09-21 — protocol_version: 1
+# 2026-09-22 — protocol_version: 1: Operator may clear roles (set unassigned)
 # One atomic state record; gated views provide procedural blindness, not an OS sandbox.
 use strict;
 use warnings;
@@ -57,7 +57,7 @@ sub initial {
 }
 sub load_state {
     my $s = (-e $path || -l $path) ? decode_json(read_file($path)) : initial();
-    # codex — 2026-09-23 — protocol_version: 1: operational assignment leaves saved roles intact.
+    # 2026-09-23 — protocol_version: 1: operational assignment leaves saved roles intact.
     $s->{work_mode}='dual' unless exists $s->{work_mode};
     $s->{active_agent}='unassigned' unless exists $s->{active_agent};
     $s->{mode_revision}=0 unless exists $s->{mode_revision};

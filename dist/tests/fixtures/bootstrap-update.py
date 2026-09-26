@@ -1,4 +1,4 @@
-# codex — 2026-09-19 — protocol_version: 1: disposable one-command transition acceptance.
+# 2026-09-19 — protocol_version: 1: disposable one-command transition acceptance.
 import os, sys, tempfile, shutil, subprocess, hashlib, json, fcntl
 from pathlib import Path
 app, script, bundle, old = map(lambda x: Path(x).resolve(), sys.argv[1:])

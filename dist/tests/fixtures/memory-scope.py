@@ -1,4 +1,4 @@
-# codex — 2026-09-20 — protocol_version: 1
+# 2026-09-20 — protocol_version: 1
 from pathlib import Path
 import os
 import subprocess

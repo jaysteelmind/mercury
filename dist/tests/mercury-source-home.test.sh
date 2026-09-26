@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# codex — 2026-09-21 — protocol_version: 1
+# 2026-09-21 — protocol_version: 1
 # S6a: source selection and refresh comparisons; all writes are in a disposable HOME.
 set -uo pipefail
 ROOT="${MERCURY_SOURCE_ROOT_UNDER_TEST:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)}"

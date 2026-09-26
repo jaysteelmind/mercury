@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# codex — 2026-09-18T20:56:39-05:00 — protocol_version: 1: explicit operational home boundary; legacy path retirement
-# claude-code — 2026-09-11 — protocol_version: 1
+# 2026-09-18T20:56:39-05:00 — protocol_version: 1: explicit operational home boundary; legacy path retirement
+# 2026-09-11 — protocol_version: 1
 # mercury-resolve.sh — the ONE resolution of Mercury's three anchors, shared by every tool (S3a of the
 # 20260827-project-home-layout consensus). No effects when sourced.
 #   APP    = the tree this library lives in (BASH_SOURCE, symlinks resolved), or MERCURY_SOURCE_ROOT when set
@@ -28,7 +28,7 @@ mercury_resolve_app() {
   if [ -n "${MERCURY_SOURCE_ROOT:-}" ]; then printf '%s\n' "$MERCURY_SOURCE_ROOT"; else printf '%s\n' "$(cd "$(mercury_resolve_lib_dir)/.." && pwd -P)"; fi
 }
 mercury_resolve_default_home() {
-  # codex — 2026-09-18 — protocol_version: 1: one home, independent of app provenance.
+  # 2026-09-18 — protocol_version: 1: one home, independent of app provenance.
   printf '%s\n' "$HOME/.mercury"
 }
 mercury_resolve_explicit_home() { # the explicit HOME root (legacy alias COLLAB only when HOME is absent), or nothing (never a default)
@@ -76,7 +76,7 @@ mercury_home_marker_reason() { # HOME -> empty when supported, else one reason
   return 0
 }
 mercury_home_marker_supported() { [ -z "$(mercury_home_marker_reason "$1")" ]; }
-# S3b revision 2 (claude-code - 2026-09-11 - protocol_version: 1): ONE lexical interpretation of a project record.
+# S3b revision 2 (2026-09-11 - protocol_version: 1): ONE lexical interpretation of a project record.
 # The header is the block of lines before the first blank or whitespace-only line; each line is `key: value`
 # (the value is trimmed of leading blanks). The reader and the validator both take the header from
 # mercury_record_header, so no line can be header for one and body for the other. The body (the brief, its
@@ -113,7 +113,7 @@ mercury_record_is_iso() { case "$1" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9
 # {init, add-project, import, migrate}; project_name unless provisional; for active/ready/archived a repo_dir that is
 # absolute after locator expansion, outside <home>/projects/, equal to the home only for id mercury, and (active/ready)
 # an existing directory.
-# codex — 2026-09-18 — protocol_version: 1: fourth argument waives only repo existence for explicit destination preparation/repair.
+# 2026-09-18 — protocol_version: 1: fourth argument waives only repo existence for explicit destination preparation/repair.
 mercury_project_validate() {
   local dir="$1" expect="${2:-}" f="$1/project.md" bad=0 line key dirp home id name state repo created ver rec origin fin repop header n seen=" " pending_home="${3:-}"
   [ -f "$f" ] && [ ! -L "$f" ] || { printf 'record missing: %s\n' "$f"; return 1; }
@@ -217,7 +217,7 @@ mercury_home_boundary() {
   else printf 'self record missing: %s/projects/mercury/project.md\n' "$home"; bad=1; fi
   [ "$bad" -eq 0 ]
 }
-# codex — 2026-09-22 — protocol_version: 1: project ids are unique; repositories may be shared.
+# 2026-09-22 — protocol_version: 1: project ids are unique; repositories may be shared.
 mercury_record_slug() { # NAME -> id: lower-case, runs of anything but [a-z0-9] become one '-', trimmed, at most 40 characters
   printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -cs 'a-z0-9' '-' | sed 's/^-*//; s/-*$//' | cut -c1-40 | sed 's/-*$//'
 }
@@ -255,7 +255,7 @@ mercury_v2_registration_preflight() { # HOME NAME REPO [FINALIZE_ID]
   fi
   printf '%s\t%s\t%s\n' "$slug" "$repop" "$homep"
 }
-# S4 (claude-code - 2026-09-18 - protocol_version: 1): the reserved ids - the static menu ids and the form the launcher
+# S4 (2026-09-18 - protocol_version: 1): the reserved ids - the static menu ids and the form the launcher
 # mints for an unnamed new project (p-<YYYYMMDD-HHMMSS>[-n]); shared by registration, the launcher and the migration.
 mercury_record_id_reserved() { # ID -> 0 when reserved
   case "$1" in mercury|bootstrap|p-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]*) return 0 ;; esac

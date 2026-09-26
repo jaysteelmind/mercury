@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# codex — 2026-09-18 — protocol_version: 1
+# 2026-09-18 — protocol_version: 1
 # Same-record repair respects bound/custom sessions, runtime admission, modes and pending states.
 set -uo pipefail
 ROOT="${MERCURY_SOURCE_ROOT_UNDER_TEST:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)}"

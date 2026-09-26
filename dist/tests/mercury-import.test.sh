@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# codex — 2026-09-22 — protocol_version: 1: use inert agents for hermetic import/menu probes.
-# codex — 2026-09-21T03:56:08.204703+00:00 — protocol_version: 1: sequential numeric menu contract.
-# codex — 2026-09-18 — protocol_version: 1: record import; parser/retention/continuity checks retained
-# codex — 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
+# 2026-09-22 — protocol_version: 1: use inert agents for hermetic import/menu probes.
+# 2026-09-21T03:56:08.204703+00:00 — protocol_version: 1: sequential numeric menu contract.
+# 2026-09-18 — protocol_version: 1: record import; parser/retention/continuity checks retained
+# 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
 # Falsification battery for the Claude → Mercury transfer intake (task 20260805-claude-transfer-intake):
 # `mercury import <dossier.md> [--dry-run]`, the "1. Import a project" menu option, and the
 # shipped transfer sheet / docs. Hermetic: temp registry + temp brief dir + temp HOME + local profile
@@ -184,7 +184,7 @@ grep -q 'Imported Context - UNVERIFIED' "$BRIEF" \
 cmp -s "$DOSS" "$CB/imports/beta-dossier.md" \
   && ok TI2-dossier-copied-to-imports || no TI2-dossier-copied-to-imports "$(ls "$CB/imports" 2>/dev/null)"
 
-# codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1
+# 2026-09-09T19:03:27-05:00 — protocol_version: 1
 # Both record publication paths must use the dossier's job, never prepend a conflicting pending job.
 run add-project --provisional imported-job >/dev/null 2>&1
 mkdir -p "$WORK/job-finalize-repo"
@@ -197,7 +197,7 @@ job_record="$HOME/.mercury/projects/imported-job/project.md"
 grep -qx 'task_id: none' "$CB/HANDOFF.md" && grep -qx 'to: none' "$CB/HANDOFF.md" \
   && [ ! -d "$CB/state" ] && [ ! -d "$CB/memory/facts" ] \
   && ok TI3-neutral-coordination-only || no TI3-neutral-coordination-only "$(ls -a "$CB")"
-# codex — 2026-09-20 — protocol_version: 1: verify the imported collab, not an inherited build scope.
+# 2026-09-20 — protocol_version: 1: verify the imported collab, not an inherited build scope.
 MERCURY_HOME="$HOME/.mercury" MERCURY_COLLAB="$CB" "$ROOT/bin/mercury-memory" verify >/dev/null 2>&1
 rc=$?
 [ "$rc" = "0" ] && ok TI3-memory-verify-green || no TI3-memory-verify-green "rc=$rc"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# codex — 2026-09-21 — protocol_version: 1
+# 2026-09-21 — protocol_version: 1
 set -euo pipefail
-# claude-code — 2026-09-22 — protocol_version: 1: negated greps never trip set -e; assert absence explicitly.
+# 2026-09-22 — protocol_version: 1: negated greps never trip set -e; assert absence explicitly.
 ROOT="${MERCURY_SOURCE_ROOT_UNDER_TEST:-$(cd "$(dirname "$0")/.." && pwd -P)}"
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 export HOME="$WORK/home" MERCURY_HOME="$WORK/home/.mercury" MERCURY_COLLAB="$WORK/home/.mercury/projects/test"
@@ -37,7 +37,7 @@ test "$(wc -l < "$HOME/sent")" -eq 4
 AUTO_HANDOFF=1
 poll_team_state
 test "$(wc -l < "$HOME/sent")" -eq 6
-# claude-code — 2026-09-22 — protocol_version: 1: role changes tell each agent its own new role.
+# 2026-09-22 — protocol_version: 1: role changes tell each agent its own new role.
 : > "$HOME/sent"
 printf '{"revision":4,"phase":"formed","lead":"claude-code","reviewer":"codex"}\n' > "$HOME/status.json"
 poll_team_state
@@ -72,7 +72,7 @@ if grep -q 'are now the' "$HOME/sent"; then echo "FAIL unexpected match: grep -q
 grep -q 'expected phase=formed revision=7' "$HOME/sent"
 echo 'PASS phase changes wake both agents once without blind content; malformed state ignored; disable respected'
 echo 'PASS role changes give each agent its own role once; cleared roles wake both; initial state stays silent; invalid roles get the generic prompt'
-# codex — 2026-09-23 — protocol_version: 1: single mode has explicit, revision-checked notifications.
+# 2026-09-23 — protocol_version: 1: single mode has explicit, revision-checked notifications.
 : > "$HOME/sent"
 AUTO_HANDOFF=0
 printf '{"revision":8,"phase":"formed","lead":"codex","reviewer":"claude-code","work_mode":"single","active_agent":"claude-code","mode_revision":8}\n' > "$HOME/status.json"

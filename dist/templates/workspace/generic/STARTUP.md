@@ -1,19 +1,19 @@
-<!-- codex — 2026-09-24 — protocol_version: 1: returning-project task authorization and receipts -->
-<!-- codex — 2026-09-23 — protocol_version: 1: single-agent operational assignment -->
-<!-- codex — 2026-09-23 — protocol_version: 1: shutdown fallback and confirmed interruption -->
-<!-- codex — 2026-09-21 — protocol_version: 1: competition and persistent team roles -->
-<!-- codex — 2026-09-21 — protocol_version: 1: free-form optional onboarding context -->
-<!-- codex — 2026-09-21 — protocol_version: 1: investigation file or folder -->
-<!-- codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric project menu. -->
-<!-- codex — 2026-09-20 — protocol_version: 1: migrated reference and memory scope guidance -->
-<!-- codex — 2026-09-18 — protocol_version: 1: default-v2 initialization and home targeting -->
-<!-- codex — 2026-09-18T21:22:00-05:00 — protocol_version: 1: operational v2 home requirement -->
-<!-- codex — 2026-09-18T19:13:35-05:00 — protocol_version: 1: canonical repository binding -->
-<!-- codex — 2026-09-18 — protocol_version: 1: Mercury source-launch isolation -->
-<!-- codex — 2026-09-18T14:26:56-05:00 — protocol_version: 1: Operator-directed Mercury engineering roles -->
-<!-- codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1 -->
-<!-- claude-code — 2026-09-11T14:14:18-0500 — protocol_version: 1: S2 identity + location legend (paths anchored to the binding) -->
-<!-- codex — 2026-09-21 — protocol_version: 1: completed registration forms and persistent project roles/rules -->
+<!-- 2026-09-24 — protocol_version: 1: returning-project task authorization and receipts -->
+<!-- 2026-09-23 — protocol_version: 1: single-agent operational assignment -->
+<!-- 2026-09-23 — protocol_version: 1: shutdown fallback and confirmed interruption -->
+<!-- 2026-09-21 — protocol_version: 1: competition and persistent team roles -->
+<!-- 2026-09-21 — protocol_version: 1: free-form optional onboarding context -->
+<!-- 2026-09-21 — protocol_version: 1: investigation file or folder -->
+<!-- 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric project menu. -->
+<!-- 2026-09-20 — protocol_version: 1: migrated reference and memory scope guidance -->
+<!-- 2026-09-18 — protocol_version: 1: default-v2 initialization and home targeting -->
+<!-- 2026-09-18T21:22:00-05:00 — protocol_version: 1: operational v2 home requirement -->
+<!-- 2026-09-18T19:13:35-05:00 — protocol_version: 1: canonical repository binding -->
+<!-- 2026-09-18 — protocol_version: 1: Mercury source-launch isolation -->
+<!-- 2026-09-18T14:26:56-05:00 — protocol_version: 1: Operator-directed Mercury engineering roles -->
+<!-- 2026-09-09T19:03:27-05:00 — protocol_version: 1 -->
+<!-- 2026-09-11T14:14:18-0500 — protocol_version: 1: S2 identity + location legend (paths anchored to the binding) -->
+<!-- 2026-09-21 — protocol_version: 1: completed registration forms and persistent project roles/rules -->
 # Mercury — Engagement Brief (read this first, in full)
 
 You are one of TWO frontier coding agents working together on the project at `$MERCURY_REPO`.
@@ -93,7 +93,7 @@ brief should point to this authority, not maintain a conflicting role assignment
 your own log, coordinate the current HANDOFF with its holder, and safely finish/release existing file
 claims before transferring work. Role changes apply in this session and on future launches.
 
-<!-- codex — 2026-09-23 — protocol_version: 1 -->
+<!-- 2026-09-23 — protocol_version: 1 -->
 The dashboard's last line offers **Exit MERCURY**. The current lead alone updates project documentation
 for shutdown. If no lead is assigned, Claude saves by the Operator’s default without changing roles
 or implementation ownership. An exit request carries the selected lead and team revision; check the supplied status
@@ -109,7 +109,7 @@ keep the session open. Force shutdown, selected and confirmed by the Operator on
 interrupts the updater with Esc and sends a fresh save request. Ignore superseded requests; only the
 new request’s receipt and saved checkpoint can complete shutdown. Other sessions are preserved.
 
-<!-- codex — 2026-09-23 — protocol_version: 1: project document update control -->
+<!-- 2026-09-23 — protocol_version: 1: project document update control -->
 The dashboard's top identity line offers **Update project documents**. This is an explicit Operator
 request to refresh all relevant documents for the currently selected project, including its repository
 and the collaboration records you own. The current lead alone handles it. If team status is unassigned,
@@ -144,8 +144,8 @@ work or treat an obsolete queued notice as a new assignment. Invalid team state 
 never permission to invent a mode or role.
 
 ## Do this now, in order
-1. **Identify yourself.** You were told your agent name. Use that name in every file you write and every
-   commit.
+1. **Identify yourself for coordination.** Use your agent name in private COLLAB routing and audit
+   records. Follow the Human-only credit rule below for project files, commits and deliverables.
 2. **Read `$MERCURY_PROTOCOL_DOC`** end to end. It is your operating contract. Internalise: the
    Collaboration Loop, the Quality Bar, Scope Discipline, and the Guardrails.
 3. **Read `$MERCURY_COLLAB/HANDOFF.md`** — the current baton. On a returning launch with
@@ -182,6 +182,21 @@ observer behavior in this section. A wake transports a request; it does not auth
   (context only). Use `mercury memory recall <query>` for local recall and `mercury memory verify` when
   changing memory facts or indexes (the verb runs APP's memory tool against COLLAB).
 
+## Human-only credit
+Mercury serves human authors. Agents must never add themselves or another AI as authors,
+coauthors, contributors, copyright holders or credited creators in project files, commit metadata
+or messages, pull requests, documents or other deliverables. Do not add agent signatures,
+agent-prefixed commit subjects, AI coauthor trailers or generated-with credit footers. Preserve
+legitimate human credit and use the human identities already designated for the project.
+This supersedes older instructions to stamp product files or commits with agent names or to
+replace Git identity with an agent identity.
+
+Agent names remain operational identifiers in private COLLAB records: handoffs, locks, logs,
+notes, memory and review evidence retain their routing/audit fields, timestamps and protocol version.
+Those records identify the acting process; they are not contributor credit for the product.
+Continue authorized work, handoffs, reviews and autonomous tasks normally. This policy adds no
+approval, identity-setup or pause requirement and grants no new task or publication authority.
+
 ## Working rules (the ones that bite)
 - **Private by default:** never `git push`, open a remote PR, or publish content unless the Operator
   explicitly approves. `$MERCURY_COLLAB` is local-only. Local commits are fine.
@@ -193,7 +208,8 @@ observer behavior in this section. A wake transports a request; it does not auth
   For Mercury application work, Codex makes the final acceptance decision after review and records
   findings, disposition and verification under the project role assignment in `$MERCURY_PROTOCOL_DOC`.
 - Before editing a file the other agent might touch, create-and-check a lock under `$MERCURY_COLLAB/locks/`.
-- Stamp every write with your agent name + timestamp + `protocol_version: 1`.
+- Private COLLAB records retain agent routing/audit fields, timestamp and `protocol_version: 1`.
+  Project files, commits and deliverables follow Human-only credit.
 
 ## First contact — new install / new project / menu option 0
 **Completed registration form:** If the launch prompt points to

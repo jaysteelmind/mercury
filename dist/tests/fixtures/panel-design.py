@@ -1,5 +1,5 @@
-# codex — 2026-09-23 — protocol_version: 1: numbered physical lines and selection contrast
-# codex — 2026-09-22 — protocol_version: 1: original small project name, compact body
+# 2026-09-23 — protocol_version: 1: numbered physical lines and selection contrast
+# 2026-09-22 — protocol_version: 1: original small project name, compact body
 """Dashboard rendering on a private tmux server: identity, real handoff, sizes and terminal fallbacks."""
 import hashlib, os, re, shlex, shutil, socket, subprocess, sys, tempfile, time, unicodedata
 from pathlib import Path

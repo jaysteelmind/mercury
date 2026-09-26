@@ -78,7 +78,7 @@ collab_commit()  { git -C "$COLLAB" rev-parse --short HEAD 2>/dev/null || printf
 repo_commit()    { git -C "$REPO" rev-parse --short HEAD 2>/dev/null || printf 'none'; }
 
 # ---------- clean (non-actionable, verifier-compatible) HANDOFF ----------
-# codex — 2026-09-09T18:40:00-05:00 — protocol_version: 1
+# 2026-09-09T18:40:00-05:00 — protocol_version: 1
 . "$SCRIPT_DIR/mercury-workspace.sh"
 write_clean_handoff() { mercury_write_clean_handoff "$1" "$REPO" "$COLLAB" mercurynew; }
 

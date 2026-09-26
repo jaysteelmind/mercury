@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# codex — 2026-09-22 — protocol_version: 1: multiple projects may share a repository.
-# codex — 2026-09-18T18:20:56-05:00 — protocol_version: 1: F3 source host uses shared default.
-# codex — 2026-09-18 — protocol_version: 1
+# 2026-09-22 — protocol_version: 1: multiple projects may share a repository.
+# 2026-09-18T18:20:56-05:00 — protocol_version: 1: F3 source host uses shared default.
+# 2026-09-18 — protocol_version: 1
 # S5: actual copied homes and record repair. Every write stays in a private temporary HOME.
 set -uo pipefail
 ROOT="${MERCURY_SOURCE_ROOT_UNDER_TEST:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)}"
 TEST_SHELL="${MERCURY_TEST_OLDBASH:-bash}"
 WORK="$(mktemp -d)"
-# codex — 2026-09-21 — protocol_version: 1: never inspect the live host tmux server.
+# 2026-09-21 — protocol_version: 1: never inspect the live host tmux server.
 real_tmux="$(command -v tmux)"; mkdir -p "$WORK/tools"
 printf '#!/bin/sh\nexec "%s" -S "%s" "$@"\n' "$real_tmux" "$WORK/tmux.sock" > "$WORK/tools/tmux"
 chmod +x "$WORK/tools/tmux"; export PATH="$WORK/tools:$PATH"
@@ -50,7 +50,7 @@ cp -pR "$HB" "$B/wrong-home"
 before="$(snap "$B")"
 out="$(env -i HOME="$B" PATH="$PATH" TMPDIR="$WORK" MERCURY_TELEMETRY_DISABLE=1 "$TEST_SHELL" "$ROOT/install.sh" --from-home "$B/wrong-home" --dry-run 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && [ "$(snap "$B")" = "$before" ] && printf '%s' "$out" | grep -q 'launcher' && ok P2b-wrong-launch-home-refused || no P2b-wrong-launch-home-refused "rc=$rc $out"
-# codex — 2026-09-18 — protocol_version: 1: reviewer F-A/F-B regression cases.
+# 2026-09-18 — protocol_version: 1: reviewer F-A/F-B regression cases.
 # A state-only copied home needs an explicit application export, even for a plan.
 mv "$HB/bin" "$WORK/copied-bin"; mv "$HB/packaging" "$WORK/copied-packaging"
 for mode in plan confirm; do

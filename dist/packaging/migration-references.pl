@@ -1,5 +1,5 @@
 #!/usr/bin/env perl
-# codex — 2026-09-20 — protocol_version: 1: bounded, reversible active-document reference maintenance.
+# 2026-09-20 — protocol_version: 1: bounded, reversible active-document reference maintenance.
 # Internal to mercury-migrate: project records and layout journals are validated by the caller.
 use strict;
 use warnings;

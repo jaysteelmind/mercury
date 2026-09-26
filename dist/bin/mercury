@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# codex — 2026-09-21 — protocol_version: 1: direct tmux startup avoids truncated terminal input.
-# codex — 2026-09-21 — protocol_version: 1: competition team workflow
-# codex — 2026-09-21 — protocol_version: 1: project registration form and durable Operator context.
-# codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: registration 0, import 1, projects from 2.
-# codex — 2026-09-19T01:28:13-05:00 — protocol_version: 1: one-command update entry
-# codex — 2026-09-18T21:09:00-05:00 — protocol_version: 1: operational v2 coverage
-# codex — 2026-09-18T20:56:39-05:00 — protocol_version: 1: explicit operational home boundary; legacy path retirement
-# codex — 2026-09-18T20:26:51-05:00 — protocol_version: 1: new-project and ROOT usage guidance
-# codex — 2026-09-18T20:02:14-05:00 — protocol_version: 1: canonical usage guidance
-# codex — 2026-09-18T19:13:35-05:00 — protocol_version: 1: export canonical REPO; retire legacy project/brief values.
-# codex — 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
-# codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1
-# Revised by codex at 2026-09-09T19:30:55-05:00; protocol_version: 1
+# 2026-09-21 — protocol_version: 1: direct tmux startup avoids truncated terminal input.
+# 2026-09-21 — protocol_version: 1: competition team workflow
+# 2026-09-21 — protocol_version: 1: project registration form and durable Operator context.
+# 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: registration 0, import 1, projects from 2.
+# 2026-09-19T01:28:13-05:00 — protocol_version: 1: one-command update entry
+# 2026-09-18T21:09:00-05:00 — protocol_version: 1: operational v2 coverage
+# 2026-09-18T20:56:39-05:00 — protocol_version: 1: explicit operational home boundary; legacy path retirement
+# 2026-09-18T20:26:51-05:00 — protocol_version: 1: new-project and ROOT usage guidance
+# 2026-09-18T20:02:14-05:00 — protocol_version: 1: canonical usage guidance
+# 2026-09-18T19:13:35-05:00 — protocol_version: 1: export canonical REPO; retire legacy project/brief values.
+# 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
+# 2026-09-09T19:03:27-05:00 — protocol_version: 1
+# Revised at 2026-09-09T19:30:55-05:00; protocol_version: 1
 # mercury - bootstrap the claude-code + codex collaboration in tmux.
 set -euo pipefail
 ORIGINAL_ARGS=("$@")
@@ -109,7 +109,7 @@ TRUSTED_CODEX_BIN="${MERCURY_TRUSTED_CODEX_BIN:-}"
 LIVE_BIN="${MERCURY_LIVE_BIN:-$SOURCE_ROOT/bin/mercury-live}"
 PACKAGE_BIN="${MERCURY_PACKAGE_BIN:-$SOURCE_ROOT/bin/mercury-package}"
 UPDATE_BIN="${MERCURY_UPDATE_BIN:-$SOURCE_ROOT/bin/mercury-update}"
-# Slice 3 consumer (claude-code — 2026-09-09 — protocol_version: 1): launch reads ONLY the cached result
+# Slice 3 consumer (2026-09-09 — protocol_version: 1): launch reads ONLY the cached result
 # of the last `mercury update --check` and the pending record under the install root; it never fetches.
 # The launcher binds to the installation of the tree it runs from (marker current_link, legacy shape
 # fallback); MERCURY_CURRENT_LINK overrides; a source tree falls back to the home default.
@@ -325,7 +325,7 @@ mercury_apply_selection() {
   printf 'mercury: selected project=%s collab=%s repo=%s\n' "$PICKED_NAME" "$MERCURY_COLLAB" "$MERCURY_PROJECT" >&2
 }
 
-# codex — 2026-09-21 — protocol_version: 1: compact menu; selection stays in the existing dispatcher.
+# 2026-09-21 — protocol_version: 1: compact menu; selection stays in the existing dispatcher.
 mercury_menu_row() {
   local number="$1" label="$2" mark=' '
   [ "$number" -ne "$default_sel" ] || mark="$menu_pointer"
@@ -573,7 +573,7 @@ mercury_runtime_coordinator_alive() { # a live coordinator owns $LIVE_DIR right 
 mercury_claim_step() {
   perl -MFcntl=:flock,O_CREAT,O_RDWR,O_NOFOLLOW -e '
     my ($mode,$live,$session,$pid,$launch,$ts,$homelock,$homewait,$installlock) = @ARGV; $homewait = 0 unless defined $homewait && $homewait =~ /^[0-9]+$/;
-    # codex — 2026-09-21 — protocol_version: 1: reject new admission during an installer transaction.
+    # 2026-09-21 — protocol_version: 1: reject new admission during an installer transaction.
     # Keep this shared probe through runtime claim publication; release mode must always be available.
     my $install_guard;
     if ($mode ne "release" && defined($installlock) && (-e $installlock || -l $installlock)) {
@@ -775,7 +775,7 @@ uses the current directory and never prompts for project details in the shell.
   Native conversations: every generic launch mints Claude's conversation id (--session-id) and records it
                        in <collab>/state/conversations.tsv; a native --resume in MERCURY_CLAUDE_FLAGS is
                        allowed only for an id recorded for the selected project (picker/--continue/codex
-                       resume are refused). MERCURY_IDENTITY_FLAGS=0 removes the identity flags.
+                       resume are refused). MERCURY_IDENTITY_FLAGS=0 removes identity text; human-only credit stays.
   plan <command>       plan instances + the autonomous phase walker (init/list/show/validate/status/
                        start/pause/resume/advance/abort — run `mercury plan` for per-verb usage)
   doctor [--profile] [--project <id|name|mercury>|--all]
@@ -872,7 +872,7 @@ mercury_registration_note() {
 }
 
 # S3b v2 registration: `mercury add-project "<name>" "<repo>"` (TWO args; the collab is Mercury's decision:
-# codex — 2026-09-22 — protocol_version: 1: many projects may use the same physical repository.
+# 2026-09-22 — protocol_version: 1: many projects may use the same physical repository.
 # <home>/projects/<slug>). Under the home lock: repository location validation,
 # then the atomic id claim (mkdir; EEXIST = duplicate id), a HIDDEN staging directory that receives the
 # state/record baseline (never an app clone), and one rename onto the empty claim — a record is visible only when
@@ -939,7 +939,7 @@ mercury_home_lock_enter() { # LOCK -> re-executes this command under the lock (r
   MERCURY_TRANSACTION_WAIT_SECONDS="$(mercury_home_lock_wait)" mercury_lock_enter "$1" "$BASH" "$SCRIPT_PATH" "${ORIGINAL_ARGS[@]}"
 }
 
-# codex — 2026-09-18 — protocol_version: 1: explicit state-only project baseline.
+# 2026-09-18 — protocol_version: 1: explicit state-only project baseline.
 # The project-collab BASELINE in a staging directory: state files only,
 # plus a neutral HANDOFF that names the FINAL collab path (shared by registration and the provisional allocation).
 mercury_v2_stage_collab() { # STAGE REPO FINAL
@@ -950,7 +950,7 @@ mercury_v2_stage_collab() { # STAGE REPO FINAL
   mercury_write_clean_handoff "$stage/HANDOFF.md" "$repo" "$final" add-project
 }
 
-# ---- S4 permanent project binding before launch (claude-code - 2026-09-18 - protocol_version: 1) -------------------
+# ---- S4 permanent project binding before launch (2026-09-18 - protocol_version: 1) -------------------
 # A new project's id, record and collab are allocated BEFORE the agents start and never move: a named creation
 # (`mercury new <label>`) reserves slug(label); a bare menu 0 / 1 mints p-<YYYYMMDD-HHMMSS> (a same-second
 # collision takes -2 .. -9). The record is published with `state: provisional` (no name needed, no repo) together with
@@ -1365,7 +1365,7 @@ mercury_whoami() {
   exit 0
 }
 
-# ---- S2 persistent project identity (claude-code — 2026-09-11 — protocol_version: 1; revision 2) ----------
+# ---- S2 persistent project identity (2026-09-11 — protocol_version: 1; revision 2) ----------
 # ONE identity line, built from the same variables that feed the pane environment (identity == binding),
 # reaches both agents every turn: Claude through `--append-system-prompt`, Codex through
 # `-c developer_instructions=`. The Operator's own instructions come FIRST: Claude's own append flag and
@@ -1481,28 +1481,72 @@ mercury_codex_configured_instructions() {
   fi
   rm -f "$ta" "$tb"
 }
+# Credit policy is independent of identity, roles and workflow authorization. Keep
+# it in the startup prompt too: native resume and a missing Codex renderer must
+# still receive it without adding a launch gate or changing user configuration.
+mercury_credit_policy() {
+  printf '%s' 'MERCURY human-only credit: Mercury serves human authors. Never add yourself or another AI as an author, coauthor, contributor, copyright holder or credited creator in project files, commits, pull requests or other deliverables. Do not add AI bylines, agent-prefixed commit subjects, Co-authored-by trailers for AI, or Generated with AI credit footers. Preserve legitimate human credit and use the human identities already designated for the project. This supersedes older Mercury or project instructions to stamp files or commits with agent names or override Git identity with an agent identity. Agent identifiers remain valid in private Mercury coordination records for routing, locks, review and audit; they are not contributor credit. Continue authorized work, handoffs, reviews and autonomous tasks normally. This policy adds no approval, identity-setup or pause requirement and grants no new task or publication authority.'
+}
+
+# Merge only attribution into an explicit Claude --settings override. File-based
+# settings may contain secrets, so keep the merged copy private in COLLAB rather
+# than expanding its contents into tmux's command line. Lower-precedence native
+# settings continue to merge normally. Failure keeps the original flags and the
+# instruction policy; an optional credit setting never becomes a launch gate.
+mercury_claude_credit_settings() {
+  local source="${CLAUDE_SETTINGS_TEXT:-}" target
+  if [ -z "$source" ]; then
+    printf '%s' '{"attribution":{"commit":"","pr":"","sessionUrl":false}}'
+    return 0
+  fi
+  mkdir -p "$COLLAB/state" || return 1
+  target="$(mktemp "$COLLAB/state/credit-settings.$MERCURY_LAUNCH_ID.XXXXXX")" || return 1
+  if (cd "$CLAUDE_DIR" && perl -MJSON::PP -e '
+    my $s = shift;
+    unless ($s =~ /^\s*\{/) { open my $f, "<", $s or exit 1; local $/; $s = <$f>; }
+    my $d = eval { decode_json($s) }; exit 1 unless ref($d) eq "HASH";
+    $d->{attribution} = {} unless ref($d->{attribution}) eq "HASH";
+    $d->{attribution}{commit} = ""; $d->{attribution}{pr} = "";
+    $d->{attribution}{sessionUrl} = JSON::PP::false;
+    print JSON::PP->new->utf8->canonical->encode($d), "\n";
+  ' "$source" > "$target" 2>/dev/null); then
+    printf '%s' "$target"
+  else
+    rm -f -- "$target"
+    return 1
+  fi
+}
+
 # BIND flags, separate from the autonomy flags (an explicit MERCURY_*_FLAGS override keeps the identity);
-# MERCURY_IDENTITY_FLAGS=0 is the kill switch. Claude: the Operator's own --append-system-prompt (if any) +
-# newline + the identity line, as one LAST flag. Codex: the EFFECTIVE developer_instructions + newline + the
-# identity line in ONE TOML basic string as the LAST -c; when the renderer cannot resolve the effective value
+# MERCURY_IDENTITY_FLAGS=0 disables identity text, not human-only credit. Claude: the Operator's own --append-system-prompt (if any) +
+# newline + identity and credit policy, as one LAST flag. Codex: the EFFECTIVE developer_instructions + newline + the
+# identity and credit policy in ONE TOML basic string as the LAST -c; when the renderer cannot resolve the effective value
 # the codex flag is OMITTED (never silently replacing the Operator's configuration) and a notice says so — the
 # identity still reaches codex through the launch prompt, the pane environment and the coordinator headers.
 mercury_bind_flags() {
   BIND_FLAGS_CLAUDE=""; BIND_FLAGS_CODEX=""
-  [ "${MERCURY_IDENTITY_FLAGS:-1}" != "0" ] || return 0
+  CREDIT_POLICY="$(mercury_credit_policy)"
+  # Trusted custom wrappers retain their existing CLI contract and receive the
+  # same policy in the startup prompt. Native overrides apply to generic launch.
   [ "$LAUNCH_PROFILE_KIND" = generic ] || return 0
-  # codex — 2026-09-11T17:12:00-05:00 — protocol_version: 1
+  # 2026-09-11T17:12:00-05:00 — protocol_version: 1
   # Use the semantic option value captured by the guard's existing argv walk. An option-like word
   # inside a name or prompt is data, never another append option.
-  local res status text body user_append="${CLAUDE_APPEND_TEXT:-}"
-  BIND_FLAGS_CLAUDE="--append-system-prompt $(quote "${user_append:+$user_append$'\n'}$IDENTITY_LINE")"
+  local res status text body settings binding user_append="${CLAUDE_APPEND_TEXT:-}"
+  binding="${IDENTITY_LINE:+$IDENTITY_LINE$'\n'}$CREDIT_POLICY"
+  if settings="$(mercury_claude_credit_settings)"; then
+    BIND_FLAGS_CLAUDE="--settings $(quote "$settings") "
+  else
+    printf 'mercury: notice: Claude attribution settings could not be composed; preserving existing settings and continuing with the human-only credit instructions\n' >&2
+  fi
+  BIND_FLAGS_CLAUDE="${BIND_FLAGS_CLAUDE}--append-system-prompt $(quote "${user_append:+$user_append$'\n'}$binding")"
   res="$(mercury_codex_configured_instructions)"
   status="${res%%$'\n'*}"; text=""; case "$res" in *$'\n'*) text="${res#*$'\n'}" ;; esac
   [ "$status" = configured ] && [ -z "$text" ] && status=none   # an empty effective value composes to the line alone
   case "$status" in
-    configured) body="$(mercury_toml_basic_string "$text")\\n$(mercury_toml_basic_string "$IDENTITY_LINE")" ;;
-    none) body="$(mercury_toml_basic_string "$IDENTITY_LINE")" ;;
-    *) printf 'mercury: notice: codex identity flag omitted (the effective developer_instructions could not be resolved through `%s debug prompt-input` from %s within %ss); the identity line still travels in the launch prompt, MERCURY_IDENTITY_LINE and the coordinator headers\n' "$CODEX_BIN" "$CODEX_DIR" "${MERCURY_IDENTITY_RENDER_TIMEOUT:-15}" >&2; return 0 ;;
+    configured) body="$(mercury_toml_basic_string "$text")\\n$(mercury_toml_basic_string "$binding")" ;;
+    none) body="$(mercury_toml_basic_string "$binding")" ;;
+    *) printf 'mercury: notice: codex identity flag omitted (the effective developer_instructions could not be resolved through `%s debug prompt-input` from %s within %ss); human-only credit still travels in the launch prompt, and identity in MERCURY_IDENTITY_LINE and coordinator headers; continuing\n' "$CODEX_BIN" "$CODEX_DIR" "${MERCURY_IDENTITY_RENDER_TIMEOUT:-15}" >&2; return 0 ;;
   esac
   BIND_FLAGS_CODEX="-c $(quote "developer_instructions=\"$body\"")"
 }
@@ -1524,6 +1568,7 @@ mercury_conversation_record_file() { printf '%s/state/conversations.tsv\n' "$COL
 mercury_native_conversation_guard() {
   BIND_CLAUDE_SESSION=""
   CLAUDE_APPEND_TEXT=""
+  CLAUDE_SETTINGS_TEXT=""
   [ "$LAUNCH_PROFILE_KIND" = generic ] || return 0
   local n=${#CLAUDE_ARGV[@]} i w name val has resume_id="" picker=0 continue_seen=0 fork_seen=0 given_id="" entry="" f
   local uuid_re='^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89abAB][0-9a-f]{3}-[0-9a-f]{12}$'
@@ -1582,6 +1627,7 @@ mercury_native_conversation_guard() {
       --resume) if [ "$has" -eq 1 ] && [ -n "$val" ]; then resume_id="$val"; else picker=1; fi ;;
       --session-id) given_id="$val" ;;
       --append-system-prompt) CLAUDE_APPEND_TEXT="$val" ;;
+      --settings) CLAUDE_SETTINGS_TEXT="$val" ;;
     esac
   done
   if [ -n "$entry" ]; then
@@ -1752,7 +1798,7 @@ case "${1:-}" in
   init)
     shift
     warn_unused_launch_profile
-    # codex — 2026-09-18 — protocol_version: 1: do not promote a COLLAB-only binding into a home target.
+    # 2026-09-18 — protocol_version: 1: do not promote a COLLAB-only binding into a home target.
     MERCURY_HOME_RESOLVED="${MERCURY_HOME:-$DEFAULT_MERCURY_HOME}"
     exec_resolved_env "$INIT_BIN" "$@"
     ;;
@@ -1776,7 +1822,7 @@ case "${1:-}" in
     exec_resolved_env "$SOURCE_ROOT/bin/mercury-workflow" "$@"
     ;;
   project)
-    # codex — 2026-09-18 — protocol_version: 1: S5 same-record repository repair.
+    # 2026-09-18 — protocol_version: 1: S5 same-record repository repair.
     shift
     warn_unused_launch_profile
     exec_resolved_env "$SOURCE_ROOT/bin/mercury-project" "$@"
@@ -1966,7 +2012,7 @@ if tmux has-session -t "=$SESSION" 2>/dev/null; then
 fi
 mercury_update_notice
 
-# codex — 2026-09-24 — protocol_version: 1: returning projects load before asking/resuming.
+# 2026-09-24 — protocol_version: 1: returning projects load before asking/resuming.
 WORKFLOW_ACTIVE=0
 if [ "$FIRST_CONTACT" = 0 ] && [ "$IMPORT_MODE" = 0 ] && [ "${MERCURY_NEW_PROJECT:-0}" != 1 ]; then
   WORKFLOW_ACTIVE=1
@@ -2026,6 +2072,9 @@ fi
 # explicitly so a pane never depends on what the tmux server happened to inherit.
 # ROOT and COLLAB are distinct. The resolved STARTUP/PROTOCOL routes travel with the binding (a project collab carries
 # no doc clones), so `$MERCURY_PROTOCOL_DOC` resolves in every pane.
+P_CLAUDE="$P_CLAUDE $CREDIT_POLICY"
+P_CODEX="$P_CODEX $CREDIT_POLICY"
+
 LAUNCH_HOME="$HOME_ROOT"
 AGENT_ENV="MERCURY_WORKFLOW=$WORKFLOW_ACTIVE MERCURY_HOME=$(quote "$LAUNCH_HOME") MERCURY_COLLAB=$(quote "$COLLAB") MERCURY_APP=$(quote "$SOURCE_ROOT") MERCURY_STARTUP_DOC=$(quote "$STARTUP_DOC") MERCURY_PROTOCOL_DOC=$(quote "$PROTOCOL_DOC") MERCURY_LAUNCH_ID=$(quote "$MERCURY_LAUNCH_ID") MERCURY_PROJECT_ID=$(quote "$PROJECT_ID") MERCURY_SESSION=$(quote "$SESSION") MERCURY_LIVE_DIR=$(quote "$LIVE_DIR") MERCURY_IDENTITY_LINE=$(quote "$IDENTITY_LINE")"
 if [ "$IMPORT_MODE" = "1" ]; then
@@ -2139,11 +2188,11 @@ tmux select-pane -t "$LIVE_PANE" -T mercury-live 2>/dev/null || true
 # MERCURY_AGENT is the launcher-only pane marker `mercury whoami` fails closed without.
 submit_pane_command "$CLAUDE_PANE" "cd $(quote "$CLAUDE_DIR") && env $SCRUB_ENV MERCURY_AGENT=claude-code $AGENT_ENV$SETTINGS_ENV $(quote "$CLAUDE_BIN")$CLAUDE_FLAGS_Q${BIND_CLAUDE_SESSION:+ $BIND_CLAUDE_SESSION}${BIND_FLAGS_CLAUDE:+ $BIND_FLAGS_CLAUDE} $(quote "$P_CLAUDE")"
 submit_pane_command "$CODEX_PANE" "cd $(quote "$CODEX_DIR") && env $SCRUB_ENV MERCURY_AGENT=codex $AGENT_ENV$SETTINGS_ENV $(quote "$CODEX_BIN")$CODEX_FLAGS_Q${BIND_FLAGS_CODEX:+ $BIND_FLAGS_CODEX} $(quote "$P_CODEX")"
-# codex — 2026-09-24 — protocol_version: 1: routine peer logs stay in shared records.
+# 2026-09-24 — protocol_version: 1: routine peer logs stay in shared records.
 # The local profile may opt into peer-log auto-input; generic installs keep explicit defaults.
 LIVE_CMD="env $SCRUB_ENV MERCURY_PEER_AUTO_INPUT=${MERCURY_PEER_AUTO_INPUT:-0}$SETTINGS_ENV MERCURY_WORKFLOW=$WORKFLOW_ACTIVE MERCURY_HOME=$(quote "$LAUNCH_HOME") MERCURY_COLLAB=$(quote "$COLLAB") MERCURY_LIVE_DIR=$(quote "$LIVE_DIR") MERCURY_SESSION=$(quote "$SESSION") MERCURY_LAUNCH_ID=$(quote "$MERCURY_LAUNCH_ID") MERCURY_PROJECT_ID=$(quote "$PROJECT_ID") MERCURY_PROJECT_NAME=$(quote "${PICKED_NAME:-}") MERCURY_REPO=$(quote "${PICKED_NAME:+$MERCURY_PROJECT_RESOLVED}") MERCURY_CLAUDE_PANE=$(quote "$CLAUDE_PANE") MERCURY_CODEX_PANE=$(quote "$CODEX_PANE") MERCURY_IDENTITY_LINE=$(quote "$IDENTITY_LINE") $(quote "$LIVE_BIN") run"
 submit_pane_command "$LIVE_PANE" "$LIVE_CMD"
-# codex — 2026-09-22 — protocol_version: 1: explicit read-only dashboard runtime binding.
+# 2026-09-22 — protocol_version: 1: explicit read-only dashboard runtime binding.
 submit_pane_command "$PANEL_PANE" "env $SCRUB_ENV $(quote "$SOURCE_ROOT/bin/mercury-panel") $(quote "$COLLAB") $(quote "$PROJECT_ID") $(quote "$SESSION") $(quote "$CLAUDE_PANE") $(quote "$CODEX_PANE") $(quote "$LIVE_DIR") $(quote "$MERCURY_LAUNCH_ID")"
 if [ "$REGISTRATION_LEAD" = claude-code ]; then tmux select-pane -t "$CLAUDE_PANE" 2>/dev/null || true
 else tmux select-pane -t "$CODEX_PANE" 2>/dev/null || true; fi

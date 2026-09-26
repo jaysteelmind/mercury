@@ -1,4 +1,4 @@
-# codex — 2026-09-20T19:20:00-05:00 — protocol_version: 1: real permission failures in private homes.
+# 2026-09-20T19:20:00-05:00 — protocol_version: 1: real permission failures in private homes.
 from pathlib import Path
 import hashlib
 import os

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# codex — 2026-09-24 — protocol_version: 1: startup authorization and exact delivery receipts
-# codex — 2026-09-21 — protocol_version: 1: competition team workflow
+# 2026-09-24 — protocol_version: 1: startup authorization and exact delivery receipts
+# 2026-09-21 — protocol_version: 1: competition team workflow
 # mercury-live - visible Mercury pane feed + automated baton dispatcher.
 set -euo pipefail
 
@@ -657,7 +657,7 @@ prompt_remainder_is_dim_placeholder() {
   ' "$glyph" "$raw_line"
 }
 
-# codex — 2026-09-23 — protocol_version: 1: copy views consume send-keys as tmux commands.
+# 2026-09-23 — protocol_version: 1: copy views consume send-keys as tmux commands.
 pane_accepts_input() {
   [ "$(tmux display-message -p -t "$1" '#{pane_in_mode}' 2>/dev/null)" = 0 ]
 }
@@ -1122,14 +1122,14 @@ reserve_auto_send() {
   printf '%s\t%s\n' "$fp" "$count" > "$state_file"
 }
 
-# codex — 2026-09-23 — protocol_version: 1: Operator-requested checkpoint delivery during graceful exit.
+# 2026-09-23 — protocol_version: 1: Operator-requested checkpoint delivery during graceful exit.
 shutdown_active() {
   [ -f "$LIVE_DIR/shutdown.json" ] && [ ! -L "$LIVE_DIR/shutdown.json" ] || return 1
   [ -x "$LIVE_SELF_DIR/mercury-shutdown" ] || return 1
   "$LIVE_SELF_DIR/mercury-shutdown" active "$COLLAB" "${MERCURY_PROJECT_ID:-}" "${MERCURY_LAUNCH_ID:-}" >/dev/null 2>&1
 }
 
-# codex — 2026-09-23 — protocol_version: 1: distinguish active work from drafts/dialogs/shells.
+# 2026-09-23 — protocol_version: 1: distinguish active work from drafts/dialogs/shells.
 # Look only at the visible bottom of the pane, never at a historical interrupt hint in scrollback.
 pane_shutdown_interruptible() {
   local pane="$1" agent="$2" glyph
@@ -1195,7 +1195,7 @@ shutdown_notify() {
   return "$rc"
 }
 
-# codex — 2026-09-23 — protocol_version: 1: gate every delivery, including queued work.
+# 2026-09-23 — protocol_version: 1: gate every delivery, including queued work.
 team_live_status() {
   if [ ! -e "$COLLAB/state/team.json" ] && [ ! -L "$COLLAB/state/team.json" ] &&
      [ ! -e "$COLLAB/state/registration.json" ] && [ ! -L "$COLLAB/state/registration.json" ] && [ ! -L "$COLLAB/state" ]; then
@@ -1205,7 +1205,7 @@ team_live_status() {
   fi
 }
 
-# codex — 2026-09-24 — protocol_version: 1: authorization and delivery are separate.
+# 2026-09-24 — protocol_version: 1: authorization and delivery are separate.
 workflow_enabled() { [ "${MERCURY_WORKFLOW:-0}" = 1 ]; }
 workflow_command() { "$LIVE_SELF_DIR/mercury-workflow" "$@"; }
 workflow_work_allowed() {
@@ -2241,7 +2241,7 @@ watch_log_shard() {
   done
 }
 
-# codex — 2026-09-21 — protocol_version: 1: team events contain phase only, never blind content.
+# 2026-09-21 — protocol_version: 1: team events contain phase only, never blind content.
 poll_team_state() {
   [ -f "$COLLAB/state/team.json" ] || [ -f "$COLLAB/state/registration.json" ] || return 0
   [ -x "$LIVE_SELF_DIR/mercury-team" ] || return 0
@@ -2285,7 +2285,7 @@ poll_team_state() {
     stamp="$LIVE_DIR/last-team-$agent"
     last="$(cat "$stamp" 2>/dev/null || true)"
     [ "$last" != "$summary" ] || continue
-    # claude-code — 2026-09-22 — protocol_version: 1: role changes (dashboard, verbal or competition) name each
+    # 2026-09-22 — protocol_version: 1: role changes (dashboard, verbal or competition) name each
     # agent's own role. Wording is provenance-neutral: formation may come from agreeing ballots, not the Operator.
     if [ "$mode" = single ]; then
       if [ "$agent" = "$active" ]; then

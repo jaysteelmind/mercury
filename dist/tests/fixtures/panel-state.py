@@ -1,4 +1,4 @@
-# codex — 2026-09-22 — protocol_version: 1
+# 2026-09-22 — protocol_version: 1
 """Read-only dashboard facts, isolation, stale evidence and bounded command probes."""
 import hashlib,json,os,select,shlex,shutil,subprocess,sys,tempfile,time
 from pathlib import Path
@@ -92,7 +92,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-panel-state-') as temp:
  check('control characters stripped from status text','\x1b' not in json.dumps(s,ensure_ascii=False) and '\u001b' not in json.dumps(s),s)
  hand.unlink();os.mkfifo(hand);start=time.monotonic();s=state();check('FIFO is refused without blocking',time.monotonic()-start<4 and s['stage']=='NO HANDOFF',s);hand.unlink()
  hand.symlink_to(repo/'one');s=state();check('linked handoff not followed',s['stage']=='NO HANDOFF',s);hand.unlink()
- # codex — 2026-09-23 — protocol_version: 1: compare the physical app with its own release channel.
+ # 2026-09-23 — protocol_version: 1: compare the physical app with its own release channel.
  install=home/'installation';app=install/'versions/v2.3';app.mkdir(parents=True)
  for folder in ['bin','packaging']:shutil.copytree(src/folder,app/folder)
  marker=app/'.mercury-install-root';config=install/'update.conf';current=install/'current';current.symlink_to(app,target_is_directory=True)

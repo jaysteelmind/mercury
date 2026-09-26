@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# claude-code — 2026-09-09 — protocol_version: 1
+# 2026-09-09 — protocol_version: 1
 # Mercury distribution pre-push guard. SOURCE-OWNED furniture (packaging/frozen-repo/pre-push); `mercury
 # release` stamps it into <dist>/git-hooks/pre-push. Install once per clone:
 #   ln -s ../../git-hooks/pre-push .git/hooks/pre-push
@@ -72,7 +72,7 @@ verify_commit() {
   while IFS=$'\t' read -r meta path; do
     mode="${meta%% *}"; type="$(printf '%s' "$meta" | awk '{ print $2 }')"
     case "$path" in
-      # codex — 2026-09-20 — protocol_version: 1: exact CODEOWNERS-only repository policy.
+      # 2026-09-20 — protocol_version: 1: exact CODEOWNERS-only repository policy.
       dist|git-hooks|.github) [ "$type" = tree ] || { rm -rf -- "$tmp"; refuse "commit $commit: $path is not a directory"; } ;;
       RELEASE-MANIFEST.tsv|PROVENANCE.txt|README.md|LICENSE|.gitignore)
         [ "$type" = blob ] && [ "$mode" = 100644 ] || { rm -rf -- "$tmp"; refuse "commit $commit: $path must be a plain 644 file"; } ;;

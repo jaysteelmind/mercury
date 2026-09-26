@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1
-# Revised by codex at 2026-09-09T19:30:55-05:00; protocol_version: 1
+# 2026-09-09T19:03:27-05:00 — protocol_version: 1
+# Revised at 2026-09-09T19:30:55-05:00; protocol_version: 1
 # Mercury installer. Dry-run prints the plan; real install requires --install --confirm.
-# codex — 2026-09-21 — protocol_version: 1: verified shutdown before updater activation.
+# 2026-09-21 — protocol_version: 1: verified shutdown before updater activation.
 set -euo pipefail
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
@@ -12,7 +12,7 @@ SCRIPT_DIR="$(cd "$(dirname "$(perl -e 'use Cwd "realpath"; print realpath($ARGV
 ORIGINAL_ARGS=("$@")
 . "$SCRIPT_DIR/bin/mercury-install-state.sh"
 SOURCE_ROOT="${MERCURY_INSTALL_SOURCE:-$SCRIPT_DIR}"
-FROM_HOME="" # codex — 2026-09-18 — protocol_version: 1: explicit destination adoption
+FROM_HOME="" # 2026-09-18 — protocol_version: 1: explicit destination adoption
 SOURCE_EXPLICIT=0
 [ -z "${MERCURY_INSTALL_SOURCE:-}" ] || SOURCE_EXPLICIT=1
 VERSION="${MERCURY_VERSION:-install-$(date -u +%Y%m%dT%H%M%SZ)-$$}"
@@ -29,7 +29,7 @@ DRY_RUN=0
 INSTALL=0
 CONFIRM=0
 MARKER_FILE=".mercury-install-root"
-# claude-code — 2026-09-09 — protocol_version: 1 (consumer slice): identity + channel + activation
+# 2026-09-09 — protocol_version: 1 (consumer slice): identity + channel + activation
 RELEASE="${MERCURY_INSTALL_RELEASE:-none}"
 CHANNEL_COMMIT="${MERCURY_INSTALL_CHANNEL_COMMIT:-none}"
 STATE_SCHEMA="${MERCURY_INSTALL_STATE_SCHEMA:-1}"
@@ -844,7 +844,7 @@ if [ -n "$FROM_HOME" ]; then
   run_mercury_env "$FROM_HOME" "$FROM_HOME" generic "$BASH" "$SCRIPT_DIR/bin/mercury-project" prepare-home --dry-run
 fi
 normalize_targets
-# codex — 2026-09-18 — protocol_version: 1: source preconditions shared by plan and confirm.
+# 2026-09-18 — protocol_version: 1: source preconditions shared by plan and confirm.
 if [ -n "$FROM_HOME" ]; then
   [ -x "$SOURCE_ROOT/bin/mercury" ] && [ -x "$SOURCE_ROOT/bin/mercury-package" ] &&
     [ -f "$SOURCE_ROOT/packaging/manifest.tsv" ] ||

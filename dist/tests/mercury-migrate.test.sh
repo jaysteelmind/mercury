@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# codex — 2026-09-22 — protocol_version: 1: multiple projects may share a repository.
-# codex — 2026-09-21 — protocol_version: 1: capture direct tmux startup payloads.
-# codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
-# codex — 2026-09-19 — protocol_version: 1: fixture state READMEs come from canonical templates.
-# codex — 2026-09-18T21:48:52-05:00 — protocol_version: 1: reviewer F1, launch lock controls use migrated v2 fixture
-# codex — 2026-09-18T21:15:00-05:00 — protocol_version: 1: retained migration history and legacy parser coverage
-# codex — 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
-# codex — 2026-09-18 — protocol_version: 1: default-root fixtures use .mercury; explicit project collabs unchanged.
-# claude-code — 2026-09-15 — protocol_version: 1
+# 2026-09-22 — protocol_version: 1: multiple projects may share a repository.
+# 2026-09-21 — protocol_version: 1: capture direct tmux startup payloads.
+# 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
+# 2026-09-19 — protocol_version: 1: fixture state READMEs come from canonical templates.
+# 2026-09-18T21:48:52-05:00 — protocol_version: 1: reviewer F1, launch lock controls use migrated v2 fixture
+# 2026-09-18T21:15:00-05:00 — protocol_version: 1: retained migration history and legacy parser coverage
+# 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
+# 2026-09-18 — protocol_version: 1: default-root fixtures use .mercury; explicit project collabs unchanged.
+# 2026-09-15 — protocol_version: 1
 # S3c: explicit journaled reversible layout migration (legacy registry -> v2 records), installer/init/doctor legacy
 # gates and the fresh-install v2 default. Hermetic HOMEs; the recording tmux shim; both shells (MERCURY_TEST_OLDBASH).
 set -u
@@ -15,7 +15,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TEST_SHELL="${MERCURY_TEST_OLDBASH:-bash}"; case "$TEST_SHELL" in /*) ;; *) TEST_SHELL="$(command -v "$TEST_SHELL")" ;; esac
 MIG="$ROOT/bin/mercury-migrate"; MERC="$ROOT/bin/mercury"; INIT="$ROOT/bin/mercury-init"; DOC="$ROOT/bin/mercury-doctor"; LIB="$ROOT/bin/mercury-resolve.sh"
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT; mkdir -p "$WORK/tmp"
-# codex — 2026-09-18 — protocol_version: 1: real pre-v2 initializer for retained legacy fixtures.
+# 2026-09-18 — protocol_version: 1: real pre-v2 initializer for retained legacy fixtures.
 . "$ROOT/tests/fixtures/older-initializers/legacy-app.sh"
 LEGACY_APP="$WORK/legacy-fixture-app"
 mercury_test_legacy_app "$ROOT" "$LEGACY_APP" || exit 2

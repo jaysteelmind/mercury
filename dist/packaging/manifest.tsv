@@ -1,7 +1,7 @@
-# codex — 2026-09-19 — protocol_version: 1: state READMEs ship only through canonical templates.
-# codex — 2026-09-19T01:28:13-05:00 — protocol_version: 1: one-command update entry
+# 2026-09-19 — protocol_version: 1: state READMEs ship only through canonical templates.
+# 2026-09-19T01:28:13-05:00 — protocol_version: 1: one-command update entry
 # protocol_version: 1
-# codex — 2026-09-09T19:03:27-05:00
+# 2026-09-09T19:03:27-05:00
 # Mercury package export manifest.
 # Columns: class<TAB>match<TAB>pattern<TAB>reason
 # Classes are intentionally narrow:

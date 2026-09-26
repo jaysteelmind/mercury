@@ -1,5 +1,5 @@
 #!/usr/bin/env perl
-# codex — 2026-09-24 — protocol_version: 1
+# 2026-09-24 — protocol_version: 1
 # Task authorization is separate from delivery. Only explicit receipts prove pickup.
 use strict;
 use warnings;

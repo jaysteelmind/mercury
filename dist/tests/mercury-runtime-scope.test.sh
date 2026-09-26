@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# codex — 2026-09-21 — protocol_version: 1: capture direct tmux startup payloads.
-# codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
-# codex — 2026-09-18T21:12:00-05:00 — protocol_version: 1: record fixtures; preserve ownership and runtime race checks
-# codex — 2026-09-18T20:26:51-05:00 — protocol_version: 1: new-project admission and retained recovery coverage
-# codex — 2026-09-18T19:13:35-05:00 — protocol_version: 1: canonical REPO plus real-tmux retired-alias checks.
-# codex — 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
-# claude-code — 2026-09-10 — protocol_version: 1
+# 2026-09-21 — protocol_version: 1: capture direct tmux startup payloads.
+# 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
+# 2026-09-18T21:12:00-05:00 — protocol_version: 1: record fixtures; preserve ownership and runtime race checks
+# 2026-09-18T20:26:51-05:00 — protocol_version: 1: new-project admission and retained recovery coverage
+# 2026-09-18T19:13:35-05:00 — protocol_version: 1: canonical REPO plus real-tmux retired-alias checks.
+# 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
+# 2026-09-10 — protocol_version: 1
 # S1 (20260827-project-home-layout, continued under 20260909-easy-updates): runtime scoping to the collab
 # (<collab>/state/live), env hygiene (no exported MERCURY_* reaching the tmux server; explicit bindings on
 # LIVE_CMD and the panes), session identity mercury-<id> with exact `=` targets, bootstrap binding with

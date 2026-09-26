@@ -1,4 +1,4 @@
-# codex — 2026-09-21 — protocol_version: 1
+# 2026-09-21 — protocol_version: 1
 """Run the real smoke orchestration against deterministic, isolated test commands."""
 from pathlib import Path
 import os,subprocess,sys,tempfile

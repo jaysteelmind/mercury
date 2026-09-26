@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# codex — 2026-09-24 — protocol_version: 1: scaffold workflow helper
-# codex — 2026-09-21 — protocol_version: 1: competition team workflow
-# codex — 2026-09-21T04:03:36.534993+00:00 — protocol_version: 1: preserve migration reference helper in fresh app homes.
-# codex — 2026-09-09T18:40:00-05:00 — protocol_version: 1
-# codex — 2026-09-18 — protocol_version: 1: default-v2 homes and explicit state-only project baseline.
+# 2026-09-24 — protocol_version: 1: scaffold workflow helper
+# 2026-09-21 — protocol_version: 1: competition team workflow
+# 2026-09-21T04:03:36.534993+00:00 — protocol_version: 1: preserve migration reference helper in fresh app homes.
+# 2026-09-09T18:40:00-05:00 — protocol_version: 1
+# 2026-09-18 — protocol_version: 1: default-v2 homes and explicit state-only project baseline.
 # mercury-init - initialize a home, or an internal state-only collaboration baseline.
 set -euo pipefail
 
@@ -42,7 +42,7 @@ repair_rollback() {
   while IFS= read -r line; do
     [ -n "$line" ] || continue; total=$((total + 1)); path="${line%%	*}"; fp="${line#*	}"
     if [ "$(repair_fingerprint "$path")" != "$fp" ]; then retained="$retained $path"; continue; fi
-    # codex — 2026-09-12T00:10:29-05:00 — protocol_version: 1
+    # 2026-09-12T00:10:29-05:00 — protocol_version: 1
     # The public name may change after that check. Park it in our private stage and check again;
     # never delete the public name based on an earlier observation of its contents.
     parked="$INIT_STAGE/parked.$total"
@@ -73,7 +73,7 @@ repair_rollback() {
   REPAIR_OWNED_FILES=""; REPAIR_OWNED_DIRS=""; REPAIR_CREATED_SELF=""
 }
 cleanup_init() {
-  # codex — 2026-09-11T23:52:47-05:00 — protocol_version: 1
+  # 2026-09-11T23:52:47-05:00 — protocol_version: 1
   # Rollback records retained directories in the stage; keep it until reporting has finished.
   repair_rollback
   [ -z "$INIT_STAGE" ] || [ -n "$REPAIR_KEEP_STAGE" ] || rm -rf -- "$INIT_STAGE"
@@ -278,10 +278,10 @@ build_managed_scaffold() {
   fi
   # The migration command loads this support file from its application tree.
   copy_file "$SOURCE_ROOT/packaging/migration-references.pl" "$target/packaging/migration-references.pl" || return 1
-  # codex — 2026-09-24 — protocol_version: 1
+  # 2026-09-24 — protocol_version: 1
   copy_file "$SOURCE_ROOT/packaging/workflow.pl" "$target/packaging/workflow.pl" || return 1
   copy_file "$SOURCE_ROOT/packaging/team.pl" "$target/packaging/team.pl" || return 1
-  # codex — 2026-09-22 — protocol_version: 1: new/copied homes need the dashboard collector too.
+  # 2026-09-22 — protocol_version: 1: new/copied homes need the dashboard collector too.
   copy_file "$SOURCE_ROOT/packaging/panel-state.pl" "$target/packaging/panel-state.pl" || return 1
   # Ship the installer: packaging/manifest.tsv classes install.sh as shipped and mercury-update
   # requires it inside the built export, so a workspace without it cannot self-package as an update
@@ -435,7 +435,7 @@ if [ "$refresh" -eq 1 ]; then
       printf 'INIT_REFRESH repair: mercury init %s --layout v2 (writes only the missing self record projects/mercury; everything present is left alone)\n' "$TARGET"
       printf 'INIT FAIL\n'; exit 1
     fi
-    # codex — 2026-09-18 — protocol_version: 1: validate-only never hides potentially unshipped source changes.
+    # 2026-09-18 — protocol_version: 1: validate-only never hides potentially unshipped source changes.
     app_payload=0
     for payload in bin packaging templates tests install.sh; do
       [ ! -e "$TARGET/$payload" ] && [ ! -L "$TARGET/$payload" ] || app_payload=1
@@ -444,7 +444,7 @@ if [ "$refresh" -eq 1 ]; then
       printf 'INIT_REFRESH drift=not-applicable state-only=1 writes=0\n'
     else
       compare_rc=0
-      # codex — 2026-09-18 — protocol_version: 1: source/template hints cannot mask app drift.
+      # 2026-09-18 — protocol_version: 1: source/template hints cannot mask app drift.
       compare_output="$("$BASH" "$SCRIPT_DIR/mercury-package" compare --source "$TARGET" --reference "$(cd "$SCRIPT_DIR/.." && pwd -P)" 2>&1)" || compare_rc=$?
       printf '%s\n' "$compare_output"
       case "$compare_rc" in

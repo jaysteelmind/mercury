@@ -1,5 +1,5 @@
-<!-- codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric project menu. -->
-<!-- codex — 2026-09-18T21:22:00-05:00 — protocol_version: 1: operational v2 home requirement -->
+<!-- 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric project menu. -->
+<!-- 2026-09-18T21:22:00-05:00 — protocol_version: 1: operational v2 home requirement -->
 # Claude → Mercury Transfer Sheet
 <!-- protocol_version: 1 · mercury_transfer_sheet_version: 1
      Give this ENTIRE file to the Claude session (claude.ai, Claude Code, etc.) that holds the

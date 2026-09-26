@@ -1,4 +1,4 @@
-# codex — 2026-09-24 — protocol_version: 1
+# 2026-09-24 — protocol_version: 1
 """Inert agent for lifecycle delivery tests; never invokes a model."""
 import json, os, re, select, subprocess, sys, tty
 from pathlib import Path

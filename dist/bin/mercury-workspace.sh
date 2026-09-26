@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# codex — 2026-09-09T18:40:00-05:00 — protocol_version: 1
+# 2026-09-09T18:40:00-05:00 — protocol_version: 1
 # Shared neutral startup state. Sourced by init and session; no effects when sourced.
 mercury_write_clean_handoff() {
   local dest="$1" repo="$2" collab="$3" origin="${4:-mercurynew}" branch ts
@@ -46,7 +46,7 @@ mercury_workspace_baseline() {
   done
 }
 
-# S3c (claude-code - 2026-09-15 - protocol_version: 1): shared by the launcher (registration/import), init and migrate.
+# S3c (2026-09-15 - protocol_version: 1): shared by the launcher (registration/import), init and migrate.
 # The record body's contract section: what the header means, what may be edited, and where tooling lives.
 mercury_record_rules_body() {
   printf '%s\n' '' '## Rules' \
@@ -60,7 +60,7 @@ mercury_record_rules_body() {
     '  sessions/). Tooling and docs are NOT here: `mercury whoami` names the app tree and the resolved STARTUP/PROTOCOL documents.'
 }
 
-# S3c revision 2 (claude-code - 2026-09-15 - protocol_version: 1): the baseline with lstat semantics for trees that may
+# S3c revision 2 (2026-09-15 - protocol_version: 1): the baseline with lstat semantics for trees that may
 # carry Operator links. A component that exists in ANY form (regular file, directory, link - dangling or not) is left
 # alone and never written through; a file under a linked or non-directory parent is skipped; only absent components
 # are created. Prints one line per creation: `d<TAB>rel` or `f<TAB>rel`, so a caller can journal exactly what it made.

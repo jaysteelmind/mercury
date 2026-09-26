@@ -1,4 +1,4 @@
-# codex — 2026-09-22 — protocol_version: 1
+# 2026-09-22 — protocol_version: 1
 """Many Mercury identities, one checkout; disposable HOME, private tmux, inert agents."""
 import concurrent.futures, hashlib, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
 from pathlib import Path

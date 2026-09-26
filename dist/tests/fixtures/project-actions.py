@@ -1,4 +1,4 @@
-# codex — 2026-09-21 — protocol_version: 1
+# 2026-09-21 — protocol_version: 1
 """Project actions against disposable records and the real terminal menu."""
 import fcntl, hashlib, json, os, pty, select, struct, subprocess, sys, tempfile, termios, time
 from pathlib import Path
@@ -88,7 +88,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-actions-') as temp:
   check('menu rename persisted', 'project_name: Renamed Café\n' in record.read_text())
   menu.send(b'r');menu.until('RENAME PROJECT');menu.send(b'\x15Cancelled\x1b');menu.until('Number [')
   check('rename Escape keeps saved name','project_name: Renamed Café\n' in record.read_text())
-  # codex — 2026-09-23 — protocol_version: 1: wait for the complete dialog, not its first heading.
+  # 2026-09-23 — protocol_version: 1: wait for the complete dialog, not its first heading.
   menu.send(b'd');screen=menu.until('Enter confirms · Esc cancels')
   check('delete confirmation identifies project and retained repo','Renamed Café' in screen and str(repo) in screen and 'DELETE' in screen)
   menu.send(b'\x1b');menu.until('Number [');check('Escape cancels deletion',record.exists())

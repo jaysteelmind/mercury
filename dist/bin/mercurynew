@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# codex — 2026-09-18T20:56:39-05:00 — protocol_version: 1: explicit operational home boundary; legacy path retirement
-# codex — 2026-09-18T20:25:19-05:00 — protocol_version: 1
+# 2026-09-18T20:56:39-05:00 — protocol_version: 1: explicit operational home boundary; legacy path retirement
+# 2026-09-18T20:25:19-05:00 — protocol_version: 1
 # mercurynew: allocate a new permanent project through the launcher. Never archive or reset old state.
 set -euo pipefail
 

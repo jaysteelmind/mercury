@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# codex — 2026-09-18 — protocol_version: 1
-# codex — 2026-09-21 — protocol_version: 1: display rename and explicit history deletion.
-# codex — 2026-09-22 — protocol_version: 1: repository paths may be shared across project records.
+# 2026-09-18 — protocol_version: 1
+# 2026-09-21 — protocol_version: 1: display rename and explicit history deletion.
+# 2026-09-22 — protocol_version: 1: repository paths may be shared across project records.
 # S5 record maintenance. Each publication is atomic; completed preparation is retained on later failure.
 set -euo pipefail
 SCRIPT="$(perl -MCwd=realpath -e 'print realpath($ARGV[0])' -- "${BASH_SOURCE[0]}")"

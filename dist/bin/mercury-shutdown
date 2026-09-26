@@ -1,7 +1,7 @@
 #!/usr/bin/env perl
-# codex — 2026-09-23 — protocol_version: 1
+# 2026-09-23 — protocol_version: 1
 # Project-scoped document saving, optionally followed by checkpoint-first shutdown.
-# codex — 2026-09-23 — protocol_version: 1: reuse receipt and checkpoint lifecycle for documents only. This never invokes the updater or kill-server.
+# 2026-09-23 — protocol_version: 1: reuse receipt and checkpoint lifecycle for documents only. This never invokes the updater or kill-server.
 use strict; use warnings;
 use Cwd qw(abs_path);
 use FindBin qw($RealBin);
@@ -53,7 +53,7 @@ sub validate_project {
   'mercury-shutdown',"$app/bin/mercury-resolve.sh",$collab,$id,$root);
  $ok or fail('invalid project record');
 }
-# codex — 2026-09-23 — protocol_version: 1: only the current lead owns the shutdown checkpoint.
+# 2026-09-23 — protocol_version: 1: only the current lead owns the shutdown checkpoint.
 sub current_team {
  my($purpose)=@_;
  local @ENV{qw(MERCURY_HOME MERCURY_COLLAB MERCURY_PROJECT_ID)}=($root,$collab,$id);
@@ -159,12 +159,12 @@ sub prompt {
  }
  return $intro."$role You are the only agent responsible for updating documentation for this exit. First run $begin to confirm you received this request and begin saving. If it fails, stop. Save current project progress, verification, open changes and next action in the project documents you own; preserve review boundaries, the reviewer's shards and project identity headers, and edit HANDOFF only if you hold it. Release your own finished edit claims and clearly mark unfinished work. Write $path with headers protocol_version: 1, author: $agent, request_id: $s->{request_id}, launch_id: $s->{launch_id}, each on its own line, followed by a useful resume checkpoint. Then run $ack with your existing agent binding. Do not acknowledge before saving. Do not start new work while shutdown remains active; Mercury will close this session after your lead checkpoint is saved. Other project sessions are unaffected.";
 }
-# codex — 2026-09-23 — protocol_version: 1: force authorizes one Esc, never an unsaved teardown.
+# 2026-09-23 — protocol_version: 1: force authorizes one Esc, never an unsaved teardown.
 sub lead_probe {
  my($s)=@_;
  local @ENV{qw(MERCURY_HOME MERCURY_COLLAB MERCURY_PROJECT_ID MERCURY_SESSION MERCURY_LAUNCH_ID MERCURY_LIVE_DIR MERCURY_CLAUDE_PANE MERCURY_CODEX_PANE TMUX)}=
   ($root,$collab,$id,$s->{session},$s->{launch_id},$live,$s->{claude_pane},$s->{codex_pane},"$s->{socket},0,0");
- # codex — 2026-09-23 — protocol_version: 1: force operates on the agent, never tmux's copy view.
+ # 2026-09-23 — protocol_version: 1: force operates on the agent, never tmux's copy view.
  my($ok,$probe)=command("$app/bin/mercury-live",'shutdown-probe',$s->{lead},'--leave-copy-mode');$probe =~ s/\s+$//;
  $ok && $probe =~ /^(ready|busy)$/ or fail('save updater is not at an interruptible work screen or an empty prompt; Mercury remains open');
  return $probe;
@@ -324,7 +324,7 @@ if($action eq 'cancel'){
  $s->{phase}='cancelled';$s->{force_available}=0;$s->{detail}='';$s->{message}=(($s->{purpose}//'') eq 'documents'?'Document update':'Shutdown').' cancelled; Mercury remains open';$s->{updated}=time();
  delete @{$s}{qw(worker_pid worker_token)};save_state($s);print "cancelled\n";exit 0;
 }
-# codex — 2026-09-23 — protocol_version: 1: receipt separates delivery from document saving.
+# 2026-09-23 — protocol_version: 1: receipt separates delivery from document saving.
 if($action eq 'begin') {
  my($agent)=@args;defined($agent) && $agent eq $s->{lead} && ($ENV{MERCURY_AGENT}//'') eq $agent && ($ENV{MERCURY_LAUNCH_ID}//'') eq $s->{launch_id} or fail('only the bound current lead may begin saving');
  $s->{phase} =~ /^(starting|saving)$/ && !$s->{interrupt_pending} && is_active($s) or fail('request is not active');inspect_session($s);

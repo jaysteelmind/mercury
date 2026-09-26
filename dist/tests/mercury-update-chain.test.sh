@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# codex — 2026-09-09T19:03:27-05:00 — protocol_version: 1
+# 2026-09-09T19:03:27-05:00 — protocol_version: 1
 # REAL package build -> install -> update. Battery-only: never recurse into package smoke.
 set -euo pipefail
 ROOT="${MERCURY_SOURCE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"

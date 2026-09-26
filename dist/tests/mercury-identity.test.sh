@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# codex — 2026-09-21 — protocol_version: 1: capture direct tmux startup payloads.
-# codex — 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
-# codex — 2026-09-18 — protocol_version: 1: record-based operational fixtures
-# codex — 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
-# claude-code — 2026-09-11 — protocol_version: 1 (revision 2 after codex.s2.validation.md B1-B4)
+# 2026-09-21 — protocol_version: 1: capture direct tmux startup payloads.
+# 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
+# 2026-09-18 — protocol_version: 1: record-based operational fixtures
+# 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
+# 2026-09-11 — protocol_version: 1 (revision 2 after codex.s2.validation.md B1-B4)
 # S2 persistent project identity (20260827-project-home-layout S2, continued under 20260909-easy-updates):
 # the launcher gives both agents ONE identity line every turn (Claude `--append-system-prompt`, Codex
 # `-c developer_instructions=`), composed AFTER the Operator's own instructions — configured ones resolved
@@ -19,7 +19,7 @@
 # never the real ~/.codex (CODEX_HOME points at fixtures when the real CLI is used).
 set -uo pipefail
 unset MERCURY_PROJECT MERCURY_REPO MERCURY_COLLAB MERCURY_HOME MERCURY_IDENTITY_LINE MERCURY_IDENTITY_FLAGS \
-  MERCURY_CLAUDE_FLAGS MERCURY_CODEX_FLAGS CODEX_HOME MERCURY_PROJECT_ID MERCURY_IDENTITY_RENDER_TIMEOUT
+  MERCURY_CLAUDE_FLAGS MERCURY_CODEX_FLAGS MERCURY_CLAUDE_BIN MERCURY_CODEX_BIN CODEX_HOME MERCURY_PROJECT_ID MERCURY_IDENTITY_RENDER_TIMEOUT
 ROOT="${MERCURY_SOURCE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 MERC="$ROOT/bin/mercury"; LIVE_SRC="${MERCURY_LIVE_SRC:-$ROOT/bin/mercury-live}"
 MEM="${MERCURY_MEMORY_BIN:-$ROOT/bin/mercury-memory}"; SESS="$ROOT/bin/mercury-session"
@@ -41,7 +41,7 @@ for pair in 'Alpha rA' 'Bravo rB'; do
 done
 : > "$REG"
 
-SELF="$H/.mercury/projects/mercury"   # codex — 2026-09-18 — protocol_version: 1: unified default
+SELF="$H/.mercury/projects/mercury"   # 2026-09-18 — protocol_version: 1: unified default
 TLOG="$WORK/tmux.log"; TENV="$WORK/tmux.env"; TSK="$WORK/sendkeys.log"; CXLOG="$WORK/codex-calls.log"; CXARGV="$WORK/codex-argv.nul"
 # tmux shim: records calls, the exported MERCURY_* names at new-session time, and send-keys payloads
 cat > "$H/.local/bin/tmux" <<'SHIM'
@@ -124,7 +124,9 @@ word_after() { awk -v f="$1" 'hit{print; exit} $0==f{hit=1}'; }      # FIRST val
 last_word_after() { awk -v f="$1" 'hit{v=$0; hit=0} $0==f{hit=1} END{print v}'; }   # LAST value (the effective one)
 assignment() { awk -v k="$1=" 'index($0,k)==1{print substr($0,length(k)+1); exit}'; }
 codex_di() { awk '(prev=="-c" || prev=="--config") && index($0,"developer_instructions=")==1 {v=substr($0,length("developer_instructions=")+1)} {prev=$0} END{print v}'; }
-toml_decode() { python3 -c 'import sys,tomllib; print(tomllib.loads("v = "+sys.stdin.read())["v"], end="")' 2>/dev/null; }
+# Identity assertions below ignore the independently tested trailing credit policy.
+without_credit() { sed '/^MERCURY human-only credit:/d'; }
+toml_decode() { python3 -c 'import sys,tomllib; print(tomllib.loads("v = "+sys.stdin.read())["v"], end="")' 2>/dev/null | without_credit; }
 dry() { run "$MERC" --select "$1" --dry-run 2>/dev/null; }
 field() { printf '%s\n' "$1" | awk -v k="$2=" 'index($0,k)==1{print substr($0,length(k)+1); exit}'; }
 # The identity line expected for a selection: built from the launcher's own dry-run report (identity == binding).
@@ -144,6 +146,115 @@ expected_line() { # DRYRUN-REPORT LAUNCH_ID
 }
 launch_id_of() { pane_argv 1 | assignment MERCURY_LAUNCH_ID; }
 UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+
+# Human credit is independent of project identity and task authorization. Inspect
+# the exact native argv, including multiline settings and resumed launch prompts.
+credit_check() {
+  local label="$1" agent="$2" requirement="$3" expected="${4:-}" got
+  got="$(pane_argv0 "$agent" | python3 -c '
+import sys,json,tomllib,pathlib
+a=sys.stdin.buffer.read().decode().split("\0")[:-1]
+kind,expected=sys.argv[1:]
+def last(flag):
+    values=[a[i+1] for i,x in enumerate(a[:-1]) if x==flag]
+    return values[-1] if values else ""
+def settings():
+    v=last("--settings") or "{}"
+    return json.loads(v if v.lstrip().startswith("{") else pathlib.Path(v).read_text())
+marker="MERCURY human-only credit:"
+if kind=="claude":
+    s=settings()
+    ok=s.get("attribution",{}).get("commit")=="" and s.get("attribution",{}).get("pr")=="" and s.get("attribution",{}).get("sessionUrl") is False
+    ok=ok and marker in last("--append-system-prompt") and marker in a[-1]
+elif kind=="codex":
+    vals=[a[i+1].split("=",1)[1] for i,x in enumerate(a[:-1]) if x in ("-c","--config") and a[i+1].startswith("developer_instructions=")]
+    text=tomllib.loads("v="+vals[-1])["v"] if vals else ""
+    ok=marker in text and marker in a[-1]
+elif kind=="fallback":
+    ok=marker in a[-1] and "Continue authorized work" in a[-1]
+elif kind=="settings":
+    s=settings()
+    ok=s.get("env",{}).get("CREDIT_FIXTURE")==expected and s.get("permissions",{}).get("allow")==["Read"] and s.get("attribution",{}).get("commit")=="" and s.get("attribution",{}).get("pr")==""
+    p=pathlib.Path(last("--settings"))
+    ok=ok and p.is_file() and p.stat().st_mode & 0o777 == 0o600 and expected not in last("--settings")
+elif kind=="append":
+    ok=last("--append-system-prompt").startswith(expected+"\n") and marker in last("--append-system-prompt")
+else: raise SystemExit("unknown credit check")
+print(ok)
+' "$requirement" "$expected" 2>/dev/null)"
+  [ "$got" = True ] && ok "credit-$label" || no "credit-$label" "requirement=$requirement result=$got"
+}
+for sel in 2 3 0 1; do
+  reset_logs; run "$MERC" --select "$sel" >"$WORK/credit-launch.out" 2>&1; rc=$?
+  [ "$rc" -eq 0 ] && ok "credit-selection-$sel-continues" || no "credit-selection-$sel-continues" "rc=$rc"
+  credit_check "selection-$sel-claude" 1 claude
+  credit_check "selection-$sel-codex" 2 codex
+done
+reset_logs; MERCURY_IDENTITY_FLAGS=0 run "$MERC" --select 3 >"$WORK/credit-off.out" 2>&1
+credit_check identity-off-claude 1 claude
+credit_check identity-off-codex 2 codex
+reset_logs; MTEST_CODEX_DEBUG_FAIL=1 run "$MERC" --select 3 >"$WORK/credit-fallback.out" 2>&1; rc=$?
+[ "$rc" -eq 0 ] && ok credit-render-failure-continues || no credit-render-failure-continues "rc=$rc"
+credit_check render-failure-prompt 2 fallback
+credit_check render-failure-claude 1 claude
+settings=$'{"env":{"CREDIT_FIXTURE":"literal $HOME `command`\\nline café"},"permissions":{"allow":["Read"]},"attribution":{"commit":"AI credit","pr":"AI footer"}}'
+printf '%s\n' "$settings" > "$WORK/rA/credit settings.json"
+for flags in "--settings '$settings'" '--settings "credit settings.json"' '--settings="credit settings.json"'; do
+  reset_logs; MERCURY_CLAUDE_FLAGS="$flags --append-system-prompt KEEP" run "$MERC" --select 3 >"$WORK/credit-settings.out" 2>&1; rc=$?
+  [ "$rc" -eq 0 ] && ok credit-settings-continues || no credit-settings-continues "rc=$rc"
+  credit_check settings-preserved 1 settings $'literal $HOME `command`\nline café'
+  credit_check user-append-preserved 1 append KEEP
+done
+cmp -s "$WORK/rA/credit settings.json" <(printf '%s\n' "$settings") && ok credit-original-settings-unchanged || no credit-original-settings-unchanged
+reset_logs; MERCURY_CLAUDE_FLAGS='--settings missing-fixture.json' run "$MERC" --select 3 >"$WORK/credit-missing.out" 2>&1; rc=$?
+{ [ "$rc" -eq 0 ] && grep -q 'preserving existing settings and continuing' "$WORK/credit-missing.out"; } && ok credit-settings-merge-failure-not-a-new-launch-gate || no credit-settings-merge-failure-not-a-new-launch-gate
+credit_check settings-merge-failure-policy 1 fallback
+reset_logs; MERCURY_CLAUDE_FLAGS='--name "--settings=not-a-setting"' run "$MERC" --select 3 >/dev/null 2>&1
+credit_check option-value-is-data 1 claude
+mint="$(pane_argv 1 | word_after --session-id)"
+reset_logs; MERCURY_CLAUDE_FLAGS="--resume $mint" run "$MERC" --select 3 >"$WORK/credit-resume.out" 2>&1; rc=$?
+[ "$rc" -eq 0 ] && ok credit-resume-continues || no credit-resume-continues "rc=$rc"
+credit_check resume-claude 1 claude
+credit_check resume-current-prompt 1 fallback
+# Old collaboration-local docs can still be selected. Current launch instructions
+# must explicitly supersede their agent signatures without editing those records.
+printf 'Legacy fixture: stamp every write with your agent name.\n' > "$H/.mercury/projects/alpha/STARTUP.md"
+reset_logs; run "$MERC" --select 3 >/dev/null 2>&1
+credit_check legacy-doc-claude 1 claude
+credit_check legacy-doc-codex 2 codex
+rm "$H/.mercury/projects/alpha/STARTUP.md"
+docs="$(python3 - "$ROOT" <<'PY'
+from pathlib import Path
+import sys
+r=Path(sys.argv[1]); paths=[r/'templates/workspace/generic'/n for n in ['STARTUP.md','PROTOCOL.md']]
+paths += [r/n for n in ['STARTUP.md','PROTOCOL.md'] if (r/n).is_file()]
+for p in paths:
+ s=p.read_text()
+ if 'Human-only credit' not in s or 'Use that name in every file' in s or 'Stamp every write' in s or '"<your-agent-name>:"' in s: print(p)
+PY
+)"
+[ -z "$docs" ] && ok credit-docs-human-only || no credit-docs-human-only "$docs"
+signatures="$(python3 - "$ROOT" <<'PY'
+from pathlib import Path
+import sys,re
+r=Path(sys.argv[1]); paths=[]
+for d in ['bin','templates','tests','packaging']:
+ paths.extend(p for p in (r/d).rglob('*') if p.is_file() and 'older-initializers' not in p.parts)
+paths.extend(r/n for n in ['install.sh','STARTUP.md','PROTOCOL.md','README.md'] if (r/n).is_file())
+signature=re.compile(r'(?:codex|claude-code)\s*(?:—|-|at)\s*20\d\d-\d\d-\d\d|author:\s*(?:codex|claude-code)',re.I)
+for p in paths:
+ try: lines=p.read_text().splitlines()
+ except UnicodeError: continue
+ for i,line in enumerate(lines,1):
+  if line.lstrip().startswith(('#','<!--')) and signature.search(line): print(f'{p}:{i}')
+  if p.suffix=='.md' and re.match(r'author:\s*(?:codex|claude-code)\s*$',line,re.I): print(f'{p}:{i}')
+PY
+)"
+[ -z "$signatures" ] && ok credit-no-maintained-product-signatures || no credit-no-maintained-product-signatures "$signatures"
+if [ "${MERCURY_CREDIT_TEST_ONLY:-0}" = 1 ]; then
+  printf '\ncredit: %d passed, %d failed\n' "$pass" "$fail"
+  [ "$fail" -eq 0 ]; exit $?
+fi
 
 # ---- S2-1: both pane commands carry the identity line; the line equals the binding; LIVE_CMD + panes carry it ----
 for sel in 2 3 0 1; do
@@ -171,9 +282,9 @@ rep="$(dry 3)"; want="$(expected_line "$rep" "$(launch_id_of)")"
 
 # ---- S2-2: kill switch; explicit autonomy-flag overrides keep the identity; the launch phrase is intact ----
 reset_logs; MERCURY_IDENTITY_FLAGS=0 run "$MERC" --select 3 >/dev/null 2>&1
-{ ! pane_argv 1 | grep -q -- '^--append-system-prompt$'; } && { ! pane_argv 2 | grep -q '^developer_instructions='; } \
-  && ok S2-2-kill-switch-removes-both-flags || no S2-2-kill-switch-removes-both-flags "$(cut -c1-160 "$TSK")"
-{ ! grep -q 'debug prompt-input' "$CXLOG"; } && ok S2-2-kill-switch-skips-resolver || no S2-2-kill-switch-skips-resolver "$(head -n 2 "$CXLOG")"
+{ ! pane_argv 1 | grep -q '^MERCURY identity:'; } && [ -z "$(pane_argv 2 | codex_di | toml_decode)" ] \
+  && ok S2-2-kill-switch-removes-identity-only || no S2-2-kill-switch-removes-identity-only
+grep -q 'debug prompt-input' "$CXLOG" && ok S2-2-credit-keeps-safe-instruction-composition || no S2-2-credit-keeps-safe-instruction-composition "$(head -n 2 "$CXLOG")"
 [ "$(live_argv | assignment MERCURY_IDENTITY_LINE)" = "" ] && ok S2-2-kill-switch-empty-live-line || no S2-2-kill-switch-empty-live-line
 reset_logs; MERCURY_CLAUDE_FLAGS='--model fixture-model' MERCURY_CODEX_FLAGS='--search' run "$MERC" --select 3 >/dev/null 2>&1
 rep="$(dry 3)"; want="$(expected_line "$rep" "$(launch_id_of)")"
@@ -230,7 +341,7 @@ rep="$(dry 3)"; want="$(expected_line "$rep" "$(launch_id_of)")"
 # the composed value spans two lines, so decode the LAST %q-quoted flag word of the pane command itself
 lastword="$(sed -n 1p "$TSK" | grep -o -- "--append-system-prompt \$'[^']*'" | tail -n 1 | sed 's/^--append-system-prompt //')"
 val=""; eval "val=$lastword" 2>/dev/null
-[ "$val" = "USER-APPEND"$'\n'"$want" ] && ok S2-3-claude-user-append-preserved || no S2-3-claude-user-append-preserved "last=[$(printf '%s' "$lastword" | cut -c1-100)]"
+[ "$(printf '%s\n' "$val" | without_credit)" = "USER-APPEND"$'\n'"$want" ] && ok S2-3-claude-user-append-preserved || no S2-3-claude-user-append-preserved "last=[$(printf '%s' "$lastword" | cut -c1-100)]"
 # real codex (skipped when unavailable): configured value from the fixture CODEX_HOME AND project-local config from
 # the SELECTED git project (not the caller's), composed and round-tripped through the real renderer
 REALCX="$(command -v codex 2>/dev/null || true)"; CXH="$WORK/cxhome"; mkdir -p "$CXH"
@@ -239,10 +350,10 @@ if [ -n "$REALCX" ] && CODEX_HOME="$CXH" "$REALCX" debug prompt-input </dev/null
   reset_logs; CODEX_HOME="$CXH" MERCURY_CODEX_BIN="$REALCX" run "$MERC" --select 3 >"$WORK/real.out" 2>&1; rc=$?
   rep="$(dry 3)"; want="$(expected_line "$rep" "$(launch_id_of)")"; raw="$(pane_argv 2 | codex_di)"
   got="$(cd "$WORK/rA" && CODEX_HOME="$CXH" "$REALCX" -c "developer_instructions=$raw" debug prompt-input </dev/null 2>/dev/null \
-    | python3 -c 'import sys,json; d=json.load(sys.stdin); print([m for m in d if m.get("role")=="developer"][0]["content"][0]["text"], end="")' 2>/dev/null)"
+    | python3 -c 'import sys,json; d=json.load(sys.stdin); print([m for m in d if m.get("role")=="developer"][0]["content"][0]["text"], end="")' 2>/dev/null | without_credit)"
   [ "$rc" -eq 0 ] && [ "$got" = "REAL-CONFIGURED"$'\n'"$want" ] && ok S2-3-real-codex-round-trip || no S2-3-real-codex-round-trip "rc=$rc raw=[$raw] got=[$got] $(tail -n 2 "$WORK/real.out" | tr '\n' ' ')"
   # project-local config: two trusted git projects with their own .codex/config.toml; the launcher runs from the
-  # caller project but must render the SELECTED project's instructions (codex B1 native-cwd reproducer)
+  # caller project but must render the SELECTED project's instructions (B1 native-cwd reproducer)
   CALLER="$WORK/caller"; mkdir -p "$CALLER"; git init -q "$CALLER" 2>/dev/null; git init -q "$WORK/rA" 2>/dev/null
   mkdir -p "$CALLER/.codex" "$WORK/rA/.codex"
   printf 'developer_instructions = "CALLER-INSTRUCTIONS"\n' > "$CALLER/.codex/config.toml"
@@ -362,7 +473,7 @@ if [ -f "$DIALOG" ]; then
     MTEST_DIALOG="$DIALOG" bash -c '
       set -u; source "$1" >/dev/null 2>&1; mkdir -p "$LIVE_DIR" "$COLLAB/state"
       CAPTURE="$MTEST_DIALOG"; SENDLOG="$COLLAB/state/sends"
-      # codex — 2026-09-23 — protocol_version: 1: fixture exposes a normal-input pane.
+      # 2026-09-23 — protocol_version: 1: fixture exposes a normal-input pane.
       tmux() { case "$1" in display-message) printf "0\n";; capture-pane) cat "$CAPTURE";; send-keys) printf "%s\n" "$*" >> "$SENDLOG";; *) :;; esac; }
       resolve_agent_pane() { printf "fixture-pane\n"; }
       reserve_auto_send() { return 0; }
@@ -564,7 +675,7 @@ for flag in $'--append-system-prompt "FIRST\\\nSECOND"' $'--append-system-prompt
 done
 [ "$tok_ok" = 1 ] && ok S2-18-tokenizer-backslash-boundaries-match-bash || no S2-18-tokenizer-backslash-boundaries-match-bash "$tok_out"
 
-# codex — 2026-09-11T17:12:00-05:00 — protocol_version: 1
+# 2026-09-11T17:12:00-05:00 — protocol_version: 1
 # S2-19: composition uses semantic option values, never strings belonging to another option.
 check_append_data() {
   local flags="$1" expected="$2" label="$3" out rc want got
@@ -574,7 +685,7 @@ check_append_data() {
 import sys
 a=sys.stdin.buffer.read().decode().split("\0")[:-1]
 # Mercury appends its own flag/value immediately before the startup prompt.
-print(bool(len(a)>=3 and a[-3]=="--append-system-prompt" and a[-2]==sys.argv[1]+"\n"+sys.argv[2]))
+print(bool(len(a)>=3 and a[-3]=="--append-system-prompt" and a[-2].split("\nMERCURY human-only credit:",1)[0]==sys.argv[1]+"\n"+sys.argv[2]))
 ' "$expected" "$want")"
   [ "$rc" -eq 0 ] && [ "$got" = True ] && ok "S2-19-$label" || no "S2-19-$label" "rc=$rc composed_matches=$got"
 }

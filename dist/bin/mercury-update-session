@@ -1,5 +1,5 @@
 #!/usr/bin/env perl
-# codex — 2026-09-21 — protocol_version: 1
+# 2026-09-21 — protocol_version: 1
 # Verified update shutdown and a terminal-independent worker. Core Perl only.
 use strict;
 use warnings;
