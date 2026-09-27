@@ -5,8 +5,7 @@
      Give this ENTIRE file to the Claude session (claude.ai, Claude Code, etc.) that holds the
      project context you want to transfer into Mercury. That session follows the instructions and
      produces ONE file — the Mercury Transfer Dossier — which you then hand to Mercury via the
-     `mercury import-context <dossier.md>` command. Menu option 1 is now Mercury-to-Mercury
-     repository and history transfer, not dossier intake. -->
+     "1. Import a project" menu option (drag-and-drop into an agent pane) or `mercury import`. -->
 
 ## Instructions for the Claude session (read all of this before writing anything)
 

@@ -160,16 +160,15 @@ out="$(in_pane b1 1 "$TEST_SHELL" "$MERC" whoami 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ "$(field "$out" mode)" = first-contact ] && [ "$(field "$out" record)" = "$C/project.md" ] && [ "$(field "$out" record_source)" = record ] && [ "$(field "$out" record_project_id)" = "$id" ] && [ "$(field "$out" record_state)" = provisional ] && [ "$(field "$out" collab)" = "$C" ] && [ -z "$(field "$out" repo)" ] \
   && ok B1-whoami-reports-the-record-being-configured || no B1-whoami-reports-the-record-being-configured "rc=$rc $(printf '%s' "$out" | grep '^mode=\|^record' | tr '\n' ' ')"
 
-# ---- B2: legacy context dossiers can still finalize a first-contact record in place.
-# Native menu 1 now launches the server picker (covered by mercury-transfer.test.sh).
-launch b2 --select 0; rc=$?
+# ---- B2: menu 1 (import) binds the same way, in import mode ----
+launch b2 --select 1; rc=$?
 id2="$(pane_env b2 1 MERCURY_PROJECT_ID)"; C2="$P/$id2"
-[ "$rc" -eq 0 ] && is_pid "$id2" && [ "$id2" != "$id" ] && [ "$(rf "$C2" state)" = provisional ] && [ "$(pane_env b2 1 MERCURY_FIRST_CONTACT)" = 1 ] && [ "$(pane_env b2 2 MERCURY_COLLAB)" = "$C2" ] \
-  && ok B2-context-intake-binds-its-own-provisional-record || no B2-context-intake-binds-its-own-provisional-record "rc=$rc id2=[$id2]"
-first_call_sees b2 "$id2" && ok B2-record-before-first-tmux-call || no B2-record-before-first-tmux-call "$(head -n 1 "$WORK/b2.calls" | cut -c1-120)"
+[ "$rc" -eq 0 ] && is_pid "$id2" && [ "$id2" != "$id" ] && [ "$(rf "$C2" state)" = provisional ] && [ "$(pane_env b2 1 MERCURY_IMPORT_MODE)" = 1 ] && [ -z "$(pane_env b2 1 MERCURY_FIRST_CONTACT)" ] && [ "$(pane_env b2 2 MERCURY_COLLAB)" = "$C2" ] && [ -n "$(pane_env b2 1 MERCURY_TRANSFER_SHEET)" ] \
+  && ok B2-import-mode-binds-its-own-provisional-record || no B2-import-mode-binds-its-own-provisional-record "rc=$rc id2=[$id2] $(tail -n 1 "$WORK/b2.out" | cut -c1-160)"
+first_call_sees b2 "$id2" && ok B2-import-record-before-first-tmux-call || no B2-import-record-before-first-tmux-call "$(head -n 1 "$WORK/b2.calls" | cut -c1-120)"
 il="$(pane_argv b2 1 | last_word_after --append-system-prompt)"; p2="$(pane_argv b2 1 | tail -n 1)"
-case "$il" in *"project_id=$id2 mode=first-contact collab=$C2 "*"record=$C2/project.md "*) ok B2-context-identity-line ;; *) no B2-context-identity-line "$(printf '%s' "$il" | cut -c1-160)" ;; esac
-case "$p2" in *"$C2/project.md"*) printf '%s' "$p2" | grep -qi 'in place' && ok B2-context-prompt-names-the-record || no B2-context-prompt-names-the-record "$(printf '%s' "$p2" | cut -c1-160)" ;; *) no B2-context-prompt-names-the-record "record path absent from the prompt" ;; esac
+case "$il" in *"project_id=$id2 mode=import collab=$C2 "*"record=$C2/project.md "*) ok B2-import-identity-line ;; *) no B2-import-identity-line "$(printf '%s' "$il" | cut -c1-160)" ;; esac
+case "$p2" in *"$C2/project.md"*) printf '%s' "$p2" | grep -q 'PROJECT IMPORT' && printf '%s' "$p2" | grep -qi 'in place' && ok B2-import-prompt-names-the-record || no B2-import-prompt-names-the-record "$(printf '%s' "$p2" | cut -c1-160)" ;; *) no B2-import-prompt-names-the-record "record path absent from the prompt" ;; esac
 
 # ---- B3: named creation (mercury new <label>) reserves slug(label) as the immutable id before launch ----
 LENV=(MERCURY_NEW_PROJECT=1 "MERCURY_PROJECT_LABEL=Gamma Delta"); launch b3 --select 0; rc=$?; LENV=()
@@ -412,7 +411,7 @@ LENV=("PATH=$DSHIM:$SHIM:$PATH" "MERCURY_CLAUDE_FLAGS=--resume $U1"); launch b21
 LENV=("PATH=$DSHIM:$SHIM:$PATH" "MERCURY_CLAUDE_FLAGS=--resume $U1 --fork-session"); launch b21c --select 0; rc=$?; LENV=()
 [ "$rc" -eq 2 ] && [ ! -s "$WORK/b21c.calls" ] && [ "$(snapshot "$P")" = "$before" ] && ok B21-fork-into-a-new-project-refused || no B21-fork-into-a-new-project-refused "rc=$rc $(tail -n 1 "$WORK/b21c.out" | cut -c1-140)"
 LENV=("PATH=$DSHIM:$SHIM:$PATH" "MERCURY_CLAUDE_FLAGS=--resume $U1"); launch b21d --select 1; rc=$?; LENV=()
-[ "$rc" -eq 2 ] && grep -qi "refusing.*resume" "$WORK/b21d.out" && [ ! -s "$WORK/b21d.calls" ] && [ "$(snapshot "$P")" = "$before" ] && ok B21-resume-into-an-import-session-refused || no B21-resume-into-an-import-session-refused "rc=$rc $(tail -n 1 "$WORK/b21d.out" | cut -c1-140)"
+[ "$rc" -eq 2 ] && [ ! -s "$WORK/b21d.calls" ] && [ "$(snapshot "$P")" = "$before" ] && ok B21-resume-into-an-import-session-refused || no B21-resume-into-an-import-session-refused "rc=$rc $(tail -n 1 "$WORK/b21d.out" | cut -c1-140)"
 LENV=(MERCURY_NEW_PROJECT=1 "MERCURY_PROJECT_LABEL=Twenty One" "MERCURY_CLAUDE_FLAGS=--resume $U1"); launch b21e --select 0; rc=$?; LENV=()
 [ "$rc" -eq 2 ] && [ ! -s "$WORK/b21e.calls" ] && [ ! -e "$P/twenty-one" ] && ok B21-resume-into-a-named-creation-refused || no B21-resume-into-a-named-creation-refused "rc=$rc $(tail -n 1 "$WORK/b21e.out" | cut -c1-140)"
 LENV=("PATH=$DSHIM:$SHIM:$PATH"); launch b21f --select 0; rc=$?; LENV=()
@@ -455,7 +454,7 @@ out="$(base env "PATH=$PSHIM:$SHIM:$PATH" MTEST_GATE_HIT="$WORK/gate25" "$TEST_S
 [ -f "$WORK/gate25" ] && [ "$rc" -ne 0 ] && [ "$(snapshot "$C25")" = "$before" ] && [ -f "$C25/imports/two-five-dossier.md" ] && [ -f "$C25/imports/other.md" ] \
   && ok B25-failed-publication-keeps-pre-existing-provenance || no B25-failed-publication-keeps-pre-existing-provenance "rc=$rc $(diff <(printf '%s\n' "$before") <(snapshot "$C25") | head -n 3 | tr '\n' ' ')"
 # the bound-session import path shares the recovery: a failed publication inside a new-project session is retryable
-launch b26 --select 0; id26="$(pane_env b26 1 MERCURY_PROJECT_ID)"; C26="$P/$id26"; mkdos "$WORK/d-26.md" "Two Six Imported" "$WORK/r26"; mkdir -p "$WORK/r26"
+launch b26 --select 1; id26="$(pane_env b26 1 MERCURY_PROJECT_ID)"; C26="$P/$id26"; mkdos "$WORK/d-26.md" "Two Six Imported" "$WORK/r26"; mkdir -p "$WORK/r26"
 before="$(snapshot "$C26")"; rm -f "$WORK/gate26"
 out="$(in_pane b26 1 env "PATH=$PSHIM:$SHIM:$PATH" MTEST_GATE_HIT="$WORK/gate26" "$TEST_SHELL" "$MERC" import "$WORK/d-26.md" 2>&1)"; rc=$?
 out2="$(in_pane b26 2 "$TEST_SHELL" "$MERC" import "$WORK/d-26.md" 2>&1)"; rc2=$?

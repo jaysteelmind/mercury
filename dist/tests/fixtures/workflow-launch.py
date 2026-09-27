@@ -10,7 +10,7 @@ def check(name,ok,detail=''):
 with tempfile.TemporaryDirectory(prefix='mercury-workflow-launch-') as td:
     h=Path(td);tools=h/'tools';tools.mkdir();socket=h/'tmux.sock';repo=h/'repo';repo.mkdir()
     env=dict(HOME=td,PATH=str(tools)+':/usr/bin:/bin',LANG='C.UTF-8',TERM='xterm-256color',SHELL='/bin/bash',
-        MERCURY_DISABLE_LOCAL_PROFILE='1',MERCURY_TELEMETRY_DISABLE='1',MERCURY_FORENSICS='0',MERCURY_NETWORK='0',
+        MERCURY_DISABLE_LOCAL_PROFILE='1',MERCURY_TELEMETRY_DISABLE='1',MERCURY_FORENSICS='0',
         MERCURY_ATTACH='0',MERCURY_IDENTITY_FLAGS='0',MERCURY_INITIAL_SEND_SETTLE_SECONDS='0',
         MERCURY_LIVE_POLL_SECONDS='1',MERCURY_BATON_RECONCILE_SECONDS='1',
         MERCURY_BATON_BACKOFF_BASE_SECONDS='1',MERCURY_BATON_BACKOFF_MAX_SECONDS='2',

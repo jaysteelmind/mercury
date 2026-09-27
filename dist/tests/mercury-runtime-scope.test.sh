@@ -44,7 +44,7 @@ case "${1:-}" in
   has-session) t="${3:-}"; t="${t#=}"; if [ "${MTEST_HAS_SESSION:-no}" = yes ] || [ -f "${MTEST_SESENV_DIR:-/nonexistent}/$t" ]; then exit 0; fi; exit 1 ;;
   new-session) env | grep '^MERCURY_' | cut -d= -f1 | LC_ALL=C sort > "${MTEST_TMUX_ENV:-/dev/null}"
     if [ -n "${MTEST_GATE:-}" ]; then case " $* " in *" -s ${MTEST_GATE_SESSION:-mercury-mercury} "*) : > "$MTEST_GATE"; end=$((SECONDS+30)); while [ ! -e "${MTEST_RESUME:?}" ]; do [ "$SECONDS" -lt "$end" ] || exit 92; sleep 0.05; done ;; esac; fi
-    printf '%%0%s\n' "${MTEST_SESSION_ID:+ $MTEST_SESSION_ID}" ;;
+    echo '%0' ;;
   split-window) if [ "${MTEST_SPLIT_FAIL:-no}" = yes ]; then echo 'size missing' >&2; exit 1; fi; echo '%1' ;;
   send-keys) if [ "${4:-}" = -l ]; then printf '%s\n' "$5" >> "${MTEST_SK:-/dev/null}"
       case "$5" in *mercury-live*" run") if [ -n "${MTEST_FAKE_COORD_PID:-}" ]; then d="$(printf '%s\n' "$5" | sed -n 's/.*MERCURY_LIVE_DIR=\([^ ]*\).*/\1/p')"; [ -n "$d" ] && mkdir -p "$d" && printf '%s\n' "$MTEST_FAKE_COORD_PID" > "$d/mercury-live.pid"; fi ;; esac; fi ;;
@@ -91,11 +91,10 @@ echo "$nout" | grep -q '^MERCURY_STUB .*--select 0' && ok S1-6-mercurynew-passes
 
 # ---- S1-3: a real (shimmed) launch: no exported MERCURY_* at new-session, -e session env, exact targets,
 #            explicit bindings on LIVE_CMD and the panes, launcher-written session file ----
-reset_logs; out="$(MTEST_SESSION_ID='$7' run "$MERC" --select 2 2>&1)"; rc=$?
+reset_logs; out="$(run "$MERC" --select 2 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ ! -s "$TENV" ] && ok S1-3-no-exported-mercury-vars-reach-tmux-server || no S1-3-server-env "rc=$rc names=$(tr '\n' ' ' < "$TENV") $(echo "$out" | tail -2)"
 grep -q '^TMUX new-session .*-s mercury-mercury' "$TLOG" && grep -q -- '-e MERCURY_LIVE_DIR=' "$TLOG" && grep -q -- '-e MERCURY_SESSION=mercury-mercury' "$TLOG" && grep -q -- '-e MERCURY_LAUNCH_ID=l-' "$TLOG" && ok S1-3-session-env-via-new-session-e || no S1-3-e "$(grep new-session "$TLOG" | head -1)"
 grep -q '^TMUX has-session -t =mercury-mercury' "$TLOG" && grep -q '^ATTACH attach -t =mercury-mercury' "$TLOG" && grep -q 'set-option -t =mercury-mercury' "$TLOG" && ! grep -qE '^TMUX (has-session|kill-session|set-option) -t mercury' "$TLOG" && ok S1-3-exact-session-targets || no S1-3-targets "$(grep -E '^(TMUX (has-session|kill-session|set-option)|ATTACH)' "$TLOG" | tr '\n' ' ' | cut -c1-300) | launcher: $(echo "$out" | tail -1 | cut -c1-160)"
-grep -qF 'set-option -t $7 @mercury_claude_pane %0' "$TLOG" && grep -qF 'set-option -t $7 @mercury_codex_pane %1' "$TLOG" && ok S1-3-transfer-pane-bindings-use-created-session-id || no S1-3-transfer-pane-bindings "$out"
 live_cmd="$(grep -E "mercury-live'? run" "$TSK" | tail -1)"
 echo "$live_cmd" | grep -q "MERCURY_LIVE_DIR=$SELF/state/live" && echo "$live_cmd" | grep -q 'MERCURY_SESSION=mercury-mercury' && echo "$live_cmd" | grep -q 'MERCURY_LAUNCH_ID=l-' && echo "$live_cmd" | grep -q 'MERCURY_PROJECT_ID=mercury' && ok S1-3-live-cmd-carries-explicit-binding || no S1-3-livecmd "$live_cmd"
 pane_cmd="$(grep 'MERCURY_AGENT=claude-code' "$TSK" | tail -1)"

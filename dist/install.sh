@@ -130,7 +130,7 @@ detect_package_manager() {
 package_hint() {
   local manager="$1" dep="$2"
   case "$dep" in
-    bash|git|tmux|perl|python3)
+    bash|git|tmux|perl)
       case "$manager" in
         brew) printf 'brew install %s\n' "$dep" ;;
         apt-get) printf 'apt-get install -y %s\n' "$dep" ;;
@@ -612,9 +612,6 @@ print_plan() {
   dependency "$package_manager" git git
   dependency "$package_manager" tmux tmux
   dependency "$package_manager" perl perl
-  dependency "$package_manager" python3 python3
-  dependency "$package_manager" ssh ssh
-  dependency "$package_manager" scp scp
   dependency "$package_manager" node node
   dependency "$package_manager" npm npm
   dependency "$package_manager" claude claude

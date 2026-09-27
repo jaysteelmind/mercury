@@ -542,9 +542,12 @@ values never pick a project; `--select <n>` and `MERCURY_PROJECT_SELECT=<n>` are
   record and collab are allocated before the agents start (`mercury new "<label>"` reserves the id
   `slug(label)`; a bare `0` gets `p-<stamp>`), the session is bound to that collab, and the registration the
   agents run finalizes the same record in place.
-- `1. Import a project` — choose an active Mercury server, authenticate with SSH, then select a project.
-  Mercury copies its complete repository and collaboration history before launching the agents.
-  You can also enter an SSH hostname or choose an offline archive. Never the default.
+- `1. Import a project` — transfer a project from an external Claude session. The agents launch with
+  `MERCURY_IMPORT_MODE=1`, offer you the transfer sheet (`templates/transfer/TRANSFER-SHEET.md`)
+  if you still need to produce the dossier, then wait — drag-and-drop your completed
+  `MERCURY-DOSSIER.md` into either agent pane and that agent validates and runs `mercury import`,
+  then continues the work in-session (v2 home: the import finalizes the session's own record in place).
+  Never the default — always an explicit choice.
 - `2. Mercury` — STATIC self mode, backed by `projects/mercury/project.md` in a v2 home and
   never an ordinary project menu row or legacy registry entry: work on the Mercury application
   itself. Both agents launch knowing the Operator intends to modify or learn about Mercury, with
@@ -566,93 +569,27 @@ including aliases. A first-contact or import session already IS the project's ow
 coordination stays in place after registration. `mercury doctor` still reports problematic legacy registry
 rows to support explicit migration.
 
-## Transferring a project between Mercury servers
+## Transferring a project from another Claude session
 
-Open updated Mercury on both computers. The source can stay at its project menu or inside an open
-project; both are discoverable as `mercury-<hostname>` (for example `mercury-spider`). On the receiving
-computer, choose **1. Import a project**. The screen labels **This computer** as the destination.
-Choose the source Mercury by number or displayed name, choose its project, then confirm the copy.
-Discovered servers supply their SSH account and port automatically; normal SSH authentication applies.
-The confirmation labels **Copy from** and **Copy to** and shows both destination paths. The repository
-defaults to `~/projects/<source folder>`; choose **C. Change destination** to edit that path or project ID.
-Existing repositories and project IDs are never overwritten or merged. Empty discovery explicitly says
-no other servers were found. Local hostnames/addresses and the current Mercury instance cannot be used
-as the remote source. Already-running older sessions need to be reopened after updating to advertise.
+To move work that lives in an external Claude session (claude.ai, another Claude Code instance, …)
+into Mercury with its context intact:
 
-Confirming the transfer first checks source file types, links, metadata and Git dependencies. A failed
-preflight leaves source sessions open. Mercury then saves and closes sessions writing the source
-repository and creates a verified snapshot, checking again for changes made during the save.
-The source repository and history remain intact. Both agents open the destination
-project with their saved roles, read its context, and the lead asks what is next or whether to resume.
-Old wakes, locks and execution grants are preserved as inert history; they cannot restart work.
-Once you assign a task, normal review handoffs and explicitly authorized autonomous work remain available.
-Importing does not require the Claude or Codex launchers. If a launcher is unavailable, the transfer
-still completes and Mercury reports that the project is saved without opening an agent session.
-Make the missing launcher available on PATH, then run `mercury` and select the imported project.
-`mercury import` opens the same transfer picker without starting agents afterward.
-
-The snapshot contains the registered repository, including `.git`, branches, stashes, staged changes,
-uncommitted/untracked/ignored/hidden files, and the project's Mercury record, notes, memory, plans and
-history. File contents, permission modes, modification times, internal links and supported extended
-attributes are preserved. Ownership becomes the receiving user. Do not edit the source with other tools
-while it is being snapshotted; a detected change aborts export. Python virtual environments are copied
-in full, including interpreter symlinks such as `.venv/bin/python -> /usr/bin/python3` and their aliases.
-Those links are preserved without reading, copying or executing the external interpreter. An environment
-is identified by its `pyvenv.cfg`; only its `bin/python`, `python3` and versioned Python interpreter
-links may point outside the project. Other external symlinks, external Git storage
-(including linked worktrees, alternates, partial clones, absolute core.worktree bindings and external Git
-configuration/storage paths), special files and unsupported metadata are diagnosed rather
-than silently omitted. External services, global credentials and conversation transcripts outside the
-selected project are not part of its files. Ignored project secrets such as `.env` **are** included.
-
-An imported Python environment is preserved evidence, not a portable installation. Its scripts and
-configuration may still contain source paths, and compiled packages may need a different Python or
-platform. The import result and destination brief identify environments to recreate before use. Keep
-the copied environment until any local changes have been recovered; recreate from the project's
-dependency declarations or lockfiles. Mercury does not delete it, rewrite its contents or install packages.
-
-Python 3.9+, SSH and SCP are required for transfers on both machines, with Mercury installed at the normal
-`~/.local/bin/mercury` path and SSH access enabled on the source. Both machines need a transfer-capable
-Mercury version. Discovery queries IPv4 multicast and local broadcast on UDP 49733 across active local
-interfaces. A startup menu or project session advertises while it is open; closing the last one removes
-its presence. Discovery lists names and endpoints only; project lists require SSH authentication.
-SSH host-key verification remains enabled. A server's persistent instance ID distinguishes duplicate
-hostnames and is checked again over SSH. If multicast is blocked or the server is across a VPN/subnet,
-choose **M. Connect by address**, then enter `user@source-hostname` or an IP, optionally with `:port`.
-This uses the source computer’s actual SSH address; the `mercury-` display label does not create a DNS
-name. **R** searches again and **Q** cancels. Set `MERCURY_NETWORK=0` before launching
-to disable advertising, or `MERCURY_SSH_PORT` for a nondefault advertised SSH port. Advanced discovery
-settings are `MERCURY_DISCOVERY_INTERFACE` (local IPv4), `MERCURY_DISCOVERY_GROUP` and
-`MERCURY_DISCOVERY_PORT`; peers must use the same group and port.
-
-Offline transfer uses the same verified format:
-
-```sh
-# On the source; --checkpoint saves and closes any active writers.
-mercury export my-project --output ~/my-project.mercury --checkpoint
-scp ~/my-project.mercury destination:~/
-# On the destination; preview is read-only.
-mercury import ~/my-project.mercury --dry-run
-mercury import ~/my-project.mercury
-# Then select the imported project from the Mercury menu.
-```
-
-The importer validates the full archive, stages both roots, then publishes the record only after the
-repository is complete. If interrupted between publications, follow its `mercury transfer recover <token>`
-instruction. Recovery checks retained files and refuses changes or collisions. Source archives are retained
-when a network transfer fails; their path is printed for retry. Successful network transfers remove the
-source cache. Private instance identity, transfer caches and journals live in `<home>/.transfer/` and never
-ship in an application update. `state/transfer.json` maps old paths to new ones; original machine-bound
-state and locks live under `imports/transfer-<id>/source-state` and `source-locks`. Native runtime is excluded.
-
-## Importing a context dossier
-
-The earlier external-Claude context feature remains available as
-`mercury import-context <dossier.md> [--dry-run] [--finalize <id>]` (`mercury import <dossier.md>` is a
-compatibility alias). Give the external session `templates/transfer/TRANSFER-SHEET.md`, then run this
-command on its completed dossier. This registers context for a repository already on this machine;
-it does not copy a remote repository. Dossier claims remain UNVERIFIED, with the original saved under
-`imports/`. Menu option 1 now opens the Mercury server/archive picker.
+1. Give that session the transfer sheet (`templates/transfer/TRANSFER-SHEET.md` — one file holding
+   the instructions and the dossier skeleton). It produces a single `MERCURY-DOSSIER.md`: project
+   name, repo path, a legacy collab-dir field (retained in dossier format 1 but ignored; Mercury keeps the
+   record at `<home>/projects/<id>`), mission, a concrete First Job, repo state, completed and
+   in-flight work, decisions with rejected alternatives, risks, verification commands, references.
+   No secrets — the sheet forbids them.
+2. Run `mercury`, choose `1. Import a project`, and drag-and-drop the dossier into either agent
+   pane (the agents offer to copy the sheet out for you first if you still need it, then wait).
+   The receiving agent runs `mercury import --dry-run` to show the plan, then `mercury import`, and
+   continues the work in the same session (v2 home: the import finalizes the session's own record in
+   place). Alternatively, run `mercury import <dossier.md> [--dry-run]` yourself and select the project
+   from the menu.
+3. Everything imported is treated as UNVERIFIED external claims: the record's brief labels it, the agents
+   verify against the repository before acting on it, and the original dossier is kept at
+   `<collab>/imports/<id>-dossier.md` for provenance (an identical existing copy is reused, a different one
+   is a conflict and is never overwritten). A dossier that fails validation writes nothing.
 
 ## Commands
 
@@ -664,9 +601,9 @@ it does not copy a remote repository. Dossier claims remain UNVERIFIED, with the
 - `mercury add-project "<name>" "<repo_dir>"` (v2 home) — register a project: its record and state-only
   collab at `<home>/projects/<slug>`. Inside a first-contact/import session it finalizes the session's own
   provisional record in place instead. `add-project --provisional [label]` allocates a provisional record
-  (the launcher's own route for menu 0 / `mercury new`); `add-project --finalize <id> "<name>"
+  (the launcher's own route for menu 0 / 1 / `mercury new`); `add-project --finalize <id> "<name>"
   "<repo_dir>"` completes one from any shell. Legacy homes require explicit migration first.
-- `mercury import-context <dossier.md> [--dry-run] [--finalize <id>]` — register (or, inside a first-contact/import
+- `mercury import <dossier.md> [--dry-run] [--finalize <id>]` — register (or, inside a first-contact/import
   session, finalize in place) a project from a completed Mercury Transfer Dossier (an external Claude
   session fills in `templates/transfer/TRANSFER-SHEET.md`). Fail-closed: a strict parse plus the full
   `add-project` guard set run before any write; `--dry-run` prints the plan and writes nothing, and it
@@ -674,13 +611,6 @@ it does not copy a remote repository. Dossier claims remain UNVERIFIED, with the
   First Job and context marked UNVERIFIED (agents verify against the repo before trusting it), and the
   dossier is copied to `<collab>/imports/<id>-dossier.md` for provenance. Fresh collabs get a neutral
   startup baseline; imported claims never become active batons or memory facts.
-- `mercury import` — open the server/archive picker. `mercury import <file.mercury> [--repo <path>]
-  [--id <new-id>] [--dry-run]` imports an archive; `mercury transfer import <file>` also accepts other filenames.
-- `mercury export <id> --output <file.mercury> [--checkpoint]` — create a complete verified project snapshot.
-- `mercury transfer discover [--seconds 2]` — list active local-network Mercury instances as JSON.
-- `mercury transfer pull <host> <id> [--user <user>] [--port 22] [--repo <path>] [--new-id <id>]
-  [--checkpoint]` — authenticated SSH/SCP transfer without the picker.
-- `mercury transfer recover <token>` — finish a retained, verified import after interruption.
 - `mercury init [DIR] [--layout v2] [--dry-run]` — Plain init creates a v2 home, ready for launch.
   An explicit DIR wins; otherwise it targets the home root (`~/.mercury` unless a home binding is set).
   `MERCURY_HOME` is accepted as a legacy alias for that root; a collaboration-only binding never picks the home.

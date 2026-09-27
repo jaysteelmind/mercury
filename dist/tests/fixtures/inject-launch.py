@@ -12,7 +12,7 @@ def check(name,ok,detail=''):
 with tempfile.TemporaryDirectory(prefix='mercury-inject-') as temp:
  h=Path(temp);tools=h/'tools';tools.mkdir();sock=h/'tmux';config=h/'tmux.conf'
  env=dict(HOME=temp,PATH=str(tools)+':/usr/bin:/bin',SHELL='/bin/bash',LANG='C.UTF-8',TERM='xterm-256color',
-          MERCURY_DISABLE_LOCAL_PROFILE='1',MERCURY_NETWORK='0',MERCURY_TELEMETRY_DISABLE='1',MERCURY_ATTACH='0',MERCURY_LAUNCH_CLAIM_WAIT_SECONDS='0')
+          MERCURY_DISABLE_LOCAL_PROFILE='1',MERCURY_TELEMETRY_DISABLE='1',MERCURY_ATTACH='0',MERCURY_LAUNCH_CLAIM_WAIT_SECONDS='0')
  def script(name,body):
   p=tools/name;p.write_text(body);p.chmod(0o755);return str(p)
  tmux=shutil.which('tmux');assert tmux

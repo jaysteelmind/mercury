@@ -272,29 +272,15 @@ record, see step 3), do ONLY this, in order, and nothing else:
 This OVERRIDES the "If no baton" path below.
 
 ## Project import — menu option 1
-Menu option 1 discovers active Mercury instances and copies the selected project's repository and
-Mercury history before launching either agent. Treat this as a **returning project**, with the following
-additional orientation:
-- Read `state/transfer.json` and `project.md` for the new repository path and source-to-destination path map.
-  Historical notes retain their original text; resolve old host paths through this map.
-- Roles are preserved. Both agents load context; the lead asks what task is next or whether unfinished
-  work should resume. An imported First Job, HANDOFF, plan or saved automatic policy is historical
-  context, not fresh execution permission.
-- Old queues, receipts, grants and locks are retained under `imports/transfer-*/source-state` and
-  `source-locks`. Never replay or restore them into active state. Machine runtime is excluded.
-- Ordinary explicit task activation and future autonomous handoffs remain available after orientation.
-  Do not ask for a dossier or register the already imported project again.
-
-## Legacy context dossier intake
-If your launch prompt says THIS IS PROJECT IMPORT (an older session with env `MERCURY_IMPORT_MODE=1`), the
+If your launch prompt says THIS IS PROJECT IMPORT (menu option `1`, env `MERCURY_IMPORT_MODE=1`), the
 Operator wants to transfer a project from an external Claude session. Do ONLY this, in order:
 1. **Align — no repo work, no baton.** As with first contact, do not read or modify any project repo.
 2. **Ask the Operator** for their completed transfer dossier (`MERCURY-DOSSIER.md`) — they can
    drag-and-drop the file into your pane. If they need the template first, copy the transfer sheet
    (`$MERCURY_TRANSFER_SHEET`, or `$MERCURY_APP/templates/transfer/TRANSFER-SHEET.md`) to a visible path such as `~/MERCURY-TRANSFER-SHEET.md`, tell them where it is, and WAIT for
    the completed dossier. No code work while waiting.
-3. **Import (one command each):** when a dossier path arrives, run `mercury import-context --dry-run <file>`
-   and show the Operator the plan, then `mercury import-context <file>` and report the result. The command is
+3. **Import (one command each):** when a dossier path arrives, run `mercury import --dry-run <file>`
+   and show the Operator the plan, then `mercury import <file>` and report the result. The command is
    fail-closed: on any validation error it writes NOTHING — relay the error and wait for a corrected
    dossier. Whichever agent receives the file runs the import; the other observes (a duplicate import
    refuses safely).
