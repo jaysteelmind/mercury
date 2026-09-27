@@ -10,7 +10,7 @@ def check(name,ok,detail=''):
  passed+=1;print('PASS '+name,flush=True)
 with tempfile.TemporaryDirectory(prefix='mercury-menu-') as tmp:
  h=Path(tmp);repo=h/'repo';repo.mkdir()
- env=dict(HOME=tmp,PATH='/usr/bin:/bin',LANG='C.UTF-8',TERM='xterm-256color',COLORTERM='truecolor',MERCURY_DISABLE_LOCAL_PROFILE='1',MERCURY_TELEMETRY_DISABLE='1',MERCURY_CLAUDE_BIN='/bin/true',MERCURY_CODEX_BIN='/bin/true')
+ env=dict(HOME=tmp,PATH='/usr/bin:/bin',LANG='C.UTF-8',TERM='xterm-256color',COLORTERM='truecolor',MERCURY_DISABLE_LOCAL_PROFILE='1',MERCURY_NETWORK='0',MERCURY_TELEMETRY_DISABLE='1',MERCURY_CLAUDE_BIN='/bin/true',MERCURY_CODEX_BIN='/bin/true')
  def run(*args):return subprocess.run([str(src/'bin/mercury'),*args],env=env,capture_output=True,text=True)
  p=subprocess.run([str(src/'bin/mercury-init'),str(h/'.mercury')],env=env,capture_output=True,text=True);assert p.returncode==0,p.stderr
  def terminal(args=('--dry-run',),extra=None,width=80,reply=None):

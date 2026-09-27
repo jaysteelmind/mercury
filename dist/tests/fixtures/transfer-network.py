@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-transfer-network-') as td:
  def script(name,body):
   p=tools/name;p.write_text(body);p.chmod(0o755);return str(p)
  script('tmux','#!/bin/sh\nexec '+shlex.quote(tmux)+' -S '+shlex.quote(str(sock))+' -f /dev/null "$@"\n')
- def env(h):return dict(HOME=str(h),PATH=str(tools)+':/usr/bin:/bin',SHELL='/bin/bash',LANG='C.UTF-8',TERM='xterm-256color',MERCURY_DISABLE_LOCAL_PROFILE='1',MERCURY_NETWORK='0',MERCURY_TELEMETRY_DISABLE='1',MERCURY_FORENSICS='0',MERCURY_SHUTDOWN_MESSAGE_SECONDS='.01',MERCURY_CLAUDE_BIN='/bin/true',MERCURY_CODEX_BIN='/bin/true')
+ def env(h):return dict(HOME=str(h),LOGNAME='fixture',PATH=str(tools)+':/usr/bin:/bin',SHELL='/bin/bash',LANG='C.UTF-8',TERM='xterm-256color',MERCURY_DISABLE_LOCAL_PROFILE='1',MERCURY_NETWORK='0',MERCURY_TELEMETRY_DISABLE='1',MERCURY_FORENSICS='0',MERCURY_SHUTDOWN_MESSAGE_SECONDS='.01',MERCURY_CLAUDE_BIN='/bin/true',MERCURY_CODEX_BIN='/bin/true')
  def run(h,*args,extra=None,timeout=35):return subprocess.run(list(map(str,args)),env={**env(h),**(extra or {})},text=True,capture_output=True,timeout=timeout)
  def mercury(h,*args,extra=None,timeout=35):return run(h,app/'bin/mercury',*args,extra=extra,timeout=timeout)
  def tx(*args):
@@ -78,8 +78,27 @@ shutil.copyfile(Path('''+repr(str(a))+''')/relative,args[-1])
    tx('respawn-pane','-k','-t',pane,cmd)
   p=run(a,app/'bin/mercury-team','set','codex','--expect-revision','0','--operator-request','Set fixture lead',extra=binding);check('form checkpoint team',p.returncode==0,p.stderr)
   check('source agents ready',wait(lambda:'gpt-test ready' in tx('capture-pane','-p','-t',dp)))
-  p=mercury(b,'transfer','pull','127.0.0.1','research','--user','fixture','--checkpoint',timeout=60)
-  check('SSH checkpoint, SCP download and import complete',p.returncode==0,p.stdout+p.stderr)
+  # Exercise the actual discovery picker, authenticated catalog, checkpoint and SCP in one flow.
+  master,slave=pty.openpty()
+  def child():os.setsid();import fcntl,termios;fcntl.ioctl(slave,termios.TIOCSCTTY,0)
+  ui=subprocess.Popen([str(app/'bin/mercury'),'import'],env={**env(b),**network},stdin=slave,stdout=slave,stderr=slave,preexec_fn=child);os.close(slave)
+  transcript=b'';data=b''
+  for prompt,reply in [('Choose source','1'),('Choose project','1'),('Import project?','y')]:
+   end=time.monotonic()+10
+   while time.monotonic()<end and prompt.encode() not in data:
+    if select.select([master],[],[],.1)[0]:
+     try:chunk=os.read(master,65536);data+=chunk;transcript+=chunk
+     except OSError:break
+   check('discovered import prompt '+prompt,prompt.encode() in data,data)
+   os.write(master,(reply+'\n').encode());data=b''
+  end=time.monotonic()+60
+  while time.monotonic()<end and ui.poll() is None:
+   if select.select([master],[],[],.1)[0]:
+    try:transcript+=os.read(master,65536)
+    except OSError:break
+  ui.wait(timeout=5);os.close(master)
+  check('SSH checkpoint, SCP download and import complete through discovered picker',ui.returncode==0,transcript)
+  check('discovery flow needs no username port or destination questions',all(x not in transcript for x in (b'SSH username',b'SSH port',b'Repository destination [')),transcript)
   dest=b/'.mercury/projects/research'
   check('actual lead checkpoint transferred',list((dest/'notes/codex').glob('shutdown-*.md')))
   check('repository copied with full contents',(b/'projects/Research/research.md').read_text()=='human research in progress\n')
@@ -93,14 +112,13 @@ shutil.copyfile(Path('''+repr(str(a))+''')/relative,args[-1])
   # Offline UI shares the verified importer and exits cancellation without a provisional project.
   before={x.name for x in (b/'.mercury/projects').iterdir()}
   master,slave=pty.openpty()
-  def child():os.setsid();import fcntl,termios;fcntl.ioctl(slave,termios.TIOCSCTTY,0)
   ui=subprocess.Popen([str(app/'bin/mercury'),'--select','1'],env={**env(b),**network},stdin=slave,stdout=slave,stderr=slave,preexec_fn=child);os.close(slave)
   data=b'';end=time.monotonic()+8
-  while time.monotonic()<end and b'Server:' not in data:
+  while time.monotonic()<end and b'Choose an action:' not in data:
    if select.select([master],[],[],.2)[0]:
     try:data+=os.read(master,65536)
     except OSError:break
-  check('startup option one opens server picker',b'IMPORT A MERCURY PROJECT' in data and b'Server:' in data,data)
+  check('startup option one opens server picker',b'IMPORT A MERCURY PROJECT' in data and b'Choose an action:' in data,data)
   os.write(master,b'q\n');ui.wait(timeout=5);os.close(master)
   check('cancel creates no project/session',ui.returncode==130 and {x.name for x in (b/'.mercury/projects').iterdir()}==before)
   archive=t/'menu.mercury';p=mercury(a,'export','research','--output',archive)
@@ -128,7 +146,7 @@ os.execv(sys.executable,[sys.executable,'''+repr(str(app/'tests/fixtures/workflo
   master,slave=pty.openpty()
   ui=subprocess.Popen([str(app/'bin/mercury'),'--select','1','--session','imported-menu'],env=launch,stdin=slave,stdout=slave,stderr=slave,preexec_fn=child);os.close(slave)
   data=b''
-  for prompt,reply in [('Server:','f'),('Project archive:',str(archive)),('Repository destination',''),('Project id',''),('Repository destination',str(b/'projects/menu-repo')),('Project id','menu-import'),('Import?','y')]:
+  for prompt,reply in [('Choose an action:','f'),('Project archive:',str(archive)),('Repository destination',''),('Project id',''),('Repository destination',str(b/'projects/menu-repo')),('Project id','menu-import'),('Import project?','y')]:
    end=time.monotonic()+10
    while time.monotonic()<end and prompt.encode() not in data:
     if select.select([master],[],[],.2)[0]:

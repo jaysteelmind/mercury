@@ -12,7 +12,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-actions-') as temp:
  tools=h/'tools';tools.mkdir()
  for name,body in [('tmux','exit 1'),('claude','exit 0'),('codex','exit 0')]:
   p=tools/name;p.write_text('#!/bin/sh\n'+body+'\n');p.chmod(0o755)
- env=dict(HOME=temp,PATH=str(tools)+':/usr/bin:/bin',SHELL='/bin/bash',LANG='C.UTF-8',TERM='xterm-256color',MERCURY_DISABLE_LOCAL_PROFILE='1',MERCURY_TELEMETRY_DISABLE='1')
+ env=dict(HOME=temp,PATH=str(tools)+':/usr/bin:/bin',SHELL='/bin/bash',LANG='C.UTF-8',TERM='xterm-256color',MERCURY_DISABLE_LOCAL_PROFILE='1',MERCURY_NETWORK='0',MERCURY_TELEMETRY_DISABLE='1')
  def run(*args,extra=None,cwd=None):return subprocess.run(['bash',str(src/'bin/mercury'),*args],env={**env,**(extra or {})},capture_output=True,text=True,timeout=20,cwd=cwd)
  p=run('init',str(home));check('initialize disposable home',p.returncode==0,p.stderr)
  p=run('add-project','Example',str(repo));check('create project',p.returncode==0,p.stderr)

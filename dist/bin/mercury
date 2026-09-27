@@ -2011,6 +2011,11 @@ case "${1:-}" in
   "")
     mercury_require_complete_home
     mercury_activate_pending_at_launch "$@"
+    # Menu presence is active Mercury too. The direct child exits when this launcher exits;
+    # the coordinator takes over advertising while the project's agents are running.
+    if [ "${MERCURY_NETWORK:-1}" != 0 ] && [ -t 2 ] && command -v python3 >/dev/null 2>&1 && [ -x "$SOURCE_ROOT/bin/mercury-transfer" ]; then
+      MERCURY_HOME="$HOME_ROOT" "$SOURCE_ROOT/bin/mercury-transfer" advertise --parent-pid "$$" </dev/null >/dev/null 2>&1 &
+    fi
     mercury_select_project
     if [ "$IMPORT_MODE" = 1 ]; then
       # Validate launch flags before an import can checkpoint the source or publish files.

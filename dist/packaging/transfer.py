@@ -23,6 +23,7 @@ import tarfile
 import tempfile
 import time
 import uuid
+from urllib.parse import urlsplit
 
 APP = Path(__file__).resolve().parent.parent
 FORMAT = 'mercury-project-v1'
@@ -674,33 +675,79 @@ def network_address():
     return group,port
 
 
+def network_interfaces():
+    """Read local interface addresses on Linux/macOS without a shell or extra package."""
+    class Addresses(ctypes.Structure):pass
+    Addresses._fields_=[('next',ctypes.POINTER(Addresses)),('name',ctypes.c_char_p),('flags',ctypes.c_uint),
+                       ('addr',ctypes.c_void_p),('netmask',ctypes.c_void_p),('broadcast',ctypes.c_void_p),('data',ctypes.c_void_p)]
+    libc=ctypes.CDLL(None,use_errno=True);head=ctypes.POINTER(Addresses)()
+    libc.getifaddrs.argtypes=[ctypes.POINTER(ctypes.POINTER(Addresses))];libc.getifaddrs.restype=ctypes.c_int
+    libc.freeifaddrs.argtypes=[ctypes.POINTER(Addresses)]
+    def address(ptr):
+        if not ptr:return None
+        raw=ctypes.string_at(ptr,16)
+        family=raw[1] if sys.platform=='darwin' else int.from_bytes(raw[:2],sys.byteorder)
+        return socket.inet_ntoa(raw[4:8]) if family==socket.AF_INET else None
+    if libc.getifaddrs(ctypes.byref(head)):raise OSError(ctypes.get_errno(),'Cannot read network interfaces')
+    rows=[]
+    try:
+        item=head
+        while item:
+            a=item.contents;ip=address(a.addr)
+            if ip and a.flags&1:
+                rows.append({'name':os.fsdecode(a.name),'address':ip,'broadcast':address(a.broadcast) if a.flags&2 else None,
+                             'multicast':bool(a.flags&(0x8000 if sys.platform=='darwin' else 0x1000))})
+            item=a.next
+    finally:libc.freeifaddrs(head)
+    return rows
+
+
+def discovery_interfaces():
+    interface=os.environ.get('MERCURY_DISCOVERY_INTERFACE','0.0.0.0');ipaddress.IPv4Address(interface)
+    if interface!='0.0.0.0':return [{'name':'selected','address':interface,'broadcast':None,'multicast':True}]
+    rows=[r for r in network_interfaces() if not ipaddress.ip_address(r['address']).is_loopback and (r['multicast'] or r['broadcast'])]
+    return rows or [{'name':'default','address':'0.0.0.0','broadcast':None,'multicast':True}]
+
+
 def network_socket(listener=False):
     group,port=network_address();s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM,socket.IPPROTO_UDP)
-    s.setsockopt(socket.IPPROTO_IP,socket.IP_MULTICAST_TTL,1)
-    interface=os.environ.get('MERCURY_DISCOVERY_INTERFACE','0.0.0.0');ipaddress.IPv4Address(interface)
-    if interface!='0.0.0.0':s.setsockopt(socket.IPPROTO_IP,socket.IP_MULTICAST_IF,socket.inet_aton(interface))
-    if listener:
-        s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(('',port))
-        s.setsockopt(socket.IPPROTO_IP,socket.IP_ADD_MEMBERSHIP,socket.inet_aton(group)+socket.inet_aton(interface))
-    else:s.bind(('',0))
-    s.settimeout(.25);return s
+    try:
+        s.setsockopt(socket.IPPROTO_IP,socket.IP_MULTICAST_TTL,1)
+        s.setsockopt(socket.SOL_SOCKET,socket.SO_BROADCAST,1)
+        if listener:
+            s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(('',port))
+            rows=discovery_interfaces();joined=0;error=None
+            for row in rows:
+                if not row['multicast']:continue
+                try:
+                    s.setsockopt(socket.IPPROTO_IP,socket.IP_ADD_MEMBERSHIP,socket.inet_aton(group)+socket.inet_aton(row['address']));joined+=1
+                except OSError as e:error=e
+            if not joined and not any(r['broadcast'] for r in rows):raise error or OSError('No discovery interface available')
+        else:s.bind(('',0))
+        s.settimeout(.25);return s
+    except BaseException:s.close();raise
 
 
-def advertise(home):
+def advertise(home,parent_pid=None):
     """One supervised contender per active coordinator. Only one holds the instance lock."""
     if os.environ.get('MERCURY_NETWORK','1')=='0':return
     state=private_dir(home/'.transfer');ident=instance(home,True)
     fd=os.open(state/'advertise.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
     try:
-        try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        except BlockingIOError:time.sleep(2);return
+        while True:
+            if parent_pid is not None and os.getppid()!=parent_pid:return
+            try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB);break
+            except BlockingIOError:
+                if parent_pid is None:time.sleep(2);return
+                time.sleep(.25)
         with network_socket(True) as s:
             name='mercury-'+socket.gethostname().split('.')[0];user=getpass.getuser();last=0;active=False;offers={}
             ssh_port=int(os.environ.get('MERCURY_SSH_PORT','22'))
             while True:
+                if parent_pid is not None and os.getppid()!=parent_pid:return
                 now=time.monotonic()
                 if now-last>1:
-                    active=bool(tmux_sessions(home));last=now
+                    active=parent_pid is not None or bool(tmux_sessions(home));last=now
                     if not active:return
                 try:data,addr=s.recvfrom(2049)
                 except socket.timeout:continue
@@ -716,15 +763,29 @@ def advertise(home):
 
 def discover(home,seconds=2):
     if not 0<seconds<=15:fail('discovery duration must be 0..15 seconds')
-    nonce=uuid.uuid4().hex;seen={};own=instance(home)
+    nonce=uuid.uuid4().hex;seen={}
+    interfaces=discovery_interfaces()
     with network_socket() as s:
         query=dumps({'protocol':'mercury-discovery-v1','kind':'query','nonce':nonce}).encode();end=time.monotonic()+seconds;next_send=0
         while time.monotonic()<end:
-            if time.monotonic()>=next_send:s.sendto(query,network_address());next_send=time.monotonic()+.7
+            if time.monotonic()>=next_send:
+                sent=0;error=None
+                for row in interfaces:
+                    if row['multicast']:
+                        try:
+                            s.setsockopt(socket.IPPROTO_IP,socket.IP_MULTICAST_IF,socket.inet_aton(row['address']))
+                            s.sendto(query,network_address());sent+=1
+                        except OSError as e:error=e
+                    if row['broadcast']:
+                        try:s.sendto(query,(row['broadcast'],network_address()[1]));sent+=1
+                        except OSError as e:error=e
+                if not sent:raise error or OSError('No discovery interface available')
+                next_send=time.monotonic()+.7
             try:data,addr=s.recvfrom(2049)
             except socket.timeout:continue
             offer=parse_offer(data,addr[0],nonce)
-            if offer and offer['instance']!=own:seen[offer['instance']]=offer
+            # A menu advertiser may create the home identity during this first query.
+            if offer and offer['instance']!=instance(home):seen[offer['instance']]=offer
     return sorted(seen.values(),key=lambda p:(p['name'],p['host']))
 
 
@@ -745,6 +806,14 @@ def remote(host,user,port,request):
     if not isinstance(value,dict) or value.get('protocol')!=FORMAT:fail('remote Mercury does not support project transfer v1')
     if value.get('error'):fail(value['error'])
     return value
+
+
+def source_catalog(home,host,user,port,expected=None):
+    cat=remote(host,user,port,{'protocol':FORMAT,'op':'catalog','instance':expected})
+    if not re.fullmatch('[a-f0-9]{32}',cat.get('instance','')) or not clean(cat.get('name')) or not isinstance(cat.get('projects'),list):fail('Invalid source Mercury catalog')
+    if cat['instance']==instance(home):fail('You connected to this Mercury. Choose the other computer that holds the project.')
+    if expected and cat['instance']!=expected:fail('Source Mercury changed; search again before importing')
+    return cat
 
 
 def rpc(home):
@@ -775,7 +844,7 @@ def rpc(home):
 def pull(home,host,user,port,id,repo=None,newid=None,expected=None,save=False):
     address=endpoint(host,user,port)
     # Authentication and instance validation precede the source checkpoint.
-    cat=remote(host,user,port,{'protocol':FORMAT,'op':'catalog','instance':expected})
+    cat=source_catalog(home,host,user,port,expected)
     entries=cat.get('projects')
     if not isinstance(entries,list) or not any(p.get('id')==id for p in entries if isinstance(p,dict)):fail('source project no longer available')
     selected=next(p for p in entries if p.get('id')==id)
@@ -831,48 +900,105 @@ def choose_destination(tty,home,manifest):
         except TransferError as e:print(str(e)+'\nChoose another destination, or Q to cancel.',file=tty,flush=True)
 
 
+def local_source(host):
+    names={socket.gethostname().lower(),socket.gethostname().split('.')[0].lower(),'localhost'}
+    if host.lower() in names or host.lower()=='mercury-'+socket.gethostname().split('.')[0].lower():return True
+    local={r['address'] for r in network_interfaces()}
+    try:addresses={a[4][0].split('%')[0] for a in socket.getaddrinfo(host,None,type=socket.SOCK_STREAM)}
+    except socket.gaierror:return False  # SSH may resolve a configured host alias; instance check still applies.
+    return any(ipaddress.ip_address(a).is_loopback or a in local for a in addresses)
+
+
+def manual_source(value):
+    try:
+        parsed=urlsplit('ssh://'+value);host=parsed.hostname;user=parsed.username or getpass.getuser();port=parsed.port or 22
+        if not host or parsed.password or parsed.path or parsed.query or parsed.fragment:raise ValueError
+        endpoint(host,user,port)
+    except ValueError:fail('Enter the other computer\'s address, such as user@server or user@192.168.1.20:22.')
+    if local_source(host):fail('That is this computer. Choose the other computer that holds the project.')
+    return {'host':host,'user':user,'port':port,'instance':None,'name':host}
+
+
+def confirm_destination(tty,home,manifest,source):
+    try:plan=destination_plan(home,manifest)
+    except TransferError as e:
+        print(str(e),file=tty);plan=choose_destination(tty,home,manifest)
+    while True:
+        print(f"\nCOPY PROJECT: {plan['name']}\nCopy from: {source}\nCopy to: mercury-{socket.gethostname().split('.')[0]} (this computer)\nRepository: {plan['repo']}\nMercury history: {plan['collab']}\nSource files stay on the source computer. Active source sessions will save and close.\nDestination agents will read the project and ask what to do next.",file=tty,flush=True)
+        answer=ask(tty,'Import project? Y yes / C change destination / B back','b').lower()
+        if answer in ('y','yes'):return plan
+        if answer=='c':plan=choose_destination(tty,home,manifest)
+        elif answer in ('b','n','no'):return None
+        else:print('Choose Y to copy, C to change destination, or B to go back.',file=tty)
+
+
+def choose_project(tty,projects):
+    while True:
+        for i,item in enumerate(projects,1):
+            if not isinstance(item,dict) or not clean(item.get('name')):fail('Invalid project in source catalog')
+            project_id(item.get('id'))
+            if not clean(item.get('repo_name')) or '/' in item['repo_name']:fail('Invalid source repository name')
+            print(f"  {i}. {item['name']}  ({'open; will save before copying' if item.get('active') else 'saved'})",file=tty)
+        choice=ask(tty,'Choose project (number or name; B back)')
+        if choice.lower()=='b':return None
+        if choice.isdigit() and 1<=int(choice)<=len(projects):return projects[int(choice)-1]
+        matches=[p for p in projects if choice.casefold() in (p['name'].casefold(),p['id'].casefold())]
+        if len(matches)==1:return matches[0]
+        print('Choose a project from this list; use its number if names repeat.',file=tty)
+
+
 def browse(home):
     with Terminal() as tty:
         while True:
-            print('\nIMPORT A MERCURY PROJECT\nLooking for active Mercury servers on this network...',file=tty,flush=True)
+            print(f'\nIMPORT A MERCURY PROJECT\nThis computer: mercury-{socket.gethostname().split(".")[0]} (destination)\nCopy a project from another Mercury to this computer.\n\nSearching for source computers...',file=tty,flush=True)
             try:peers=discover(home)
             except OSError as e:print('Discovery unavailable: '+str(e),file=tty);peers=[]
-            for i,p in enumerate(peers,1):print(f"{i}. {p['name']} ({p['host']})",file=tty)
-            print('M. Enter SSH server   F. Import archive file   R. Refresh   Q. Cancel',file=tty)
-            choice=ask(tty,'Server').lower()
-            if choice=='r':continue
-            if choice=='f':
-                path=Path(ask(tty,'Project archive')).expanduser()
-                with verified_archive(path) as (_,m,_):
-                    plan=choose_destination(tty,home,m)
-                print(f"Import {plan['name']}\nRepository: {plan['repo']}\nMercury history: {plan['collab']}\nSource files are retained.",file=tty)
-                if ask(tty,'Import? y/n','n').lower()!='y':continue
-                result=import_project(home,path,plan['id'],plan['repo']);print(result['id']);return
-            if choice=='m':p={'host':ask(tty,'SSH hostname'),'user':getpass.getuser(),'port':22,'instance':None}
-            elif choice.isdigit() and 1<=int(choice)<=len(peers):p=peers[int(choice)-1]
-            else:print('Choose a listed server or M/F/R/Q.',file=tty);continue
-            user=ask(tty,'SSH username',p['user']);host=p['host'];port=int(ask(tty,'SSH port',str(p['port'])))
-            cat=remote(host,user,port,{'protocol':FORMAT,'op':'catalog','instance':p['instance']})
-            projects=cat.get('projects',[])
-            for i,item in enumerate(projects,1):
-                if not clean(item.get('name')):fail('invalid project name in remote catalog')
-                print(f"{i}. {item['name']} ({'running; save required' if item.get('active') else 'saved'})",file=tty)
-            if not projects:print('No exportable projects on this Mercury.',file=tty);continue
-            choice=ask(tty,'Project number')
-            if not choice.isdigit() or not 1<=int(choice)<=len(projects):continue
-            item=projects[int(choice)-1];project_id(item['id'])
-            if not clean(item.get('repo_name')) or '/' in item['repo_name']:fail('invalid repository name')
-            preview=choose_destination(tty,home,{'project_id':item['id'],'repo_name':item['repo_name'],'project_name':item['name'],'transfer_id':'pending','entries':{},'source_host':host})
-            print(f"\nImport {item['name']} from {host}\nRepository: {preview['repo']}\nMercury history: {preview['collab']}\nSource sessions writing this repository will save and close. Source files remain intact.\nThe destination agents will load context and wait for your next task.",file=tty)
-            if ask(tty,'Import? y/n','n').lower()!='y':continue
-            result=pull(home,host,user,port,item['id'],preview['repo'],preview['id'],cat['instance'],True)
-            print(result['id']);return
+            if peers:
+                print('\nCOPY FROM — available source computers',file=tty)
+                for i,p in enumerate(peers,1):print(f"  {i}. {p['name']}  —  {p['host']}",file=tty)
+            else:
+                print('\nNo other Mercury servers found.\nOn the computer holding your project, open updated Mercury and leave its menu or project open.\nBoth computers must share a local network that allows discovery. Across a VPN or another network, use M.',file=tty)
+            print('\nR. Search again   M. Connect by address   F. Import saved archive   Q. Cancel',file=tty)
+            choice=ask(tty,'Choose source (number or name)' if peers else 'Choose an action')
+            if choice.lower()=='r':continue
+            try:
+                if choice.lower()=='f':
+                    path=Path(ask(tty,'Project archive')).expanduser()
+                    with verified_archive(path) as (_,m,_):plan=confirm_destination(tty,home,m,'archive '+str(path))
+                    if not plan:continue
+                    result=import_project(home,path,plan['id'],plan['repo'])
+                else:
+                    matches=[p for p in peers if choice.casefold()==p['name'].casefold()]
+                    if choice.isdigit() and 1<=int(choice)<=len(peers):p=peers[int(choice)-1]
+                    elif len(matches)==1:p=matches[0]
+                    elif len(matches)>1:
+                        print('Several computers have this name. Choose its number.',file=tty);continue
+                    else:
+                        if choice.isdigit():print('Choose a number from the source list.',file=tty);continue
+                        p=manual_source(ask(tty,'Source address (user@hostname or IP; optional :port)') if choice.lower()=='m' else choice)
+                    user=p['user'];host=p['host'];port=p['port']
+                    print(f"\nConnecting to {p['name']} as {user}...",file=tty,flush=True)
+                    cat=source_catalog(home,host,user,port,p['instance']);projects=cat['projects']
+                    print(f"\nCopy from: {cat['name']} ({host}), account {user}",file=tty)
+                    if not projects:
+                        print(f'No projects registered for this account on {cat["name"]}. Choose another source or use M with the account that owns the project.',file=tty);continue
+                    item=choose_project(tty,projects)
+                    if not item:continue
+                    m={'project_id':item['id'],'repo_name':item['repo_name'],'project_name':item['name'],'transfer_id':'pending','entries':{},'source_host':host}
+                    plan=confirm_destination(tty,home,m,cat['name'])
+                    if not plan:continue
+                    result=pull(home,host,user,port,item['id'],plan['repo'],plan['id'],cat['instance'],True)
+                print(f"\nImported {plan['name']} to this computer.\nRepository: {plan['repo']}\nMercury history: {plan['collab']}",file=tty,flush=True)
+                print(result['id']);return
+            except (TransferError,OSError,ValueError,subprocess.TimeoutExpired) as e:
+                print('\nUnable to import: '+str(e)+'\nChoose another source or use M with user@hostname:port.',file=tty,flush=True)
 
 
 def main():
     parser=argparse.ArgumentParser(description='Verified Mercury project transfer over SSH')
     parser.add_argument('--home',required=True);sub=parser.add_subparsers(dest='command',required=True)
-    sub.add_parser('catalog');sub.add_parser('rpc');sub.add_parser('advertise');sub.add_parser('browse')
+    sub.add_parser('catalog');sub.add_parser('rpc');sub.add_parser('browse')
+    a=sub.add_parser('advertise');a.add_argument('--parent-pid',type=int)
     d=sub.add_parser('discover');d.add_argument('--seconds',type=float,default=2)
     e=sub.add_parser('export');e.add_argument('id');e.add_argument('--output',required=True);e.add_argument('--checkpoint',action='store_true')
     i=sub.add_parser('import');i.add_argument('archive');i.add_argument('--id');i.add_argument('--repo');i.add_argument('--dry-run',action='store_true')
@@ -883,7 +1009,7 @@ def main():
     elif args.command=='import':output(import_project(home,args.archive,args.id,args.repo,args.dry_run))
     elif args.command=='catalog':output(catalog(home))
     elif args.command=='rpc':output(rpc(home))
-    elif args.command=='advertise':advertise(home)
+    elif args.command=='advertise':advertise(home,args.parent_pid)
     elif args.command=='discover':output(discover(home,args.seconds))
     elif args.command=='browse':browse(home)
     elif args.command=='recover':output(recover(home,args.token))

@@ -568,11 +568,16 @@ rows to support explicit migration.
 
 ## Transferring a project between Mercury servers
 
-Run Mercury on the source, then choose **1. Import a project** on the destination. Active instances
-appear as `mercury-<hostname>` (for example `mercury-spider`). Select a server, authenticate with SSH,
-and choose a project. The preview shows the destination repository and Mercury history paths.
-The default repository is `~/projects/<source folder>`; edit it and the project ID if needed.
-Existing repositories and project IDs are never overwritten or merged.
+Open updated Mercury on both computers. The source can stay at its project menu or inside an open
+project; both are discoverable as `mercury-<hostname>` (for example `mercury-spider`). On the receiving
+computer, choose **1. Import a project**. The screen labels **This computer** as the destination.
+Choose the source Mercury by number or displayed name, choose its project, then confirm the copy.
+Discovered servers supply their SSH account and port automatically; normal SSH authentication applies.
+The confirmation labels **Copy from** and **Copy to** and shows both destination paths. The repository
+defaults to `~/projects/<source folder>`; choose **C. Change destination** to edit that path or project ID.
+Existing repositories and project IDs are never overwritten or merged. Empty discovery explicitly says
+no other servers were found. Local hostnames/addresses and the current Mercury instance cannot be used
+as the remote source. Already-running older sessions need to be reopened after updating to advertise.
 
 Confirming the transfer saves and closes Mercury sessions writing the source repository, then creates a
 verified snapshot. The source repository and history remain intact. Both agents open the destination
@@ -596,11 +601,14 @@ selected project are not part of its files. Ignored project secrets such as `.en
 
 Python 3.9+, SSH and SCP are required for transfers on both machines, with Mercury installed at the normal
 `~/.local/bin/mercury` path and SSH access enabled on the source. Both machines need a transfer-capable
-Mercury version. Discovery uses IPv4 multicast on UDP 49733, scoped to the local network, while a Mercury
-session is active. Discovery lists names and endpoints only; project lists require SSH authentication.
+Mercury version. Discovery queries IPv4 multicast and local broadcast on UDP 49733 across active local
+interfaces. A startup menu or project session advertises while it is open; closing the last one removes
+its presence. Discovery lists names and endpoints only; project lists require SSH authentication.
 SSH host-key verification remains enabled. A server's persistent instance ID distinguishes duplicate
 hostnames and is checked again over SSH. If multicast is blocked or the server is across a VPN/subnet,
-choose **M. Enter SSH server**. **R** refreshes and **Q** cancels. Set `MERCURY_NETWORK=0` before launching
+choose **M. Connect by address**, then enter `user@source-hostname` or an IP, optionally with `:port`.
+This uses the source computer’s actual SSH address; the `mercury-` display label does not create a DNS
+name. **R** searches again and **Q** cancels. Set `MERCURY_NETWORK=0` before launching
 to disable advertising, or `MERCURY_SSH_PORT` for a nondefault advertised SSH port. Advanced discovery
 settings are `MERCURY_DISCOVERY_INTERFACE` (local IPv4), `MERCURY_DISCOVERY_GROUP` and
 `MERCURY_DISCOVERY_PORT`; peers must use the same group and port.
