@@ -217,23 +217,20 @@ def sha_file(path):
         for chunk in iter(lambda:f.read(1024*1024),b''):h.update(chunk)
     return h.hexdigest()
 
-def inventory(roots):
+def inventory(roots,hash_files=True):
     entries={};inodes={}
     for prefix,root in roots.items():
         def walk(path,name):
             if name=='collab/state/live' or name.startswith('collab/state/live/'):return
             st=path.lstat();mode=stat.S_IMODE(st.st_mode)
+            safe_member(name)
+            if mode>0o777 or st.st_mtime_ns<0:fail('unsupported file metadata: '+str(path))
             entry={'mode':mode,'mtime_ns':st.st_mtime_ns,'xattrs':xattrs(path)}
             if stat.S_ISLNK(st.st_mode):
-                target=os.readlink(path);resolved=path.resolve()
-                if not any(resolved==r or r in resolved.parents for r in roots.values()):
-                    fail('external symlink dependency: '+str(path)+' -> '+target+'; include it inside the project before exporting')
-                entry.update(type='link',target=target)
-                for key,r in roots.items():
-                    if resolved==r or r in resolved.parents:entry['resolved']=key+'/'+str(resolved.relative_to(r));break
+                entry.update(type='link',target=os.readlink(path))
             elif stat.S_ISDIR(st.st_mode):entry['type']='dir'
             elif stat.S_ISREG(st.st_mode):
-                entry.update(type='file',size=st.st_size,sha256=sha_file(path))
+                entry.update(type='file',size=st.st_size,sha256=sha_file(path) if hash_files else None)
                 inode=(st.st_dev,st.st_ino)
                 if st.st_nlink>1 and inode in inodes:entry['hardlink']=inodes[inode]
                 else:inodes[inode]=name
@@ -242,6 +239,7 @@ def inventory(roots):
             if entry['type']=='dir':
                 for child in sorted(path.iterdir()):walk(child,name+'/'+child.name)
         walk(root,prefix)
+    source_links({'source_repo':str(roots['repo']),'source_collab':str(roots['collab']),'entries':entries},assign=True)
     return entries
 
 
@@ -277,8 +275,13 @@ def export_project(home,id,out,save=False):
     out=Path(out).absolute()
     if out.exists() or out.is_symlink():fail('export destination already exists')
     if any(r==out or r in out.parents for r in (repo,collab)):fail('export must be outside the selected project')
-    if save:checkpoint(home,repo)
     roots={'repo':repo,'collab':collab}
+    if save:
+        # Preflight is read-only and does not hash large files or hold the admission
+        # lock while agents save. Check again after shutdown for any intervening edits.
+        try:git_dependencies(repo);inventory(roots,hash_files=False)
+        except (TransferError,OSError) as e:fail('Transfer preflight failed; source sessions were not asked to close: '+str(e))
+        checkpoint(home,repo)
     # Existing admission checks share this lock. Already-admitted launchers are detected below.
     with locked(home/'.mercury-home.lock'):
         ensure_idle(home,repo);git_dependencies(repo)
@@ -345,13 +348,54 @@ def bound_path(roots,name):
     return str(PurePosixPath(roots[prefix])/rest)
 
 
-def source_links(m):
+def python_runtime(entries,name,resolved):
+    """Recognize only venv interpreter links; never inspect or execute their targets."""
+    p=PurePosixPath(name)
+    interpreter=r'python(?:[23](?:\.\d+)*[dt]?)?'
+    return (name.startswith('repo/') and p.parent.name=='bin' and
+            re.fullmatch(interpreter,p.name) and
+            entries.get(str(p.parent.parent/'pyvenv.cfg'),{}).get('type')=='file' and
+            resolved.startswith('/') and posixpath.normpath(resolved)==resolved and
+            re.fullmatch(interpreter,PurePosixPath(resolved).name))
+
+
+def python_environments(m):
+    return sorted(str(PurePosixPath(n).parent.relative_to('repo')) for n,e in m['entries'].items()
+                  if n.startswith('repo/') and n.endswith('/pyvenv.cfg') and e['type']=='file')
+
+
+def environment_notice(plan):
+    environments=plan.get('python_environments',[])
+    if not environments:return ''
+    return ('Recreate these Python environments before using them on this computer: '+', '.join(environments)+
+            '. Their original files and interpreter links were preserved; source paths, Python versions and installed packages may differ here.')
+
+
+def source_links(m,assign=False):
     roots={'repo':m['source_repo'],'collab':m['source_collab']}
     kinds={bound_path(roots,n):e['type'] for n,e in m['entries'].items()}
     links={bound_path(roots,n):e['target'] for n,e in m['entries'].items() if e['type']=='link'}
     for n,e in m['entries'].items():
-        if e['type']=='link' and virtual_resolve(bound_path(roots,n),links,kinds)!=bound_path(roots,str(PurePosixPath(e['resolved']))):
-            fail('symlink target does not match its verified internal destination: '+n)
+        if e['type']!='link':continue
+        if not clean(e['target'],8192):fail('invalid symlink: '+n)
+        resolved=virtual_resolve(bound_path(roots,n),links,kinds);internal=None
+        for prefix,root in roots.items():
+            if resolved==root or resolved.startswith(root+'/'):internal=prefix+resolved[len(root):];break
+        if internal is not None:
+            if internal not in m['entries']:fail('dangling symlink dependency: '+n)
+            if 'runtime' in e:fail('invalid runtime link: '+n)
+            expected=internal
+        else:
+            if not python_runtime(m['entries'],n,resolved):
+                fail('external symlink dependency: '+bound_path(roots,n)+' -> '+e['target']+'; include it inside the project before exporting')
+            direct=posixpath.normpath(posixpath.join(posixpath.dirname(bound_path(roots,n)),e['target']))
+            if not e['target'].startswith('/') and not any(direct==r or direct.startswith(r+'/') for r in roots.values()):
+                fail('relative external interpreter link cannot retain its meaning: '+n)
+            expected=resolved
+            if assign:e['runtime']='python'
+            elif e.get('runtime')!='python':fail('missing Python runtime link declaration: '+n)
+        if assign:e['resolved']=expected
+        elif str(PurePosixPath(e['resolved']))!=expected:fail('symlink target does not match its verified destination: '+n)
 
 
 def link_bindings(m,finals):
@@ -362,7 +406,10 @@ def link_bindings(m,finals):
         target=None
         for prefix,root in roots.items():
             if absolute==root or absolute.startswith(root+'/'):target=prefix+absolute[len(root):];break
-        if target is None:fail('symlink depends on paths outside the project: '+n)
+        if target is None:
+            if e.get('runtime')=='python' and e['target'].startswith('/'):
+                bindings[n]=e['target'];continue
+            fail('symlink depends on paths outside the project: '+n)
         origin=relocated(m,n);mapped=relocated(m,target)
         if not e['target'].startswith('/') and n.split('/')[0]==target.split('/')[0] and origin==n and mapped==target:
             bindings[n]=e['target']  # Preserve link chains, including their future behavior.
@@ -370,7 +417,8 @@ def link_bindings(m,finals):
     kinds={bound_path(finals,relocated(m,n)):e['type'] for n,e in m['entries'].items()}
     links={bound_path(finals,relocated(m,n)):v for n,v in bindings.items()}
     for n in bindings:
-        expected=bound_path(finals,relocated(m,str(PurePosixPath(m['entries'][n]['resolved']))))
+        e=m['entries'][n]
+        expected=e['resolved'] if e.get('runtime')=='python' else bound_path(finals,relocated(m,str(PurePosixPath(e['resolved']))))
         if virtual_resolve(bound_path(finals,relocated(m,n)),links,kinds)!=expected:
             fail('symlink cannot retain its meaning at this destination: '+n)
     return bindings
@@ -399,6 +447,7 @@ def verified_archive(path):
         for name,e in entries.items():
             safe_member(name)
             if not isinstance(e,dict) or e.get('type') not in ('dir','file','link'):fail('invalid archive entry')
+            if 'hardlink' in e and e['type']!='file':fail('hardlink declaration on non-file')
             if not isinstance(e.get('mode'),int) or e['mode']<0 or e['mode']>0o777:fail('unsupported special permission bits')
             if not isinstance(e.get('mtime_ns'),int) or e['mtime_ns']<0:fail('invalid timestamp')
             parent=str(PurePosixPath(name).parent)
@@ -406,9 +455,12 @@ def verified_archive(path):
             if e['type']=='link':
                 target=e.get('target');resolved=e.get('resolved')
                 if not clean(target,8192) or not isinstance(resolved,str):fail('invalid symlink')
-                resolved=str(PurePosixPath(resolved))
-                safe_member(resolved)
-                if resolved not in entries:fail('dangling or external symlink dependency')
+                if 'runtime' not in e:
+                    resolved=str(PurePosixPath(resolved))
+                    safe_member(resolved)
+                    if resolved not in entries:fail('dangling or external symlink dependency')
+                elif e['runtime']!='python':fail('unsupported runtime link')
+            elif 'runtime' in e:fail('runtime declaration on non-link')
             if e['type']=='file':
                 if not isinstance(e.get('size'),int) or e['size']<0 or not re.fullmatch('[a-f0-9]{64}',e.get('sha256','')):fail('invalid file metadata')
                 if 'hardlink' in e:
@@ -462,7 +514,8 @@ def destination_plan(home,m,id=None,repo=None):
         if p.exists() or p.is_symlink():fail('destination already exists; choose another --id/--repo: '+str(p))
     if m['entries']:link_bindings(m,{'repo':str(repo),'collab':str(collab)})
     return {'id':id,'repo':str(repo),'collab':str(collab),'name':m['project_name'],'transfer_id':m['transfer_id'],
-            'bytes':sum(e.get('size',0) for e in m['entries'].values()),'source_host':m['source_host']}
+            'bytes':sum(e.get('size',0) for e in m['entries'].values()),'source_host':m['source_host'],
+            'python_environments':python_environments(m)}
 
 
 def extract(tf,m,members,repo,collab):
@@ -484,8 +537,8 @@ def extract(tf,m,members,repo,collab):
         p=dest(name)
         if 'hardlink' in e:os.link(dest(e['hardlink']),p)
         elif e['type']=='link':
-            # Bind every link to a verified internal target; cross-root links use FINAL paths later.
-            p.symlink_to(os.path.relpath(dest(e['resolved']),p.parent))
+            # File writes are complete. External interpreter links are never followed.
+            p.symlink_to(e['target'] if e.get('runtime')=='python' else os.path.relpath(dest(e['resolved']),p.parent))
     return roots
 
 
@@ -536,6 +589,9 @@ def prepare_import(home,m,plan,repo,collab):
         if re.search('^'+k+':',header,re.M):header=re.sub('^'+k+':.*$',lambda _:k+': '+v,header,flags=re.M)
         else:header+='\n'+k+': '+v
     (collab/'project.md').write_text(header+sep+body+'\n\n## Transferred project\n\nRepository and Mercury history imported from '+m['source_host']+'. Both agents must orient, then the lead asks what is next or whether to resume unfinished work. Imported history is not permission to restart a task.\n')
+    notice=environment_notice(plan)
+    if notice:
+        with (collab/'project.md').open('a') as f:f.write('\n'+notice+'\n')
     (state/'transfer.json').write_text(dumps({'format':FORMAT,'source_instance':m['source_instance'],'transfer_id':m['transfer_id'],'source_project_id':m['project_id'],'resume':'ask','paths':{m['source_repo']:plan['repo'],m['source_collab']:plan['collab']}}))
     # Rebind Git pointer files contained entirely inside the transferred checkout.
     for d,dirs,files in os.walk(repo,followlinks=False):
@@ -989,9 +1045,10 @@ def browse(home):
                     if not plan:continue
                     result=pull(home,host,user,port,item['id'],plan['repo'],plan['id'],cat['instance'],True)
                 print(f"\nImported {plan['name']} to this computer.\nRepository: {plan['repo']}\nMercury history: {plan['collab']}",file=tty,flush=True)
+                if environment_notice(result):print(environment_notice(result),file=tty,flush=True)
                 print(result['id']);return
             except (TransferError,OSError,ValueError,subprocess.TimeoutExpired) as e:
-                print('\nUnable to import: '+str(e)+'\nChoose another source or use M with user@hostname:port.',file=tty,flush=True)
+                print('\nUnable to import: '+str(e)+'\nReview the error above, then retry or choose another project.',file=tty,flush=True)
 
 
 def main():

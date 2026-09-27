@@ -38,6 +38,19 @@ with tempfile.TemporaryDirectory(prefix='mercury-transfer-') as tmp:
  (repo/'absolute-chain').symlink_to(repo/'alias/data')
  (repo/'project-context').symlink_to(collab/'notes/codex/kept.md')
  (collab/'state/note-link').symlink_to('../notes/codex/kept.md')
+ # A real Python venv includes external interpreter links and internal aliases.
+ p=subprocess.run([sys.executable,'-m','venv','--without-pip','--symlinks',str(repo/'.venv')],env=env(a),text=True,capture_output=True)
+ check('create real source virtual environment',p.returncode==0,p.stderr)
+ (repo/'.venv/bin/local-tool').write_text('#!'+str(repo/'.venv/bin/python')+'\n# human local tool\n')
+ # The destination need not have the source runtime installed to preserve its files.
+ absent=repo/'custom environment';(absent/'bin').mkdir(parents=True)
+ (absent/'pyvenv.cfg').write_text('home = /opt/mercury-fixture-missing\nversion = 3.99\n')
+ (absent/'bin/python').symlink_to('/opt/mercury-fixture-missing/python3.99')
+ (absent/'bin/python3').symlink_to('python')
+ runtime=t/'external-bin/python3.99';runtime.parent.mkdir()
+ runtime.write_text('#!/bin/sh\ntouch '+str(t/'unexpected-execution')+'\n');runtime.chmod(0o751)
+ (absent/'bin/python3.99').symlink_to(runtime)
+ runtime_before=(runtime.read_bytes(),runtime.stat())
  p=run(a,'transfer','catalog');check('catalog command exists',p.returncode==0,p.stderr)
  catalog=json.loads(p.stdout);check('catalog has only registered user projects',[x['id'] for x in catalog['projects']]==['my-project'],catalog)
  archive=t/'project.mercury';before=digest(repo);history=digest(collab);status=git('status','--porcelain=v1');head=git('rev-parse','HEAD')
@@ -47,6 +60,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-transfer-') as tmp:
  p=run(b,'import',archive,'--dry-run');check('import preview',p.returncode==0,p.stdout+p.stderr)
  check('preview writes nothing',digest(b)==b_before)
  plan=json.loads(p.stdout);check('default repo is receiving home/projects',plan['repo']==str(dest),plan)
+ check('preview identifies environments needing recreation',plan.get('python_environments')==['.venv','custom environment'],plan)
  p=run(b,'import',archive);check('import archive',p.returncode==0,p.stdout+p.stderr)
  result=json.loads(p.stdout);target=b/'.mercury/projects/my-project'
  expected={**before,'absolute-chain':('L','alias/data'),'project-context':('L',os.path.relpath(target/'notes/codex/kept.md',dest))}
@@ -61,6 +75,9 @@ with tempfile.TemporaryDirectory(prefix='mercury-transfer-') as tmp:
  check('inert history retains original permissions',preserved.stat().st_mode&0o777==0o600)
  check('relocated state links still reach their original data',(preserved.parent/'note-link').read_bytes()==(collab/'notes/codex/kept.md').read_bytes())
  check('new record points to receiving repository','repo_dir: $HOME/projects/my app\n' in (target/'project.md').read_text())
+ check('destination brief explains preserved environment portability','Recreate these Python environments before using them on this computer' in (target/'project.md').read_text())
+ check('missing runtime is preserved without dereferencing',(dest/'custom environment/bin/python').is_symlink() and not (dest/'custom environment/bin/python').exists())
+ check('external runtime never executed or modified',not (t/'unexpected-execution').exists() and runtime.read_bytes()==runtime_before[0] and runtime.stat().st_mtime_ns==runtime_before[1].st_mtime_ns and runtime.stat().st_mode==runtime_before[1].st_mode)
  new_status=subprocess.check_output(['git','-C',str(dest),'status','--porcelain=v1'],env=env(b),text=True).strip()
  check('Git staging and dirty state unchanged',new_status==status)
  check('Git commit retained',subprocess.check_output(['git','-C',str(dest),'rev-parse','HEAD'],text=True).strip()==head)
@@ -101,6 +118,37 @@ with tempfile.TemporaryDirectory(prefix='mercury-transfer-') as tmp:
    tf.addfile(m,io.BytesIO(body) if body is not None else None)
  p=run(b,'import',hostile,'--id','hostile','--repo',b/'projects/hostile','--dry-run')
  check('forged link destination rejected without writes',p.returncode!=0 and digest(b)==before_b,p.stdout+p.stderr)
+ for label,entry,target_value in [('runtime flag on arbitrary link','repo/link','/usr/bin/python3'),('runtime flag pointing to unrelated file','repo/.venv/bin/python','/etc/passwd')]:
+  forged=t/(label.replace(' ','-')+'.mercury')
+  with tarfile.open(forged,'w') as tf:
+   for m,body in members:
+    m=copy.copy(m)
+    if m.name=='manifest.json':
+     data=json.loads(body);data['entries'][entry].update(target=target_value,resolved=target_value,runtime='python');body=json.dumps(data).encode();m.size=len(body)
+    elif m.name==entry:m.linkname=target_value
+    tf.addfile(m,io.BytesIO(body) if body is not None else None)
+  p=run(b,'import',forged,'--id','forged','--repo',b/'projects/forged','--dry-run')
+  check(label+' rejected without writes',p.returncode!=0 and digest(b)==before_b,p.stdout+p.stderr)
+ nested=t/'runtime-link-traversal.mercury';child='repo/.venv/bin/python/overwrite'
+ with tarfile.open(nested,'w') as tf:
+  for m,body in members:
+   m=copy.copy(m)
+   if m.name=='manifest.json':
+    data=json.loads(body);data['entries'][child]=copy.deepcopy(data['entries']['repo/tracked']);body=json.dumps(data).encode();m.size=len(body)
+   tf.addfile(m,io.BytesIO(body) if body is not None else None)
+  body=next(body for m,body in members if m.name=='repo/tracked');m=tarfile.TarInfo(child);m.size=len(body);tf.addfile(m,io.BytesIO(body))
+ p=run(b,'import',nested,'--id','nested','--repo',b/'projects/nested')
+ check('payload cannot traverse an accepted runtime link',p.returncode!=0 and digest(b)==before_b,p.stdout+p.stderr)
+ mixed=t/'mixed-runtime-link.mercury'
+ with tarfile.open(mixed,'w') as tf:
+  for m,body in members:
+   m=copy.copy(m)
+   if m.name=='manifest.json':
+    data=json.loads(body);data['entries']['repo/custom environment/bin/python3.99']['hardlink']='repo/../../../source user/outside';body=json.dumps(data).encode();m.size=len(body)
+   tf.addfile(m,io.BytesIO(body) if body is not None else None)
+ outside_before=(a/'outside').stat()
+ p=run(b,'import',mixed,'--id','mixed','--repo',b/'projects/mixed')
+ check('mixed symbolic and hardlink metadata cannot touch external files',p.returncode!=0 and digest(b)==before_b and (a/'outside').stat().st_mode==outside_before.st_mode,p.stdout+p.stderr)
  invalid=t/'invalid-record.mercury'
  bad_record=next(body for m,body in members if m.name=='collab/project.md').replace(b'protocol_version: 1',b'protocol_version: 9')
  with tarfile.open(invalid,'w') as tf:

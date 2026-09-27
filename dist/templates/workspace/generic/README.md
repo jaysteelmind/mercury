@@ -579,8 +579,10 @@ Existing repositories and project IDs are never overwritten or merged. Empty dis
 no other servers were found. Local hostnames/addresses and the current Mercury instance cannot be used
 as the remote source. Already-running older sessions need to be reopened after updating to advertise.
 
-Confirming the transfer saves and closes Mercury sessions writing the source repository, then creates a
-verified snapshot. The source repository and history remain intact. Both agents open the destination
+Confirming the transfer first checks source file types, links, metadata and Git dependencies. A failed
+preflight leaves source sessions open. Mercury then saves and closes sessions writing the source
+repository and creates a verified snapshot, checking again for changes made during the save.
+The source repository and history remain intact. Both agents open the destination
 project with their saved roles, read its context, and the lead asks what is next or whether to resume.
 Old wakes, locks and execution grants are preserved as inert history; they cannot restart work.
 Once you assign a task, normal review handoffs and explicitly authorized autonomous work remain available.
@@ -593,11 +595,21 @@ The snapshot contains the registered repository, including `.git`, branches, sta
 uncommitted/untracked/ignored/hidden files, and the project's Mercury record, notes, memory, plans and
 history. File contents, permission modes, modification times, internal links and supported extended
 attributes are preserved. Ownership becomes the receiving user. Do not edit the source with other tools
-while it is being snapshotted; a detected change aborts export. External symlinks, external Git storage
+while it is being snapshotted; a detected change aborts export. Python virtual environments are copied
+in full, including interpreter symlinks such as `.venv/bin/python -> /usr/bin/python3` and their aliases.
+Those links are preserved without reading, copying or executing the external interpreter. An environment
+is identified by its `pyvenv.cfg`; only its `bin/python`, `python3` and versioned Python interpreter
+links may point outside the project. Other external symlinks, external Git storage
 (including linked worktrees, alternates, partial clones, absolute core.worktree bindings and external Git
 configuration/storage paths), special files and unsupported metadata are diagnosed rather
 than silently omitted. External services, global credentials and conversation transcripts outside the
 selected project are not part of its files. Ignored project secrets such as `.env` **are** included.
+
+An imported Python environment is preserved evidence, not a portable installation. Its scripts and
+configuration may still contain source paths, and compiled packages may need a different Python or
+platform. The import result and destination brief identify environments to recreate before use. Keep
+the copied environment until any local changes have been recovered; recreate from the project's
+dependency declarations or lockfiles. Mercury does not delete it, rewrite its contents or install packages.
 
 Python 3.9+, SSH and SCP are required for transfers on both machines, with Mercury installed at the normal
 `~/.local/bin/mercury` path and SSH access enabled on the source. Both machines need a transfer-capable
