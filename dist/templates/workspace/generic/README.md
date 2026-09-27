@@ -579,6 +579,10 @@ verified snapshot. The source repository and history remain intact. Both agents 
 project with their saved roles, read its context, and the lead asks what is next or whether to resume.
 Old wakes, locks and execution grants are preserved as inert history; they cannot restart work.
 Once you assign a task, normal review handoffs and explicitly authorized autonomous work remain available.
+Importing does not require the Claude or Codex launchers. If a launcher is unavailable, the transfer
+still completes and Mercury reports that the project is saved without opening an agent session.
+Make the missing launcher available on PATH, then run `mercury` and select the imported project.
+`mercury import` opens the same transfer picker without starting agents afterward.
 
 The snapshot contains the registered repository, including `.git`, branches, stashes, staged changes,
 uncommitted/untracked/ignored/hidden files, and the project's Mercury record, notes, memory, plans and

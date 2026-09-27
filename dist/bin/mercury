@@ -40,6 +40,7 @@ SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd -P)"
 SOURCE_ROOT="${MERCURY_SOURCE_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 REGISTRATION_JSON="" # Only this launch's interactive form may provide a request.
 REGISTRATION_LEAD=""
+IMPORT_COMPLETED=0
 MENU_NOTICE=""
 MENU_FOCUS_ID=""
 . "$SCRIPT_DIR/mercury-install-state.sh"
@@ -2014,8 +2015,10 @@ case "${1:-}" in
     if [ "$IMPORT_MODE" = 1 ]; then
       # Validate launch flags before an import can checkpoint the source or publish files.
       # A new destination cannot inherit a native conversation from another binding.
-      (mercury_apply_pick; resolve_startup_doc; resolve_launch_profile; check_prereqs; mercury_parse_flags; mercury_native_conversation_guard) || exit $?
+      # Agent executables are needed only to open the project after the transfer.
+      (mercury_apply_pick; resolve_startup_doc; resolve_launch_profile; mercury_parse_flags; mercury_native_conversation_guard) || exit $?
       imported_id="$(MERCURY_HOME="$HOME_ROOT" "$SOURCE_ROOT/bin/mercury-transfer" browse)" || exit $?
+      IMPORT_COMPLETED=1
       mercury_load_rows
       imported_selection=""
       for imported_index in "${!rowids[@]}"; do
@@ -2036,7 +2039,14 @@ esac
 
 resolve_startup_doc
 resolve_launch_profile
-check_prereqs
+if ! (check_prereqs); then
+  if [ "$IMPORT_COMPLETED" = 1 ]; then
+    printf 'mercury: import completed for "%s". Agent session not started; repository and Mercury history are saved.\n' "$PICKED_NAME" >&2
+    printf 'mercury: make the required launch tools available, then run `mercury` and select "%s".\n' "$PICKED_NAME" >&2
+    exit 0
+  fi
+  exit 1
+fi
 # S2: the pane flags are parsed ONCE (refusing before any side effect); provenance and identity are computed
 # BEFORE any runtime reservation or tmux work (a slow renderer can never hold a claim; a refused native resume
 # never touches tmux).
