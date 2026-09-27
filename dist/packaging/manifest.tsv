@@ -42,3 +42,5 @@ collaboration-history	prefix	memory/	local durable collaboration memory
 collaboration-history	prefix	notes/	private/proposal notes
 collaboration-history	prefix	reviews/	design and validation history
 collaboration-history	prefix	artifacts/	task artifacts and validation captures
+
+local-state	prefix	.transfer/	private project transfer cache, transactions and network instance identity

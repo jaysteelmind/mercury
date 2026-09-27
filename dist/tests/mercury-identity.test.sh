@@ -184,7 +184,8 @@ print(ok)
 ' "$requirement" "$expected" 2>/dev/null)"
   [ "$got" = True ] && ok "credit-$label" || no "credit-$label" "requirement=$requirement result=$got"
 }
-for sel in 2 3 0 1; do
+# Menu 1 now imports before launching; real imported identity/credit is covered by mercury-transfer.test.sh.
+for sel in 2 3 0; do
   reset_logs; run "$MERC" --select "$sel" >"$WORK/credit-launch.out" 2>&1; rc=$?
   [ "$rc" -eq 0 ] && ok "credit-selection-$sel-continues" || no "credit-selection-$sel-continues" "rc=$rc"
   credit_check "selection-$sel-claude" 1 claude
@@ -257,7 +258,8 @@ if [ "${MERCURY_CREDIT_TEST_ONLY:-0}" = 1 ]; then
 fi
 
 # ---- S2-1: both pane commands carry the identity line; the line equals the binding; LIVE_CMD + panes carry it ----
-for sel in 2 3 0 1; do
+# Menu 1 now imports before launching; real imported identity/credit is covered by mercury-transfer.test.sh.
+for sel in 2 3 0; do
   case "$sel" in 2) tag=self ;; 3) tag=project ;; 0) tag=first-contact ;; 1) tag=import ;; esac
   export MERCURY_PROJECT_LABEL="identity-$tag"
   rep="$(dry "$sel")"; reset_logs; run "$MERC" --select "$sel" >"$WORK/launch.out" 2>&1; rc=$?

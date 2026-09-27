@@ -285,7 +285,7 @@ mercury_apply_selection() {
   if [ "$sel" -eq 0 ]; then
     FIRST_CONTACT=1; return 0
   fi
-  # 1 = import a project: agent-driven dossier intake.
+  # 1 = import a project: native network/archive picker before agent launch.
   if [ "$sel" -eq 1 ]; then
     IMPORT_MODE=1; return 0
   fi
@@ -730,7 +730,7 @@ usage() {
 usage: mercury [--profile generic|trusted] [add-project <name> <repo> | add-project --provisional [label] | add-project --finalize <id> <name> <repo>|import <dossier.md> [--dry-run] [--finalize <id>]|init [DIR] [--dry-run] [--layout v2] [--refresh]|migrate layout (--dry-run|--confirm|--rollback)|migrate status|new [label]|sessions|resume <id> [--full]|plan <command>|doctor [--profile live|generic]|whoami|forensics <command>|package ...|update ...|release ...|--check [--profile live|generic]|--dry-run|--help]
 
 With no arguments, shows the PROJECT MENU: 0. Register a new project (agent-driven onboarding),
-1. Import a project (agents receive a completed Mercury Transfer Dossier; MERCURY_IMPORT_MODE=1),
+1. Import a project (discover active Mercury servers, copy the repository and project history),
 2. Mercury (work on the application itself; MERCURY_SELF=1), then registered projects from 3 onward,
 regardless of the directory you launched from. Launch, registration and import require a complete v2 home.
 Missing homes name explicit init; legacy homes name migrate layout --dry-run; incomplete homes name repair,
@@ -750,7 +750,17 @@ uses the current directory and never prompts for project details in the shell.
                        provisional record in place; add-project --provisional [label] allocates such a record
                        (the launcher's route), add-project --finalize <id> <name> <repo> completes one from any
                        shell; import --finalize <id> <dossier.md> does the same from a dossier.
-  import <dossier.md> [--dry-run]
+  import               choose an active Mercury server or local project archive.
+  export <id> --output <file.mercury> [--checkpoint]
+                       snapshot a complete repository and Mercury history; checkpoint saves/closes live writers.
+  import <file.mercury> [--id <new-id>] [--repo <destination>] [--dry-run]
+                       verify and copy a project; default repository is ~/projects/<source folder>.
+                       Existing destinations are never merged. Both agents orient before the lead asks what is next.
+  transfer pull <host> <id> [--user <user>] [--port <port>] [--checkpoint]
+                       import over SSH/SCP; --repo and --new-id override destination defaults.
+  transfer discover | transfer recover <token>
+                       list active local-network servers or complete an interrupted publication.
+  import-context <dossier.md> [--dry-run] [--finalize <id>]
                        register a project from a completed Mercury Transfer Dossier (produced by an
                        external Claude session following templates/transfer/TRANSFER-SHEET.md).
                        Fail-closed: a strict parse + the full add-project guard set run before any
@@ -1897,10 +1907,38 @@ case "${1:-}" in
     mercury_add_project_v2 "$1" "$2"; exit 0
 
     ;;
+  transfer)
+    shift
+    warn_unused_launch_profile
+    exec_resolved_env "$SOURCE_ROOT/bin/mercury-transfer" "$@"
+    ;;
+  export)
+    shift
+    warn_unused_launch_profile
+    exec_resolved_env "$SOURCE_ROOT/bin/mercury-transfer" export "$@"
+    ;;
+  import-context)
+    mercury_require_complete_home
+    shift
+    mercury_import "$@"
+    ;;
   import)
     mercury_require_complete_home
     shift
     warn_unused_launch_profile
+    # Dossier CLI compatibility remains; menu option 1 now browses Mercury servers.
+    if [ $# -eq 0 ]; then
+      exec_resolved_env "$SOURCE_ROOT/bin/mercury-transfer" browse
+    fi
+    transfer_input=""
+    for transfer_arg in "$@"; do
+      # Text dossiers keep their original strict parser regardless of header order.
+      # Archives normally use .mercury; arbitrary archive names use the explicit transfer command.
+      case "$transfer_arg" in *.mercury|*.tar|*.tar.gz|*.tgz) transfer_input="$transfer_arg" ;; esac
+    done
+    if [ -n "$transfer_input" ]; then
+      exec_resolved_env "$SOURCE_ROOT/bin/mercury-transfer" import "$@"
+    fi
     mercury_import "$@"
     ;;
   --dry-run|dry-run)
@@ -1973,6 +2011,20 @@ case "${1:-}" in
     mercury_require_complete_home
     mercury_activate_pending_at_launch "$@"
     mercury_select_project
+    if [ "$IMPORT_MODE" = 1 ]; then
+      # Validate launch flags before an import can checkpoint the source or publish files.
+      # A new destination cannot inherit a native conversation from another binding.
+      (mercury_apply_pick; resolve_startup_doc; resolve_launch_profile; check_prereqs; mercury_parse_flags; mercury_native_conversation_guard) || exit $?
+      imported_id="$(MERCURY_HOME="$HOME_ROOT" "$SOURCE_ROOT/bin/mercury-transfer" browse)" || exit $?
+      mercury_load_rows
+      imported_selection=""
+      for imported_index in "${!rowids[@]}"; do
+        [ "${rowids[$imported_index]}" != "$imported_id" ] || imported_selection="$((imported_index + 3))"
+      done
+      [ -n "$imported_selection" ] || die_usage "imported project is not ready"
+      IMPORT_MODE=0
+      mercury_apply_selection "$imported_selection" 0
+    fi
     mercury_apply_pick
     ;;
   *)
@@ -2025,7 +2077,7 @@ fi
 # means align + wait for the Operator to define the project; a selected project means load its brief first;
 # in all cases STARTUP governs whether an active baton resumes or the agents align/report/wait.
 if [ "$IMPORT_MODE" = "1" ]; then
-  SUFFIX=" This is PROJECT IMPORT (menu option 1): the Operator wants to transfer a project from an external Claude session. Do NOT modify code, pick up a baton, or start work yet. Follow STARTUP's \"Project import\" section: ask the Operator to drag their completed MERCURY-DOSSIER.md into your pane — or, if they need the template first, copy the transfer sheet to a visible path for them and WAIT for the completed file. When a dossier path arrives, run 'mercury import --dry-run <file>', show the plan, then 'mercury import <file>', report the result, and continue the project work NOW in this session against the imported repo path."
+  SUFFIX=" This is legacy PROJECT IMPORT: the Operator wants to transfer a project from an external Claude session. Do NOT modify code, pick up a baton, or start work yet. Follow STARTUP's \"Legacy context dossier intake\" section: ask the Operator to drag their completed MERCURY-DOSSIER.md into your pane — or, if they need the template first, copy the transfer sheet to a visible path for them and WAIT for the completed file. When a dossier path arrives, run 'mercury import --dry-run <file>', show the plan, then 'mercury import <file>', report the result, and continue the project work NOW in this session against the imported repo path."
   # S4: the session is already bound to the new project's permanent record; the import finalizes it in place
   [ "${PROVISIONAL_PLAN:-0}" = 1 ] && SUFFIX="$SUFFIX This session is already bound to the new project's permanent record ${COLLAB}/project.md (id ${PROJECT_ID}, state provisional - being configured): 'mercury import <file>' finalizes THIS record in place (name, repo, state); the id and this collab never change, so every coordination file stays here."
 elif [ "$FIRST_CONTACT" = "1" ] || [ "${MERCURY_NEW_PROJECT:-0}" = "1" ]; then
@@ -2179,6 +2231,8 @@ case "$CREATED_SESSION_ID" in '$'[0-9]*) ;; *) CREATED_SESSION_ID="" ;; esac
 LIVE_PANE="$(tmux split-window -v -l "${LIVE_PERCENT}%" -t "$CLAUDE_PANE" -c "$COLLAB" -P -F '#{pane_id}' 2>/dev/null)" \
   || LIVE_PANE="$(tmux split-window -v -p "$LIVE_PERCENT" -t "$CLAUDE_PANE" -c "$COLLAB" -P -F '#{pane_id}')"
 CODEX_PANE="$(tmux split-window -h -t "$CLAUDE_PANE" -c "$CODEX_DIR" -P -F '#{pane_id}')"
+tmux set-option -t "${CREATED_SESSION_ID:-$SESSION}" @mercury_claude_pane "$CLAUDE_PANE"
+tmux set-option -t "${CREATED_SESSION_ID:-$SESSION}" @mercury_codex_pane "$CODEX_PANE"
 PANEL_PANE="$LIVE_PANE"
 LIVE_PANE="$(tmux split-window -h -t "$PANEL_PANE" -c "$COLLAB" -P -F '#{pane_id}')"
 tmux select-pane -t "$CLAUDE_PANE" -T claude-code 2>/dev/null || true

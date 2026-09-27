@@ -279,6 +279,7 @@ build_managed_scaffold() {
   # The migration command loads this support file from its application tree.
   copy_file "$SOURCE_ROOT/packaging/migration-references.pl" "$target/packaging/migration-references.pl" || return 1
   # 2026-09-24 — protocol_version: 1
+  copy_file "$SOURCE_ROOT/packaging/transfer.py" "$target/packaging/transfer.py" || return 1
   copy_file "$SOURCE_ROOT/packaging/workflow.pl" "$target/packaging/workflow.pl" || return 1
   copy_file "$SOURCE_ROOT/packaging/team.pl" "$target/packaging/team.pl" || return 1
   # 2026-09-22 — protocol_version: 1: new/copied homes need the dashboard collector too.

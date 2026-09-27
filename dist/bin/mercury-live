@@ -3241,6 +3241,11 @@ run_forensics_module() {
   MERCURY_LIVE_DIR="$LIVE_DIR" MERCURY_FORENSICS="$MERCURY_FORENSICS" "$FORENSICS_BIN" run >/dev/null 2>&1 || true
 }
 
+run_network_advertisement() {
+  # Separate supervised helper: unavailable networking never stalls agent coordination.
+  "$MERCURY_LIB_DIR/mercury-transfer" advertise >/dev/null 2>&1 || sleep 5
+}
+
 run_feed() {
   claim_single_instance
   # Forensic session id (slice 3): mint once, export so supervised loops + inline emits share it.
@@ -3290,6 +3295,7 @@ run_feed() {
   # Register every background loop with the supervisor. Empty predicate = always enabled; the
   # presence-trigger loop is supervised only while its listener+trigger are on (else it exits on
   # purpose and must not be respawn-stormed).
+  sup_register network "run_network_advertisement" '[ "${MERCURY_NETWORK:-1}" != 0 ] && command -v python3 >/dev/null 2>&1 && [ -x "$MERCURY_LIB_DIR/mercury-transfer" ]'
   sup_register handoff           "watch_handoff"                 ""
   sup_register team              "watch_team_state"              ""
   sup_register log-claude-code   "watch_log_shard claude-code"   ""
