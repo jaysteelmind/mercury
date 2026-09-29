@@ -1,0 +1,447 @@
+#!/usr/bin/env bash
+# 2026-09-27 — protocol_version: 1: project export/import (LAN import phase P1, offline core).
+# 2026-09-28 — protocol_version: 1: phase P2, listing and importing from another computer over SSH.
+# 2026-09-28 — protocol_version: 1: phase P3, finding other running Mercury computers on the network.
+# 2026-09-28 — protocol_version: 1: prefer Tailscale peers; explicit LAN discovery from interface addresses.
+# Export copies one project's repository and Mercury history into a tar without pausing or changing
+# the source. Import verifies the whole archive in staging, then publishes create-only under the home
+# lock: repository first, the project record last, so a failure never leaves a registered half-project.
+set -euo pipefail
+SCRIPT="$(perl -MCwd=realpath -e 'print realpath($ARGV[0])' -- "${BASH_SOURCE[0]}")"
+APP="$(cd "$(dirname "$SCRIPT")/.." && pwd -P)"
+. "$APP/bin/mercury-resolve.sh"
+. "$APP/bin/mercury-install-state.sh"
+mercury_resolve
+ROOT="$MERCURY_HOME_RESOLVED"
+STAGE=""; CTL=""; SSH_DEST=""
+fail() { printf 'mercury project: %s\n' "$*" >&2; exit 2; }
+cleanup() {
+  [ -z "$STAGE" ] || rm -rf -- "$STAGE"
+  if [ -n "$CTL" ]; then ssh -o "ControlPath=$CTL/cm" -O exit "$SSH_DEST" >/dev/null 2>&1 || true; rm -rf -- "$CTL"; fi
+}
+trap cleanup EXIT
+usage() { printf '%s\n' 'usage: mercury project export <id> -o <file.tar|->' '       mercury project import <file.tar|-> [--id <id>] [--repo <path>] [--dry-run]' \
+  '       mercury project import --from [user@]host[:port] [--project <id>] [--id <id>] [--repo <path>] [--dry-run] [--yes]' \
+  '       mercury project import [--network auto|tailscale|lan] (choose a running Mercury)' \
+  '       mercury project list [--json]' '       mercury project discover [--json] [--network auto|tailscale|lan]'; }
+[ -d "$ROOT" ] && [ ! -L "$ROOT/projects" ] || fail 'missing home or linked record tree'
+ROOT="$(cd "$ROOT" && pwd -P)"
+mercury_home_marker_supported "$ROOT" || fail 'requires a supported v2 home'
+host_label() {
+  local h="${MERCURY_HOST_LABEL:-}"
+  [ -n "$h" ] || h="$(uname -n 2>/dev/null || true)"; h="${h%%.*}"
+  h="$(printf '%s' "$h" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9-' '-' | sed 's/^-*//; s/-*$//')"
+  printf '%s\n' "${h:-host}"
+}
+valid_id() { case "$1" in ''|*[!a-z0-9-]*|-*|mercury) return 1;; esac; [ "${#1}" -le 40 ]; }
+# Decision D3, shared by export and by the listed size: files Git ignores stay behind, judged relative to
+# this folder even when it sits inside a larger repository. Outside Git, common dependency/secret folders
+# do. Git data that cannot be read is an error (EXCL_ERROR), never a silent switch to the other policy.
+EXCL_ERROR=""
+repo_exclusions() {
+  local repo="$1" excl="$2" gitext="$3" top
+  : > "$excl"; : > "$gitext"
+  if perl -e 'my $d=shift; while(1){exit 0 if -e "$d/.git"; last if $d eq "/"; $d=~s{/[^/]*\z}{}; $d="/" if $d eq ""} exit 1' "$repo"; then
+    command -v git >/dev/null 2>&1 || { EXCL_ERROR='this folder is in a Git repository but git is not installed; install git so ignored files stay behind'; return 1; }
+    top="$(git -C "$repo" rev-parse --show-toplevel 2>&1)" || { EXCL_ERROR="git cannot read this repository: $top"; return 1; }
+    git -C "$repo" ls-files -z --others --ignored --exclude-standard --directory > "$excl" || { EXCL_ERROR='cannot list files ignored by Git'; return 1; }
+    top="$(cd "$top" && pwd -P)"
+    [ "$top" = "$repo" ] || printf '%s (enclosing repository; this project is a subfolder)\n' "$top" > "$gitext"
+  else
+    printf '*/%s\0' .env .venv venv node_modules __pycache__ > "$excl"
+  fi
+}
+
+# A live coordinator pid or tmux session marks a project active.
+project_active() {
+  perl -e 'open my $f,"<",$ARGV[0] or exit 1;my($p)=<$f>=~/([0-9]+)/;exit(($p && kill 0,$p)?0:1)' "$ROOT/projects/$1/state/live/mercury-live.pid" 2>/dev/null ||
+    { command -v tmux >/dev/null 2>&1 && tmux has-session -t "=mercury-$1" >/dev/null 2>&1; }
+}
+# Identifies this home on this computer, so a connection back to it is recognised.
+instance_id() { printf '%s\0%s' "$(uname -n 2>/dev/null)" "$ROOT" | perl -MDigest::SHA=sha256_hex -0777 -ne 'print sha256_hex($_)'; }
+
+list_projects() {
+  local json="$1" d id repo kb active rows="" sizes
+  sizes="$(mktemp -d "${TMPDIR:-/tmp}/mercury-list.XXXXXX")"; STAGE="$sizes"
+  [ -r "$ROOT/projects" ] && [ -x "$ROOT/projects" ] || fail "cannot read the project records in $ROOT/projects"
+  for d in "$ROOT"/projects/*; do
+    [ -f "$d/project.md" ] && [ ! -L "$d" ] || continue
+    id="$(basename "$d")"; valid_id "$id" || continue
+    mercury_project_validate "$d" "$id" "$ROOT" >/dev/null 2>&1 || continue
+    [ "$(mercury_record_raw_field "$d/project.md" state)" != provisional ] || continue
+    repo="$(mercury_project_field "$d/project.md" repo_dir)"; [ -d "$repo" ] || continue
+    # The size is what an export would copy (ignored files excluded, runtime state excluded). Anything
+    # unreadable or a Git error makes it unknown rather than failing the list.
+    kb=""
+    if repo_exclusions "$(cd "$repo" && pwd -P)" "$sizes/excl" "$sizes/gitext" 2>/dev/null; then
+      kb="$(perl "$APP/packaging/transfer.pl" size "$(cd "$repo" && pwd -P)" "$d" "$sizes/excl" 2>/dev/null)" || kb=""
+    fi
+    active=0; if project_active "$id"; then active=1; fi
+    rows="$rows$id"$'\t'"$(mercury_record_raw_field "$d/project.md" project_name)"$'\t'"$(basename "$repo")"$'\t'"$kb"$'\t'"$active"$'\n'
+  done
+  printf '%s' "$rows" | perl -MJSON::PP -e '
+    my($json,$host,$user,$inst)=@ARGV; my @p;
+    while(<STDIN>){chomp; my($id,$name,$repo,$kb,$a)=split /\t/,$_,5; push @p,{id=>$id,name=>$name,repo_name=>$repo,kb=>(length $kb ? 0+$kb : undef),active=>($a?JSON::PP::true:JSON::PP::false)}}
+    if($json){ print JSON::PP->new->utf8(0)->canonical->encode({format=>1,host=>$host,user=>$user,instance=>$inst,projects=>\@p}),"\n"; exit }
+    printf "%-24s %-40s %10s %s\n","ID","NAME","TO COPY","";
+    printf "%-24s %-40s %10s %s\n",$_->{id},$_->{name},(defined $_->{kb}?sprintf("%.1fM",$_->{kb}/1024):"unknown"),($_->{active}?"open session":"") for @p;
+  ' "$json" "$(host_label)" "$(id -un)" "$(instance_id)"
+}
+
+# Terminal questions read /dev/tty only after discarding anything typed ahead of the question.
+ask_tty() {
+  local prompt="$1" answer
+  perl -MPOSIX -e 'open my $t,"+<","/dev/tty" or exit 0; POSIX::tcflush(fileno($t), POSIX::TCIFLUSH())' 2>/dev/null || true
+  printf '%s' "$prompt" > /dev/tty
+  IFS= read -r answer < /dev/tty || answer=""
+  printf '%s\n' "$answer"
+}
+have_tty() { ( : < /dev/tty ) 2>/dev/null; }
+
+export_project() {
+  local id="$1" dest="$2" c repo active=false excl header
+  valid_id "$id" || fail "cannot export project id: $id"
+  c="$ROOT/projects/$id"
+  [ -d "$c" ] && [ ! -L "$c" ] || fail "no such project: $id"
+  mercury_project_validate "$c" "$id" "$ROOT" >/dev/null || fail "invalid project record: $id"
+  [ "$(mercury_record_raw_field "$c/project.md" state)" != provisional ] || fail 'register the project before exporting it'
+  repo="$(mercury_project_field "$c/project.md" repo_dir)"
+  [ -d "$repo" ] || fail "repository folder missing: $repo"
+  repo="$(cd "$repo" && pwd -P)"
+  case "$dest" in -) ;; '') fail 'missing -o destination';; *) [ ! -e "$dest" ] && [ ! -L "$dest" ] || fail "destination exists: $dest";; esac
+  # Decision D2: copy while active, but say so.
+  if project_active "$id"; then
+    active=true
+    printf 'mercury project: warning: %s has an open session; copying it as it is now\n' "$id" >&2
+  fi
+  STAGE="$(mktemp -d "${TMPDIR:-/tmp}/mercury-export.XXXXXX")"
+  excl="$STAGE/excludes"; gitext="$STAGE/git-external"
+  repo_exclusions "$repo" "$excl" "$gitext" || fail "$EXCL_ERROR"
+  # Git history kept outside the folder (enclosing repository, linked worktree, submodule gitdir,
+  # object alternates) cannot travel.
+  perl -MCwd=abs_path -MFile::Find -e '
+    my $repo=shift; my @out;
+    find({no_chdir=>1,wanted=>sub{
+      if ($_ =~ m{/\.git\z} && -f $_ && !-l $_) { open my $f,"<",$_ or return; my $l=<$f>//""; close $f;
+        if ($l =~ /^gitdir:\s*(.+?)\s*$/) { my $g=$1; my $d=$File::Find::dir; my $a=abs_path($g =~ m{\A/} ? $g : "$d/$g")//$g;
+          push @out,$a unless index("$a/","$repo/")==0 } }
+      if ($_ =~ m{/objects/info/alternates\z} && -s $_) { push @out,"$_ (object alternates)" }
+    }},$repo);
+    print "$_\n" for @out;
+  ' "$repo" >> "$gitext" 2>/dev/null || true
+  if [ -s "$gitext" ]; then
+    printf 'mercury project: warning: Git history is stored outside the project folder and will not be copied: %s\n' "$(tr '\n' ' ' < "$gitext")" >&2
+  fi
+  header="$STAGE/header.json"
+  perl -MJSON::PP -e '
+    my($id,$c,$repo,$host,$user,$active,$excl,$gx)=@ARGV;
+    my @gx=do{open my $g,"<",$gx or die $!; map {chomp;$_} <$g>};
+    open my $x,"<",$excl or die $!; local $/="\0"; my @e=grep {length} map {s/\0\z//r} <$x>; s{\A\*/}{} for @e;
+    my %f; open my $r,"<","$c/project.md" or die $!; local $/="\n";
+    while(<$r>){last if /^\s*$/; $f{$1}=$2 if /^([a-z0-9_]+): ?(.*)$/}
+    my ($name)=$repo=~m{([^/]+)\z};
+    my @shown=@e>200?(@e[0..199],"... and ".(@e-200)." more"):@e;
+    print JSON::PP->new->utf8(0)->canonical->encode({format=>1,kind=>"mercury-project-export",project_id=>$id,
+      project_name=>$f{project_name}//$id,repo_name=>$name,source_host=>$host,source_user=>$user,
+      source_repo=>$repo,created=>time,active=>($active eq "true"?JSON::PP::true:JSON::PP::false),excluded=>\@shown,git_external=>\@gx});
+  ' "$id" "$c" "$repo" "$(host_label)" "$(id -un)" "$active" "$excl" "$gitext" > "$header" || fail 'cannot describe project'
+  perl "$APP/packaging/transfer.pl" export "$repo" "$c" "$header" "$excl" "$dest" || fail 'export failed; no archive written'
+  [ "$dest" = - ] || printf 'EXPORT_OK id=%s file=%s\n' "$id" "$dest"
+}
+
+hdr() { perl -MJSON::PP -e 'my $h=JSON::PP->new->utf8(0)->decode(do{local $/;open my $f,"<",$ARGV[0] or die $!;<$f>});my $v=$h->{$ARGV[1]};my @v=ref($v) eq "ARRAY"?@$v:(ref $v?($$v?"true":"false"):($v//""));s/[\x00-\x1f\x7f]/?/g for @v;print ref($v) eq "ARRAY"?join("",map {"$_\n"} @v):$v[0]' "$STAGE/header.json" "$1"; }
+HOME_P="$(cd "$HOME" 2>/dev/null && pwd -P || printf '%s' "$HOME")"
+repo_locator() { case "$1" in "$HOME_P"/*) printf '$HOME/%s\n' "${1#"$HOME_P/"}";; *) printf '%s\n' "$1";; esac; }
+# Physical destination: no . or .. components; the deepest existing ancestor is resolved through links.
+physical_dest() {
+  perl -MCwd=realpath -e '
+    my $p=shift; $p=~m{\A/} or exit 2; my @c=grep {length} split m{/},$p;
+    for (@c) { exit 3 if $_ eq "." || $_ eq ".." }
+    my @rest; while (@c && !-e "/".join("/",@c) && !-l "/".join("/",@c)) { unshift @rest, pop @c }
+    my $r=realpath("/".join("/",@c)); defined $r or exit 4; $r="" if $r eq "/";
+    print join("/",$r,@rest),"\n";
+  ' "$1"
+}
+
+import_project() {
+  local src="$1" id="$2" repo="$3" dry="$4" ask="${5:-0}" from="${6:-}" host sid rname suffix answer
+  STAGE="$(mktemp -d "$ROOT/.import-XXXXXX")"
+  perl "$APP/packaging/transfer.pl" extract "$src" "$STAGE" || fail 'import refused; nothing was installed'
+  sid="$(hdr project_id)"; rname="$(hdr repo_name)"; host="$(printf '%s' "$(hdr source_host)" | tr -c 'a-z0-9-' '-')"
+  valid_id "$sid" || fail "archive has an invalid project id: $sid"
+  case "$rname" in ''|.|..|*/*|*[[:cntrl:]]*) fail 'archive has an invalid repository folder name';; esac
+  if [ -z "$id" ] && [ -z "$repo" ]; then
+    id="$sid"; repo="$HOME/projects/$rname"
+    if [ -e "$ROOT/projects/$id" ] || [ -e "$repo" ] || [ -L "$repo" ]; then
+      suffix="-from-${host:-host}"; id="$(printf '%s' "$sid$suffix" | cut -c1-40 | sed 's/-*$//')"; repo="$HOME/projects/$rname$suffix"
+    fi
+  fi
+  [ -n "$id" ] || id="$sid"
+  [ -n "$repo" ] || repo="$HOME/projects/$rname"
+  case "$repo" in /*) ;; *) repo="$PWD/$repo";; esac
+  local asked="$repo"
+  repo="$(physical_dest "$asked")" || fail "destination must be a plain path without . or .. that can be created: $asked"
+  valid_id "$id" || fail "invalid project id: $id"
+  [ ! -e "$ROOT/projects/$id" ] && [ ! -L "$ROOT/projects/$id" ] || fail "project id already exists: $id (choose --id)"
+  [ ! -e "$repo" ] && [ ! -L "$repo" ] || fail "destination folder exists: $repo (choose --repo); nothing is merged or overwritten"
+  case "$repo" in "$ROOT"|"$ROOT/"*) fail 'repository cannot be inside the Mercury home';; esac
+  rewrite_record "$id" "$(repo_locator "$repo")"
+  mercury_project_validate "$STAGE/collab" "$id" "$ROOT" allow-missing-repo >/dev/null || fail 'imported project record is invalid'
+  printf 'IMPORT_PLAN id=%s name=%s repo=%s collab=%s files=%s bytes=%s source=%s@%s\n' "$id" "$(hdr project_name)" "$repo" \
+    "$ROOT/projects/$id" "$(hdr files)" "$(hdr bytes)" "$(hdr source_user)" "$(hdr source_host)"
+  report
+  [ "$dry" -eq 0 ] || { printf 'IMPORT_DRY_RUN writes=0\n'; return 0; }
+  if [ "$ask" = 1 ]; then
+    answer="$(ask_tty "$(printf '\nInstall "%s" from %s as project %s, repository %s?\nItems listed above as not transferred or not installed stay behind. [y/N] ' "$(hdr project_name)" "${from:-the archive}" "$id" "$repo")")"
+    case "$answer" in y|Y|yes|YES) ;; *) printf 'IMPORT_CANCELLED nothing was installed\n'; exit 3 ;; esac
+  fi
+  # Publication takes the home lock; extraction above did not, so a long copy never blocks Mercury.
+  # The publishing child reports its own outcome, including a kept repository (IMPORT_RETAINED).
+  # Exit 4 means a repository copy was kept (IMPORT_RETAINED); callers must not claim nothing was installed.
+  local rc=0; ( mercury_lock_enter "$ROOT/.mercury-home.lock" "$BASH" "$SCRIPT" __publish "$STAGE" "$id" "$repo" ) || rc=$?
+  [ "$rc" -eq 0 ] || exit "$rc"
+  STAGE=""
+  printf 'IMPORT_OK id=%s repo=%s\n' "$id" "$repo"
+}
+
+# One SSH connection (and so one password or key prompt) carries the listing and the transfer.
+# ssh keeps its own host-key and password prompts; Mercury never sees credentials.
+remote_run() {
+  local cmd='m=$(command -v mercury 2>/dev/null) || m="$HOME/.local/bin/mercury"; [ -x "$m" ] || exit 127; exec "$m" project' a
+  for a in "$@"; do cmd="$cmd '$a'"; done
+  # -n: remote commands never read this terminal (typed-ahead keys must not travel to the other computer).
+  # Every authentication method is disabled for these channels: through the shared connection that
+  # changes nothing, but if it has gone away ssh cannot log in again on its own (no second prompt).
+  ssh -n -o ControlMaster=no -o "ControlPath=$CTL/cm" -o BatchMode=yes -o NumberOfPasswordPrompts=0 \
+    -o PubkeyAuthentication=no -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no \
+    -o HostbasedAuthentication=no -o GSSAPIAuthentication=no -o ConnectTimeout=10 \
+    "${SSH_OPTS[@]}" "$SSH_DEST" "$cmd"
+}
+# Log in once. Keys (and other non-interactive methods) first, without any password prompt; ssh's own
+# host-key question still appears. If that login does not complete (no accepted key, or the server
+# also requires a password) and a terminal is present, ask which account to use and log in again with
+# the key still offered, so ssh asks that account's password once. Either way one login serves the listing
+# and the copy (ControlMaster), and Mercury never sees the password.
+connect_master() {
+  local target="$1" host user answer
+  if ssh -f -N -o ControlMaster=yes -o "ControlPath=$CTL/cm" -o ControlPersist=no \
+       -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o NumberOfPasswordPrompts=0 -o LogLevel=ERROR \
+       "${SSH_OPTS[@]}" "$SSH_DEST" 2>"$CTL/login.err"; then return 0; fi
+  if ! grep -q 'Permission denied' "$CTL/login.err"; then
+    cat "$CTL/login.err" >&2; fail "could not connect to $target (see the ssh message above); nothing was installed"
+  fi
+  have_tty || fail "could not log in with a key to $target; run the import from a terminal to enter a username and password; nothing was installed"
+  host="${SSH_DEST#*@}"; user="${SSH_DEST%@*}"; [ "$user" != "$SSH_DEST" ] || user="$(id -un)"
+  printf 'SSH key login to %s did not complete (no accepted key, or a password is also required).\n' "$host" > /dev/tty
+  answer="$(ask_tty "Username on $host [$user]: ")"; [ -n "$answer" ] || answer="$user"
+  case "$answer" in *[!A-Za-z0-9._-]*|-*) fail "invalid username: $answer";; esac
+  SSH_DEST="$answer@$host"
+  ssh -f -N -o ControlMaster=yes -o "ControlPath=$CTL/cm" -o ControlPersist=no -o BatchMode=no \
+      -o PreferredAuthentications=publickey,keyboard-interactive,password -o NumberOfPasswordPrompts=1 \
+      "${SSH_OPTS[@]}" "$SSH_DEST" ||
+    fail "could not log in to $host as $answer; nothing was installed"
+}
+import_remote() {
+  local target="$1" project="$2" id="$3" repo="$4" dry="$5" yes="$6" host port="" listing rc names count choice ask=0 st
+  case "$target" in *[!A-Za-z0-9._@:-]*|-*|'') fail "invalid source (use user@host or host, optionally :port): $target";; esac
+  host="$target"
+  case "$host" in *:*) port="${host##*:}"; host="${host%:*}"; case "$port" in ''|*[!0-9]*) fail "invalid port in $target";; esac;; esac
+  SSH_DEST="$host"; SSH_OPTS=(-o ServerAliveInterval=15 -o ServerAliveCountMax=4)
+  [ -z "$port" ] || SSH_OPTS+=(-p "$port")
+  have_tty || [ -n "$project" ] || fail "no terminal to choose a project; pass --project <id>"
+  have_tty || [ "$yes" = 1 ] || [ "$dry" = 1 ] || fail "no terminal to confirm the copy; pass --yes to install without asking"
+  [ "$yes" = 1 ] || [ "$dry" = 1 ] || ask=1
+  CTL="$(mktemp -d "${TMPDIR:-/tmp}/mercury-ssh.XXXXXX")"; chmod 700 "$CTL"
+  connect_master "$target"
+  set +e; listing="$(remote_run list --json 2>"$CTL/list.err")"; rc=$?; set -e
+  [ ! -s "$CTL/list.err" ] || cat "$CTL/list.err" >&2
+  case "$rc" in
+    0) ;;
+    127) fail "Mercury was not found on $target (looked on PATH and in ~/.local/bin); install Mercury there first" ;;
+    255) fail "the SSH connection to $target was lost; nothing was installed (run the import again)" ;;
+    *) if grep -qi 'usage:' "$CTL/list.err"; then
+         fail "Mercury on $target cannot share projects yet; update it there (mercury --update) and try again"
+       fi
+       fail "Mercury on $target could not list its projects (the reason is shown above); nothing was installed" ;;
+  esac
+  case "$listing" in '{'*) ;; *) fail "unexpected output from $target before the project list; its login scripts (.bashrc, .zshenv, .profile) may be printing text in non-interactive sessions" ;; esac
+  names="$(printf '%s' "$listing" | perl -MJSON::PP -0777 -e '
+    my($local)=@ARGV; my $d=eval{JSON::PP->new->utf8(0)->decode(<STDIN>)};
+    ref $d eq "HASH" && ref $d->{projects} eq "ARRAY" or exit 3;
+    ($d->{format}//"") eq "1" or exit 4;
+    ($d->{instance}//"") ne $local or exit 5;
+    for my $p (@{$d->{projects}}) { my @v=map {my $x=$p->{$_}//""; $x=~s/[\x00-\x1f\x7f]/?/g; $x} qw(id name); my $size=defined $p->{kb} && !ref $p->{kb} && $p->{kb}=~/\A\d+\z/ ? sprintf("%.1f MB to copy",$p->{kb}/1024) : "size unknown"; printf "%s\t%s\t%s%s\n",$v[0],$v[1],$size,($p->{active}?"\topen session":"") }
+  ' "$(instance_id)")" || case "$?" in
+    3) fail "unexpected output from $target; its login scripts (.bashrc, .zshenv, .profile) may be printing text in non-interactive sessions" ;;
+    4) fail "Mercury on $target uses a different transfer format; update Mercury on both computers" ;;
+    5) fail "$target is this computer's own Mercury; choose another computer" ;;
+    *) fail "cannot read the project list from $target" ;;
+  esac
+  [ -n "$names" ] || fail "no projects to copy on $target"
+  if [ -z "$project" ]; then
+    count="$(printf '%s\n' "$names" | wc -l | tr -d ' ')"
+    { printf '\nProjects on %s:\n' "$target"; printf '%s\n' "$names" | awk -F '\t' '{printf "  %d. %s (%s) %s %s\n", NR, $2, $1, $3, $4}'; } > /dev/tty
+    choice="$(ask_tty "Project number [1-$count]: ")"
+    case "$choice" in ''|*[!0-9]*) fail 'no project chosen; nothing was installed';; esac
+    [ "$choice" -ge 1 ] && [ "$choice" -le "$count" ] || fail 'no project chosen; nothing was installed'
+    project="$(printf '%s\n' "$names" | sed -n "${choice}p" | cut -f1)"
+  fi
+  printf '%s\n' "$names" | cut -f1 | grep -qx -- "$project" || fail "no project $project on $target"
+  printf 'Copying %s from %s ...\n' "$project" "$target" >&2
+  set +e
+  remote_run export "$project" -o - | "$BASH" "$SCRIPT" import - ${id:+--id "$id"} ${repo:+--repo "$repo"} $([ "$dry" = 1 ] && printf -- --dry-run) \
+    $([ "$ask" = 1 ] && printf -- --ask) --source-label "$target"
+  st=("${PIPESTATUS[@]}"); set -e
+  # A kept repository (4) is the local outcome whatever the connection did; never contradict it.
+  [ "${st[0]}" -ne 255 ] || [ "${st[1]}" -eq 0 ] || [ "${st[1]}" -eq 4 ] || fail "the SSH connection to $target was lost during the copy; nothing was installed (run the import again)"
+  [ "${st[1]}" -eq 0 ] || exit "${st[1]}"
+  [ "${st[0]}" -eq 0 ] || printf 'mercury project: warning: the connection to %s ended with status %s after a complete, verified copy\n' "$target" "${st[0]}" >&2
+}
+
+# ---- discovery (P3) ----
+DISCOVERY_PORT="${MERCURY_DISCOVERY_PORT:-49733}"
+DISCOVERY_NETWORK="${MERCURY_DISCOVERY_NETWORK:-auto}"
+discover_json() {
+  local secs="${MERCURY_DISCOVERY_SECONDS:-2.5}"
+  case "$secs" in ''|*[!0-9.]*) secs=2.5;; esac
+  perl "$APP/packaging/transfer.pl" discover "$secs" "$(instance_id)" --network "$DISCOVERY_NETWORK"
+}
+# Answer discovery queries while the session with pid $1 is alive (started by the coordinator).
+respond() {
+  [ "${MERCURY_DISCOVERY:-on}" != off ] || exit 0
+  local port="${MERCURY_DISCOVERY_SSH_PORT:-22}"
+  case "$port" in ''|*[!0-9]*) port=22;; esac
+  exec perl "$APP/packaging/transfer.pl" respond "$DISCOVERY_PORT" "$1" "$ROOT/.discovery.lock" \
+    "$(perl -MJSON::PP -e 'print JSON::PP->new->canonical->encode({mercury=>"here",v=>1,instance=>$ARGV[0],user=>$ARGV[1],host=>$ARGV[2],ssh_port=>0+$ARGV[3]})' \
+       "$(instance_id)" "$(id -un)" "$(host_label)" "$port")"
+}
+pick_computer() {
+  local rows count answer result network label manual=""
+  printf 'Looking for open Mercury sessions ...\n' > /dev/tty
+  result="$(discover_json)" || return $?
+  network="$(printf '%s' "$result" | perl -MJSON::PP -0777 -ne 'print decode_json($_)->{network}')"
+  case "$network" in tailscale) label=Tailscale;; lan) label='the local network';; *) label='the configured addresses';; esac
+  rows="$(printf '%s' "$result" | perl -MJSON::PP -0777 -ne 'my $d=decode_json($_); print join("\t",@$_{qw(user host ip ssh_port)}),"\n" for @{$d->{computers}}')"
+  if [ -z "$rows" ]; then
+    printf 'No Mercury found on %s. Open Mercury on the source computer.\nDiscovery needs UDP port %s; you can also connect by address.\n' "$label" "$DISCOVERY_PORT" > /dev/tty
+    manual=1
+  else
+    count="$(printf '%s\n' "$rows" | wc -l | tr -d ' ')"
+    { printf '\nMercury computers on %s:\n' "$label"; printf '%s\n' "$rows" | awk -F '\t' '{printf "  %d. %s@%s (%s)\n", NR, $1, $2, $3}'
+      printf '  m. Enter a computer manually\n'; } > /dev/tty
+    answer="$(ask_tty "Computer [1-$count, m]: ")"
+    case "$answer" in
+      m|M) manual=1 ;;
+      ''|*[!0-9]*) fail 'no computer chosen; nothing was installed' ;;
+      *) [ "$answer" -ge 1 ] && [ "$answer" -le "$count" ] || fail 'no computer chosen; nothing was installed'
+         printf '%s\n' "$rows" | sed -n "${answer}p" | awk -F '\t' '{printf "%s@%s:%s\n", $1, $3, $4}'; return 0 ;;
+    esac
+  fi
+  answer="$(ask_tty 'Enter user@host[:port] to connect, or press Enter to cancel: ')"
+  [ -n "$answer" ] || fail 'no computer chosen; nothing was installed'
+  printf '%s\n' "$answer"
+}
+
+report() {
+  local line
+  [ "$(hdr active)" != true ] || printf 'IMPORT_WARN source session was active during the copy; review recent work before continuing\n'
+  while IFS= read -r line; do [ -z "$line" ] || printf 'IMPORT_WARN not transferred (ignored; recreate if needed): %s\n' "$line"; done < <(hdr excluded)
+  while IFS= read -r line; do [ -z "$line" ] || printf 'IMPORT_WARN absolute link kept as-is, may point to a missing path: %s\n' "$line"; done < <(hdr absolute_links)
+  while IFS= read -r line; do [ -z "$line" ] || printf 'IMPORT_WARN changed during the copy (source was in use): %s\n' "$line"; done < <(hdr changed)
+  while IFS= read -r line; do [ -z "$line" ] || printf 'IMPORT_WARN Git history not included; it stayed on the source at: %s\n' "$line"; done < <(hdr git_external)
+  while IFS= read -r line; do [ -z "$line" ] || printf 'IMPORT_WARN not installed (machine runtime or a link inside Mercury history): %s\n' "$line"; done < <(hdr dropped)
+}
+
+rewrite_record() {
+  local id="$1" locator="$2"
+  [ ! -L "$STAGE/collab/project.md" ] && [ ! -L "$STAGE/collab/state" ] && [ ! -L "$STAGE/collab/state/team.json" ] || fail 'linked control path in imported history'
+  perl -MJSON::PP -e '
+    my($stage,$id,$loc,$now)=@ARGV; my $j=JSON::PP->new->utf8(0);
+    my $h=$j->decode(do{local $/;open my $f,"<","$stage/header.json" or die $!;<$f>});
+    my $p="$stage/collab/project.md"; open my $f,"<",$p or die $!; local $/; my $s=<$f>; close $f;
+    my($head,$body)=$s=~/\A(.*?)(\r?\n[ \t]*\r?\n.*)\z/s; ($head,$body)=($s,"") unless defined $head;
+    my %set=(project_id=>$id,repo_dir=>$loc,state=>"ready",created_by=>"import",finalized=>$now);
+    for my $k (sort keys %set){ $head=~s/^$k:.*$/$k: $set{$k}/m or $head.="\n$k: $set{$k}" }
+    my $was=$h->{active}?"had an open session":"was idle";
+    my @x=@{$h->{excluded}||[]}; my @g=@{$h->{git_external}||[]};
+    $body.="\n\n## Imported project\n\nImported $now from $h->{source_user}\@$h->{source_host} (source project $h->{project_id}; the source $was during the copy). ".
+      "Repository files and Mercury history were copied; machine runtime was not.".
+      (@x?" Not transferred because they are ignored: ".join(", ",@x).". Recreate them before use.":"").
+      (@g?" Git history was not included because the source keeps it outside the project folder (".join(", ",@g)."); clone or re-attach it before using Git.":"").
+      " Both agents orient, then the lead asks what to do next or whether to resume; imported history is not permission to restart a task.\n";
+    open my $o,">",$p or die $!; print $o "$head$body"; close $o or die $!;
+    my $t="$stage/collab/state/team.json";
+    if(-f $t && !-l $t){ my $v=eval{$j->decode(do{local $/;open my $g,"<",$t or die;<$g>})}; if(ref $v eq "HASH"){ $v->{project_id}=$id; open my $g,">",$t or die $!; print $g JSON::PP->new->utf8(0)->canonical->pretty->encode($v); close $g or die $! } }
+  ' "$STAGE" "$id" "$locator" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" || fail 'cannot prepare the imported record'
+}
+
+publish() {
+  local stage="$1" id="$2" repo="$3" dest core="$APP/packaging/transfer.pl"
+  dest="$ROOT/projects/$id"
+  [ -w "$ROOT/projects" ] && [ ! -e "$dest" ] && [ ! -L "$dest" ] || fail "cannot register project $id here; nothing was installed"
+  mkdir -p -- "$(dirname "$repo")" && perl "$core" place "$stage/repo" "$repo" ||
+    fail 'repository could not be placed; nothing was installed'
+  if ! perl "$core" place "$stage/collab" "$dest"; then
+    printf 'IMPORT_RETAINED unregistered repository copy kept at %s\n' "$repo"
+    printf 'mercury project: the repository was placed at %s but its project record could not be registered; the copy is kept (remove it or import again under another name)\n' "$repo" >&2
+    exit 4
+  fi
+  rm -rf -- "$stage"
+}
+
+case "${1:-}" in
+  export)
+    [ $# -eq 4 ] && [ "$3" = -o ] || { usage; exit 2; }
+    export_project "$2" "$4" ;;
+  import)
+    shift
+    src=""; from=""; project=""; id=""; repo=""; dry=0; yes=0; ask=0; label=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --from) [ $# -ge 2 ] || { usage; exit 2; }; from="$2"; shift 2 ;;
+        --project) [ $# -ge 2 ] || { usage; exit 2; }; project="$2"; shift 2 ;;
+        --id) [ $# -ge 2 ] || { usage; exit 2; }; id="$2"; shift 2 ;;
+        --repo) [ $# -ge 2 ] || { usage; exit 2; }; repo="$2"; shift 2 ;;
+        --dry-run) dry=1; shift ;;
+        --yes) yes=1; shift ;;
+        --ask) ask=1; shift ;;
+        --source-label) [ $# -ge 2 ] || { usage; exit 2; }; label="$2"; shift 2 ;;
+        --network) [ $# -ge 2 ] || { usage; exit 2; }; DISCOVERY_NETWORK="$2"; shift 2 ;;
+        -) [ -z "$src" ] || { usage; exit 2; }; src=-; shift ;;
+        -*) usage; exit 2 ;;
+        *) [ -z "$src" ] || { usage; exit 2; }; src="$1"; shift ;;
+      esac
+    done
+    if [ -z "$from" ] && [ -z "$src" ]; then
+      have_tty || fail 'no terminal to choose a computer; pass a file, - or --from [user@]host'
+      from="$(pick_computer)" || exit $?
+    fi
+    if [ -n "$from" ]; then
+      [ -z "$src" ] || { usage; exit 2; }
+      [ -z "$project" ] || valid_id "$project" || fail "invalid project id: $project"
+      import_remote "$from" "$project" "$id" "$repo" "$dry" "$yes"
+    else
+      [ -n "$src" ] && [ -z "$project" ] || { usage; exit 2; }
+      import_project "$src" "$id" "$repo" "$dry" "$ask" "$label"
+    fi ;;
+  discover)
+    shift; json=0
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --json) json=1; shift ;;
+        --network) [ $# -ge 2 ] || { usage; exit 2; }; DISCOVERY_NETWORK="$2"; shift 2 ;;
+        *) usage; exit 2 ;;
+      esac
+    done
+    if [ "$json" = 1 ]; then discover_json
+    else
+      result="$(discover_json)" || exit $?
+      printf '%s' "$result" | perl -MJSON::PP -0777 -ne 'my $d=decode_json($_); printf "Discovery: %s\n",$d->{network}; printf "%-28s %-16s %s\n","COMPUTER","ADDRESS","SSH PORT"; printf "%-28s %-16s %s\n","$_->{user}\@$_->{host}",$_->{ip},$_->{ssh_port} for @{$d->{computers}}'
+    fi ;;
+  __respond) [ $# -eq 2 ] || exit 2; respond "$2" ;;
+  list)
+    [ $# -le 2 ] && { [ $# -eq 1 ] || [ "$2" = --json ]; } || { usage; exit 2; }
+    list_projects "$([ "${2:-}" = --json ] && printf 1 || printf 0)" ;;
+  __publish) [ $# -eq 4 ] || exit 2; publish "$2" "$3" "$4" ;;
+  *) usage; exit 2 ;;
+esac

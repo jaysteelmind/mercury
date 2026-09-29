@@ -383,7 +383,7 @@ run_generic_smoke() {
   # 2026-09-22 — protocol_version: 1: keep shared-repository isolation in the publication gate.
   # 2026-09-22 — protocol_version: 1: dashboard role control and role-change wakes gate publication.
   # 2026-09-23 — protocol_version: 1: checkpointed dashboard exit gates publication.
-  local setup_tests=(mercury-workspace mercury-install-update mercury-first-contact mercury-import mercury-package-docs mercury-project-actions mercury-menu-navigation mercury-registration-form mercury-inject-launch mercury-identity mercury-team mercury-team-wake mercury-workflow mercury-panel-state mercury-panel-design mercury-management-pane mercury-role-control mercury-shutdown mercury-shared-repository)
+  local setup_tests=(mercury-workspace mercury-install-update mercury-first-contact mercury-import mercury-package-docs mercury-project-actions mercury-menu-navigation mercury-registration-form mercury-inject-launch mercury-identity mercury-team mercury-team-wake mercury-workflow mercury-panel-state mercury-panel-design mercury-management-pane mercury-role-control mercury-shutdown mercury-shared-repository mercury-transfer mercury-transfer-ssh)
   for setup_test in "${setup_tests[@]}"; do
     smoke_step "$setup_test" "$smoke_dir/$setup_test.test.txt" env -u MERCURY_INIT_BIN -u MERCURY_INTAKE_BIN MERCURY_SOURCE_ROOT="$export_dir" MERCURY_SOURCE_ROOT_UNDER_TEST="$export_dir" MERCURY_TELEMETRY_DISABLE=1 \
       bash "$export_dir/tests/$setup_test.test.sh" || test_status=1

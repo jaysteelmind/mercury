@@ -1287,3 +1287,189 @@ work, bypass existing workflow gates, rewrite Git history or change the running 
 Regression coverage is in `tests/mercury-identity.test.sh` and is included in package smoke checks.
 Historical initializer fixtures preserve their original bytes as test inputs; maintained source and
 documents no longer carry agent author signatures.
+
+## Project export and import (offline core)
+
+<!-- 2026-09-27 — protocol_version: 1 -->
+`mercury project export <id> -o FILE|-` and `mercury project import FILE|- [--id] [--repo] [--dry-run]`
+are implemented by `bin/mercury-transfer` and `packaging/transfer.pl` (Bash and Perl only; no new
+dependency; `bin/mercury-init` copies the helper into new homes). The archive is a POSIX tar:
+`mercury-export/header.json` first (kind `mercury-project-export`, format 1, validated field types, no
+control characters), `repo/` and `collab/`, then `mercury-export/manifest.json` last with the type, mode,
+size and SHA-256 of the bytes actually written.
+
+Export reads the source without locks or pauses and refuses the self record, provisional records and an
+existing output. It writes a private file beside the output and publishes it create-only (hard link, or an
+exclusive-create copy where links are unsupported). A file appearing at the output meanwhile is kept and
+the export fails; cleanup removes only the private file. That private file is identified by device and inode
+and never captured, even when the output is saved inside the project. Selection follows Git's ignore rules relative to
+the project folder, also when the folder is inside a larger repository; tracked files always travel. A
+folder in Git with no usable `git` stops the export. Non-Git folders skip `.env`, `.venv`, `venv`,
+`node_modules` and `__pycache__`. Fifos, sockets and devices are skipped, and special permission bits are
+dropped. Files that change while being read are archived as read (bounded zero padding if they shrink),
+listed as changed during the copy, and reported. This is a best-effort copy of an active project, not an
+application snapshot. Git history outside the folder (enclosing repository, linked worktree, external
+gitdir, object alternates) is not copied, and both commands say so.
+
+Import accepts only that structure: no absolute, `..`, duplicate, hard-link, device or unknown-root
+members, and every parent must be an archived directory. Links are created last and never traversed, and
+the manifest must match exactly. Independently of the producer, the receiver installs no links inside
+Mercury history, and from `state/` and `locks/` only `state/team.json` and `state/registration.json`
+(JSON objects). Everything else there is verified, discarded and reported, so a copied task
+authorization, plan pointer, inbox or lock never arrives, and a copied HANDOFF cannot run until it is
+authorized locally.
+
+The repository destination is resolved physically, and `.`/`..` components are refused. It must lie
+outside the Mercury home. Extraction happens in `<home>/.import-*` without the home lock. Publication
+takes the home lock and checks that the record tree is writable. It then places the repository and then
+the record with the kernel's no-replace rename (`renameat2` RENAME_NOREPLACE on Linux, `renameatx_np`
+RENAME_EXCL on macOS). This fails if anything, even an empty directory, holds the name, so no reservation
+directory exists to be replaced or cleaned up. Across filesystems the repository is copied into a hidden
+sibling and published the same way. Filesystems or platforms without a no-replace rename refuse rather
+than overwrite. If the record cannot be registered, the placed repository is kept and reported as
+`IMPORT_RETAINED`, never deleted. An arrival at either destination is kept, and nothing is merged. The record is rewritten to `state: ready`, `created_by: import`, the new repository
+locator and id, with an imported-project note that asks the lead before any work resumes.
+
+Regression coverage: `tests/mercury-transfer.test.sh` covers two disposable homes, real Git state,
+hostile archives, receiver policy, and filesystem arrivals injected through a PATH perl wrapper. Run it
+also with `MERCURY_TEST_OLDBASH`.
+
+### Import over SSH (P2)
+
+<!-- 2026-09-28 — protocol_version: 1 -->
+`mercury project list [--json]` lists valid, non-provisional projects with a present repository: id, name,
+repository folder name, the size an export would copy in KiB (repository minus the same exclusions as
+export, plus Mercury history minus runtime; `null`/unknown when something to be copied cannot be read or Git
+cannot be queried, which never blocks the list) and whether a session is open. Pickers label it "MB to copy". An unreadable record tree is an error with its cause. The JSON adds `format` (1), host, user
+and `instance`, a SHA-256 of this computer's node name and Mercury home. `mercury project import --from
+[user@]host[:port] [--project ID] [--id] [--repo] [--dry-run] [--yes]` starts one ssh ControlMaster
+(`ssh -f -N`, private `$TMPDIR/mercury-ssh.*` socket, closed and removed on exit), so the listing and the
+streamed export share one authentication. ssh's own host-key and password prompts are unchanged.
+Remote commands run with `ssh -n` and every authentication method disabled, so they work only through the
+established connection. If it has gone away they fail (the connection was lost; nothing installed)
+instead of logging in again. They locate `mercury` on PATH or at `~/.local/bin/mercury`. The source
+must match `[A-Za-z0-9._@:-]`.
+
+Failures are reported specifically and install nothing: connection or authentication (255), Mercury not
+found (127), a Mercury without `project list` (update required, recognised by its usage message), a listing that
+fails for another reason (its own message is shown; no update advice), a different transfer format, text printed
+by login scripts before the listing, an unknown project id, a matching `instance` (this computer's own
+Mercury), and a stream that ends early (the importer refuses the incomplete archive). The export streams
+into the local importer as a separate process, so its staging, receiver policy, confirmation and
+create-only publication are exactly those of file import. Without `--yes` the importer asks on `/dev/tty`
+after showing the plan and every item not transferred or not installed. `--dry-run` shows the plan only.
+Every question first discards typed-ahead input (tcflush). Without a terminal, `--project` and `--yes`
+are required. A publication failure ends with the child's own outcome: `IMPORT_RETAINED` is no longer
+followed by a contradictory "nothing was installed" (N4). Regression coverage: `tests/mercury-transfer-ssh.test.sh`
+runs a real private sshd on loopback with per-key pinned HOME/PATH, a PTY with a controlling terminal,
+and SSH authentication counts from the server log. Password authentication and macOS are exercised in
+the P4 two-computer trial.
+
+### Discovery through Tailscale or the local network (P3)
+
+<!-- 2026-09-28 — protocol_version: 1 -->
+Each coordinator (`mercury-live run`) supervises one discovery responder. The loop is registered with
+the predicate `MERCURY_DISCOVERY` not `off` and runs `mercury-transfer __respond <coordinator pid>`.
+A lock on `<home>/.discovery.lock` keeps it to one responder per Mercury home; a waiting responder takes
+over when the holder's session ends. The responder exits when its coordinator does, and retries rather
+than exits if the UDP port is busy. It listens on UDP `MERCURY_DISCOVERY_PORT` (default 49733) and answers
+only a query of 512–1024 bytes that starts `MERCURY-DISCOVER 1 <nonce>` (8–64 alphanumerics). Answers are
+at most 20 per second and smaller than the query: JSON with `mercury: here`, `v` 1, the nonce, `instance`,
+user, host label and `ssh_port` (`MERCURY_DISCOVERY_SSH_PORT`, default 22). They never include project
+names.
+
+`mercury project discover [--json] [--network auto|tailscale|lan]` defaults to
+`MERCURY_DISCOVERY_NETWORK` or `auto`. Auto prefers the `tailscale` executable on PATH. The read-only
+`tailscale status --json` supplies online peers (idle online peers remain eligible); valid non-self
+IPv4 addresses are de-duplicated and receive the existing Mercury query. The status must report
+`BackendState: Running` and a supported peer map. An installed but unavailable, failing or malformed
+Tailscale status causes an actionable error, not a LAN fallback. Each status/interface command has
+a five-second deadline and a four-MiB output ceiling; an abandoned command and its children are killed
+and reaped. IPv6-only peers are not discoverable by this IPv4 responder and produce a warning.
+
+Without Tailscale, or with explicit `--network lan`, broadcast addresses come from UP/BROADCAST,
+non-loopback `ifconfig` interface blocks (macOS, current and legacy Linux formats). If that yields no
+addresses, `ip -4 -o addr show up` is the fallback. Missing usable interfaces produce an explicit error.
+`--network tailscale` requires Tailscale. `MERCURY_DISCOVERY_ADDRS` remains an explicit comma-separated
+IPv4:port override, reported as network `custom`; it bypasses automatic peer/interface lookup.
+
+The query repeats every 0.5 s during the first 1.5 s and listens for `MERCURY_DISCOVERY_SECONDS`
+(default 2.5). Solicited replies avoid beacon timing gaps. The querier requires a well-typed reply with
+its nonce, takes the address from the received packet, drops its own instance and de-duplicates. In
+Tailscale mode, only queried peer IPs may answer; this check precedes instance de-duplication.
+JSON output includes `network` (`tailscale`, `lan` or `custom`) alongside `computers`.
+
+`mercury project import [--network auto|tailscale|lan]` without a source requires a terminal. It labels
+the selected network, shows responding Mercuries (not all Tailscale devices), offers manual `user@host`
+entry, and continues exactly as `--from user@ip:port`. `--from` and archive imports do not depend on
+Tailscale status. Network selection controls outgoing discovery; the responder still listens on IPv4
+interfaces permitted by the host firewall. SSH authentication/host-key checks and confirmation remain
+unchanged. No network policy is modified. Tailscale routing does not bypass tailnet access rules.
+
+Regression coverage in `tests/mercury-transfer-ssh.test.sh` uses per-test ports and loopback addresses,
+controlled CLI/status/interface fixtures, and real SSH. It covers preference, no silent fallback,
+command limits, peer filtering, explicit LAN, ifconfig/ip parsing and the complete picker/import path.
+Actual network/platform validation remains part of P4; Bash 3.2 on Linux is not macOS evidence.
+
+N5: a publication that keeps a repository exits 4. Remote import never overrides that outcome with a
+connection-loss message, even when the remote side also ends with status 255.
+
+### Launcher Import and menu-time discovery (P3 integration)
+
+<!-- 2026-09-28 — protocol_version: 1 -->
+While the interactive launcher menu is open (arrow picker or terminal prompt, not `--dry-run` and not a
+scripted selector), `bin/mercury` runs `mercury-transfer __respond <launcher pid>` for the selected home.
+It uses the same opt-out and the same `<home>/.discovery.lock` as coordinator responders, so a session's
+responder stays silent until the menu responder is stopped. The launcher stops it as soon as the menu
+returns, before any project launch, registration or dossier import. If the launcher exits, the
+responder's parent check ends it within a second. An interactive choice of `1` asks
+`1. From another Mercury computer` / `2. From a Claude session dossier`. Choice 1 runs
+`mercury-transfer import` (Tailscale/LAN discovery picker, SSH, preview, confirmation) with no
+agent-program prerequisite, then waits for Enter and redraws the menu with a notice. The notice is
+imported (exit 0), a kept repository copy (exit 4) or nothing installed (anything else). Choice 2
+continues to the existing dossier import (`MERCURY_IMPORT_MODE=1`). Enter returns to the menu.
+`--select 1` and `MERCURY_PROJECT_SELECT=1` remain the dossier route. Regression coverage in
+`tests/mercury-transfer-ssh.test.sh` drives the real launcher in a PTY without `claude`/`codex` on PATH.
+It checks import, cancellation and return, the menu responder, same-home silence and takeover, opt-out,
+the dossier route, and responder release while a launch keeps running.
+
+### Password login when no key is accepted (P4)
+
+<!-- 2026-09-28 — protocol_version: 1 -->
+The shared connection first logs in with keys and other non-interactive methods only
+(`PasswordAuthentication=no`, `KbdInteractiveAuthentication=no`, `NumberOfPasswordPrompts=0`,
+`LogLevel=ERROR` so a `LogLevel QUIET` user configuration cannot hide the refusal the fallback relies on). ssh's own
+host-key question is unchanged. If that fails with `Permission denied` and a terminal is present,
+Mercury says the key login did not complete (no key was accepted, or a password is also required) and
+asks `Username on <host> [<default>]:`. The default is the
+`user@` part, or the discovered account, or the local account; names must match `[A-Za-z0-9._-]`. ssh
+then asks that account's password once. The retry still offers keys (`BatchMode=no`,
+publickey then keyboard-interactive/password, `NumberOfPasswordPrompts=1`), so servers requiring both a
+key and a password (`AuthenticationMethods publickey,password`) reach the password prompt. The first,
+key-only attempt counts as one failed login toward OpenSSH 9.8+ per-source penalties: 5 s, well below the
+default 15 s refusal minimum. The same single login serves the listing and the copy. Mercury never reads
+the password. Without a terminal the import stops with "could not log in with a key", before any password
+prompt. Other connection failures show ssh's message as before. Coverage in
+`tests/mercury-transfer-ssh.test.sh` checks key-first behaviour (no early password prompt), the username
+default and override, a single rejected password prompt installing nothing, a key+password server
+reaching the prompt after `Partial publickey`, no prompts when a key works, and the no-terminal refusal.
+The fixture sshd disables per-source penalties because the suite fails many logins on purpose. The fixture's sshd cannot verify passwords, so a successful password login is
+part of the P4 real-machine trial.
+
+### LAN subnet sweep (P4)
+
+<!-- 2026-09-28 — protocol_version: 1 -->
+The real LAN trial (Spider → tradingpi) showed that the source answered a broadcast query, but the importing
+computer's default-deny firewall dropped the reply (`[UFW BLOCK] … SPT=49733`). A reply to a query sent to a
+broadcast address matches no connection-tracking entry. In LAN mode discovery therefore keeps the broadcast
+query and also queries each address of every active broadcast-capable interface's subnet directly. The
+address and netmask come from `ifconfig` (macOS hex, current and legacy Linux forms) or `ip -4 -o addr` CIDR.
+Only contiguous netmasks from /22 to /30 are swept; the host span is checked before any address is
+enumerated (at most 1022 addresses). Malformed or larger masks are only broadcast. No address of any
+local interface is queried, including overlapping interfaces. The sweep is sent twice (at 0 s and 1 s); broadcast and Tailscale
+targets keep their four sends. Unicast replies match the outgoing query, so the importing computer needs no
+firewall change. The source computer must still accept UDP 49733 and SSH from the LAN. `discover --json`
+reports the addresses it `queried`. Coverage observes actual datagrams on distinct loopback addresses
+(the swept peer answers only its second query; two sweep and four broadcast sends; none to the own or
+network address), plus malformed-mask and overlapping-interface cases.
+

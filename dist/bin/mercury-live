@@ -3131,6 +3131,9 @@ SUP_RESTART_CAP="${MERCURY_SUPERVISOR_RESTART_CAP:-20}"
 HANDOFF_STALL_SECONDS="${MERCURY_HANDOFF_STALL_SECONDS:-30}"
 SUP_LABELS=(); SUP_CMDS=(); SUP_PREDS=(); SUP_PIDS=(); SUP_RESTARTS=()
 
+# One responder per Mercury home answers discovery queries until this coordinator ($$) exits.
+run_discovery_responder() { exec "$LIVE_SELF_DIR/mercury-transfer" __respond "$$"; }
+
 sup_register() {  # label, run-command, enabled-predicate (empty = always enabled)
   SUP_LABELS+=("$1"); SUP_CMDS+=("$2"); SUP_PREDS+=("$3"); SUP_PIDS+=(""); SUP_RESTARTS+=("0")
 }
@@ -3300,6 +3303,8 @@ run_feed() {
   sup_register phase-walker      "watch_phase_walker"            ""
   sup_register presence-trigger  "watch_presence_triggers"       '! workflow_enabled && [ "$PRESENCE_LISTENER" = "1" ] && [ "$PRESENCE_TRIGGER" = "1" ]'
   sup_register forensics         "run_forensics_module"          '[ "$MERCURY_FORENSICS" = "1" ] && [ -x "$FORENSICS_BIN" ]'
+  # 2026-09-28 — protocol_version: 1: answer same-network Mercury discovery while this session runs.
+  sup_register discovery         "run_discovery_responder"       '[ "${MERCURY_DISCOVERY:-on}" != off ]'
   local i
   for i in "${!SUP_LABELS[@]}"; do sup_spawn "$i"; done
 

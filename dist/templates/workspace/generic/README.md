@@ -591,6 +591,66 @@ into Mercury with its context intact:
    `<collab>/imports/<id>-dossier.md` for provenance (an identical existing copy is reused, a different one
    is a conflict and is never overwritten). A dossier that fails validation writes nothing.
 
+## Copying a project between Mercury computers
+
+<!-- 2026-09-27 — protocol_version: 1: project export/import (offline core) -->
+`mercury project export <id> -o <file.tar>` writes one project's repository folder and Mercury history
+into a standard tar file (`-o -` streams it). The source keeps running and is never changed; if it has an
+open session the archive is marked as copied while active. Files Git ignores (for example `.env`,
+`node_modules/`, `.venv/`) are not copied; outside Git, `.env`, `.venv`, `venv`, `node_modules` and
+`__pycache__` are skipped. Machine runtime (live state, wake queues, locks, conversation ids, task
+authorization) never travels; roles do.
+
+`mercury project import <file.tar|-> [--id <id>] [--repo <path>] [--dry-run]` verifies every file against
+the archive's manifest in a private staging folder, then installs the repository at
+`~/projects/<folder>` and the history at `<home>/projects/<id>`. Nothing is merged or overwritten: if either
+name is taken, both get `-from-<host>`, or you choose `--id`/`--repo`. The summary lists what was not
+transferred, files that changed during the copy, Git history kept outside the folder, and any absolute links.
+Only roles and registration come across from the project's runtime state, so imported work never resumes
+by itself. If a failure happens after the repository was placed, that copy is kept and its path is shown. Agents start on the imported history and the lead asks what to do next.
+Both computers need a Mercury version with this command.
+
+To copy straight from another computer, run `mercury project import --from [user@]host[:port]`. Mercury
+connects once over SSH (your key; if no key is accepted, it asks for the username and ssh asks that
+account's password; Mercury never sees it), lists that computer's projects,
+and lets you choose one by number. It copies the project into a private staging area and shows what will be
+installed and what stays behind. It installs only after you answer `y`. Keys typed before a question are
+discarded, so they cannot answer it. `--project <id>` chooses without the list, and `--yes` skips the question
+(required without a terminal). `mercury project list` shows what a computer can share and how much each project would copy (ignored files
+such as `.venv` or `node_modules` are not counted, because they stay behind). The other computer
+needs the same Mercury version, reachable as `mercury` on PATH or at `~/.local/bin/mercury`.
+Connecting back to this same Mercury is refused.
+
+In the launcher menu, `1. Import a project` asks where the project comes from:
+`1. From another Mercury computer` runs the discovery → SSH → preview → confirmation flow below and then
+returns to the menu (the new project is listed, or a note says nothing was installed); `2. From a Claude
+session dossier` keeps the dossier import described in "Transferring a project from another Claude session".
+Copying needs no agent programs. Scripted selectors (`--select 1`, `MERCURY_PROJECT_SELECT=1`) keep the
+dossier route. While the launcher menu is open it answers discovery too, handing over to the session once
+a project opens.
+
+Run `mercury project import` with nothing else to find other running Mercury computers. If Tailscale is
+installed, Mercury defaults to it: `tailscale status --json` supplies peer addresses, then Mercury checks
+which peers have an open Mercury session. Selecting a result uses its Tailscale address for SSH.
+If Tailscale needs login, is stopped or cannot provide its status, Mercury explains the problem; it does
+not silently switch to LAN discovery. You can still use `--from user@host` directly.
+
+Without Tailscale, Mercury reads active LAN broadcast addresses from `ifconfig`, or `ip` if needed.
+Use `mercury project import --network lan` to choose LAN explicitly, or `--network tailscale` to require
+Tailscale. `--network auto` is the default; `MERCURY_DISCOVERY_NETWORK` sets the saved shell preference.
+`mercury project discover [--network auto|tailscale|lan]` lists replies and the selected network without
+copying anything. The picker labels the network and offers manual `user@host` entry.
+
+Every open Mercury session answers discovery queries on UDP port 49733 with its account, computer name
+and SSH port, never project names. Only a responding Mercury appears in the list; a Tailscale device
+being online alone does not qualify. On a local network without Tailscale, Mercury also asks each address of your (small) subnet directly,
+so the importing computer needs no firewall change; the source computer must allow UDP 49733 and SSH
+from the local network. Discovery currently uses IPv4. LAN discovery stays within the
+local network segment and needs UDP49733 permitted; copying also requires SSH access on that address.
+Tailscale discovery needs the same services permitted by the tailnet policy. The discovery choice
+controls where queries are sent; the responder still listens on available IPv4 interfaces. Set
+`MERCURY_DISCOVERY=off` before starting Mercury to stop answering.
+
 ## Commands
 
 - `mercury` — launch the two-agent session (shows the project menu when no binding is set).
