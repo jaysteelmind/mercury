@@ -5,7 +5,7 @@ Every remote session is pinned by its authorized key to a disposable HOME and PA
 ever reads the real home. The client uses a PATH ssh wrapper that adds this test's config (keys,
 known_hosts, port); the product itself runs plain `ssh`.
 """
-import fcntl, hashlib, json, os, pty, re, select, shutil, signal, socket, stat, subprocess, sys, tempfile, termios, threading, time
+import fcntl, hashlib, json, os, pty, re, select, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, termios, threading, time
 from pathlib import Path
 src = Path(sys.argv[1]).resolve(); passed = 0
 def check(name, ok, detail=''):
@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-ssh-') as temp:
         p = tools / name; p.write_text('#!/bin/sh\nexit 97\n'); p.chmod(0o755)
     if os.environ.get('MERCURY_TEST_OLDBASH'): (tools / 'bash').symlink_to(os.environ['MERCURY_TEST_OLDBASH'])
     bash = str(tools / 'bash') if (tools / 'bash').exists() else 'bash'
-    homes = {n: t / n for n in ('alice', 'bob', 'empty', 'old', 'noisy')}
+    homes = {n: t / n for n in ('alice', 'bob', 'empty', 'old', 'noisy', 'many')}
     for h in homes.values(): h.mkdir()
     base = dict(PATH=str(tools) + ':/usr/bin:/bin', SHELL='/bin/bash', LANG='C.UTF-8', TERM='xterm-256color',
                 MERCURY_DISABLE_LOCAL_PROFILE='1', MERCURY_TELEMETRY_DISABLE='1', MERCURY_FORENSICS='0', GIT_CONFIG_NOSYSTEM='1',
@@ -41,21 +41,27 @@ with tempfile.TemporaryDirectory(prefix='mercury-ssh-') as temp:
     def mercury(who, *args, extra=None, timeout=120):
         return subprocess.run([bash, str(src / 'bin/mercury'), *args], env=env(who, **(extra or {})), cwd=str(homes[who]),
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
-    for who in ('alice', 'bob', 'noisy'):
+    for who in ('alice', 'bob', 'noisy', 'many'):
         p = mercury(who, 'init', str(homes[who] / '.mercury')); check(who + ' home initialized', p.returncode == 0, p.stderr)
+    check('an initialized home carries the import screens and their screen primitives', all((homes['bob'] / '.mercury' / f).is_file() for f in ('bin/mercury-import-ui', 'packaging/menu-screen.pl', 'packaging/transfer.pl')))
 
     # Remote Mercury is installed where a noninteractive SSH PATH usually cannot see it.
     def install_remote_mercury(home, body=None):
         b = home / '.local/bin'; b.mkdir(parents=True, exist_ok=True); m = b / 'mercury'
-        m.write_text(body or ('#!/bin/sh\nexport PATH=' + str(tools) + ':$PATH MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1 MERCURY_HOST_LABEL=alice-host\nexec ' + bash + ' ' + str(src / 'bin/mercury') + ' "$@"\n'))
+        m.write_text(body or ('#!/bin/sh\necho "$HOME $*" >> ' + str(t / 'remote-calls') + '\nexport PATH=' + str(tools) + ':$PATH MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1 MERCURY_HOST_LABEL=alice-host\nexec ' + bash + ' ' + str(src / 'bin/mercury') + ' "$@"\n'))
         m.chmod(0o755)
     install_remote_mercury(homes['alice'])
     install_remote_mercury(homes['bob'])  # the 'self' scenario reaches this computer's own Mercury
     install_remote_mercury(homes['old'], '#!/bin/sh\necho "usage: mercury [--help]" >&2\nexit 2\n')
     install_remote_mercury(homes['noisy'])
+    install_remote_mercury(homes['many'])
     for rc in ('.zshenv', '.bashrc', '.profile'): (homes['noisy'] / rc).write_text('echo "Welcome to the noisy host"\n')
     end255 = t / 'end255-bin'; end255.mkdir()
     (end255 / 'mercury').write_text('#!/bin/sh\nif [ "$2" = export ]; then "$HOME/.local/bin/mercury" "$@"; exit 255; fi\nexec "$HOME/.local/bin/mercury" "$@"\n'); (end255 / 'mercury').chmod(0o755)
+    slowx = t / 'slow-bin'; slowx.mkdir()
+    (slowx / 'mercury').write_text('#!/bin/sh\nif [ "$2" = export ]; then sleep 8; fi\nexec "$HOME/.local/bin/mercury" "$@"\n'); (slowx / 'mercury').chmod(0o755)
+    gatex = t / 'gate-bin'; gatex.mkdir()   # export waits on a gate while the connection stays healthy
+    (gatex / 'mercury').write_text('#!/bin/sh\nif [ "$2" = export ]; then : > %s; while [ ! -e %s ]; do sleep 0.1; done; fi\nexec "$HOME/.local/bin/mercury" "$@"\n' % (t / 'gate-started', t / 'gate-open')); (gatex / 'mercury').chmod(0o755)
     trunc = t / 'trunc-bin'; trunc.mkdir()
     (trunc / 'mercury').write_text('#!/bin/sh\nif [ "$2" = export ]; then "$HOME/.local/bin/mercury" "$@" | head -c 30000; exit 0; fi\nexec "$HOME/.local/bin/mercury" "$@"\n'); (trunc / 'mercury').chmod(0o755)
 
@@ -70,13 +76,18 @@ with tempfile.TemporaryDirectory(prefix='mercury-ssh-') as temp:
         p = mercury('alice', 'add-project', name, str(r)); assert p.returncode == 0, p.stderr
         projects[name] = r
     ah = homes['alice'] / '.mercury'
+    for i in range(1, 19):   # more projects than an 80x24 picker shows at once
+        r = homes['many'] / 'work' / ('m%02d' % i); r.mkdir(parents=True)
+        subprocess.run(['git', '-C', str(r), 'init', '-q', '-b', 'main'], env=env('many'), check=True, capture_output=True)
+        (r / 'README.md').write_text('many %d\n' % i)
+        p = mercury('many', 'add-project', 'Many %02d' % i, str(r)); assert p.returncode == 0, p.stderr
     source_before = (tree(projects['Example App']), tree(ah / 'projects'))
 
     # Private sshd: one key per remote scenario, each pinned to its own HOME/PATH.
     keys = t / 'keys'; keys.mkdir()
     subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(keys / 'host')], check=True)
     scen = {'alice': (homes['alice'], '/usr/bin:/bin'), 'self': (homes['bob'], '/usr/bin:/bin'), 'empty': (homes['empty'], '/usr/bin:/bin'),
-            'old': (homes['old'], '/usr/bin:/bin'), 'noisy': (homes['noisy'], '/usr/bin:/bin'), 'trunc': (homes['alice'], str(trunc) + ':/usr/bin:/bin'), 'end255': (homes['alice'], str(end255) + ':/usr/bin:/bin')}
+            'old': (homes['old'], '/usr/bin:/bin'), 'noisy': (homes['noisy'], '/usr/bin:/bin'), 'trunc': (homes['alice'], str(trunc) + ':/usr/bin:/bin'), 'end255': (homes['alice'], str(end255) + ':/usr/bin:/bin'), 'slow': (homes['alice'], str(slowx) + ':/usr/bin:/bin'), 'gate': (homes['alice'], str(gatex) + ':/usr/bin:/bin'), 'many': (homes['many'], '/usr/bin:/bin')}
     auth = []
     for k, (h, path) in scen.items():
         subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(keys / k)], check=True)
@@ -105,6 +116,8 @@ with tempfile.TemporaryDirectory(prefix='mercury-ssh-') as temp:
         # so a password prompt before the username question would be visible to the test.
         cfg.write_text(''.join(f'Host {k}-box\n  HostName 127.0.0.1\n  Port {port}\n  IdentityFile {keys / k}\n' + ('  BatchMode no\n' if k == 'stranger' else '') for k in list(scen) + ['stranger'])
                        + f'Host quiet-box\n  HostName 127.0.0.1\n  Port {port}\n  IdentityFile {keys / "stranger"}\n  BatchMode no\n  LogLevel QUIET\n'
+                       + f'Host fresh-box\n  HostName 127.0.0.1\n  Port {port}\n  IdentityFile {keys / "alice"}\n  BatchMode no\n  StrictHostKeyChecking ask\n  UserKnownHostsFile {t / "fresh_known_hosts"}\n'
+                       + f'Host changed-box\n  HostName 127.0.0.1\n  Port {port}\n  IdentityFile {keys / "alice"}\n  BatchMode no\n  StrictHostKeyChecking ask\n  UserKnownHostsFile {t / "changed_known_hosts"}\n'
                        + f'Host combo-box\n  HostName 127.0.0.1\n  Port {port2}\n  IdentityFile {keys / "alice"}\n  BatchMode no\n'
                        + f'Host 127.0.0.1\n  IdentityFile {keys / "alice"}\n'
                        + f'Host *\n  IdentitiesOnly yes\n  UserKnownHostsFile {t / "known_hosts"}\n  StrictHostKeyChecking accept-new\n  BatchMode yes\n  LogLevel ERROR\n')
@@ -153,14 +166,20 @@ with tempfile.TemporaryDirectory(prefix='mercury-ssh-') as temp:
         refused('no terminal and no --yes', ['--from', user + '@alice-box', '--project', 'zeta-notes', '--id', 'z2', '--repo', str(homes['bob'] / 'projects/z2')], '--yes')
 
         # ---- interactive: numbered choice, preview, confirmation; typeahead can never answer ----
+        ANSI_ANY = re.compile(r'\x1b\[[0-9;?]*[A-Za-z]')
         class Term:
-            def __init__(self, *args, extra_env=None, program='bin/mercury'):
+            def __init__(self, *args, extra_env=None, program='bin/mercury', size=(30, 100)):
                 self.m, s = pty.openpty(); self.data = b''
+                fcntl.ioctl(s, termios.TIOCSWINSZ, struct.pack('HHHH', size[0], size[1], 0, 0))
+                self.s = os.dup(s); self.saved = termios.tcgetattr(s)
                 def ctty(): os.setsid(); fcntl.ioctl(0, termios.TIOCSCTTY, 0)
                 self.p = subprocess.Popen([bash, str(src / program), *args], env=env('bob', **(extra_env or {})), cwd=str(homes['bob']),
                                           stdin=s, stdout=s, stderr=s, preexec_fn=ctty)
                 os.close(s)
+            # Terminal settings as the program left them (captured in finish(), before the pty closes).
+            def restored(self): return getattr(self, 'final', None) == self.saved
             def mark(self): return len(self.data)
+            def resize(self, rows, cols): fcntl.ioctl(self.s, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
             def until(self, needle, seconds=60, since=0):
                 end = time.monotonic() + seconds
                 while time.monotonic() < end:
@@ -170,12 +189,38 @@ with tempfile.TemporaryDirectory(prefix='mercury-ssh-') as temp:
                         except OSError: break
                 if needle.encode() in self.data[since:]: return self.data[since:].decode(errors='replace')
                 raise AssertionError('missing ' + needle + ': ' + self.data.decode(errors='replace')[-2500:])
-            def send(self, b): os.write(self.m, b)
+            def send(self, b):   # large writes interleave with reads so neither side can block the other
+                while b:
+                    r, w, _ = select.select([self.m], [self.m], [], 1)
+                    if r:
+                        try: self.data += os.read(self.m, 65536)
+                        except OSError: return
+                    if w: b = b[os.write(self.m, b[:4096]):]
             def finish(self):
                 try:
                     while select.select([self.m], [], [], .2)[0]: self.data += os.read(self.m, 65536)
                 except OSError: pass
-                rc = self.p.wait(timeout=60); os.close(self.m); return rc, self.data.decode(errors='replace')
+                try: rc = self.p.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    tr = t / 'ui-trace.log'; procs = subprocess.run(['ps', '-eo', 'pid,ppid,stat,args'], capture_output=True, text=True).stdout
+                    raise AssertionError('program did not exit; screen tail: ' + ANSI_ANY.sub('', self.data.decode(errors='replace'))[-1500:]
+                        + '\nUI trace tail:\n' + (tr.read_text()[-2000:] if tr.exists() else '(none)') + '\nprocesses:\n' + '\n'.join(l for l in procs.splitlines() if str(t) in l or str(src) in l))
+                self.final = termios.tcgetattr(self.s); os.close(self.s); os.close(self.m); return rc, self.data.decode(errors='replace')
+        LEFT = b'\x1b[D'
+        def ui_flow(term, host, project_key, new_id, new_repo, start=0):
+            m = start; term.until('IMPORT A PROJECT', since=m)
+            m = term.mark(); term.send(b'\r'); term.until('CHOOSE A COMPUTER', since=m); term.until(host, since=m)
+            screen = term.data[m:].decode(errors='replace')
+            row = [l for l in re.split(r'[\r\n]|\x1b\[[0-9;]*m', screen) if host in l and '. ' in l][-1]
+            num = re.search(r'([0-9]+)\. ', row).group(1).encode()
+            m = term.mark(); term.send(num + b'\r'); term.until('CHOOSE A PROJECT', since=m)
+            m = term.mark(); term.send(project_key + b'\r'); term.until('REVIEW IMPORT', since=m)
+            m = term.mark(); term.send(LEFT); time.sleep(0.2); term.send(b'\r'); term.until('Project id [', since=m)
+            m = term.mark(); term.send(b'\x15' + new_id.encode() + b'\t\x15' + str(new_repo).encode() + b'\r'); term.until('REVIEW IMPORT', since=m)
+            return term.mark()
+        def ui_install(term):
+            term.send(LEFT); time.sleep(0.2); term.send(LEFT); time.sleep(0.2); term.send(b'\r')
+
         term = Term('project', 'import', '--from', user + '@alice-box', '--id', 'picked', '--repo', str(homes['bob'] / 'projects/picked'))
         term.send(b'1\ny\n')                     # typed ahead before any question: must be discarded
         screen = term.until('Project number')
@@ -350,12 +395,13 @@ with tempfile.TemporaryDirectory(prefix='mercury-ssh-') as temp:
             # Picker: discovered computer -> SSH listing -> project -> confirmation.
             ra = responder('alice', pa)
             assert wait_reply(pa)
-            term = Term('project', 'import', '--id', 'found', '--repo', str(homes['bob'] / 'projects/found'), extra_env={'MERCURY_DISCOVERY_ADDRS': addrs, 'MERCURY_DISCOVERY_SECONDS': '2'})
-            screen = term.until('Computer')
-            check('picker shows the discovered computer and a manual choice', (user + '@alice-host') in screen and '127.0.0.1' in screen and 'manually' in screen.lower(), screen[-800:])
-            term.send(b'1\n'); term.until('Project number'); term.send(b'1\n'); term.until('Install'); term.send(b'y\n')
+            term = Term('project', 'import', extra_env={'MERCURY_DISCOVERY_ADDRS': addrs, 'MERCURY_DISCOVERY_SECONDS': '2'})
+            m = ui_flow(term, 'alice-host', b'1', 'found', homes['bob'] / 'projects/found')
+            screen = term.data.decode(errors='replace')
+            check('Mercury screens show the wordmark, titles and the discovered computer', 'For real engineers that code without limits' in screen and 'CHOOSE A COMPUTER' in screen and 'alice-host' in screen and 'Enter an address' in screen and 'REVIEW IMPORT' in screen, screen[-800:])
+            ui_install(term)
             rc, screen = term.finish()
-            check('picker imports from the discovered computer over SSH', rc == 0 and (homes['bob'] / 'projects/found/README.md').read_text() == 'Example App\n', (rc, screen[-800:]))
+            check('the screens import from the discovered computer over SSH and print the result', rc == 0 and (homes['bob'] / 'projects/found/README.md').read_text() == 'Example App\n' and 'Imported Example App' in screen, (rc, screen[-800:]))
 
             # 2026-09-28 — protocol_version: 1: Tailscale-first discovery and explicit LAN selection.
             network_log = t / 'network-commands.log'; network_log.write_text('')
@@ -425,9 +471,11 @@ with tempfile.TemporaryDirectory(prefix='mercury-ssh-') as temp:
             check('oversized Tailscale output is refused without LAN fallback',p.returncode!=0 and 'Tailscale' in p.stderr
                   and calls==[['tailscale','status','--json']],(p.stdout,p.stderr,calls))
             term=Term('project','import',extra_env={'TEST_TAILSCALE_MODE':'fail'})
-            rc,screen=term.finish()
-            check('a failed Tailscale lookup stops the picker without hidden LAN or manual prompts',rc!=0
-                  and 'Tailscale' in screen and 'Enter user@host' not in screen and 'Computer [' not in screen,(rc,screen))
+            term.until('IMPORT A PROJECT'); m=term.mark(); term.send(b'\r'); screen=term.until('unavailable',since=m)
+            time.sleep(0.5); ts_calls=[json.loads(x) for x in network_log.read_text().splitlines()]
+            term.send(b'\x1b'); time.sleep(0.3); term.send(b'\x1b'); rc,screen2=term.finish()
+            check('a failed Tailscale lookup is shown as unavailable and never queries the LAN by itself',rc==3
+                  and 'Tailscale' in screen and ['ifconfig'] not in ts_calls and ['ip','-4','-o','addr','show','up'] not in ts_calls,(rc,screen[-600:],ts_calls))
             network_log.write_text('')
             p=mercury('bob','project','import','--from',user+'@alice-box','--project','zeta-notes',
                       '--id','manual-with-tail-down','--repo',str(homes['bob']/'projects/manual-with-tail-down'),'--dry-run',
@@ -465,6 +513,26 @@ with tempfile.TemporaryDirectory(prefix='mercury-ssh-') as temp:
             p,data,calls=network_discover('--network','tailscale',PATH=str(no_tail))
             check('explicit Tailscale reports a missing command without querying LAN',p.returncode!=0 and 'tailscale' in p.stderr.lower()
                   and calls==[],(p.stdout,p.stderr,calls))
+            # U6: the import screens honour an explicit --network over MERCURY_DISCOVERY_NETWORK.
+            def ui_net(*args, **extra):
+                network_log.write_text('')
+                term = Term('project', 'import', *args, extra_env={'MERCURY_DISCOVERY_PORT': str(pa), 'MERCURY_DISCOVERY_SECONDS': '0.4', **extra})
+                term.until('IMPORT A PROJECT'); m = term.mark(); term.send(b'\r'); term.until('CHOOSE A COMPUTER', since=m); term.until('alice-host', since=m, seconds=15)
+                seg = term.data[m:].decode(errors='replace')
+                for _ in range(40):
+                    if term.p.poll() is not None: break
+                    term.send(b'\x1b'); time.sleep(0.5)
+                term.finish(); return seg, [json.loads(x) for x in network_log.read_text().splitlines()]
+            seg, calls = ui_net('--network', 'lan', MERCURY_DISCOVERY_NETWORK='tailscale')
+            check('U6 import --network lan overrides MERCURY_DISCOVERY_NETWORK=tailscale', 'ON THIS NETWORK' in seg and calls == [['ifconfig']], (seg[-400:], calls))
+            seg, calls = ui_net('--network', 'tailscale', MERCURY_DISCOVERY_NETWORK='lan')
+            check('U6 import --network tailscale overrides MERCURY_DISCOVERY_NETWORK=lan', 'ON TAILSCALE' in seg and calls == [['tailscale', 'status', '--json']], (seg[-400:], calls))
+            seg, calls = ui_net()
+            check('U6 without a choice the screens use auto (Tailscale when installed)', 'ON TAILSCALE' in seg and calls == [['tailscale', 'status', '--json']], (seg[-400:], calls))
+            seg, calls = ui_net(MERCURY_DISCOVERY_NETWORK='lan')
+            check('U6 MERCURY_DISCOVERY_NETWORK still applies without a flag', 'ON THIS NETWORK' in seg and calls == [['ifconfig']], (seg[-400:], calls))
+            term = Term('project', 'import', '--network', 'bogus'); rc, screen = term.finish()
+            check('U6 an invalid --network is refused before any screen', rc != 0 and 'invalid discovery network' in screen and 'IMPORT A PROJECT' not in screen, (rc, screen[-300:]))
             ifconfig_file.write_text('eth0      Link encap:Ethernet\n          inet addr:127.0.0.2  Bcast:127.0.0.1  Mask:255.255.255.252\n'
                                     '          UP BROADCAST RUNNING MULTICAST  MTU:1500\n')
             p,data,calls=network_discover(PATH=str(no_tail))
@@ -532,21 +600,24 @@ with tempfile.TemporaryDirectory(prefix='mercury-ssh-') as temp:
                   and any(r['host']=='alice-host' for r in data.get('computers',[])) and calls==[['ip','-4','-o','addr','show','up']],(p.stdout,p.stderr,calls))
             p,data,calls=network_discover('--network','unknown')
             check('an invalid network selection is refused',p.returncode!=0 and calls==[],(p.stdout,p.stderr,calls))
-            term=Term('project','import','--id','tailnet','--repo',str(homes['bob']/'projects/tailnet'),extra_env={
-                'MERCURY_DISCOVERY_PORT':str(pa),'MERCURY_DISCOVERY_SECONDS':'0.4'})
-            screen=term.until('Computer');check('picker labels the Tailscale discovery path','Tailscale' in screen,screen)
-            before=accepted();term.send(b'1\n');term.until('Project number');term.send(b'2\n');term.until('Install');term.send(b'y\n')
-            rc,screen=term.finish()
+            term=Term('project','import',extra_env={'MERCURY_DISCOVERY_PORT':str(pa),'MERCURY_DISCOVERY_SECONDS':'0.4'})
+            before=accepted()
+            ui_flow(term,'alice-host',b'2','tailnet',homes['bob']/'projects/tailnet')
+            check('the computer screen labels the Tailscale discovery path','Tailscale' in term.data.decode(errors='replace'),'')
+            ui_install(term); rc,screen=term.finish()
             check('Tailscale-discovered peer imports using one SSH authentication',rc==0 and accepted()-before==1
                   and (homes['bob']/'projects/tailnet/README.md').read_text()=='Zeta Notes\n',(rc,screen[-1000:]))
             for prog in (ts,ifcfg,ipcmd):prog.unlink()
 
             ra.terminate(); ra.wait(timeout=10)
             term = Term('project', 'import', extra_env={'MERCURY_DISCOVERY_ADDRS': addrs, 'MERCURY_DISCOVERY_SECONDS': '1'})
-            screen = term.until('user@host')
-            check('with nothing found the picker explains and offers manual entry', 'no mercury' in screen.lower(), screen[-600:])
-            term.send(b'\n'); rc, screen = term.finish()
-            check('an empty manual entry cancels', rc != 0 and 'nothing was installed' in screen.lower(), screen[-400:])
+            term.until('IMPORT A PROJECT'); m = term.mark(); term.send(b'\r'); screen = term.until('No open Mercury found', since=m)
+            check('with nothing found the computer screen explains and offers an address', 'Enter an address' in screen and '49733' in screen, screen[-600:])
+            m = term.mark(); term.send(b'm'); term.until('ENTER AN ADDRESS', since=m)
+            m = term.mark(); term.send(b'\x1b'); term.until('CHOOSE A COMPUTER', since=m)
+            m = term.mark(); term.send(b'\x1b'); term.until('IMPORT A PROJECT', since=m)
+            term.send(b'\x1b'); rc, screen = term.finish()
+            check('Esc steps back through the screens and leaves without installing', rc == 3 and 'Imported' not in screen, (rc, screen[-400:]))
         finally:
             for r in (ra, rb):
                 if r.poll() is None: r.terminate(); r.wait(timeout=10)
@@ -560,7 +631,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-ssh-') as temp:
             try: q.recvfrom(2048); got = True
             except OSError: got = False
             q.close(); return not got
-        launcher = {'PATH': str(noag) + ':/usr/bin:/bin', 'MERCURY_DISCOVERY_ADDRS': '127.0.0.1:%d' % pa, 'MERCURY_DISCOVERY_SECONDS': '1', 'MERCURY_DISCOVERY_PORT': str(pb)}
+        launcher = {'MERCURY_IMPORT_UI_TRACE': str(t / 'ui-trace.log'), 'PATH': str(noag) + ':/usr/bin:/bin', 'MERCURY_DISCOVERY_ADDRS': '127.0.0.1:%d' % pa, 'MERCURY_DISCOVERY_SECONDS': '1', 'MERCURY_DISCOVERY_PORT': str(pb)}
         ra = responder('alice', pa); rdup = None
         try:
             assert wait_reply(pa)
@@ -570,26 +641,26 @@ with tempfile.TemporaryDirectory(prefix='mercury-ssh-') as temp:
             rdup = responder('bob', pc); time.sleep(1.5)
             check('a session responder for the same home stays silent while the menu holds discovery', silent(pc))
             m = term.mark(); term.send(b'1\r')
-            screen = term.until('Choice [', since=m)
-            check('menu Import offers another Mercury computer and the dossier route', 'another Mercury computer' in screen and 'dossier' in screen.lower(), screen[-600:])
+            screen = term.until('From a Claude session dossier', since=m)
+            check('menu Import opens the Mercury import screen with both sources', 'IMPORT A PROJECT' in screen and 'From another Mercury computer' in screen, screen[-600:])
             before = accepted()
-            m = term.mark(); term.send(b'1\n'); term.until('Computer [', since=m)
-            m = term.mark(); term.send(b'1\n'); term.until('Project number', since=m)
-            m = term.mark(); term.send(b'2\n'); term.until('Install', since=m)
-            m = term.mark(); term.send(b'y\n'); term.until('Press Enter', since=m)
+            ui_flow(term, 'alice-host', b'2', 'zeta', homes['bob'] / 'projects/zeta', start=m)
+            fault = noag / 'perl'; fault.write_text('#!/usr/bin/python3\nimport os,sys,time\nargs=sys.argv[1:]\nif len(args)>=2 and args[0].endswith("/packaging/transfer.pl") and args[1]=="place": time.sleep(2)\nos.execv("/usr/bin/perl",["perl"]+args)\n'); fault.chmod(0o755)
+            try:
+                ui_install(term); term.until('INSTALLING', since=m); time.sleep(0.5); term.send(b'\r\r\r'); m = term.mark()
+                screen = term.until('Enter opens it', since=m); time.sleep(2)
+            finally: fault.unlink()
+            check('D3 keys queued while installing never open the project from the menu', term.p.poll() is None, term.p.poll())
             check('menu import installs over SSH with one authentication and no agent programs', (homes['bob'] / 'projects/zeta/README.md').read_text() == 'Zeta Notes\n' and accepted() - before == 1)
-            m = term.mark(); term.send(b'\n'); screen = term.until('Choose it below', since=m)
-            check('after the import the menu returns and lists the new project', 'Zeta Notes' in screen and 'imported' in screen.lower(), screen[-800:])
-            m = term.mark(); term.send(b'1\r'); term.until('Choice [', since=m)
-            m = term.mark(); term.send(b'1\n'); term.until('Computer [', since=m)
-            m = term.mark(); term.send(b'm\n'); term.until('user@host', since=m)
-            m = term.mark(); term.send(b'\n'); term.until('Press Enter', since=m)
-            m = term.mark(); term.send(b'\n'); screen = term.until('nothing was installed.', since=m)
-            screen = term.until('Number [', since=m)
-            check('a cancelled import returns to the menu and says nothing was installed', 'nothing was installed' in screen.lower(), screen[-600:])
-            m = term.mark(); term.send(b'1\r'); term.until('Choice [', since=m)
-            m = term.mark(); term.send(b'\n'); term.until('Number [', since=m)
-            check('Enter at the import choice returns to the menu', True)
+            check('after the import the menu returns focused on the new project with a notice', 'Imported Zeta Notes from' in screen and re.search(r'\u203a\s+[0-9]+\. Zeta Notes|>\s+[0-9]+\. Zeta Notes', re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', screen)) is not None, screen[-800:])
+            check('the import result notice is drawn in the Mercury accent colour, not as a dimmed hint', b'\x1b[1;38;5;166m  Imported Zeta Notes from' in term.data, term.data[-600:])
+            m = term.mark(); term.send(b'1\r'); term.until('IMPORT A PROJECT', since=m)
+            m = term.mark(); term.send(b'\r'); term.until('CHOOSE A COMPUTER', since=m)
+            m = term.mark(); term.send(b'm'); term.until('ENTER AN ADDRESS', since=m)
+            m = term.mark(); term.send(b'\x1b'); term.until('CHOOSE A COMPUTER', since=m)
+            m = term.mark(); term.send(b'\x1b'); term.until('IMPORT A PROJECT', since=m)
+            m = term.mark(); term.send(b'\x1b'); screen = term.until('START SOMETHING', since=m)   # menu-only text (the import screens also show "Number [")
+            check('stepping back out of Import returns to the menu without a failure notice', 'failed' not in screen.lower(), screen[-600:])
             check('the menu still answers discovery after imports and cancellations', wait_reply(pb))
             term.send(b'\x1b'); rc, screen = term.finish()
             check('closing the menu stops its responder', silent(pb, 1.5))
@@ -600,9 +671,9 @@ with tempfile.TemporaryDirectory(prefix='mercury-ssh-') as temp:
             check('MERCURY_DISCOVERY=off keeps the menu silent', silent(pb, 1.5))
             term.send(b'\x1b'); term.finish()
             term = Term(extra_env=launcher)
-            term.until('Number ['); m = term.mark(); term.send(b'1\r'); term.until('Choice [', since=m)
-            m = term.mark(); term.send(b'2\n'); rc, screen = term.finish()
-            check('the dossier route continues to the existing import launch, not the network picker', rc != 0 and 'Looking for open Mercury' not in screen[-3000:] and 'Computer [' not in screen[-3000:], (rc, screen[-800:]))
+            term.until('Number ['); m = term.mark(); term.send(b'1\r'); term.until('From a Claude session dossier', since=m)
+            m = term.mark(); term.send(b'\x1b[B'); time.sleep(0.2); term.send(b'\r'); rc, screen = term.finish()
+            check('the dossier route continues to the existing import launch, not the computer screen', rc != 0 and 'CHOOSE A COMPUTER' not in screen[-3000:], (rc, screen[-800:]))
             check('launching stops the menu responder', silent(pb, 1.5))
             # A launch that keeps running (slow tmux) must already have released discovery to the session.
             slow = t / 'tools-slowtmux'; slow.mkdir()
@@ -618,7 +689,752 @@ with tempfile.TemporaryDirectory(prefix='mercury-ssh-') as temp:
         finally:
             for r in (ra, rdup):
                 if r is not None and r.poll() is None: r.terminate(); r.wait(timeout=10)
+
+        # ---- interactive-import worker (stage A): one connection, one reviewed stage, structured outcomes ----
+        class Worker:
+            def __init__(self, **extra):
+                self.p = subprocess.Popen([bash, str(src / 'bin/mercury-transfer'), '__worker'], env=env('bob', MERCURY_HOME=str(bh), **extra),
+                                          cwd=str(homes['bob']), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            def req(self, **kw):
+                self.p.stdin.write(json.dumps(kw) + '\n'); self.p.stdin.flush()
+                line = self.p.stdout.readline(); assert line, self.p.stderr.read()[-2000:]
+                return json.loads(line)
+            def close(self):
+                self.p.stdin.close(); rc = self.p.wait(timeout=60); self.p.stdout.close(); self.p.stderr.close(); return rc
+        def calls(): return sum(1 for x in (t / 'remote-calls').read_text().splitlines() if x.startswith(str(homes['alice']) + ' ') and ' project export ' in x + ' ')
+        def leftovers(): return [x.name for x in bh.iterdir() if x.name.startswith('.import-')], list((t / 'tmp').glob('mercury-import-ui.*')), list((t / 'tmp').glob('mercury-ssh.*'))
+        before_auth, before_exports = accepted(), calls()
+        w = Worker()
+        r = w.req(op='connect', target=user + '@alice-box')
+        check('worker connects once with the key', r.get('status') == 'connected', r)
+        r = w.req(op='list')
+        check('worker lists projects with sizes to copy', r.get('status') == 'ok' and {x['id'] for x in r['projects']} >= {'example-app', 'zeta-notes'} and all('kb' in x for x in r['projects']), r)
+        readme = projects['Example App'] / 'README.md'; original = readme.read_text()
+        r = w.req(op='fetch', project='example-app')
+        check('worker fetch returns a structured review with a default destination', r.get('op') == 'review' and r.get('id') and r.get('repo') and r.get('source', '').endswith('alice-host') and '.env' in r.get('excluded', []), r)
+        readme.write_text('changed after the copy\n')   # the installed bytes must be the reviewed copy
+        d1 = homes['bob'] / 'projects' / 'Ui Café one' / 'app'; d2 = homes['bob'] / 'projects' / 'Ui Café two' / 'app'
+        r1 = w.req(op='review', id='ui-first', repo=str(d1)); r2 = w.req(op='review', id='ui-second', repo=str(d2))
+        check('worker re-reviews destinations with spaces and Unicode', r1.get('error') is None and r2.get('error') is None and r2['repo'] == str(d2) and r2['id'] == 'ui-second', (r1, r2))
+        r = w.req(op='install', id='ui-first', repo=str(d1))
+        check('worker refuses to install a destination that is not the last reviewed one', r.get('status') == 'error' and 'review' in r.get('message', ''), r)
+        r = w.req(op='install', id='ui-second', repo=str(d2))
+        rec = (bh / 'projects/ui-second/project.md').read_text() if (bh / 'projects/ui-second/project.md').exists() else ''
+        check('worker installs the last reviewed destination and reports it', r.get('status') == 'installed' and r.get('id') == 'ui-second' and r.get('repo') == str(d2), r)
+        check('installed files are the reviewed copy, not the later source change', (d2 / 'README.md').read_text() == original)
+        check('two reviews leave exactly one provenance note and the final destination', rec.count('## Imported project') == 1 and 'project_id: ui-second' in rec and 'Ui Café two' in rec and not d1.exists() and not (bh / 'projects/ui-first').exists(), rec[-600:])
+        check('the whole worker session used one SSH authentication and one export', accepted() - before_auth == 1 and calls() - before_exports == 1, (accepted() - before_auth, calls() - before_exports))
+        readme.write_text(original)
+        r = w.req(op='fetch', project='zeta-notes'); d3 = homes['bob'] / 'projects' / 'ui-collide'
+        r = w.req(op='review', id='ui-collide', repo=str(d3))
+        d3.mkdir(mode=0o700)                                   # arrives after review, before install
+        r = w.req(op='install', id='ui-collide', repo=str(d3))
+        check('a destination that appears after review is kept and nothing is registered', r.get('status') == 'failed' and d3.is_dir() and not list(d3.iterdir()) and not (bh / 'projects/ui-collide').exists(), r)
+        r = w.req(op='review', id='ui-kept', repo=str(homes['bob'] / 'projects/ui-kept'))
+        fault = tools / 'perl'
+        fault.write_text('#!/usr/bin/python3\nimport os,sys\nargs=sys.argv[1:]\nif len(args)>=3 and args[0].endswith("/packaging/transfer.pl") and args[1]=="place" and args[2].endswith("/collab"): os.mkdir(args[3])\nos.execv("/usr/bin/perl",["perl"]+args)\n'); fault.chmod(0o755)
+        try: r = w.req(op='install', id='ui-kept', repo=str(homes['bob'] / 'projects/ui-kept'))
+        finally: fault.unlink()
+        check('a kept repository is reported as retained with its path', r.get('status') == 'retained' and r.get('repo') == str(homes['bob'] / 'projects/ui-kept') and (homes['bob'] / 'projects/ui-kept/README.md').is_file(), r)
+        w.req(op='fetch', project='zeta-notes')
+        check('closing the worker input ends it and removes the stage, session and connection', w.close() == 0 and leftovers() == ([], [], []), leftovers())
+        w = Worker()
+        r = w.req(op='connect', target='stranger-box')
+        check('without an accepted key the worker asks the caller for a username', r.get('status') == 'need_username' and r.get('default') == user and r.get('host') == 'stranger-box', r)
+        r = w.req(op='connect', target='stranger-box', user='someone-else')
+        check('a password login without a terminal fails cleanly', r.get('status') == 'error' and 'someone-else' in r.get('message', ''), r)
+        w.close()
+        check('a failed login leaves nothing behind', leftovers() == ([], [], []), leftovers())
+        def masters(): return [l for l in subprocess.run(['ps', '-eo', 'args'], capture_output=True, text=True).stdout.splitlines() if 'ControlPath=' + str(t / 'tmp') in l]
+        # R1: a failed review revokes the earlier approval and leaves the staged record pristine.
+        fault = tools / 'perl'   # record preparation fails for one id while the flag exists (present from worker start: bash hashes perl)
+        fault.write_text('#!/usr/bin/python3\nimport os,sys\nargs=sys.argv[1:]\nif os.path.exists(%r) and "-MJSON::PP" in args and any("Imported project" in a for a in args) and "probe-prep" in args: sys.exit(3)\nos.execv("/usr/bin/perl",["perl"]+args)\n' % str(t / 'prep-fault')); fault.chmod(0o755)
+        w = Worker(); w.req(op='connect', target=user + '@alice-box'); w.req(op='fetch', project='example-app')
+        good = homes['bob'] / 'projects' / 'probe-good'
+        r = w.req(op='review', id='probe-good', repo=str(good)); check('R1 setup: the first review is approved', r.get('error') is None, r)
+        r = w.req(op='review', id='probe-bad', repo=str(homes['bob'] / 'projects' / 'bad\nfolder'))
+        check('R1 a destination containing control characters is refused at review', r.get('status') == 'error' or r.get('error'), r)
+        r = w.req(op='install', id='probe-good', repo=str(good))
+        check('R1 after a failed review the earlier approval no longer installs', r.get('status') == 'error' and not good.exists() and not (bh / 'projects/probe-good').exists(), r)
+        (t / 'prep-fault').touch()
+        try:
+            w.req(op='review', id='probe-good', repo=str(good))
+            r = w.req(op='review', id='probe-prep', repo=str(homes['bob'] / 'projects/probe-prep'))
+        finally: (t / 'prep-fault').unlink()
+        check('R1 a record-preparation failure is reported', r.get('status') == 'error' or r.get('error'), r)
+        r = w.req(op='install', id='probe-good', repo=str(good))
+        check('R1 after a failed preparation the earlier approval no longer installs', r.get('status') == 'error' and not good.exists() and not (bh / 'projects/probe-good').exists(), r)
+        w.req(op='review', id='probe-good', repo=str(good)); r = w.req(op='install', id='probe-good', repo=str(good))
+        rec = (bh / 'projects/probe-good/project.md').read_text() if r.get('status') == 'installed' else ''
+        check('R1 a fresh review then installs a record prepared only for that destination', 'project_id: probe-good' in rec and 'probe-bad' not in rec and 'probe-prep' not in rec and rec.count('## Imported project') == 1, (r, rec[-400:]))
+        w.close(); fault.unlink()
+        # R2: changing the connection ends the reviewed transfer, whether the new sign-in succeeds or not.
+        for target, label in ((user + '@empty-box', 'a successful'), ('stranger-box', 'an unfinished')):
+            w = Worker(); w.req(op='connect', target=user + '@alice-box'); w.req(op='fetch', project='example-app')
+            d = homes['bob'] / 'projects' / 'probe-switch'
+            r = w.req(op='review', id='probe-switch', repo=str(d)); assert r.get('error') is None, r
+            w.req(op='connect', target=target)
+            r = w.req(op='install', id='probe-switch', repo=str(d))
+            check('R2 after %s switch to another computer the old review does not install' % label, r.get('status') == 'error' and not d.exists() and not (bh / 'projects/probe-switch').exists(), r)
+            w.close()
+        check('R2 switches leave nothing behind', leftovers() == ([], [], []) and not masters(), (leftovers(), masters()))
+        # R3: a copy stuck on a healthy connection stops on cancel, owner EOF or TERM, before the source moves on.
+        for how in ('cancel', 'eof', 'term'):
+            for f in ('gate-started', 'gate-open'): (t / f).unlink(missing_ok=True)
+            w = Worker(); r = w.req(op='connect', target=user + '@gate-box'); assert r.get('status') == 'connected', r
+            w.p.stdin.write(json.dumps({'op': 'fetch', 'project': 'example-app'}) + '\n'); w.p.stdin.flush()
+            for _ in range(200):
+                if (t / 'gate-started').exists(): break
+                time.sleep(0.1)
+            t0 = time.monotonic()
+            if how == 'cancel': w.p.stdin.write('{"op":"cancel"}\n'); w.p.stdin.flush()
+            elif how == 'eof': w.p.stdin.close()
+            else: w.p.send_signal(signal.SIGTERM)
+            try: w.p.wait(timeout=8); ended = time.monotonic() - t0
+            except subprocess.TimeoutExpired: ended = None
+            left = (leftovers(), masters())
+            check('R3 %s during a stalled copy ends the worker promptly' % how, ended is not None and ended < 4, ended)
+            check('R3 %s during a stalled copy removes stage, session and connection before the source continues' % how, left == (([], [], []), []) and not (t / 'gate-open').exists(), left)
+            (t / 'gate-open').touch(); time.sleep(0.5)
+            if w.p.poll() is None: w.p.kill(); w.p.wait()
+            for fh in (w.p.stdin, w.p.stdout, w.p.stderr):
+                try: fh.close()
+                except Exception: pass
+        # R3: a cancel during publication waits for it and reports the real outcome.
+        w = Worker(); w.req(op='connect', target=user + '@alice-box'); w.req(op='fetch', project='zeta-notes')
+        d = homes['bob'] / 'projects' / 'probe-late'; w.req(op='review', id='probe-late', repo=str(d))
+        fault = tools / 'perl'
+        fault.write_text('#!/usr/bin/python3\nimport os,sys,time\nargs=sys.argv[1:]\nif len(args)>=2 and args[0].endswith("/packaging/transfer.pl") and args[1]=="place": time.sleep(2)\nos.execv("/usr/bin/perl",["perl"]+args)\n'); fault.chmod(0o755)
+        try:
+            w.p.stdin.write(json.dumps({'op': 'install', 'id': 'probe-late', 'repo': str(d)}) + '\n{"op":"cancel"}\n'); w.p.stdin.flush()
+            line = w.p.stdout.readline(); rc = w.p.wait(timeout=30)
+        finally: fault.unlink()
+        r = json.loads(line) if line.strip() else {}
+        check('R3 a cancel during publication reports the real outcome (installed)', r.get('status') == 'installed' and (bh / 'projects/probe-late/project.md').is_file() and (d / 'README.md').is_file(), (r, rc))
+        for fh in (w.p.stdin, w.p.stdout, w.p.stderr): fh.close()
+        check('R3 the worker then ends and leaves nothing behind', leftovers() == ([], [], []) and not masters(), (leftovers(), masters()))
+        # R3: owner EOF or TERM during publication never cuts it; the project is complete afterwards.
+        for how in ('eof', 'term'):
+            w = Worker(); w.req(op='connect', target=user + '@alice-box'); w.req(op='fetch', project='zeta-notes')
+            d = homes['bob'] / 'projects' / ('probe-pub-' + how); w.req(op='review', id='probe-pub-' + how, repo=str(d))
+            fault = tools / 'perl'; fault.write_text('#!/usr/bin/python3\nimport os,sys,time\nargs=sys.argv[1:]\nif len(args)>=2 and args[0].endswith("/packaging/transfer.pl") and args[1]=="place": time.sleep(2)\nos.execv("/usr/bin/perl",["perl"]+args)\n'); fault.chmod(0o755)
+            try:
+                w.p.stdin.write(json.dumps({'op': 'install', 'id': 'probe-pub-' + how, 'repo': str(d)}) + '\n'); w.p.stdin.flush(); time.sleep(0.8)
+                if how == 'eof': w.p.stdin.close()
+                else: w.p.send_signal(signal.SIGTERM)
+                w.p.wait(timeout=30)
+            finally: fault.unlink()
+            for fh in (w.p.stdin, w.p.stdout, w.p.stderr):
+                try: fh.close()
+                except Exception: pass
+            rec = bh / 'projects' / ('probe-pub-' + how) / 'project.md'
+            check('R3 %s during publication lets it complete (record and repository placed)' % how, rec.is_file() and (d / 'README.md').is_file(), (rec.exists(), d.exists()))
+            check('R3 %s during publication leaves nothing behind' % how, leftovers() == ([], [], []) and not masters(), (leftovers(), masters()))
+        # R3a: a sign-in stalled before the SSH banner is cancelled too (no connection exists to close yet).
+        srv = socket.socket(); srv.bind(('127.0.0.1', 0)); srv.listen(8); sport = srv.getsockname()[1]; held = []
+        def acceptor():
+            while True:
+                try: c, _ = srv.accept(); held.append(c)
+                except OSError: return
+        threading.Thread(target=acceptor, daemon=True).start()
+        def pending_ssh(): return [l for l in subprocess.run(['ps', '-eo', 'args'], capture_output=True, text=True).stdout.splitlines() if l.startswith(('ssh ', '/usr/bin/ssh ')) and str(sport) in l]
+        for how in ('cancel', 'eof', 'term'):
+            n0 = len(held); w = Worker()
+            w.p.stdin.write(json.dumps({'op': 'connect', 'target': '%s@127.0.0.1:%d' % (user, sport)}) + '\n'); w.p.stdin.flush()
+            for _ in range(100):
+                if len(held) > n0: break
+                time.sleep(0.1)
+            time.sleep(0.3); t0 = time.monotonic()
+            if how == 'cancel': w.p.stdin.write('{"op":"cancel"}\n'); w.p.stdin.flush()
+            elif how == 'eof': w.p.stdin.close()
+            else: w.p.send_signal(signal.SIGTERM)
+            try: w.p.wait(timeout=8); ended = time.monotonic() - t0
+            except subprocess.TimeoutExpired: ended = None
+            left = (leftovers(), masters(), pending_ssh())
+            check('R3a %s during a sign-in stalled before the banner ends the worker promptly' % how, len(held) > n0 and ended is not None and ended < 2.5, (len(held), ended))
+            check('R3a %s during a stalled sign-in leaves no session, stage or ssh behind before the server lets go' % how, left == (([], [], []), [], []), left)
+            if w.p.poll() is None: w.p.kill(); w.p.wait()
+            for fh in (w.p.stdin, w.p.stdout, w.p.stderr):
+                try: fh.close()
+                except Exception: pass
+        srv.close()
+        for c in held: c.close()
+        # ---- walkthrough: replacing an installed project (screens only; the scripted CLI still refuses) ----
+        P = homes['bob'] / 'projects' / 'rep-a'
+        w = Worker(); w.req(op='connect', target=user + '@alice-box'); w.req(op='fetch', project='example-app')
+        w.req(op='review', id='rep-a', repo=str(P)); r = w.req(op='install', id='rep-a', repo=str(P)); w.close()
+        assert r.get('status') == 'installed', r
+        (P / 'local-only.txt').write_text('work that exists only here\n'); (bh / 'projects/rep-a/notes').mkdir(exist_ok=True); (bh / 'projects/rep-a/notes/local.md').write_text('local history\n')
+        w = Worker(); w.req(op='connect', target=user + '@alice-box'); w.req(op='fetch', project='example-app')
+        r = w.req(op='review', id='rep-a', repo='')
+        check('reviewing an installed id proposes replacing it, into its own repository folder, with a warning', r.get('error') is None and (r.get('replace') or {}).get('id') == 'rep-a' and (r.get('replace') or {}).get('repo_deleted') is True and r.get('repo') == str(P) and 'permanently' in (r.get('warning') or ''), r)
+        live = bh / 'projects/rep-a/state/live'; live.mkdir(parents=True, exist_ok=True); (live / 'mercury-live.pid').write_text(str(os.getpid()) + '\n')
+        r = w.req(op='review', id='rep-a', repo='')
+        check('a project with an open session cannot be replaced (the review says why)', 'open' in (r.get('error') or '') and 'session' in (r.get('error') or ''), r)
+        r2 = w.req(op='install', id='rep-a', repo=str(P))
+        check('install refuses to replace a project with an open session and changes nothing', r2.get('status') == 'error' and (P / 'local-only.txt').is_file() and (bh / 'projects/rep-a/notes/local.md').is_file(), r2)
+        (live / 'mercury-live.pid').unlink()
+        p = mercury('bob', 'add-project', 'Rep Share', str(P)); assert p.returncode == 0, p.stderr
+        r = w.req(op='review', id='rep-a', repo='')
+        check('a repository folder shared with another project is never deleted by a replace', r.get('error') and 'rep-share' in r['error'], r)
+        p = mercury('bob', 'project', 'delete', 'rep-share', '--confirm'); assert p.returncode == 0, p.stderr
+        rec_a = bh / 'projects/rep-a/project.md'; orig_a = rec_a.read_text()
+        rec_a.write_text(re.sub(r'^repo_dir:.*$', 'repo_dir: ' + str(homes['bob']), orig_a, flags=re.M))
+        r = w.req(op='review', id='rep-a', repo='')
+        check('a replace never deletes a folder containing the home folder or the Mercury home', bool(r.get('error')) and ('home folder' in r['error'] or 'Mercury home' in r['error']), r)
+        rec_a.write_text(orig_a)
+        Q = homes['bob'] / 'projects' / 'rep-a-new'
+        r = w.req(op='review', id='rep-a', repo=str(Q))
+        check('replacing into a different folder keeps the old repository folder', r.get('error') is None and (r.get('replace') or {}).get('repo_deleted') is False and str(P) in (r.get('warning') or ''), r)
+        r = w.req(op='review', id='rep-a', repo='')
+        r = w.req(op='install', id='rep-a', repo=str(P))
+        rec = (bh / 'projects/rep-a/project.md').read_text() if (bh / 'projects/rep-a/project.md').exists() else ''
+        check('replace installs the imported copy and reports it as a replacement', r.get('status') == 'installed' and r.get('replaced') in (True, 1, '1') and 'project_id: rep-a' in rec and (P / 'README.md').is_file(), r)
+        check('the replaced repository and history are deleted permanently (no local-only files remain)', not (P / 'local-only.txt').exists() and not (bh / 'projects/rep-a/notes/local.md').exists() and rec.count('## Imported project') == 1)
+        w.close(); check('a replace leaves nothing behind', leftovers() == ([], [], []) and not masters(), (leftovers(), masters()))
+        p = mercury('bob', 'project', 'import', '--from', user + '@alice-box', '--project', 'example-app', '--id', 'rep-a', '--repo', str(homes['bob'] / 'projects/rep-cli'), '--yes')
+        check('the scripted CLI still refuses an installed id (no replace without the screens)', p.returncode != 0 and 'already exists' in p.stderr and not (homes['bob'] / 'projects/rep-cli').exists(), p.stderr[-300:])
+        w = Worker(); w.req(op='connect', target=user + '@alice-box'); w.req(op='fetch', project='example-app')
+        (homes['bob'] / 'projects' / 'taken-folder').mkdir()
+        r = w.req(op='review', id='fresh-id', repo=str(homes['bob'] / 'projects' / 'taken-folder'))
+        check('a failed review keeps the requested id and folder and uses screen wording', r.get('id') == 'fresh-id' and r.get('repo') == str(homes['bob'] / 'projects' / 'taken-folder') and '--' not in (r.get('error') or '') and r.get('error'), r)
+        w.close()
+        # ---- replace review F1-F4: the destructive approval is bound to what was reviewed; one transaction ----
+        def fresh_replace(pid, repo, marker='local-only.txt'):
+            # a registered local project `pid` at `repo` with local-only work in the repository and history
+            repo.mkdir(parents=True, exist_ok=True); (repo / marker).write_text('only here\n')
+            p = mercury('bob', 'add-project', pid, str(repo)); assert p.returncode == 0, p.stderr
+            d = bh / 'projects' / pid; (d / 'notes').mkdir(exist_ok=True); (d / 'notes/local.md').write_text('local history\n')
+            return d
+        def review_for(pid, repo_arg=''):
+            w = Worker(); w.req(op='connect', target=user + '@alice-box'); w.req(op='fetch', project='example-app')
+            return w, w.req(op='review', id=pid, repo=repo_arg)
+        # F1: the old folder is replaced by a link to unrelated data after REVIEW -> refused, everything survives.
+        lc = homes['bob'] / 'work' / 'link-change'; unrelated = homes['bob'] / 'unrelated-data'
+        d = fresh_replace('link-change', lc); unrelated.mkdir(); (unrelated / 'sentinel').write_text('keep\n')
+        w, r = review_for('link-change'); assert r.get('error') is None and r['replace']['repo_deleted'], r
+        lc.rename(lc.with_name('link-change-original')); lc.symlink_to(unrelated)
+        r = w.req(op='install', id='link-change', repo=r['repo'])
+        check('F1 a folder retargeted by a link after REVIEW is refused and nothing is deleted', r.get('status') not in ('installed',) and 'nothing was changed' in r.get('message', '') and (unrelated / 'sentinel').is_file() and (lc.with_name('link-change-original') / 'local-only.txt').is_file() and (d / 'notes/local.md').is_file() and lc.is_symlink(), r)
+        w.close(); lc.unlink(); lc.with_name('link-change-original').rename(lc)
+        # F1: a different folder recreated at the same path after REVIEW (same path, other identity) -> refused.
+        w, r = review_for('link-change'); assert r.get('error') is None and r['replace']['repo_deleted'], r
+        lc.rename(lc.with_name('link-change-original')); lc.mkdir(); (lc / 'sentinel').write_text('keep\n')
+        r = w.req(op='install', id='link-change', repo=r['repo'])
+        check('F1 a folder swapped at the same path after REVIEW is refused and nothing is deleted', r.get('status') != 'installed' and 'nothing was changed' in r.get('message', '') and (lc / 'sentinel').is_file() and (lc.with_name('link-change-original') / 'local-only.txt').is_file() and (d / 'notes/local.md').is_file(), r)
+        w.close(); shutil.rmtree(lc); lc.with_name('link-change-original').rename(lc)
+        # F1: a parent folder retargeted after REVIEW -> refused.
+        par = homes['bob'] / 'work2'; rp = par / 'anc' / 'repo'; other_tree = homes['bob'] / 'other-tree'
+        d2 = fresh_replace('anc-change', rp); (other_tree / 'anc' / 'repo').mkdir(parents=True); (other_tree / 'anc' / 'repo' / 'sentinel').write_text('keep\n')
+        w, r = review_for('anc-change'); assert r.get('error') is None and r['replace']['repo_deleted'], r
+        par.rename(homes['bob'] / 'work2-original'); par.symlink_to(other_tree)
+        r = w.req(op='install', id='anc-change', repo=r['repo'])
+        check('F1 a parent folder retargeted after REVIEW is refused and nothing is deleted', r.get('status') != 'installed' and (other_tree / 'anc/repo/sentinel').is_file() and (homes['bob'] / 'work2-original/anc/repo/local-only.txt').is_file() and (d2 / 'notes/local.md').is_file(), r)
+        w.close(); par.unlink(); (homes['bob'] / 'work2-original').rename(par)
+        # F1: the record changed after REVIEW (a rename) -> refused.
+        w, r = review_for('anc-change'); assert r.get('error') is None, r
+        p = mercury('bob', 'project', 'rename', 'anc-change', 'Renamed Meanwhile'); assert p.returncode == 0, p.stderr
+        r = w.req(op='install', id='anc-change', repo=r['repo'])
+        check('F1 a project record changed after REVIEW is refused and nothing is deleted', r.get('status') != 'installed' and 'nothing was changed' in r.get('message', '') and (rp / 'local-only.txt').is_file() and (d2 / 'notes/local.md').is_file() and 'Renamed Meanwhile' in (d2 / 'project.md').read_text(), r)
+        w.close()
+        # F3: owners of the folder that cannot be established block the replace (fail closed).
+        shared = homes['bob'] / 'work' / 'shared-f3'; d3 = fresh_replace('owner-a', shared)
+        p = mercury('bob', 'add-project', 'owner-b', str(shared)); assert p.returncode == 0, p.stderr
+        ob = bh / 'projects' / 'owner-b'
+        for label, lock, unlock in (('an unreadable record', lambda: (ob / 'project.md').chmod(0), lambda: (ob / 'project.md').chmod(0o644)),
+                                    ('an unreadable record folder', lambda: ob.chmod(0), lambda: ob.chmod(0o755))):
+            lock()
+            try:
+                w, r = review_for('owner-a')
+                r2 = w.req(op='install', id='owner-a', repo=str(shared)); w.close()
+            finally: unlock()
+            check('F3 %s of another project blocks the replace and names it' % label, bool(r.get('error')) and 'owner-b' in r['error'] and r2.get('status') != 'installed' and (shared / 'local-only.txt').is_file() and (d3 / 'notes/local.md').is_file(), (r.get('error'), r2))
+        orig_b = (ob / 'project.md').read_text(); (ob / 'project.md').write_text(re.sub(r'^repo_dir:.*$', 'repo_dir: relative/not-resolvable', orig_b, flags=re.M))
+        w, r = review_for('owner-a'); w.close(); (ob / 'project.md').write_text(orig_b)
+        check('F3 an unresolvable repository path of another project blocks the replace', bool(r.get('error')) and 'owner-b' in r['error'] and (shared / 'local-only.txt').is_file(), r.get('error'))
+        p = mercury('bob', 'project', 'delete', 'owner-b', '--confirm'); assert p.returncode == 0, p.stderr
+        # F2: a registration attempted while the replace is in progress waits or refuses; it never lands mid-way.
+        pause = tools / 'perl'
+        # The pause is inside the transaction, after its checks and right before the old folder is moved aside.
+        pause.write_text('#!/usr/bin/python3\nimport os,sys,time\nargs=sys.argv[1:]\nif os.path.exists(%r) and any(".mercury-replaced-" in a for a in args):\n    open(%r,"w").close(); time.sleep(4)\nos.execv("/usr/bin/perl",["perl"]+args)\n' % (str(t / 'pause-on'), str(t / 'paused'))); pause.chmod(0o755)
+        try:
+            w, r = review_for('owner-a'); assert r.get('error') is None, r
+            (t / 'pause-on').touch()
+            w.p.stdin.write(json.dumps({'op': 'install', 'id': 'owner-a', 'repo': str(shared)}) + '\n'); w.p.stdin.flush()
+            for _ in range(100):
+                if (t / 'paused').exists(): break
+                time.sleep(0.1)
+            reg = subprocess.Popen([bash, str(src / 'bin/mercury'), 'add-project', 'late-owner', str(shared)], env=env('bob'), cwd=str(homes['bob']), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            time.sleep(1.5); mid = reg.poll(); mid_record = (bh / 'projects/late-owner').exists()
+            r = json.loads(w.p.stdout.readline()); reg.wait(timeout=60); w.close()
+        finally:
+            (t / 'pause-on').unlink(missing_ok=True); (t / 'paused').unlink(missing_ok=True); pause.unlink()
+        check('F2 a registration during the replace cannot complete inside it (it waits for, or is refused by, the transaction)', not mid_record and (mid is None or mid != 0), (mid, mid_record, reg.returncode))
+        check('F2 the replace completed as one transaction', r.get('status') == 'installed' and (shared / 'README.md').is_file() and not (shared / 'local-only.txt').exists(), r)
+        if (bh / 'projects/late-owner').exists(): mercury('bob', 'project', 'delete', 'late-owner', '--confirm')
+        # F1 (race): the folder is swapped after the transaction's checks but before its move -> moved back, refused.
+        rc_repo = homes['bob'] / 'work' / 'race-a'; drc = fresh_replace('race-a', rc_repo)
+        pause.write_text('#!/usr/bin/python3\nimport os,sys,time\nargs=sys.argv[1:]\nif os.path.exists(%r) and any(".mercury-replaced-" in a for a in args):\n    open(%r,"w").close(); time.sleep(4)\nos.execv("/usr/bin/perl",["perl"]+args)\n' % (str(t / 'pause-on'), str(t / 'paused'))); pause.chmod(0o755)
+        try:
+            w, r = review_for('race-a'); assert r.get('error') is None, r
+            (t / 'pause-on').touch()
+            w.p.stdin.write(json.dumps({'op': 'install', 'id': 'race-a', 'repo': r['repo']}) + '\n'); w.p.stdin.flush()
+            for _ in range(100):
+                if (t / 'paused').exists(): break
+                time.sleep(0.1)
+            rc_repo.rename(rc_repo.with_name('race-a-original')); rc_repo.mkdir(); (rc_repo / 'sentinel').write_text('keep\n')
+            r = json.loads(w.p.stdout.readline()); w.close()
+        finally:
+            (t / 'pause-on').unlink(missing_ok=True); (t / 'paused').unlink(missing_ok=True); pause.unlink()
+        check('F1 a folder swapped inside the transaction window is moved back and the replace refused', r.get('status') != 'installed' and 'nothing was changed' in r.get('message', '') and (rc_repo / 'sentinel').is_file() and (rc_repo.with_name('race-a-original') / 'local-only.txt').is_file() and (drc / 'notes/local.md').is_file(), r)
+        # F4: failures report what really happened; before commit the previous project is restored.
+        d4 = fresh_replace('phase-a', homes['bob'] / 'work' / 'phase-a')
+        for label, cond, expect in (('the repository placement', 'args[2].endswith("/repo")', 'restored'), ('the record placement', 'args[2].endswith("/collab")', 'incoming copy is kept at')):
+            fault = tools / 'perl'
+            fault.write_text('#!/usr/bin/python3\nimport os,sys\nargs=sys.argv[1:]\nif os.path.exists(%r) and len(args)>=3 and args[0].endswith("/packaging/transfer.pl") and args[1]=="place" and %s: sys.exit(1)\nos.execv("/usr/bin/perl",["perl"]+args)\n' % (str(t / 'fault-on'), cond)); fault.chmod(0o755)
+            try:
+                w, r = review_for('phase-a'); assert r.get('error') is None, r
+                (t / 'fault-on').touch(); r = w.req(op='install', id='phase-a', repo=r['repo']); w.close()
+            finally: (t / 'fault-on').unlink(missing_ok=True); fault.unlink()
+            msg = r.get('message', '')
+            check('F4 a failure at %s is reported truthfully (never a bare "nothing was changed")' % label, r.get('status') != 'installed' and expect in msg and (d4 / 'notes/local.md').is_file(), r)
+            if expect == 'restored':
+                check('F4 before commit the previous project is restored exactly', (homes['bob'] / 'work/phase-a/local-only.txt').is_file() and (d4 / 'notes/local.md').is_file())
+            else:
+                kept = re.search(r'incoming copy is kept at (\S+?)[;.]?(?:\s|$)', msg)
+                check('F4 after a failed record registration the previous project is restored as a pair and the incoming copy kept aside', 'restored unchanged' in msg and (homes['bob'] / 'work/phase-a/local-only.txt').is_file() and kept is not None and (Path(kept.group(1)) / 'README.md').is_file(), msg)
+                if kept: shutil.rmtree(kept.group(1), ignore_errors=True)
+        # ---- replace review r1: RC1-RC4 ----
+        def shim(cond_py, action_py):
+            f = tools / 'perl'
+            f.write_text('#!/usr/bin/python3\nimport os,sys,time,shutil\nfrom pathlib import Path\nargs=sys.argv[1:]\nif os.path.exists(%r) and (%s):\n%s\nos.execv("/usr/bin/perl",["perl"]+args)\n' % (str(t / 'shim-on'), cond_py, action_py)); f.chmod(0o755)
+            return f
+        def install_async(w, pid, repo):
+            w.p.stdin.write(json.dumps({'op': 'install', 'id': pid, 'repo': repo}) + '\n'); w.p.stdin.flush()
+        def wait_flag(name):
+            for _ in range(150):
+                if (t / name).exists(): return True
+                time.sleep(0.1)
+            return False
+        # RC1: the history is swapped inside the transaction, right before it is moved -> moved back, refused.
+        hs_repo = homes['bob'] / 'work' / 'history-swap'; dh = fresh_replace('history-swap', hs_repo)
+        f = shim('len(args)>=3 and args[0].endswith("/packaging/transfer.pl") and args[1]=="move" and args[2].rstrip("/").endswith("/projects/history-swap")',
+                 '    open(%r,"w").close(); time.sleep(4)' % str(t / 'paused'))
+        try:
+            w, r = review_for('history-swap'); assert r.get('error') is None, r
+            (t / 'shim-on').touch(); install_async(w, 'history-swap', r['repo']); assert wait_flag('paused')
+            saved = homes['bob'] / 'saved-history'; dh.rename(saved); shutil.copytree(saved, dh, symlinks=True)
+            (dh / 'unreviewed-history').write_text('swap\n'); rec = dh / 'project.md'; rec.write_text(re.sub(r'^project_name:.*$', 'project_name: Swapped', rec.read_text(), flags=re.M))
+            r = json.loads(w.p.stdout.readline()); w.close()
+        finally: (t / 'shim-on').unlink(missing_ok=True); (t / 'paused').unlink(missing_ok=True); f.unlink()
+        check('RC1 a history swapped inside the transaction is never deleted (moved back, refused)', r.get('status') != 'installed' and (dh / 'unreviewed-history').is_file() and (saved / 'notes/local.md').is_file() and (hs_repo / 'local-only.txt').is_file(), r)
+        # RC2: record publication fails -> the old history is paired with the OLD repository again; the incoming copy is kept aside.
+        rf_repo = homes['bob'] / 'work' / 'record-fail'; drf = fresh_replace('record-fail', rf_repo)
+        f = shim('len(args)>=3 and args[0].endswith("/packaging/transfer.pl") and args[1]=="place" and args[2].endswith("/collab")', '    sys.exit(1)')
+        try:
+            w, r = review_for('record-fail'); assert r.get('error') is None, r
+            (t / 'shim-on').touch(); r = w.req(op='install', id='record-fail', repo=r['repo']); w.close()
+        finally: (t / 'shim-on').unlink(missing_ok=True); f.unlink()
+        msg = r.get('message', ''); kept = re.search(r'incoming copy is kept at (\S+?)[;.]?(?:\s|$)', msg)
+        check('RC2 after a failed record publication the restored record resolves to its own old repository', r.get('status') != 'installed' and (drf / 'notes/local.md').is_file() and (rf_repo / 'local-only.txt').is_file() and not (rf_repo / 'README.md').exists(), (r, sorted(p.name for p in rf_repo.iterdir()) if rf_repo.exists() else None))
+        check('RC2 the incoming copy is kept aside at the path the message names', kept is not None and (Path(kept.group(1)) / 'README.md').is_file(), msg)
+        if kept: shutil.rmtree(kept.group(1), ignore_errors=True)
+        # RC3: the original path is occupied when rolling back -> nothing is nested or claimed restored; locations reported.
+        ro_repo = homes['bob'] / 'work' / 'restore-occupied'; dro = fresh_replace('restore-occupied', ro_repo)
+        f = shim('len(args)>=3 and args[0].endswith("/packaging/transfer.pl") and args[1]=="place" and args[2].endswith("/repo")',
+                 '    Path(%r).mkdir(exist_ok=True); Path(%r, "occupant").write_text("x"); sys.exit(1)' % (str(ro_repo), str(ro_repo)))
+        try:
+            w, r = review_for('restore-occupied'); assert r.get('error') is None, r
+            (t / 'shim-on').touch(); r = w.req(op='install', id='restore-occupied', repo=r['repo']); w.close()
+        finally: (t / 'shim-on').unlink(missing_ok=True); f.unlink()
+        msg = r.get('message', '')
+        held = re.findall(r'kept at (\S+?)[;.,]?(?:\s|$)', msg)
+        check('RC3 an occupied original path is never treated as restored, and nothing is nested inside it', 'restored unchanged' not in msg and (ro_repo / 'occupant').is_file() and not any(n.startswith('.mercury-replaced') for n in os.listdir(ro_repo)), (msg, os.listdir(ro_repo)))
+        check('RC3 the held repository and history are reported where they are, and the history is not registered against the occupant', any((Path(h) / 'local-only.txt').is_file() for h in held) and any((Path(h) / 'notes/local.md').is_file() for h in held) and not (dro / 'project.md').exists(), (msg, held))
+        # RC4: a launch admitted by the runtime lock (no PID yet) refuses the replace before anything moves.
+        lw_repo = homes['bob'] / 'work' / 'launch-window'; dlw = fresh_replace('launch-window', lw_repo)
+        (dlw / 'state/live').mkdir(parents=True, exist_ok=True); lockf = dlw / 'state/live/launch.lock'; lockf.write_text('')
+        holder = open(lockf, 'r+'); fcntl.flock(holder, fcntl.LOCK_EX)
+        try:
+            w, r = review_for('launch-window')
+            r2 = w.req(op='install', id='launch-window', repo=r.get('repo') or str(lw_repo)); w.close()
+        finally: fcntl.flock(holder, fcntl.LOCK_UN); holder.close()
+        check('RC4 a held runtime launch lock refuses the replace and nothing is moved or deleted', r2.get('status') != 'installed' and 'launch' in (r2.get('message', '') + (r.get('error') or '')) and (lw_repo / 'local-only.txt').is_file() and (dlw / 'notes/local.md').is_file() and lockf.is_file(), (r.get('error'), r2))
+        # ---- replace review r2: RC5 - deletion never follows a mount inside the replaced project ----
+        class NsWorker(Worker):
+            # The real worker inside a private (unprivileged) user+mount namespace, optionally with a bind mount.
+            def __init__(self, mount_from=None, mount_at=None):
+                pre = 'mount --bind "$2" "$3" && ' if mount_from else ''
+                self.p = subprocess.Popen(['unshare', '-rm', '--propagation', 'private', 'sh', '-c', pre + 'exec "$0" "$1" __worker', bash, str(src / 'bin/mercury-transfer'), str(mount_from or ''), str(mount_at or '')],
+                                          env=env('bob', MERCURY_HOME=str(bh)), cwd=str(homes['bob']), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if subprocess.run(['unshare', '-rm', 'true'], capture_output=True).returncode == 0:
+            outside = homes['bob'] / 'outside-project'; outside.mkdir(); (outside / 'keep-external').write_text('not part of any project\n')
+            mh_repo = homes['bob'] / 'work' / 'mounted-history'; dmh = fresh_replace('mounted-history', mh_repo); (dmh / 'notes/mounted').mkdir()
+            # (a) the mount exists at REVIEW: the review refuses and names it.
+            w = NsWorker(outside, dmh / 'notes/mounted'); w.req(op='connect', target=user + '@alice-box'); w.req(op='fetch', project='example-app')
+            r = w.req(op='review', id='mounted-history', repo='')
+            r2 = w.req(op='install', id='mounted-history', repo=r.get('repo') or str(mh_repo)); w.close()
+            check('RC5 mounted content inside the replaced history is refused at REVIEW, and nothing external is touched', 'mount' in (r.get('error') or '') and r2.get('status') != 'installed' and (outside / 'keep-external').is_file() and (mh_repo / 'local-only.txt').is_file(), (r.get('error'), r2))
+            # (b) the mount appears after REVIEW (inside the worker's namespace): the transaction refuses it.
+            w = NsWorker(); w.req(op='connect', target=user + '@alice-box'); w.req(op='fetch', project='example-app')
+            r = w.req(op='review', id='mounted-history', repo=''); assert r.get('error') is None, r
+            pid = w.p.pid   # unshare and sh exec into the worker: same process, inside the namespace
+            m = subprocess.run(['nsenter', '-t', str(pid), '-U', '-m', '--preserve-credentials', 'mount', '--bind', str(outside), str(dmh / 'notes/mounted')], capture_output=True, text=True)
+            assert m.returncode == 0, m.stderr
+            r2 = w.req(op='install', id='mounted-history', repo=r['repo']); w.close()
+            check('RC5 a mount added after REVIEW refuses the replace before anything is deleted', r2.get('status') != 'installed' and 'mount' in r2.get('message', '') and (outside / 'keep-external').is_file() and (mh_repo / 'local-only.txt').is_file() and (dmh / 'notes/local.md').is_file(), r2)
+            # (c) the old repository is mounted content too: never deleted through.
+            ext_repo = homes['bob'] / 'outside-repo'; ext_repo.mkdir(); (ext_repo / 'keep-repo').write_text('external\n')
+            w = NsWorker(ext_repo, mh_repo); w.req(op='connect', target=user + '@alice-box'); w.req(op='fetch', project='example-app')
+            r = w.req(op='review', id='mounted-history', repo=''); w.close()
+            check('RC5 a mounted repository folder is refused at REVIEW', 'mount' in (r.get('error') or '') and (ext_repo / 'keep-repo').is_file(), r.get('error'))
+            # (d) a mount appears inside the held history after the transaction's checks (during publication):
+            #     the final cleanup never deletes through it; the replace is installed and what remains is named.
+            f = shim('len(args)>=3 and args[0].endswith("/packaging/transfer.pl") and args[1]=="place" and args[2].endswith("/repo")',
+                     '    open(%r,"w").close(); time.sleep(5)' % str(t / 'paused'))
+            try:
+                w = NsWorker(); w.req(op='connect', target=user + '@alice-box'); w.req(op='fetch', project='example-app')
+                r = w.req(op='review', id='mounted-history', repo=''); assert r.get('error') is None, r
+                (t / 'shim-on').touch(); install_async(w, 'mounted-history', r['repo']); assert wait_flag('paused')
+                held = [x for x in bh.iterdir() if x.name.startswith('.replace-mounted-history.')][0] / 'history' / 'notes' / 'mounted'
+                m = subprocess.run(['nsenter', '-t', str(w.p.pid), '-U', '-m', '--preserve-credentials', 'mount', '--bind', str(outside), str(held)], capture_output=True, text=True)
+                assert m.returncode == 0, m.stderr
+                r2 = json.loads(w.p.stdout.readline()); w.close()
+            finally: (t / 'shim-on').unlink(missing_ok=True); (t / 'paused').unlink(missing_ok=True); f.unlink()
+            check('RC5 the final cleanup never deletes through a mount that appeared after the checks', r2.get('status') == 'installed' and (outside / 'keep-external').is_file() and 'mount' in r2.get('message', '') and '.replace-mounted-history.' in r2.get('message', ''), r2)
+            for x in bh.iterdir():
+                if x.name.startswith('.replace-mounted-history.'): shutil.rmtree(x)
+            check('RC5 mount tests leave nothing behind', leftovers() == ([], [], []) and not masters(), (leftovers(), masters()))
+        else:
+            print('SKIP RC5 mount regressions: unprivileged mount namespaces are unavailable on this host')
+        # R4: ssh's own reason reaches the caller for a changed host key and a refused connection.
+        other = keys / 'otherhost'; subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(other)], check=True)
+        (t / 'changed_known_hosts').write_text('[127.0.0.1]:%d %s\n' % (port, ' '.join((keys / 'otherhost.pub').read_text().split()[:2])))
+        w = Worker(); r = w.req(op='connect', target=user + '@changed-box')
+        check('R4 a changed host key is refused with ssh\'s warning in the reply', r.get('status') == 'error' and 'IDENTIFICATION HAS CHANGED' in r.get('detail', '') and 'Host key verification failed' in r.get('detail', ''), r)
+        s2 = socket.socket(); s2.bind(('127.0.0.1', 0)); closed = s2.getsockname()[1]; s2.close()
+        r = w.req(op='connect', target='%s@127.0.0.1:%d' % (user, closed))
+        check('R4 a refused connection carries ssh\'s reason in the reply', r.get('status') == 'error' and 'refused' in r.get('detail', '').lower(), r)
+        w.close(); check('R4 failed connections leave nothing behind', leftovers() == ([], [], []) and not masters(), (leftovers(), masters()))
+
+        # ---- streamed discovery: the first answer is usable before the scan ends ----
+        ra = responder('alice', pa)
+        try:
+            assert wait_reply(pa)
+            sp = subprocess.Popen([bash, str(src / 'bin/mercury-transfer'), '__discover-stream'], env=env('bob', MERCURY_DISCOVERY_ADDRS='127.0.0.1:%d,127.0.0.1:%d' % (pa, pb), MERCURY_DISCOVERY_SECONDS='2.5'),
+                                  cwd=str(homes['bob']), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            t0 = time.monotonic(); first = json.loads(sp.stdout.readline()); t1 = time.monotonic()
+            late = responder('noisy', pb)
+            rest = [json.loads(x) for x in sp.stdout.read().splitlines()]; sp.wait(timeout=30)
+            late.terminate(); late.wait(timeout=10)
+            check('the first computer streams out before the scan finishes', first.get('host') == 'alice-host' and t1 - t0 < 2.0 and not first.get('done'), (first, t1 - t0))
+            check('a computer that answers later is appended once, then the scan ends with a done line', [x.get('host') for x in rest if x.get('instance')] == ['noisy-host'] and rest[-1].get('done') == 1 and rest[-1].get('found') == 2, rest)
+        finally:
+            ra.terminate(); ra.wait(timeout=10)
+
+        # ---- import screens (stage B): input safety, ssh terminal hand-off, outcomes ----
+        ANSI = re.compile(r'\x1b\[[0-9;?]*[A-Za-z]')
+        def plain(b): return ANSI.sub('', b.decode(errors='replace'))
+        def ui_manual(term, addr):
+            term.until('IMPORT A PROJECT'); m = term.mark(); term.send(b'\r'); term.until('CHOOSE A COMPUTER', since=m)
+            m = term.mark(); term.send(b'm'); term.until('Address [', since=m)
+            m = term.mark(); term.send(addr.encode() + b'\r'); return m
+        def ui_back_out(term):
+            # Esc until the screens exit: keys that land during a step change are discarded by design.
+            for _ in range(40):
+                if term.p.poll() is not None: break
+                term.send(b'\x1b'); time.sleep(0.5)
+            return term.finish()
+        noaddr = {'MERCURY_DISCOVERY_ADDRS': '127.0.0.1:%d' % pc, 'MERCURY_DISCOVERY_SECONDS': '0.3'}
+        # D3: keys typed during a (slow) copy are discarded; the review opens on CANCEL; held Enter never installs.
+        before = sorted(x.name for x in (bh / 'projects').iterdir())
+        term = Term('project', 'import', extra_env=noaddr)
+        m = ui_manual(term, user + '@slow-box'); term.until('CHOOSE A PROJECT', since=m)
+        m = term.mark(); term.send(b'1\r'); term.until('COPYING', since=m)
+        for _ in range(3): term.send(b'\x1b[D\x1b[D\r'); time.sleep(0.3)
+        term.until('[ CANCEL ]', since=m, seconds=90); time.sleep(0.5)
+        check('D3 the review opens focused on CANCEL even after keys typed during the copy', '› [ CANCEL ]' in plain(term.data[m:]) and '› [ INSTALL ]' not in plain(term.data[m:]), plain(term.data[m:])[-900:])
+        check('D3 keys typed during the copy installed nothing', sorted(x.name for x in (bh / 'projects').iterdir()) == before)
+        m = term.mark(); term.send(b'\x1b[200~\x1b[D\x1b[D\r\x1b[201~'); time.sleep(0.8)
+        check('D3 pasted text containing arrows and Enter is never an action', sorted(x.name for x in (bh / 'projects').iterdir()) == before and term.p.poll() is None and '› [ INSTALL ]' not in plain(term.data[m:]))
+        term.send(b'\r'); rc, screen = term.finish()
+        check('D3 a held or repeated Enter on the review cancels and installs nothing', rc == 3 and sorted(x.name for x in (bh / 'projects').iterdir()) == before and 'nothing was installed' in screen, (rc, screen[-300:]))
+        check('D3 the terminal settings are restored after the screens', term.restored())
+        # D3: a terminal too small to show the essentials cannot install.
+        term = Term('project', 'import', extra_env=noaddr, size=(10, 60))
+        m = ui_manual(term, user + '@alice-box'); term.until('CHOOSE A PROJECT', since=m)
+        m = term.mark(); term.send(b'2\r'); term.until('Enlarge the terminal', since=m)
+        before = sorted(x.name for x in (bh / 'projects').iterdir())
+        term.send(b'\x1b[D'); time.sleep(0.3); term.send(b'\x1b[D'); time.sleep(0.3)
+        check('D3 INSTALL cannot be focused when the review does not fit', '› [ INSTALL ]' not in plain(term.data[m:]))
+        rc, screen = ui_back_out(term)
+        check('D3 a tiny terminal installs nothing', sorted(x.name for x in (bh / 'projects').iterdir()) == before and rc == 3, rc)
+        # D3: keys typed while a changed destination is re-reviewed are discarded before the review takes keys.
+        fault = tools / 'perl'   # the record rewrite for ui-slowrev takes 2 s (present from UI start: bash hashes perl)
+        fault.write_text('#!/usr/bin/python3\nimport os,sys,time\nargs=sys.argv[1:]\nif "-MJSON::PP" in args and any("Imported project" in a for a in args) and "ui-slowrev" in args: time.sleep(2)\nos.execv("/usr/bin/perl",["perl"]+args)\n'); fault.chmod(0o755)
+        try:
+            term = Term('project', 'import', extra_env=noaddr)
+            m = ui_manual(term, user + '@alice-box'); term.until('CHOOSE A PROJECT', since=m)
+            m = term.mark(); term.send(b'2\r'); term.until('[ CANCEL ]', since=m)
+            m = term.mark(); term.send(LEFT); time.sleep(0.2); term.send(b'\r'); term.until('Project id [', since=m)
+            m = term.mark(); term.send(b'\x15ui-slowrev\t\x15' + str(homes['bob'] / 'projects/ui-slowrev').encode() + b'\r'); time.sleep(0.6)
+            term.send(LEFT); time.sleep(0.1); term.send(LEFT); time.sleep(0.1); term.send(b'\r')
+            term.until('ui-slowrev', since=m); time.sleep(1.5)
+            check('D3 keys typed during a re-review never install', term.p.poll() is None and not (bh / 'projects/ui-slowrev').exists(), term.p.poll())
+            ui_back_out(term)
+        finally: fault.unlink()
+        # D4: the first-contact host-key question is asked by ssh on the normal screen, then the screens resume.
+        (t / 'fresh_known_hosts').write_text('')
+        term = Term('project', 'import', extra_env=noaddr)
+        m = ui_manual(term, user + '@fresh-box'); term.until('continue connecting', since=m)
+        seg = term.data[m:]
+        check('D4 the screens are left before ssh asks the host-key question', seg.rfind(b'\x1b[?1049l') != -1 and seg.rfind(b'\x1b[?1049l') < seg.find(b'continue connecting'), seg[-400:])
+        m = term.mark(); term.send(b'yes\n'); term.until('CHOOSE A PROJECT', since=m)
+        check('D4 after the answer the screens resume and list the projects', 'Example App' in plain(term.data[m:]))
+        rc, screen = ui_back_out(term)
+        check('D4 the terminal is restored after a first-contact sign-in', term.restored() and rc == 3, rc)
+        # D4: a changed host key is refused by ssh, its warning stays readable, and no password is offered.
+        term = Term('project', 'import', extra_env=noaddr)
+        m = ui_manual(term, user + '@changed-box'); term.until('Press Enter to return to Mercury', since=m)
+        seg = plain(term.data[m:])
+        check('D4 a changed host key shows ssh\'s warning and offers no username or password', 'IDENTIFICATION HAS CHANGED' in seg and 'Username' not in seg and 'password:' not in seg, seg[-700:])
+        m = term.mark(); term.send(b'\r'); term.until('CHOOSE A COMPUTER', since=m); term.until('could not connect', since=m, seconds=5)
+        check('D4 after the failed sign-in the computer screen shows why', 'could not connect' in plain(term.data[m:]).lower(), plain(term.data[m:])[-500:])
+        rc, screen = ui_back_out(term); check('D4 terminal restored after a refused sign-in', term.restored())
+        # D4: key+password server through the screens: username dialog, then ssh's own password prompt once.
+        term = Term('project', 'import', extra_env=noaddr)
+        m = ui_manual(term, user + '@combo-box'); term.until('SIGN IN TO', since=m)
+        m = term.mark(); term.send(b'\r'); term.until('password:', since=m)
+        seg = term.data[m:]
+        check('D4 the password is asked by ssh on the normal screen, after the screens were left', seg.rfind(b'\x1b[?1049l') < seg.find(b'password:') and b'SSH sign-in to' in seg, seg[-400:])
+        m = term.mark(); term.send(b'wrong\n'); term.until('Press Enter to return to Mercury', since=m)
+        check('D4 one rejected password is asked once', plain(term.data[m:]).count('password:') == 0 and 'Sign-in failed' in plain(term.data[m:]))
+        m = term.mark(); term.send(b'\r'); term.until('CHOOSE A COMPUTER', since=m); rc, screen = ui_back_out(term)
+        check('D4 terminal restored after a password attempt', term.restored())
+        # D4: Ctrl+C at ssh's password prompt cancels the import cleanly.
+        term = Term('project', 'import', extra_env=noaddr)
+        m = ui_manual(term, user + '@combo-box'); term.until('SIGN IN TO', since=m)
+        m = term.mark(); term.send(b'\r'); term.until('password:', since=m); time.sleep(0.3)
+        t0 = time.monotonic(); term.send(b'\x03'); term.until('Import cancelled', seconds=20); elapsed = time.monotonic() - t0
+        rc, screen = term.finish(); time.sleep(1)
+        check('D4 Ctrl+C at the ssh password prompt cancels promptly', rc == 3 and elapsed < 4 and 'nothing was installed' in screen, (rc, elapsed, screen[-300:]))
+        check('D4 terminal restored and nothing left after Ctrl+C at the password prompt', term.restored() and leftovers() == ([], [], []), leftovers())
+        # D5: cancelling during the copy leaves no stage, engine or connection behind.
+        term = Term('project', 'import', extra_env=noaddr)
+        m = ui_manual(term, user + '@slow-box'); term.until('CHOOSE A PROJECT', since=m)
+        m = term.mark(); term.send(b'1\r'); term.until('COPYING', since=m); time.sleep(0.6)
+        t0 = time.monotonic(); term.send(b'\x1b'); term.until('Import cancelled', seconds=20); elapsed = time.monotonic() - t0
+        rc, screen = term.finish(); time.sleep(1)
+        check('D5 Esc during the copy stops it promptly (not after the copy would have ended)', elapsed < 4, elapsed)
+        check('D5 Esc during the copy cancels and prints that nothing was installed', rc == 3 and 'Import cancelled; nothing was installed.' in screen, (rc, screen[-300:]))
+        check('D5 a cancelled copy leaves no stage, session or connection', leftovers() == ([], [], []), leftovers())
+        # D5: a listing failure is a notice on the computer screen, not a crash.
+        term = Term('project', 'import', extra_env=noaddr)
+        m = ui_manual(term, user + '@old-box'); term.until('update it there', since=m)
+        check('D5 a listing failure stays on the computer screen with the reason', 'CHOOSE A COMPUTER' in plain(term.data[m:]))
+        ui_back_out(term)
+        # D5: a kept repository is reported with its path after the screens close.
+        fault = tools / 'perl'
+        fault.write_text('#!/usr/bin/python3\nimport os,sys\nargs=sys.argv[1:]\nif len(args)>=3 and args[0].endswith("/packaging/transfer.pl") and args[1]=="place" and args[2].endswith("/collab"): os.mkdir(args[3])\nos.execv("/usr/bin/perl",["perl"]+args)\n'); fault.chmod(0o755)
+        try:
+            term = Term('project', 'import', extra_env=noaddr)
+            m = ui_manual(term, user + '@alice-box'); term.until('CHOOSE A PROJECT', since=m)
+            m = term.mark(); term.send(b'2\r'); term.until('REVIEW IMPORT', since=m)
+            m = term.mark(); term.send(b'\x1b[D'); time.sleep(0.2); term.send(b'\r'); term.until('Project id [', since=m)
+            m = term.mark(); term.send(b'\x15ui-kept2\t\x15' + str(homes['bob'] / 'projects/ui-kept2').encode() + b'\r'); term.until('REVIEW IMPORT', since=m)
+            ui_install(term); rc, screen = term.finish()
+        finally: fault.unlink()
+        check('D5 a kept repository is reported with its exact path after the screens close', rc == 4 and 'Repository copy kept at: ' + str(homes['bob'] / 'projects/ui-kept2') in plain(screen.encode()), (rc, screen[-400:]))
+
+        # ---- walkthrough: no flicker. A key sign-in stays on the Mercury screen; redraws never clear the whole screen.
+        term = Term('project', 'import', extra_env=noaddr)
+        m0 = ui_manual(term, user + '@alice-box'); term.until('CHOOSE A PROJECT', since=m0)
+        seg = term.data[m0:]
+        check('a key sign-in never leaves the Mercury screen (no flash of the normal terminal)', b'\x1b[?1049l' not in seg and b'SSH sign-in to' not in seg, plain(seg)[-400:])
+        first = term.data.find(b'\x1b[?1049h')
+        check('redraws paint over the previous frame instead of clearing the whole screen', term.data.count(b'\x1b[2J', first) <= 1, term.data.count(b'\x1b[2J', first))
+        ui_back_out(term)
+        # A sign-in stalled before the SSH banner can be left with Esc from the Mercury screen.
+        stall = socket.socket(); stall.bind(('127.0.0.1', 0)); stall.listen(4); stalled = []
+        threading.Thread(target=lambda: [stalled.append(stall.accept()[0]) for _ in range(4)], daemon=True).start()
+        try:
+            term = Term('project', 'import', extra_env=noaddr)
+            m = ui_manual(term, '%s@127.0.0.1:%d' % (user, stall.getsockname()[1])); term.until('SIGNING IN', since=m)
+            time.sleep(0.8); m = term.mark(); term.send(b'\x1b'); term.until('CHOOSE A COMPUTER', since=m, seconds=8)
+            check('Esc during a stalled sign-in returns to the computer screen', b'\x1b[?1049l' not in term.data[m:], plain(term.data[m:])[-300:])
+            ui_back_out(term)
+        finally:
+            stall.close()
+            for c in stalled: c.close()
+        check('a cancelled sign-in leaves nothing behind', leftovers() == ([], [], []) and not masters(), (leftovers(), masters()))
+
+        # Replacing through the screens: the second import of an installed project offers REPLACE with a warning.
+        term = Term('project', 'import', extra_env=noaddr); m = ui_manual(term, user + '@many-box'); term.until('CHOOSE A PROJECT', since=m)
+        m = term.mark(); term.send(b'3\r'); term.until('[ CANCEL ]', since=m); time.sleep(0.4)
+        check('a first import of a project is a plain install', '[ INSTALL ]' in plain(term.data[m:]) and 'already installed' not in plain(term.data[m:]), plain(term.data[m:])[-600:])
+        m = term.mark(); ui_install(term); term.until('Imported', since=m, seconds=30); rc, screen = term.finish()
+        rp = homes['bob'] / 'projects' / 'm03'; assert rc == 0 and rp.is_dir(), (rc, screen[-300:])
+        (rp / 'local-only.txt').write_text('only here\n')
+        term = Term('project', 'import', extra_env=noaddr); m = ui_manual(term, user + '@many-box'); term.until('CHOOSE A PROJECT', since=m)
+        m = term.mark(); term.send(b'3\r'); term.until('[ CANCEL ]', since=m); time.sleep(0.4); seg = plain(term.data[m:])
+        check('importing an installed project again warns and offers REPLACE (focus still on CANCEL)', 'many-03 is already installed here' in seg and '[ REPLACE ]' in seg and '\u203a [ CANCEL ]' in seg and 'permanently' in seg, seg[-700:])
+        m = term.mark(); ui_install(term); term.until('Replaced project many-03', since=m, seconds=30); rc, screen = term.finish()
+        check('REPLACE installs the new copy and deletes the old one permanently', rc == 0 and (rp / 'README.md').is_file() and not (rp / 'local-only.txt').exists(), (rc, screen[-300:]))
+
+        # ---- stage B revision: U1-U5 ----
+        def installed_names(): return sorted(x.name for x in (bh / 'projects').iterdir())
+        def own_procs(term):
+            # (pid, args) of term's process and its descendants only (N1: a concurrent run of the suite from the
+            # same source must never be signalled or counted).
+            rows = [l.split(None, 2) for l in subprocess.run(['ps', '-eo', 'pid,ppid,args'], capture_output=True, text=True).stdout.splitlines()[1:]]
+            rows = [(int(r[0]), int(r[1]), r[2]) for r in rows if len(r) == 3]
+            mine, grew = {term.p.pid}, True
+            while grew:
+                grew = False
+                for pid, ppid, _ in rows:
+                    if ppid in mine and pid not in mine: mine.add(pid); grew = True
+            return [(pid, args) for pid, _, args in rows if pid in mine]
+        def ui_pid(term): return [pid for pid, args in own_procs(term) if str(src / 'bin/mercury-import-ui') in args and 'perl' in args.split()[0]]
+        def worker_of(pid):
+            rows = [l.split(None, 2) for l in subprocess.run(['ps', '-eo', 'pid,ppid,args'], capture_output=True, text=True).stdout.splitlines()[1:]]
+            return [int(r[0]) for r in rows if len(r) == 3 and int(r[1]) == pid and '__worker' in r[2]]
+        slow_place = lambda extra='': ('#!/usr/bin/python3\nimport os,sys,time\nargs=sys.argv[1:]\nif len(args)>=2 and args[0].endswith("/packaging/transfer.pl") and args[1]=="place":\n    time.sleep(3)\n' + extra + 'os.execv("/usr/bin/perl",["perl"]+args)\n')
+        def to_review(term, host=user + '@alice-box', key=b'2', new_id=None):
+            m = ui_manual(term, host); term.until('CHOOSE A PROJECT', since=m)
+            m = term.mark(); term.send(key + b'\r'); term.until('[ CANCEL ]', since=m); time.sleep(0.4)
+            if new_id:
+                m = term.mark(); term.send(LEFT); time.sleep(0.2); term.send(b'\r'); term.until('Project id [', since=m)
+                m = term.mark(); term.send(b'\x15' + new_id.encode() + b'\t\x15' + str(homes['bob'] / 'projects' / new_id).encode() + b'\r'); term.until(new_id, since=m); term.until('[ CANCEL ]', since=m); time.sleep(0.4)
+        # U1: a bracketed paste split at any byte never acts; a split arrow or UTF-8 character is still one key.
+        term = Term('project', 'import', extra_env=noaddr); to_review(term)
+        before = installed_names(); P = b'\x1b[200~\x1b[D\x1b[D\r\x1b[201~'
+        for k in range(2, len(P)):
+            term.send(P[:k]); time.sleep(0.3); term.send(P[k:]); time.sleep(0.3)
+        check('U1 a paste split at every opener, payload and terminator byte never installs', term.p.poll() is None and installed_names() == before, (term.p.poll(), installed_names()))
+        m = term.mark(); term.send(b'\x1b['); time.sleep(0.3); term.send(b'D'); term.until('› [ CHANGE NAME / FOLDER ]', since=m)
+        m = term.mark(); term.send(b'\r'); term.until('Project id [', since=m)
+        e = 'é'.encode(); dest = str(homes['bob'] / 'projects' / 'ui-caf').encode()
+        m = term.mark(); term.send(b'\x15ui-utf\t\x15' + dest + e[:1]); time.sleep(0.3); term.send(e[1:] + b'\r'); term.until('[ CANCEL ]', since=m)
+        check('U1 a UTF-8 character split across reads arrives whole', 'ui-café' in plain(term.data[m:]), plain(term.data[m:])[-500:])
+        term.send(b'\x1b[200~' + b'x' * 300000); time.sleep(1)
+        check('U1 an unterminated oversized paste neither acts nor stops the screens', term.p.poll() is None and installed_names() == before)
+        time.sleep(5); term.send(P[:1]); time.sleep(0.3); term.send(P[1:]); rc, screen = term.finish()
+        check('U1 after an abandoned paste, Esc still cancels and nothing was installed', rc == 3 and installed_names() == before, rc)
+        # N1: the signal helper only reaches this fixture's own screens; a bystander from the same source survives.
+        bystander = Term('project', 'import', extra_env=noaddr); bystander.until('IMPORT A PROJECT')
+        # U2: a signal to the screens during publication reports the real, settled outcome.
+        for kind, extra, want_rc, want in (('installed', '', 0, 'Imported Zeta Notes'),
+                                           ('retained', '    if args[2].endswith("/collab"): os.mkdir(args[3])\n', 4, 'Repository copy kept at')):
+            fault = tools / 'perl'; fault.write_text(slow_place(extra)); fault.chmod(0o755)
+            try:
+                term = Term('project', 'import', extra_env=noaddr); nid = 'ui-sig-' + kind; to_review(term, new_id=nid)
+                m = term.mark(); ui_install(term); term.until('INSTALLING', since=m); time.sleep(0.8)
+                for pid in ui_pid(term): os.kill(pid, signal.SIGTERM)
+                term.until(want, since=m, seconds=30); rc, screen = term.finish()
+            finally: fault.unlink()
+            check('U2 TERM to the screens during publication reports %s, not a cancellation' % kind, rc == want_rc and want in screen and 'nothing was installed' not in screen, (rc, screen[-400:]))
+        check('N1 a concurrent import screen from the same source is never signalled by the helper', bystander.p.poll() is None and bystander.p.pid not in ui_pid(term), bystander.p.poll())
+        ui_back_out(bystander)
+        # U2: an engine lost during publication is never reported as "nothing was installed".
+        fault = tools / 'perl'; fault.write_text(slow_place()); fault.chmod(0o755)
+        try:
+            term = Term('project', 'import', extra_env=noaddr); to_review(term, new_id='ui-lost')
+            m = term.mark(); ui_install(term); term.until('INSTALLING', since=m); time.sleep(0.8)
+            for pid in ui_pid(term):
+                for wp in worker_of(pid): os.kill(wp, signal.SIGKILL)
+            term.until('Import failed', since=m, seconds=30); rc, screen = term.finish(); time.sleep(4)
+        finally: fault.unlink()
+        check('U2 a lost engine during publication reports an unknown outcome, never "nothing was installed"', rc == 2 and 'nothing was installed' not in screen and 'check' in screen.lower(), (rc, screen[-400:]))
+        # U2: the launcher gets the real result (notice and focus) when its import screens are signalled mid-publication.
+        fault = noag / 'perl'; fault.write_text(slow_place()); fault.chmod(0o755)
+        try:
+            term = Term(extra_env={**launcher, **noaddr}); term.until('Number [')
+            m = term.mark(); term.send(b'1\r'); term.until('IMPORT A PROJECT', since=m)
+            to_review(term, new_id='ui-sig-menu')
+            m = term.mark(); ui_install(term); term.until('INSTALLING', since=m); time.sleep(0.8)
+            for pid in ui_pid(term): os.kill(pid, signal.SIGTERM)
+            screen = term.until('Enter opens it', since=m)
+            check('U2 the launcher shows the real import after a signal during publication', 'Imported Zeta Notes' in screen and (bh / 'projects/ui-sig-menu/project.md').is_file(), screen[-400:])
+            term.send(b'\x1b'); term.finish()
+            # Screens killed outright mid-publication leave no result: the menu must not claim a zero-write.
+            term = Term(extra_env={**launcher, **noaddr}); term.until('Number [')
+            m = term.mark(); term.send(b'1\r'); term.until('IMPORT A PROJECT', since=m)
+            to_review(term, new_id='ui-kill-menu')
+            m = term.mark(); ui_install(term); term.until('INSTALLING', since=m); time.sleep(0.8)
+            for pid in ui_pid(term): os.kill(pid, signal.SIGKILL)
+            term.until('START SOMETHING', since=m); term.until('check the project list', since=m, seconds=10); screen = plain(term.data[m:])
+            check('U2 a launcher whose screens died mid-publication says to check, never "nothing was installed"', 'check the project list' in screen and 'nothing was installed' not in screen.split('START SOMETHING')[-1], screen[-500:])
+            term.send(b'\x1b'); term.finish(); time.sleep(3)
+        finally: fault.unlink()
+        # U3: a computer arriving while "Enter an address" (or a typed number) is selected never changes the choice.
+        # Scripted responders capture the query and answer only when released: a deterministic late arrival.
+        class Held:
+            def __init__(self, host):
+                self.q = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); self.q.bind(('127.0.0.1', 0)); self.port = self.q.getsockname()[1]
+                self.host, self.go, self.stop = host, threading.Event(), False
+                threading.Thread(target=self.run, daemon=True).start()
+            def run(self):
+                self.q.settimeout(0.1); ask = None
+                while not self.stop:
+                    try: data, addr = self.q.recvfrom(2048); ask = (data.split()[2].decode(), addr)
+                    except (OSError, IndexError): pass
+                    if ask and self.go.is_set():
+                        self.q.sendto(json.dumps({'mercury': 'here', 'v': '1', 'nonce': ask[0], 'instance': 'held-' + self.host, 'user': user, 'host': self.host, 'ssh_port': port}).encode(), ask[1]); ask = None; self.go.clear()
+            def close(self): self.stop = True; time.sleep(0.2); self.q.close()
+        h1, h2 = Held('alice-host'), Held('late-host')
+        live = {'MERCURY_DISCOVERY_ADDRS': '127.0.0.1:%d,127.0.0.1:%d' % (h1.port, h2.port), 'MERCURY_DISCOVERY_SECONDS': '15'}
+        def scans(term): return [a for _, a in own_procs(term) if 'discover-stream' in a]
+        try:
+            term = Term('project', 'import', extra_env=live)
+            term.until('IMPORT A PROJECT'); m = term.mark(); term.send(b'\r'); term.until('Looking for open Mercury', since=m)
+            m = term.mark(); term.send(b'\x1b[F'); term.until('›  m. Enter an address', since=m); time.sleep(1.8)
+            m = term.mark(); h1.go.set(); term.until('alice-host', since=m, seconds=10); time.sleep(0.6)
+            check('U3 the manual action stays selected when a computer arrives', '›  1.' not in term.data[m:].decode(errors='replace'), term.data[m:].decode(errors='replace')[-400:])
+            m = term.mark(); term.send(b'\r'); term.until('Address [', since=m)
+            m = term.mark(); term.send(b'\x1b'); term.until('CHOOSE A COMPUTER', since=m)
+            m = term.mark(); term.send(b'1'); term.until('> 1', since=m)
+            m = term.mark(); h2.go.set(); term.until('late-host', since=m, seconds=10); time.sleep(0.4)
+            m = term.mark(); term.send(b'\r'); term.until('CHOOSE A PROJECT', since=m)
+            check('U3 a typed number keeps its computer when another arrives', 'alice-host' in plain(term.data[m:]), plain(term.data[m:])[-300:])
+            check('U3 leaving the computer screen stops its scan', not scans(term), scans(term))
+            ui_back_out(term)
+        finally: h1.close(); h2.close()
+        # U4: the source screen takes typed numbers like the menu; 2 opens the dossier route without any network use.
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); probe.bind(('127.0.0.1', 0)); probe.setblocking(False)
+        quiet = {'MERCURY_DISCOVERY_ADDRS': '127.0.0.1:%d' % probe.getsockname()[1], 'MERCURY_DISCOVERY_SECONDS': '0.5'}
+        term = Term('project', 'import', extra_env=quiet); term.until('IMPORT A PROJECT')
+        m = term.mark(); term.send(b'3'); term.until('Choose 1 or 2', since=m)
+        m = term.mark(); term.send(b'2'); time.sleep(0.3); term.send(b'\r'); rc, screen = term.finish(); time.sleep(0.5)
+        try: probe.recv(2048); asked = True
+        except OSError: asked = False
+        check('U4 typing 2 chooses the dossier route without searching the network', rc == 5 and 'CHOOSE A COMPUTER' not in screen and not asked, (rc, asked))
+        term = Term('project', 'import', extra_env=quiet); term.until('IMPORT A PROJECT')
+        m = term.mark(); term.send(b'\x1b[B'); time.sleep(0.2); term.send(b'1'); time.sleep(0.2); term.send(b'\r'); term.until('CHOOSE A COMPUTER', since=m)
+        check('U4 a typed 1 overrides the arrow focus', True); ui_back_out(term)
+        term = Term('project', 'import', extra_env=quiet); term.until('IMPORT A PROJECT')
+        m = term.mark(); term.send(b'\x1b[B'); time.sleep(0.2); term.send(b'\r'); rc, screen = term.finish()
+        check('U4 the arrow choice still works', rc == 5, rc)
+        probe.close()
+        # U5: long lists scroll so the focused row is always visible, also after a resize; Enter takes what is shown.
+        term = Term('project', 'import', extra_env=noaddr, size=(24, 80))
+        m = ui_manual(term, user + '@many-box'); term.until('CHOOSE A PROJECT', since=m); term.until('Many 01', since=m)
+        check('U5 setup: an 80x24 screen cannot show all 18 projects', 'Many 18' not in plain(term.data[m:]))
+        m = term.mark(); term.send(b'\x1b[F'); term.until('›  18. Many 18', since=m)
+        m = term.mark(); term.send(b'\x1b[H'); term.until('›  1. Many 01', since=m)
+        for _ in range(17): term.send(b'\x1b[B'); time.sleep(0.05)
+        m2 = term.mark(); term.until('›  18. Many 18', since=m)
+        m = term.mark(); term.resize(16, 80); term.until('›  18. Many 18', since=m)
+        check('U5 the last project stays visible and focused after moving down and after a resize', True)
+        m = term.mark(); term.send(b'\r'); term.until('[ CANCEL ]', since=m)
+        check('U5 Enter copies exactly the visible focused project', 'Project      Many 18' in plain(term.data[m:]), plain(term.data[m:])[-300:])
+        term.send(b'\x1b'); term.finish()
+        term = Term('project', 'import', extra_env=noaddr, size=(12, 80))
+        term.until('IMPORT A PROJECT'); m = term.mark(); term.send(b'\r'); term.until('CHOOSE A COMPUTER', since=m); time.sleep(0.8)
+        m = term.mark(); term.send(b'\x1b[F'); term.until('›  m. Enter an address', since=m)
+        check('U5 on a short terminal the manual-address row scrolls into view', True); ui_back_out(term)
     finally:
         try: os.kill(int((t / 'sshd.pid').read_text()), signal.SIGTERM)
         except Exception: pass
+        # A run that stopped early may leave workers or SSH masters of its own private folder; end them.
+        subprocess.run(['pkill', '-f', str(t) + '/'], capture_output=True)
 print(str(passed) + ' passed, 0 failed')

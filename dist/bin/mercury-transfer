@@ -163,30 +163,135 @@ physical_dest() {
   ' "$1"
 }
 
-import_project() {
-  local src="$1" id="$2" repo="$3" dry="$4" ask="${5:-0}" from="${6:-}" host sid rname suffix answer
+# Shared import steps (CLI and the interactive worker use the same ones).
+# extract_stage SRC: verify the whole archive into a fresh private stage; keep pristine record copies so a
+# destination can be re-planned any number of times without compounding edits.
+extract_stage() {
   STAGE="$(mktemp -d "$ROOT/.import-XXXXXX")"
-  perl "$APP/packaging/transfer.pl" extract "$src" "$STAGE" || fail 'import refused; nothing was installed'
-  sid="$(hdr project_id)"; rname="$(hdr repo_name)"; host="$(printf '%s' "$(hdr source_host)" | tr -c 'a-z0-9-' '-')"
+  perl "$APP/packaging/transfer.pl" extract "$1" "$STAGE" || fail 'import refused; nothing was installed'
+  stage_checks
+}
+stage_checks() {
+  local sid rname
+  sid="$(hdr project_id)"; rname="$(hdr repo_name)"
   valid_id "$sid" || fail "archive has an invalid project id: $sid"
   case "$rname" in ''|.|..|*/*|*[[:cntrl:]]*) fail 'archive has an invalid repository folder name';; esac
+  cp -p "$STAGE/collab/project.md" "$STAGE/pristine-project.md"
+  [ ! -f "$STAGE/collab/state/team.json" ] || cp -p "$STAGE/collab/state/team.json" "$STAGE/pristine-team.json"
+}
+# plan_destination ID REPO: print "id<TAB>physical-repo" for the requested (or default) destination, or fail
+# with the reason. Defaults take -from-<host> names when either default is taken.
+# With MODE `screens` (the import screens only) an installed id is planned as a replacement: the output adds
+# "<TAB>1<TAB>DELETE_OLD<TAB>OLD_REPO" (DELETE_OLD is 1 when the copy goes into the replaced project's own
+# repository folder, which is then deleted). The scripted CLI never replaces.
+plan_destination() {
+  local id="$1" repo="$2" mode="${3:-}" sid rname host suffix asked old="" replace=0 olddel=0
+  sid="$(hdr project_id)"; rname="$(hdr repo_name)"; host="$(printf '%s' "$(hdr source_host)" | tr -c 'a-z0-9-' '-')"
   if [ -z "$id" ] && [ -z "$repo" ]; then
     id="$sid"; repo="$HOME/projects/$rname"
-    if [ -e "$ROOT/projects/$id" ] || [ -e "$repo" ] || [ -L "$repo" ]; then
+    if [ "$mode" = screens ] && { [ -e "$ROOT/projects/$id" ] || [ -L "$ROOT/projects/$id" ]; }; then repo=""   # default: replace it
+    elif [ -e "$ROOT/projects/$id" ] || [ -e "$repo" ] || [ -L "$repo" ]; then
       suffix="-from-${host:-host}"; id="$(printf '%s' "$sid$suffix" | cut -c1-40 | sed 's/-*$//')"; repo="$HOME/projects/$rname$suffix"
     fi
   fi
   [ -n "$id" ] || id="$sid"
-  [ -n "$repo" ] || repo="$HOME/projects/$rname"
-  case "$repo" in /*) ;; *) repo="$PWD/$repo";; esac
-  local asked="$repo"
-  repo="$(physical_dest "$asked")" || fail "destination must be a plain path without . or .. that can be created: $asked"
   valid_id "$id" || fail "invalid project id: $id"
-  [ ! -e "$ROOT/projects/$id" ] && [ ! -L "$ROOT/projects/$id" ] || fail "project id already exists: $id (choose --id)"
-  [ ! -e "$repo" ] && [ ! -L "$repo" ] || fail "destination folder exists: $repo (choose --repo); nothing is merged or overwritten"
+  if [ "$mode" = screens ] && { [ -e "$ROOT/projects/$id" ] || [ -L "$ROOT/projects/$id" ]; }; then
+    old="$(replace_check "$id")" || exit 2; replace=1
+    [ -n "$repo" ] || repo="${old:-$HOME/projects/$rname}"
+  fi
+  [ -n "$repo" ] || repo="$HOME/projects/$rname"
+  case "$repo" in *[[:cntrl:]]*) fail 'destination must not contain control characters';; esac
+  case "$repo" in /*) ;; *) repo="$PWD/$repo";; esac
+  asked="$repo"
+  repo="$(physical_dest "$asked")" || fail "destination must be a plain path without . or .. that can be created: $asked"
+  if [ "$replace" != 1 ]; then [ ! -e "$ROOT/projects/$id" ] && [ ! -L "$ROOT/projects/$id" ] || fail "project id already exists: $id (choose --id)"; fi
+  if [ "$replace" = 1 ] && [ -n "$old" ] && [ "$repo" = "$old" ]; then olddel=1; repo_delete_guard "$old" "$id"
+  else [ ! -e "$repo" ] && [ ! -L "$repo" ] || fail "destination folder exists: $repo (choose --repo); nothing is merged or overwritten"; fi
   case "$repo" in "$ROOT"|"$ROOT/"*) fail 'repository cannot be inside the Mercury home';; esac
-  rewrite_record "$id" "$(repo_locator "$repo")"
-  mercury_project_validate "$STAGE/collab" "$id" "$ROOT" allow-missing-repo >/dev/null || fail 'imported project record is invalid'
+  if [ "$mode" = screens ]; then printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$repo" "$replace" "$olddel" "$old"
+  else printf '%s\t%s\n' "$id" "$repo"; fi
+}
+# existing_physical PATH: the physical form of a path (resolved through links when it exists).
+existing_physical() {
+  if [ -e "$1" ] || [ -L "$1" ]; then perl -MCwd=realpath -e 'my $r=realpath($ARGV[0]); defined $r or exit 1; print "$r\n"' "$1"
+  else physical_dest "$1"; fi
+}
+# tree_safety DIR: succeeds when DIR could be deleted without leaving it (no mount at or below it, no
+# filesystem boundary, every folder writable); otherwise prints why. Same rules as the guarded delete.
+tree_safety() { local e; e="$(perl "$APP/packaging/transfer.pl" safe-remove --check "$1" 2>&1 >/dev/null)" && return 0; printf '%s\n' "${e#mercury transfer: }"; return 1; }
+# replace_check ID: an installed project that may be replaced; prints its physical repository folder (empty
+# when the record names none). Refused while the project has an open Mercury session.
+replace_check() {
+  local id="$1" d="$ROOT/projects/$1" r pid f why
+  [ -d "$d" ] && [ ! -L "$d" ] && [ -f "$d/project.md" ] && [ ! -L "$d/project.md" ] || fail "cannot replace $id: its Mercury record is missing or linked"
+  if command -v tmux >/dev/null 2>&1 && tmux has-session -t "=mercury-$id" 2>/dev/null; then fail "$id has an open Mercury session; close it before replacing"; fi
+  for f in "$d/state/live/mercury-live.pid" "$d/state/live/launch.claim/claim"; do
+    [ -f "$f" ] || continue
+    pid="$(sed -n 's/^\(pid: \)\{0,1\}\([0-9][0-9]*\)$/\2/p' "$f" | head -n 1)"
+    [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null || fail "$id has an open Mercury session; close it before replacing"
+  done
+  why="$(tree_safety "$d")" || fail "cannot replace $id: its Mercury history is not safe to delete ($why)"
+  r="$(mercury_project_field "$d/project.md" repo_dir)"
+  [ -n "$r" ] || { printf '\n'; return 0; }
+  case "$r" in /*) ;; *) fail "cannot replace $id: its repository path is not absolute";; esac
+  existing_physical "$r" || fail "cannot replace $id: its repository path cannot be resolved"
+}
+# repo_delete_guard FOLDER ID: FOLDER (the replaced project's own repository) may be deleted: never /, the
+# home folder, the Mercury home or anything containing them, and never a folder another project uses.
+repo_delete_guard() {
+  local old="$1" id="$2" d rec other q why
+  case "$old" in ''|/) fail "cannot replace $id: refusing to delete $old";; esac
+  case "$HOME_P/" in "$old"/*) fail "cannot replace $id: its repository folder $old contains the home folder";; esac
+  case "$old" in "$ROOT"|"$ROOT"/*) fail "cannot replace $id: its repository folder is inside the Mercury home";; esac
+  case "$ROOT/" in "$old"/*) fail "cannot replace $id: its repository folder contains the Mercury home";; esac
+  [ -L "$old" ] || [ ! -e "$old" ] || [ -d "$old" ] || fail "cannot replace $id: $old is not a folder"
+  if [ -d "$old" ] && [ ! -L "$old" ]; then why="$(tree_safety "$old")" || fail "cannot replace $id: its repository folder is not safe to delete ($why)"; fi
+  # Fail closed: every other project's repository must be established. An unreadable or invalid record or an
+  # unresolvable path blocks the replace (a record without a repository is fine).
+  [ -r "$ROOT/projects" ] && [ -x "$ROOT/projects" ] || fail "cannot replace $id: the project list cannot be read"
+  for d in "$ROOT"/projects/*; do
+    [ -e "$d" ] || [ -L "$d" ] || continue
+    other="$(basename "$d")"; [ "$other" != "$id" ] || continue
+    [ ! -L "$d" ] && [ -d "$d" ] && [ -r "$d" ] && [ -x "$d" ] || fail "cannot replace $id: project $other cannot be read, so it may use this folder"
+    rec="$d/project.md"; [ -e "$rec" ] || [ -L "$rec" ] || continue
+    [ ! -L "$rec" ] && [ -f "$rec" ] && [ -r "$rec" ] || fail "cannot replace $id: the record of project $other cannot be read, so it may use this folder"
+    q="$(mercury_project_field "$rec" repo_dir 2>/dev/null)" || fail "cannot replace $id: the record of project $other cannot be read, so it may use this folder"
+    [ -n "$q" ] || continue
+    case "$q" in /*) ;; *) fail "cannot replace $id: the repository path of project $other cannot be resolved";; esac
+    q="$(existing_physical "$q" 2>/dev/null)" || fail "cannot replace $id: the repository path of project $other cannot be resolved"
+    case "$q/" in "$old"/*) fail "cannot replace $id: its repository folder is shared with project $other";; esac
+    case "$old/" in "$q"/*) fail "cannot replace $id: its repository folder is shared with project $other";; esac
+  done
+}
+# record_sha FILE and folder_identity PATH (dev:inode of the directory itself; `absent`; or `other`): the
+# replacement approval is bound to these, and the transaction re-checks them under the home lock.
+record_sha() { perl -MDigest::SHA -e 'open my $f,"<",$ARGV[0] or exit 1; binmode $f; print Digest::SHA->new(256)->addfile($f)->hexdigest,"\n"' "$1"; }
+folder_identity() { perl -e 'my @s=lstat($ARGV[0]); if(!@s){print "absent\n";exit} if(-l _ || !-d _){print "other\n";exit} print "$s[0]:$s[1]\n"' "$1"; }
+# prepare_record ID REPO: rewrite the staged record from its pristine copy for exactly this destination.
+restore_record() {
+  cp -p "$STAGE/pristine-project.md" "$STAGE/collab/project.md" || fail 'could not restore the staged project record'
+  [ ! -f "$STAGE/pristine-team.json" ] || cp -p "$STAGE/pristine-team.json" "$STAGE/collab/state/team.json" || fail 'could not restore the staged project record'
+}
+prepare_record() {
+  restore_record
+  rewrite_record "$1" "$(repo_locator "$2")" || fail 'could not prepare the imported project record'
+  mercury_project_validate "$STAGE/collab" "$1" "$ROOT" allow-missing-repo >/dev/null || fail 'imported project record is invalid'
+}
+# publish_staged ID REPO: create-only publication under the home lock. Exit 0 installed, 4 repository kept.
+publish_staged() {
+  local rc=0
+  ( mercury_lock_enter "$ROOT/.mercury-home.lock" "$BASH" "$SCRIPT" __publish "$STAGE" "$1" "$2" ) || rc=$?
+  [ "$rc" -ne 0 ] || STAGE=""
+  return "$rc"
+}
+
+import_project() {
+  local src="$1" id="$2" repo="$3" dry="$4" ask="${5:-0}" from="${6:-}" answer plan
+  extract_stage "$src"
+  plan="$(plan_destination "$id" "$repo")" || exit 2
+  id="${plan%%$'\t'*}"; repo="${plan#*$'\t'}"
+  prepare_record "$id" "$repo"
   printf 'IMPORT_PLAN id=%s name=%s repo=%s collab=%s files=%s bytes=%s source=%s@%s\n' "$id" "$(hdr project_name)" "$repo" \
     "$ROOT/projects/$id" "$(hdr files)" "$(hdr bytes)" "$(hdr source_user)" "$(hdr source_host)"
   report
@@ -196,11 +301,9 @@ import_project() {
     case "$answer" in y|Y|yes|YES) ;; *) printf 'IMPORT_CANCELLED nothing was installed\n'; exit 3 ;; esac
   fi
   # Publication takes the home lock; extraction above did not, so a long copy never blocks Mercury.
-  # The publishing child reports its own outcome, including a kept repository (IMPORT_RETAINED).
   # Exit 4 means a repository copy was kept (IMPORT_RETAINED); callers must not claim nothing was installed.
-  local rc=0; ( mercury_lock_enter "$ROOT/.mercury-home.lock" "$BASH" "$SCRIPT" __publish "$STAGE" "$id" "$repo" ) || rc=$?
+  local rc=0; publish_staged "$id" "$repo" || rc=$?
   [ "$rc" -eq 0 ] || exit "$rc"
-  STAGE=""
   printf 'IMPORT_OK id=%s repo=%s\n' "$id" "$repo"
 }
 
@@ -222,38 +325,49 @@ remote_run() {
 # also requires a password) and a terminal is present, ask which account to use and log in again with
 # the key still offered, so ssh asks that account's password once. Either way one login serves the listing
 # and the copy (ControlMaster), and Mercury never sees the password.
-connect_master() {
-  local target="$1" host user answer
-  if ssh -f -N -o ControlMaster=yes -o "ControlPath=$CTL/cm" -o ControlPersist=no \
-       -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o NumberOfPasswordPrompts=0 -o LogLevel=ERROR \
-       "${SSH_OPTS[@]}" "$SSH_DEST" 2>"$CTL/login.err"; then return 0; fi
-  if ! grep -q 'Permission denied' "$CTL/login.err"; then
-    cat "$CTL/login.err" >&2; fail "could not connect to $target (see the ssh message above); nothing was installed"
-  fi
-  have_tty || fail "could not log in with a key to $target; run the import from a terminal to enter a username and password; nothing was installed"
-  host="${SSH_DEST#*@}"; user="${SSH_DEST%@*}"; [ "$user" != "$SSH_DEST" ] || user="$(id -un)"
-  printf 'SSH key login to %s did not complete (no accepted key, or a password is also required).\n' "$host" > /dev/tty
-  answer="$(ask_tty "Username on $host [$user]: ")"; [ -n "$answer" ] || answer="$user"
-  case "$answer" in *[!A-Za-z0-9._-]*|-*) fail "invalid username: $answer";; esac
-  SSH_DEST="$answer@$host"
+# key_login: 0 logged in; 10 refused (no accepted key, or a password is also required); 1 other failure
+# (ssh's message is in $CTL/login.err).
+# KEY_LOGIN_OPTS (optional) goes first: `-o BatchMode=yes` makes a quiet attempt that can never prompt.
+key_login() {
+  ssh ${KEY_LOGIN_OPTS[@]+"${KEY_LOGIN_OPTS[@]}"} -f -N -o ControlMaster=yes -o "ControlPath=$CTL/cm" -o ControlPersist=no \
+     -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o NumberOfPasswordPrompts=0 -o LogLevel=ERROR \
+     "${SSH_OPTS[@]}" "$SSH_DEST" 2>"$CTL/login.err" && return 0
+  grep -q 'Permission denied' "$CTL/login.err" && return 10
+  return 1
+}
+# password_login USER: ssh asks that account's password (or passphrase) on the terminal; key still offered.
+password_login() {
+  SSH_DEST="$1@${SSH_DEST#*@}"
   ssh -f -N -o ControlMaster=yes -o "ControlPath=$CTL/cm" -o ControlPersist=no -o BatchMode=no \
       -o PreferredAuthentications=publickey,keyboard-interactive,password -o NumberOfPasswordPrompts=1 \
-      "${SSH_OPTS[@]}" "$SSH_DEST" ||
-    fail "could not log in to $host as $answer; nothing was installed"
+      "${SSH_OPTS[@]}" "$SSH_DEST"
 }
-import_remote() {
-  local target="$1" project="$2" id="$3" repo="$4" dry="$5" yes="$6" host port="" listing rc names count choice ask=0 st
+login_default_user() { local u="${SSH_DEST%@*}"; [ "$u" != "$SSH_DEST" ] || u="$(id -un)"; printf '%s\n' "$u"; }
+connect_master() {
+  local target="$1" host answer rc=0
+  key_login || rc=$?
+  [ "$rc" -ne 0 ] || return 0
+  [ "$rc" -eq 10 ] || { cat "$CTL/login.err" >&2; fail "could not connect to $target (see the ssh message above); nothing was installed"; }
+  have_tty || fail "could not log in with a key to $target; run the import from a terminal to enter a username and password; nothing was installed"
+  host="${SSH_DEST#*@}"
+  printf 'SSH key login to %s did not complete (no accepted key, or a password is also required).\n' "$host" > /dev/tty
+  answer="$(ask_tty "Username on $host [$(login_default_user)]: ")"; [ -n "$answer" ] || answer="$(login_default_user)"
+  case "$answer" in *[!A-Za-z0-9._-]*|-*) fail "invalid username: $answer";; esac
+  password_login "$answer" || fail "could not log in to $host as $answer; nothing was installed"
+}
+# parse_target TARGET: sets SSH_DEST and SSH_OPTS, or fails.
+parse_target() {
+  local target="$1" host port=""
   case "$target" in *[!A-Za-z0-9._@:-]*|-*|'') fail "invalid source (use user@host or host, optionally :port): $target";; esac
   host="$target"
   case "$host" in *:*) port="${host##*:}"; host="${host%:*}"; case "$port" in ''|*[!0-9]*) fail "invalid port in $target";; esac;; esac
   SSH_DEST="$host"; SSH_OPTS=(-o ServerAliveInterval=15 -o ServerAliveCountMax=4)
   [ -z "$port" ] || SSH_OPTS+=(-p "$port")
-  have_tty || [ -n "$project" ] || fail "no terminal to choose a project; pass --project <id>"
-  have_tty || [ "$yes" = 1 ] || [ "$dry" = 1 ] || fail "no terminal to confirm the copy; pass --yes to install without asking"
-  [ "$yes" = 1 ] || [ "$dry" = 1 ] || ask=1
-  CTL="$(mktemp -d "${TMPDIR:-/tmp}/mercury-ssh.XXXXXX")"; chmod 700 "$CTL"
-  connect_master "$target"
-  set +e; listing="$(remote_run list --json 2>"$CTL/list.err")"; rc=$?; set -e
+}
+# remote_listing TARGET: print "id<TAB>name<TAB>kb-or-empty<TAB>active(0|1)" rows, or fail with the reason.
+remote_listing() {
+  local target="$1" listing rc=0
+  listing="$(remote_run list --json 2>"$CTL/list.err")" || rc=$?
   [ ! -s "$CTL/list.err" ] || cat "$CTL/list.err" >&2
   case "$rc" in
     0) ;;
@@ -265,18 +379,30 @@ import_remote() {
        fail "Mercury on $target could not list its projects (the reason is shown above); nothing was installed" ;;
   esac
   case "$listing" in '{'*) ;; *) fail "unexpected output from $target before the project list; its login scripts (.bashrc, .zshenv, .profile) may be printing text in non-interactive sessions" ;; esac
-  names="$(printf '%s' "$listing" | perl -MJSON::PP -0777 -e '
+  printf '%s' "$listing" | perl -MJSON::PP -0777 -e '
     my($local)=@ARGV; my $d=eval{JSON::PP->new->utf8(0)->decode(<STDIN>)};
     ref $d eq "HASH" && ref $d->{projects} eq "ARRAY" or exit 3;
     ($d->{format}//"") eq "1" or exit 4;
     ($d->{instance}//"") ne $local or exit 5;
-    for my $p (@{$d->{projects}}) { my @v=map {my $x=$p->{$_}//""; $x=~s/[\x00-\x1f\x7f]/?/g; $x} qw(id name); my $size=defined $p->{kb} && !ref $p->{kb} && $p->{kb}=~/\A\d+\z/ ? sprintf("%.1f MB to copy",$p->{kb}/1024) : "size unknown"; printf "%s\t%s\t%s%s\n",$v[0],$v[1],$size,($p->{active}?"\topen session":"") }
-  ' "$(instance_id)")" || case "$?" in
+    for my $p (@{$d->{projects}}) { my @v=map {my $x=$p->{$_}//""; $x=~s/[\x00-\x1f\x7f]/?/g; $x} qw(id name);
+      my $kb=defined $p->{kb} && !ref $p->{kb} && $p->{kb}=~/\A\d+\z/ ? $p->{kb} : "";
+      printf "%s\t%s\t%s\t%d\n",$v[0],$v[1],$kb,($p->{active}?1:0) }
+  ' "$(instance_id)" || case "$?" in
     3) fail "unexpected output from $target; its login scripts (.bashrc, .zshenv, .profile) may be printing text in non-interactive sessions" ;;
     4) fail "Mercury on $target uses a different transfer format; update Mercury on both computers" ;;
     5) fail "$target is this computer's own Mercury; choose another computer" ;;
     *) fail "cannot read the project list from $target" ;;
   esac
+}
+import_remote() {
+  local target="$1" project="$2" id="$3" repo="$4" dry="$5" yes="$6" names count choice ask=0 st
+  parse_target "$target"
+  have_tty || [ -n "$project" ] || fail "no terminal to choose a project; pass --project <id>"
+  have_tty || [ "$yes" = 1 ] || [ "$dry" = 1 ] || fail "no terminal to confirm the copy; pass --yes to install without asking"
+  [ "$yes" = 1 ] || [ "$dry" = 1 ] || ask=1
+  CTL="$(mktemp -d "${TMPDIR:-/tmp}/mercury-ssh.XXXXXX")"; chmod 700 "$CTL"
+  connect_master "$target"
+  names="$(remote_listing "$target" | awk -F '\t' 'BEGIN{OFS="\t"} {size=($3==""?"size unknown":sprintf("%.1f MB to copy",$3/1024)); print $1,$2,size ($4=="1"?"\topen session":"")}')" || exit 2
   [ -n "$names" ] || fail "no projects to copy on $target"
   if [ -z "$project" ]; then
     count="$(printf '%s\n' "$names" | wc -l | tr -d ' ')"
@@ -315,31 +441,218 @@ respond() {
     "$(perl -MJSON::PP -e 'print JSON::PP->new->canonical->encode({mercury=>"here",v=>1,instance=>$ARGV[0],user=>$ARGV[1],host=>$ARGV[2],ssh_port=>0+$ARGV[3]})' \
        "$(instance_id)" "$(id -un)" "$(host_label)" "$port")"
 }
-pick_computer() {
-  local rows count answer result network label manual=""
-  printf 'Looking for open Mercury sessions ...\n' > /dev/tty
-  result="$(discover_json)" || return $?
-  network="$(printf '%s' "$result" | perl -MJSON::PP -0777 -ne 'print decode_json($_)->{network}')"
-  case "$network" in tailscale) label=Tailscale;; lan) label='the local network';; *) label='the configured addresses';; esac
-  rows="$(printf '%s' "$result" | perl -MJSON::PP -0777 -ne 'my $d=decode_json($_); print join("\t",@$_{qw(user host ip ssh_port)}),"\n" for @{$d->{computers}}')"
-  if [ -z "$rows" ]; then
-    printf 'No Mercury found on %s. Open Mercury on the source computer.\nDiscovery needs UDP port %s; you can also connect by address.\n' "$label" "$DISCOVERY_PORT" > /dev/tty
-    manual=1
-  else
-    count="$(printf '%s\n' "$rows" | wc -l | tr -d ' ')"
-    { printf '\nMercury computers on %s:\n' "$label"; printf '%s\n' "$rows" | awk -F '\t' '{printf "  %d. %s@%s (%s)\n", NR, $1, $2, $3}'
-      printf '  m. Enter a computer manually\n'; } > /dev/tty
-    answer="$(ask_tty "Computer [1-$count, m]: ")"
-    case "$answer" in
-      m|M) manual=1 ;;
-      ''|*[!0-9]*) fail 'no computer chosen; nothing was installed' ;;
-      *) [ "$answer" -ge 1 ] && [ "$answer" -le "$count" ] || fail 'no computer chosen; nothing was installed'
-         printf '%s\n' "$rows" | sed -n "${answer}p" | awk -F '\t' '{printf "%s@%s:%s\n", $1, $3, $4}'; return 0 ;;
-    esac
+
+# ---- private worker for the interactive import screens ----
+# One JSON request per line on stdin, one JSON response per line on the original stdout (fd 3); human
+# text goes to stderr. The worker owns exactly one SSH connection and one verified stage (in $SESSION)
+# and removes both when it exits, including when its caller disappears (stdin EOF).
+# All worker JSON is UTF-8 on the wire; shell values are UTF-8 bytes.
+json_field() { perl -MJSON::PP -e 'binmode STDOUT,":encoding(UTF-8)"; my $d=eval{JSON::PP->new->utf8->decode($ARGV[0])}; exit 3 unless ref $d eq "HASH"; my $v=$d->{$ARGV[1]}; exit 1 unless defined $v && !ref $v && length $v; print $v' "$1" "$2"; }
+worker_emit() { perl -MJSON::PP -e 'utf8::decode($_) for @ARGV; my %h=@ARGV; print JSON::PP->new->utf8->canonical->encode(\%h),"\n"' "$@"; }
+worker_state() { [ -f "$SESSION/$1" ] && cat "$SESSION/$1"; }
+worker_load() {
+  local t; t="$(worker_state target)" || fail 'not connected'
+  parse_target "$t"; CTL="$(worker_state ctl)"; SSH_DEST="$(worker_state dest)"; STAGE="$(worker_state stage || true)"
+}
+worker_close_master() {
+  local c d; c="$(worker_state ctl || true)"; d="$(worker_state dest || true)"
+  if [ -n "$c" ]; then ssh -o "ControlPath=$c/cm" -O exit "${d:-x}" >/dev/null 2>&1 || true; rm -rf -- "$c"; fi
+  rm -f "$SESSION/ctl"
+}
+worker_drop_stage() { local st; st="$(worker_state stage || true)"; [ -z "$st" ] || rm -rf -- "$st"; rm -f "$SESSION/stage" "$SESSION/reviewed"; }
+# worker_tree PID: every descendant process of PID (portable ps; no process-group assumptions).
+worker_tree() {
+  ps -A -o pid= -o ppid= 2>/dev/null | awk -v root="$1" '{ parent[$1] = $2 }
+    END { mark[root] = 1; do { more = 0; for (p in parent) if (!(p in mark) && (parent[p] in mark)) { mark[p] = 1; more = 1 } } while (more)
+          for (p in mark) if (p != root) print p }'
+}
+# Stop the running request. A sign-in, listing or copy is ended: its connection is closed and its own
+# processes (for example an ssh still waiting for the server's banner, before any connection exists) are
+# terminated, killed after 3 s if needed, then reaped. An install is never interrupted: it needs no
+# connection, is awaited, and keeps its real outcome.
+worker_settle() {
+  local p i=0 IFS=$' \t\n'   # a trap may run inside `IFS= read`, whose empty IFS would stop word splitting
+  [ -n "${HANDLER:-}" ] || return 0
+  if [ "${HANDLER_OP:-}" != install ]; then
+    worker_close_master
+    for p in $(worker_tree "$HANDLER"); do kill "$p" 2>/dev/null || true; done
+    while kill -0 "$HANDLER" 2>/dev/null && [ "$i" -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+    if kill -0 "$HANDLER" 2>/dev/null; then for p in $(worker_tree "$HANDLER") "$HANDLER"; do kill -9 "$p" 2>/dev/null || true; done; fi
   fi
-  answer="$(ask_tty 'Enter user@host[:port] to connect, or press Enter to cancel: ')"
-  [ -n "$answer" ] || fail 'no computer chosen; nothing was installed'
-  printf '%s\n' "$answer"
+  wait "$HANDLER" 2>/dev/null || true
+}
+# A signal still reports a settled install to the caller (if it is listening) before the worker ends.
+worker_abort() {
+  worker_settle
+  [ -z "${HANDLER:-}" ] || [ "${HANDLER_OP:-}" != install ] || worker_reply install "$(worker_handler_rc)"
+  HANDLER=''; exit 130
+}
+worker_cleanup() {
+  [ -n "${SESSION:-}" ] || return 0
+  [ -z "${READER:-}" ] || kill "$READER" 2>/dev/null || true
+  worker_close_master; worker_drop_stage; rm -rf -- "$SESSION"
+}
+worker_connect() {
+  local req="$1" target user rc=0
+  target="$(json_field "$req" target)" || fail 'missing target'
+  worker_close_master; worker_drop_stage   # a new sign-in ends the previous transfer and its approval
+  parse_target "$target"
+  CTL="$(mktemp -d "${TMPDIR:-/tmp}/mercury-ssh.XXXXXX")"; chmod 700 "$CTL"
+  printf '%s' "$target" > "$SESSION/target"; printf '%s' "$CTL" > "$SESSION/ctl"
+  if user="$(json_field "$req" user)"; then
+    case "$user" in *[!A-Za-z0-9._-]*|-*) fail "invalid username: $user";; esac
+    password_login "$user" || fail "could not log in to ${SSH_DEST#*@} as $user"
+  else
+    # quiet: a BatchMode key attempt made while the caller keeps its screen; ssh cannot ask anything. The key
+    # attempt never prompts for passwords or passphrases anyway, so only a host-key question differs: any
+    # failure other than a refused key answers `needs_terminal`, and the caller retries visibly.
+    if json_field "$req" quiet >/dev/null; then KEY_LOGIN_OPTS=(-o BatchMode=yes); fi
+    key_login || rc=$?
+    if [ "$rc" -ne 0 ] && [ "$rc" -ne 10 ] && [ -n "${KEY_LOGIN_OPTS+x}" ]; then
+      worker_emit op connect status needs_terminal target "$target"; return 0
+    fi
+    if [ "$rc" -eq 10 ]; then
+      printf '%s' "$SSH_DEST" > "$SESSION/dest"
+      worker_emit op connect status need_username host "${SSH_DEST#*@}" default "$(login_default_user)"; return 0
+    fi
+    [ "$rc" -eq 0 ] || { cat "$CTL/login.err" >&2; fail "could not connect to $target"; }
+  fi
+  printf '%s' "$SSH_DEST" > "$SESSION/dest"
+  worker_emit op connect status connected target "$target" dest "$SSH_DEST"
+}
+worker_list() {
+  worker_load
+  remote_listing "$(worker_state target)" | perl -MJSON::PP -e '
+    my @p; while(<STDIN>){chomp; utf8::decode($_); my($id,$name,$kb,$a)=split /\t/,$_,4;
+      push @p,{id=>$id,name=>$name,kb=>(length $kb ? 0+$kb : undef),active=>($a?JSON::PP::true:JSON::PP::false)}}
+    print JSON::PP->new->utf8->canonical->encode({op=>"list",status=>"ok",projects=>\@p}),"\n"'
+  [ "${PIPESTATUS[0]}" -eq 0 ] || exit 2
+}
+# The earlier approval is revoked before anything is planned or rewritten, and granted again only when this
+# destination planned and its record prepared and validated; a failed preparation restores the pristine record.
+worker_review_core() {
+  local id="$1" repo="$2" plan err="" replace=0 olddel=0 old="" rest
+  rm -f "$SESSION/reviewed" "$SESSION/replace"
+  if plan="$(plan_destination "$id" "$repo" screens 2>"$SESSION/plan.err")"; then
+    IFS=$'\t' read -r id repo replace olddel rest <<EOF_PLAN
+$plan
+EOF_PLAN
+    old="$rest"
+    if ( prepare_record "$id" "$repo" ) 2>"$SESSION/plan.err"; then
+      printf '%s\t%s' "$id" "$repo" > "$SESSION/reviewed"
+      [ "$replace" != 1 ] || printf '%s\n%s\n%s\n%s\n%s\n' "$olddel" "$old" "$(record_sha "$ROOT/projects/$id/project.md")" "$(folder_identity "${old:-/nonexistent}")" "$(folder_identity "$ROOT/projects/$id")" > "$SESSION/replace"
+    else err="$(sed -n 's/^mercury project: //p' "$SESSION/plan.err" | tail -n 1)"; err="${err:-the project record could not be prepared}"; restore_record; fi
+  else
+    # Keep what was asked for on screen, in screen wording (no CLI options).
+    err="$(sed -n 's/^mercury project: //p' "$SESSION/plan.err" | tail -n 1 | sed 's/ (choose --[a-z]*)//')"
+    [ -n "$id" ] || id="$(hdr project_id)"
+  fi
+  perl -MJSON::PP -e '
+    my($stage,$id,$repo,$collab,$err,$replace,$olddel,$old)=@ARGV; utf8::decode($_) for $id,$repo,$collab,$err,$old; my $j=JSON::PP->new->utf8;
+    my $h=$j->decode(do{local $/;open my $f,"<","$stage/header.json" or die $!;<$f>});
+    my %r=(op=>"review",status=>"ok",name=>$h->{project_name},source_project=>$h->{project_id},
+      source=>"$h->{source_user}\@$h->{source_host}",id=>$id,repo=>$repo,collab=>$collab,files=>$h->{files},bytes=>$h->{bytes},
+      active=>($h->{active}?JSON::PP::true:JSON::PP::false),error=>(length $err ? $err : undef));
+    $r{$_}=$h->{$_}||[] for qw(excluded dropped absolute_links changed git_external);
+    if ($replace) {
+      $r{replace}={id=>$id,repo_deleted=>($olddel?JSON::PP::true:JSON::PP::false),old_repo=>$old};
+      $r{warning}="$id is already installed here. REPLACE permanently deletes its Mercury history".
+        ($olddel ? " and its repository folder $old (including work that exists only here)." :
+         length $old ? "; its repository folder $old is kept." : ".");
+    }
+    print $j->canonical->encode(\%r),"\n"' "$STAGE" "$id" "$repo" "$ROOT/projects/$id" "$err" "$replace" "$olddel" "$old"
+}
+worker_fetch() {
+  local req="$1" project st
+  worker_load
+  project="$(json_field "$req" project)" || fail 'missing project'
+  valid_id "$project" || fail "invalid project id: $project"
+  worker_drop_stage
+  STAGE="$(mktemp -d "$ROOT/.import-XXXXXX")"; printf '%s' "$STAGE" > "$SESSION/stage"
+  set +e; remote_run export "$project" -o - | perl "$APP/packaging/transfer.pl" extract - "$STAGE"; st=("${PIPESTATUS[@]}"); set -e
+  if [ "${st[1]}" -ne 0 ]; then
+    worker_drop_stage
+    [ "${st[0]}" -ne 255 ] || fail "the SSH connection to $(worker_state target) was lost during the copy; nothing was installed"
+    fail 'the copy could not be verified; nothing was installed'
+  fi
+  stage_checks
+  worker_review_core "" ""
+}
+worker_review() {
+  worker_load; [ -n "$STAGE" ] || fail 'nothing has been copied yet'
+  worker_review_core "$(json_field "$1" id || true)" "$(json_field "$1" repo || true)"
+}
+worker_install() {
+  local req="$1" id repo reviewed rc=0 msg
+  worker_load; [ -n "$STAGE" ] || fail 'nothing has been copied yet'
+  id="$(json_field "$req" id)" || fail 'missing id'; repo="$(json_field "$req" repo)" || fail 'missing repo'
+  reviewed="$(worker_state reviewed)" || fail 'review the destination before installing'
+  [ "$reviewed" = "$id"$'\t'"$repo" ] || fail 'the destination changed since it was reviewed; review it again'
+  if [ -f "$SESSION/replace" ]; then
+    # One transaction under the home lock (replace_transaction); its answer file says what really happened.
+    rm -f "$SESSION/replace.out"
+    ( mercury_lock_enter "$ROOT/.mercury-home.lock" "$BASH" "$SCRIPT" __replace "$STAGE" "$id" "$repo" "$SESSION/replace" "$SESSION/replace.out" ) >&2 || rc=$?
+    local outcome="" note=""
+    if [ -f "$SESSION/replace.out" ]; then outcome="$(sed -n 1p "$SESSION/replace.out")"; note="$(sed -n 2p "$SESSION/replace.out")"; fi
+    case "$outcome" in
+      installed) rm -f "$SESSION/stage" "$SESSION/reviewed" "$SESSION/replace"; worker_emit op install status installed id "$id" repo "$repo" replaced 1 message "$note" ;;
+      retained) worker_drop_stage; worker_emit op install status retained id "$id" repo "$repo" replaced 1 message "$note" ;;
+      failed) worker_emit op install status failed id "$id" repo "$repo" message "$note" ;;
+      refused) rm -f "$SESSION/reviewed" "$SESSION/replace"; worker_emit op install status failed id "$id" repo "$repo" message "$note" ;;
+      *) msg="$(sed -n 's/^mercury: //p' "$SESSION/err" 2>/dev/null | tail -n 1)"
+         worker_emit op install status failed id "$id" repo "$repo" message "the replacement did not report a result${msg:+ ($msg)}; check project $id and $repo before retrying" ;;
+    esac
+    return 0
+  fi
+  publish_staged "$id" "$repo" >&2 || rc=$?
+  case "$rc" in
+    0) rm -f "$SESSION/stage" "$SESSION/reviewed"; worker_emit op install status installed id "$id" repo "$repo" ;;
+    4) worker_drop_stage; worker_emit op install status retained id "$id" repo "$repo" message "the repository was placed at $repo but its project record could not be registered; the copy is kept" ;;
+    *) msg="$(sed -n 's/^mercury project: //p' "$SESSION/err" 2>/dev/null | tail -n 1)"
+            worker_emit op install status failed id "$id" repo "$repo" message "${msg:-installation failed; nothing was installed}" ;;
+  esac
+}
+worker() {
+  SESSION="$(mktemp -d "${TMPDIR:-/tmp}/mercury-import-ui.XXXXXX")"; chmod 700 "$SESSION"
+  trap worker_cleanup EXIT; trap worker_abort INT TERM HUP; trap 'exit 141' PIPE   # a vanished owner still gets cleanup
+  exec 3>&1 1>&2
+  # Requests and request completions arrive as one ordered event stream, so a cancel or the owner's EOF is
+  # seen while a request (even a stalled sign-in or copy) is still running.
+  mkfifo "$SESSION/events"; exec 4<>"$SESSION/events" 5<&0 0</dev/null
+  ( trap - TERM; while IFS= read -r req; do
+      if [ "${#req}" -le 3000 ]; then printf 'REQ %s\n' "$req"; else printf 'BIG\n'; fi
+    done; printf 'EOF\n' ) <&5 >&4 3>&- & READER=$!   # helpers never hold the reply pipe: a lost worker is seen as EOF
+  exec 5<&-
+  local ev req op rc
+  HANDLER='' HANDLER_OP=''
+  while IFS= read -r ev <&4; do
+    case "$ev" in
+      'DONE '*) worker_reply "$HANDLER_OP" "${ev#DONE }"; HANDLER='' HANDLER_OP='' ;;
+      EOF) worker_settle; break ;;
+      BIG) worker_emit status error message 'request too long' >&3 ;;
+      'REQ '*)
+        req="${ev#REQ }"
+        op="$(json_field "$req" op)" || { worker_emit status error message 'malformed request' >&3; continue; }
+        case "$op" in
+          cancel) worker_settle; [ -z "$HANDLER" ] || worker_reply "$HANDLER_OP" "$(worker_handler_rc)"; break ;;
+          connect|list|fetch|review|install)
+            if [ -n "$HANDLER" ]; then worker_emit op "$op" status error message 'another request is still running' >&3; continue; fi
+            HANDLER_OP="$op"; rm -f "$SESSION/rc"
+            ( trap - TERM; rc=0; ( "worker_$op" "$req" ) >"$SESSION/out" 2>"$SESSION/err" || rc=$?; printf '%s' "$rc" > "$SESSION/rc"; printf 'DONE %s\n' "$rc" >&4 ) 3>&- &
+            HANDLER=$! ;;
+          *) worker_emit op "$op" status error message 'unknown request' >&3 ;;
+        esac ;;
+    esac
+  done
+}
+worker_handler_rc() { cat "$SESSION/rc" 2>/dev/null || printf 2; }
+worker_reply() {
+  local op="$1" rc="$2" msg
+  if [ "$rc" -eq 0 ]; then printf '%s\n' "$(cat "$SESSION/out")" >&3
+  else
+    msg="$(sed -n 's/^mercury project: //p' "$SESSION/err" | tail -n 1)"
+    worker_emit op "$op" status error message "${msg:-$op failed}" detail "$(grep -v '^mercury project: ' "$SESSION/err" | tail -c 2000)" >&3
+  fi
 }
 
 report() {
@@ -373,6 +686,123 @@ rewrite_record() {
     my $t="$stage/collab/state/team.json";
     if(-f $t && !-l $t){ my $v=eval{$j->decode(do{local $/;open my $g,"<",$t or die;<$g>})}; if(ref $v eq "HASH"){ $v->{project_id}=$id; open my $g,">",$t or die $!; print $g JSON::PP->new->utf8(0)->canonical->pretty->encode($v); close $g or die $! } }
   ' "$STAGE" "$id" "$locator" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" || fail 'cannot prepare the imported record'
+}
+
+# replace_transaction STAGE ID REPO PLANFILE OUTFILE: runs under the home lock, and also holds the project's
+# runtime launch lock for its whole duration (as the guarded delete does), so no registration, repository
+# change or launch (even one already admitted by the runtime lock) can interleave. It replaces project ID
+# only if everything REVIEW approved still holds: the same plan, the same record bytes, and the same history
+# folder and old repository folder (path and dev:inode). Every move is `transfer.pl move`: create-only, never
+# onto an occupied path, and verified by identity afterwards (a swapped object is moved back untouched).
+# The copy is published create-only; only after success are the held copies deleted. On failure the old
+# repository and history are moved back as a pair: history is re-registered only once its own repository is
+# back. Every message states where each piece really is.
+# OUTFILE gets "outcome<LF>message": installed | failed | refused (refused = nothing was changed).
+replace_transaction() {
+  local stage="$1" id="$2" repo="$3" planf="$4" out="$5" olddel old sha ident hident plan prepo rflag pdel pold
+  local d="$ROOT/projects/$id" core="$APP/packaging/transfer.pl" hold rhold="" hist_at="" repo_at="" incoming="" rc msg f pid newid
+  answer() { printf '%s\n%s\n' "$1" "$2" > "$out"; }
+  refuse() { answer refused "$1; nothing was changed"; exit 5; }
+  olddel="$(sed -n 1p "$planf")"; old="$(sed -n 2p "$planf")"; sha="$(sed -n 3p "$planf")"; ident="$(sed -n 4p "$planf")"; hident="$(sed -n 5p "$planf")"
+  trap - EXIT; STAGE="$stage"   # the worker owns the stage: this process never removes it on exit
+  if ! plan="$(plan_destination "$id" "$repo" screens 2>"$out.err")"; then
+    refuse "$(sed -n 's/^mercury project: //p' "$out.err" | tail -n 1 | sed 's/ (choose --[a-z]*)//')"
+  fi
+  IFS=$'\t' read -r _ prepo rflag pdel pold <<EOF_PLAN
+$plan
+EOF_PLAN
+  if [ "$rflag" != 1 ] || [ "$prepo" != "$repo" ] || [ "$pdel" != "$olddel" ] || [ "$pold" != "$old" ] ||
+     [ "$(record_sha "$d/project.md" 2>/dev/null)" != "$sha" ] || [ "$(folder_identity "$d")" != "$hident" ] ||
+     [ "$(folder_identity "${old:-/nonexistent}")" != "$ident" ]; then
+    refuse "$id or its folder changed since the review; review it again"
+  fi
+  if [ -n "${MERCURY_AGENT:-}" ] && [ -n "${COLLAB:-}" ] && [ "$(mercury_physical_path "$COLLAB" 2>/dev/null)" = "$d" ]; then
+    refuse "$id is bound to this agent session"
+  fi
+  if command -v tmux >/dev/null 2>&1; then
+    local session bound
+    while IFS= read -r session; do
+      [ -n "$session" ] || continue
+      bound="$(tmux show-environment -t "=$session" MERCURY_COLLAB 2>/dev/null || true)"
+      case "$bound" in MERCURY_COLLAB=*) bound="${bound#MERCURY_COLLAB=}";; *) continue;; esac
+      [ "$(mercury_physical_path "$bound" 2>/dev/null)" != "$d" ] || refuse "$id has an open Mercury session ($session); close it before replacing"
+    done < <(tmux list-sessions -F '#{session_name}' 2>/dev/null || true)
+  fi
+  # Runtime launch lock: a launch admitted between its home-lock probe and its PID holds it; refuse then.
+  # It stays held (fd 8) until this process ends.
+  f="$d/state/live/launch.lock"
+  if [ -e "$f" ] || [ -L "$f" ]; then
+    [ ! -L "$d/state" ] && [ ! -L "$d/state/live" ] && [ ! -L "$f" ] && [ -f "$f" ] || refuse "the runtime folder of $id is linked or unusual"
+    exec 8<"$f" || refuse "the launch lock of $id cannot be opened"
+    perl -MFcntl=:flock -e 'open(my $f,"<&=",8) or exit 2; my @a=stat($f); my @b=lstat($ARGV[0]);
+      exit 2 unless @a && @b && !-l $ARGV[0] && $a[0]==$b[0] && $a[1]==$b[1]; flock($f,LOCK_EX|LOCK_NB) or exit 1' "$f" ||
+      refuse "a launch of $id is in progress; let it start (then close it) before replacing"
+  fi
+  for f in "$d/state/live/mercury-live.pid" "$d/state/live/launch.claim/claim"; do
+    [ -f "$f" ] || continue
+    pid="$(sed -n 's/^\(pid: \)\{0,1\}\([0-9][0-9]*\)$/\2/p' "$f" | head -n 1)"
+    [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null || refuse "$id has an open Mercury session; close it before replacing"
+  done
+  # move SRC DEST IDENTITY [SHA] -> sets rc (0 moved+verified, 1 not moved, 3 moved back, 4 left at DEST)
+  mv_checked() { rc=0; perl "$core" move "$@" 2>/dev/null || rc=$?; }
+  # Put back what was moved aside, as a coherent pair; report every piece that could not be put back.
+  rollback() { # REASON
+    local why="$1" notes="" restored=1
+    if [ -n "$repo_at" ]; then
+      mv_checked "$repo_at" "$old" "$ident"
+      [ "$rc" -eq 0 ] || { restored=0; notes="$notes; the previous repository folder is kept at $repo_at ($old is occupied or changed)"; }
+    fi
+    if [ "$restored" = 1 ]; then
+      mv_checked "$hist_at" "$d" "$hident" "$sha"
+      if [ "$rc" -eq 0 ]; then rmdir "$hold" 2>/dev/null || true
+      else restored=0; notes="$notes; the previous history is kept at $hist_at ($d is occupied or changed)"; fi
+    else notes="$notes; the previous history is kept at $hist_at and is not registered again, because its repository folder is not back"; fi
+    [ "$restored" = 0 ] || notes="; the previous project $id was restored unchanged"
+    [ -z "$incoming" ] || notes="$notes; the incoming copy is kept at $incoming"
+    answer failed "$why$notes"; exit 2
+  }
+  hold="$(mktemp -d "$ROOT/.replace-$id.XXXXXX")" || refuse "the replacement could not be prepared"
+  mv_checked "$d" "$hold/history" "$hident" "$sha"
+  case "$rc" in
+    0) hist_at="$hold/history" ;;
+    4) answer failed "the history at $d changed during the replacement; that history was kept at $hold/history because $d is occupied again; nothing was deleted"; exit 2 ;;
+    *) rmdir "$hold" 2>/dev/null || true; refuse "the history of $id changed during the replacement; review it again" ;;
+  esac
+  if [ "$olddel" = 1 ] && [ "$ident" != absent ]; then
+    rhold="$(dirname "$old")/.mercury-replaced-$id-$$"
+    mv_checked "$old" "$rhold" "$ident"
+    case "$rc" in
+      0) repo_at="$rhold" ;;
+      4) answer failed "the object at $old was not the reviewed folder and is kept at $rhold ($old is occupied again); the previous history is kept at $hist_at and is not registered again; nothing was deleted"; exit 2 ;;
+      *) mv_checked "$hist_at" "$d" "$hident" "$sha"
+         if [ "$rc" -eq 0 ]; then rmdir "$hold" 2>/dev/null || true; refuse "the folder $old changed since the review; review it again"; fi
+         answer failed "the folder $old changed since the review; the previous history is kept at $hist_at ($d is occupied or changed); nothing was deleted"; exit 2 ;;
+    esac
+  fi
+  # The held trees are checked again right before anything is published: a mount added since REVIEW (or
+  # carried along by the move) aborts the replacement and puts everything back, deleting nothing.
+  msg="$(tree_safety "$hist_at")" || rollback "the Mercury history of $id is not safe to delete ($msg)"
+  if [ -n "$repo_at" ]; then msg="$(tree_safety "$repo_at")" || rollback "the repository folder of $id is not safe to delete ($msg)"; fi
+  # Create-only publication (the same steps as publish, with the rollback above on failure).
+  mkdir -p -- "$(dirname "$repo")" 2>/dev/null || true
+  perl "$core" place "$stage/repo" "$repo" 2>"$out.err" || rollback "the new repository could not be placed ($(tail -n 1 "$out.err" | sed 's/^mercury transfer: //'))"
+  newid="$(folder_identity "$repo")"
+  if ! perl "$core" place "$stage/collab" "$d" 2>"$out.err"; then
+    msg="$(tail -n 1 "$out.err" | sed 's/^mercury transfer: //')"
+    if [ "$olddel" = 1 ]; then
+      incoming="$(dirname "$repo")/.mercury-incoming-$id-$$"
+      mv_checked "$repo" "$incoming" "$newid"
+      [ "$rc" -eq 0 ] || incoming="$repo"
+    else incoming="$repo"; fi
+    rollback "the new record could not be registered ($msg)"
+  fi
+  rm -rf -- "$stage"
+  # Commit: delete the held copies without ever leaving them (never through a mount, link or boundary).
+  msg=""
+  perl "$core" safe-remove "$hold" 2>"$out.err" || msg="the previous Mercury history could not be fully deleted ($(tail -n 1 "$out.err" | sed 's/^mercury transfer: //'))"
+  if [ -n "$rhold" ]; then perl "$core" safe-remove "$rhold" 2>"$out.err" || msg="${msg:+$msg; }the previous repository folder could not be fully deleted ($(tail -n 1 "$out.err" | sed 's/^mercury transfer: //'))"; fi
+  answer installed "$msg"
+  exit 0
 }
 
 publish() {
@@ -414,7 +844,9 @@ case "${1:-}" in
     done
     if [ -z "$from" ] && [ -z "$src" ]; then
       have_tty || fail 'no terminal to choose a computer; pass a file, - or --from [user@]host'
-      from="$(pick_computer)" || exit $?
+      [ -z "$project$id$repo" ] && [ "$dry$yes" = 00 ] || fail 'choose a computer with --from when giving --project, --id, --repo, --dry-run or --yes'
+      case "$DISCOVERY_NETWORK" in auto|tailscale|lan) ;; *) fail 'invalid discovery network; use --network auto, tailscale or lan' ;; esac
+      exec perl "$APP/bin/mercury-import-ui" --network "$DISCOVERY_NETWORK"
     fi
     if [ -n "$from" ]; then
       [ -z "$src" ] || { usage; exit 2; }
@@ -439,9 +871,15 @@ case "${1:-}" in
       printf '%s' "$result" | perl -MJSON::PP -0777 -ne 'my $d=decode_json($_); printf "Discovery: %s\n",$d->{network}; printf "%-28s %-16s %s\n","COMPUTER","ADDRESS","SSH PORT"; printf "%-28s %-16s %s\n","$_->{user}\@$_->{host}",$_->{ip},$_->{ssh_port} for @{$d->{computers}}'
     fi ;;
   __respond) [ $# -eq 2 ] || exit 2; respond "$2" ;;
+  __worker) [ $# -eq 1 ] || exit 2; worker ;;
+  __discover-stream)
+    [ $# -le 2 ] || exit 2; [ -z "${2:-}" ] || DISCOVERY_NETWORK="$2"
+    secs="${MERCURY_DISCOVERY_SECONDS:-2.5}"; case "$secs" in ''|*[!0-9.]*) secs=2.5;; esac
+    exec perl "$APP/packaging/transfer.pl" discover-stream "$secs" "$(instance_id)" --network "$DISCOVERY_NETWORK" ;;
   list)
     [ $# -le 2 ] && { [ $# -eq 1 ] || [ "$2" = --json ]; } || { usage; exit 2; }
     list_projects "$([ "${2:-}" = --json ] && printf 1 || printf 0)" ;;
   __publish) [ $# -eq 4 ] || exit 2; publish "$2" "$3" "$4" ;;
+  __replace) [ $# -eq 6 ] || exit 2; replace_transaction "$2" "$3" "$4" "$5" "$6" ;;
   *) usage; exit 2 ;;
 esac

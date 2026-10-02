@@ -1,0 +1,493 @@
+#!/usr/bin/env perl
+# 2026-09-29 — protocol_version: 1
+# Interactive project Import in Mercury's menu design: source → computer → (sign in) → project → copying →
+# review → install. All transfer work is done by the private engine (`mercury-transfer __worker`) and the
+# discovery stream; this program only draws screens and routes typed actions. ssh owns the real terminal for
+# every sign-in attempt. Result: --result FILE gets {outcome, id, repo, name, source, message}; exit 0
+# installed, 4 repository kept, 2 failed, 3 cancelled/back, 5 dossier route chosen.
+use strict;
+use warnings;
+no warnings 'once';
+use utf8;
+use Encode qw(decode encode);
+use FindBin;
+use IO::Select;
+use IPC::Open2;
+use JSON::PP;
+use POSIX qw(WNOHANG);
+use Time::HiRes qw(time);
+use File::Temp qw(tempdir);
+require "$FindBin::RealBin/../packaging/menu-screen.pl";
+
+my $app = "$FindBin::RealBin/..";
+my ($result_file, $network_arg);
+while (@ARGV) { my $a = shift; if ($a eq '--result' && @ARGV) { $result_file = shift } elsif ($a eq '--network' && @ARGV) { $network_arg = shift } else { die "usage: mercury-import-ui [--result FILE] [--network auto|tailscale|lan]\n" } }
+binmode STDERR, ':encoding(UTF-8)'; STDERR->autoflush(1);
+MercuryScreen::init_style();
+my $tty = MercuryScreen::open_tty() or die "mercury import: an interactive terminal is required\n";
+my $json = JSON::PP->new->utf8->canonical;
+my $trace_file = $ENV{MERCURY_IMPORT_UI_TRACE};   # diagnostics only: steps, keys and engine replies
+my $logdir = tempdir('mercury-import-ui-log.XXXXXX', TMPDIR => 1, CLEANUP => ($trace_file ? 0 : 1));
+sub trace { return unless $trace_file; open my $t, '>>', $trace_file or return; print $t time() . ' ' . join(' ', map { ref $_ ? join(':', @$_) : $_ } @_) . "\n" }
+trace('start', "log=$logdir");
+# An explicit --network (validated by the caller) wins over the saved shell preference.
+my $network = $network_arg // ($ENV{MERCURY_DISCOVERY_NETWORK} || 'auto');
+$network =~ /\A(?:auto|tailscale|lan)\z/ or die "mercury import: invalid discovery network; use --network auto, tailscale or lan\n";
+my $dirty = 1; $SIG{WINCH} = sub { $dirty = 1 };
+
+# ---------------------------------------------------------------- engine worker
+my ($wpid, $win, $wout);
+sub worker_start {
+  return if $wpid;
+  $wpid = open2($wout, $win, 'sh', '-c', 'exec "$0" "$1" __worker 2>>"$2"', 'bash', "$app/bin/mercury-transfer", "$logdir/worker.log");
+  $win->autoflush(1);
+}
+# Stop the engine: normally by closing its input; with $abort (a cancel) by TERM, which ends a running copy at once.
+sub worker_stop {
+  my ($abort) = @_;
+  return unless $wpid;
+  kill 'TERM', $wpid if $abort;
+  close $win; my $t = time + 30;
+  while (waitpid($wpid, WNOHANG) == 0 && time < $t) { select undef, undef, undef, 0.05 }
+  kill 'TERM', $wpid if waitpid($wpid, WNOHANG) == 0;
+  waitpid($wpid, 0); close $wout; $wpid = undef;
+}
+sub worker_send { worker_start(); trace('send', $json->encode({@_})); print $win $json->encode({@_}), "\n" }
+# Wait for the reply, redrawing a progress screen every quarter second (if given); Esc/Ctrl+C cancels.
+sub worker_wait {
+  my ($progress, $cancellable) = @_;
+  my $sel = IO::Select->new($wout); my $start = time;
+  while (1) {
+    if ($sel->can_read(0.25)) { my $l = <$wout>; trace('reply', $l // 'EOF'); return $l ? $json->decode($l) : { status => 'error', lost => 1, message => 'the import engine stopped unexpectedly' } }
+    if ($progress) { $progress->(time - $start) }
+    if ($cancellable) { for my $k (keys_now()) { return { status => 'cancelled' } if $k eq 'esc' || $k eq 'ctrl-c' } }
+  }
+}
+
+# ---------------------------------------------------------------- keys
+# Incremental parser: terminal reads do not keep write boundaries, so an escape sequence, a UTF-8 character
+# or a bracketed paste may arrive in pieces. Incomplete sequences are kept until they complete (only a lone
+# ESC becomes Esc after 50 ms). Paste mode lasts until the paste terminator, however it is split; its content
+# is text, never actions, and is bounded. A paste whose terminator never comes is abandoned after 5 s of
+# silence (its content discarded).
+my ($inbuf, $in_paste, $paste_buf, $last_byte) = ('', 0, '', 0);
+my $CAP = 65536;
+sub fill {
+  my ($timeout) = @_; my $sel = IO::Select->new($tty); return 0 unless $sel->can_read($timeout);
+  my $n = sysread($tty, my $b, 4096); if ($n) { $inbuf .= $b; $last_byte = time } return $n;
+}
+sub keys_now {
+  fill(0);
+  my @k;
+  if ($in_paste && time - $last_byte > 5) { ($in_paste, $paste_buf, $inbuf) = (0, '', ''); push @k, ['paste', ''] }
+  while (length $inbuf) {
+    if ($in_paste) {
+      my $i = index($inbuf, "\e[201~");
+      if ($i < 0) {
+        my $keep = 0;   # a terminator may be split: keep its possible beginning
+        for my $n (1 .. 5) { $keep = $n if length($inbuf) >= $n && substr($inbuf, -$n) eq substr("\e[201~", 0, $n) }
+        $paste_buf .= substr($inbuf, 0, length($inbuf) - $keep) if length $paste_buf < $CAP;
+        $inbuf = substr($inbuf, length($inbuf) - $keep);
+        last;
+      }
+      $paste_buf .= substr($inbuf, 0, $i) if length $paste_buf < $CAP;
+      $inbuf = substr($inbuf, $i + 6);
+      push @k, ['paste', substr($paste_buf, 0, $CAP)]; ($in_paste, $paste_buf) = (0, '');
+      next;
+    }
+    if ($inbuf =~ s/\A\e\[200~//) { ($in_paste, $paste_buf) = (1, ''); next }
+    if ($inbuf eq "\e") { next if fill(0.05); $inbuf = ''; push @k, 'esc'; next }
+    last if $inbuf =~ /\A\e(?:\[[\x30-\x3f]*[\x20-\x2f]*|O)\z/;        # incomplete sequence: wait for the rest
+    if ($inbuf =~ s/\A\e\[([ABCD])//) { push @k, { A => 'up', B => 'down', C => 'right', D => 'left' }->{$1}; next }
+    if ($inbuf =~ s/\A\e\[(?:1~|H)|\A\eOH//) { push @k, 'home'; next }
+    if ($inbuf =~ s/\A\e\[(?:4~|F)|\A\eOF//) { push @k, 'end'; next }
+    if ($inbuf =~ s/\A\e\[Z//) { push @k, 'btab'; next }
+    if ($inbuf =~ s/\A\e\[[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]//) { next }  # other sequences ignored
+    if ($inbuf =~ s/\A\eO.//s) { next }
+    if ($inbuf =~ s/\A\e//) { push @k, 'esc'; next }                     # ESC followed by a plain key
+    my $o = ord(substr($inbuf, 0, 1));
+    if ($o >= 0xc0) {                                                     # UTF-8: wait for the whole character
+      my $need = $o >= 0xf0 ? 4 : $o >= 0xe0 ? 3 : 2;
+      last if length($inbuf) < $need && substr($inbuf, 1) !~ /[^\x80-\xbf]/;
+    }
+    my $c = substr($inbuf, 0, 1, '');
+    if ($c eq "\r" || $c eq "\n") { push @k, 'enter' }
+    elsif ($c eq "\x7f" || $c eq "\x08") { push @k, 'backspace' }
+    elsif ($c eq "\t") { push @k, 'tab' }
+    elsif ($c eq "\x03") { push @k, 'ctrl-c' }
+    elsif ($c eq "\x15") { push @k, 'ctrl-u' }
+    elsif (ord($c) < 32) { }
+    else {
+      my $bytes = $c; while (length $inbuf && ord(substr($inbuf, 0, 1)) >= 0x80 && ord(substr($inbuf, 0, 1)) < 0xc0) { $bytes .= substr($inbuf, 0, 1, '') }
+      push @k, ['char', decode('UTF-8', $bytes)];
+    }
+  }
+  $inbuf = '' if length $inbuf > $CAP;                                   # bounded (never a real key sequence)
+  return @k;
+}
+# Discard everything typed so far at every change of step or tty owner: the kernel queue, then whatever
+# keeps arriving within 50 ms. Parser state is kept, so a paste in flight still ends as text, never keys.
+sub drain { MercuryScreen::flush_input(); keys_now() while fill(0.05); keys_now(); return }
+sub wait_keys { my ($t) = @_; fill($t); my @k = keys_now(); trace('keys', @k) if @k; return @k }
+
+# ---------------------------------------------------------------- outcome
+my ($finished, %result);
+sub finish {
+  my (%r) = @_;
+  trace('finish', $r{outcome});
+  scan_stop(); worker_stop($r{outcome} eq 'cancelled'); MercuryScreen::leave(); drain();
+  %result = (outcome => $r{outcome}, map { defined $r{$_} ? ($_ => $r{$_}) : () } qw(id repo name source message replaced));
+  if ($result_file) { open my $f, '>', $result_file or die "cannot write $result_file: $!\n"; print $f $json->encode(\%result), "\n"; close $f }
+  my $o = $r{outcome};
+  if ($o eq 'installed') { print STDERR ($r{replaced} ? "Replaced project $r{id} with $r{name} from $r{source}.\n" : "Imported $r{name} from $r{source} as project $r{id}.\n") . "  Repository: $r{repo}\n" . (length($r{message} // '') ? "  Note: $r{message}\n" : '') }
+  elsif ($o eq 'retained') { print STDERR "Import incomplete: $r{message}\n  Repository copy kept at: $r{repo}\n" }
+  elsif ($o eq 'failed') { print STDERR "Import failed: $r{message}\n" }
+  elsif ($o eq 'cancelled') { print STDERR "Import cancelled; nothing was installed.\n" }
+  trace('exit', $r{outcome});
+  exit({ installed => 0, retained => 4, failed => 2, cancelled => 3, back => 3, dossier => 5 }->{$o} // 2);
+}
+# A signal cancels, except during publication: that is awaited and its real outcome reported (never a claim
+# that nothing was installed). INT is Ctrl+C while ssh has the terminal.
+my $publishing = 0;
+$SIG{TERM} = $SIG{HUP} = $SIG{INT} = sub { return if $publishing; finish(outcome => 'cancelled') };
+END { MercuryScreen::leave() }
+
+# ---------------------------------------------------------------- discovery (one scan at a time)
+my ($scan_pid, $scan_fh, $scan_state, @computers, $scan_err, $scan_net, $scan_errfile);
+sub scan_stop {
+  return unless $scan_pid; kill 'TERM', $scan_pid; waitpid($scan_pid, 0); close $scan_fh; $scan_pid = undef;
+  $scan_state = 'done' if ($scan_state // '') eq 'searching';
+}
+sub scan_start {
+  my ($net) = @_; scan_stop();
+  @computers = (); $scan_err = ''; $scan_state = 'searching'; $scan_net = $net;
+  $scan_errfile = "$logdir/scan.err";
+  $scan_pid = open($scan_fh, '-|', 'sh', '-c', 'exec "$0" "$1" __discover-stream "$2" 2>"$3"', 'bash', "$app/bin/mercury-transfer", $net, $scan_errfile)
+    or do { $scan_state = 'failed'; $scan_err = 'discovery could not start'; return };
+  $dirty = 1;
+}
+my $scan_rest = '';
+sub scan_poll {
+  return unless $scan_pid;
+  my $sel = IO::Select->new($scan_fh);
+  while ($sel->can_read(0)) {
+    my $n = sysread($scan_fh, my $b, 65536);
+    if (!$n) { waitpid($scan_pid, 0); my $st = $? >> 8; close $scan_fh; $scan_pid = undef;
+      if ($scan_state eq 'searching') { $scan_state = $st ? 'failed' : 'done';
+        if ($st) { open my $e, '<', $scan_errfile; my @l = grep { /\S/ } map { s/^mercury transfer: //r } <$e>; $scan_err = decode('UTF-8', $l[-1] // 'discovery failed'); chomp $scan_err } }
+      $dirty = 1; return }
+    $scan_rest .= $b;
+    while ($scan_rest =~ s/\A([^\n]*)\n//) {
+      my $r = eval { $json->decode($1) } or next;
+      if ($r->{done}) { $scan_state = 'done'; $scan_net = $r->{network} }
+      elsif ($r->{instance}) { push @computers, $r; $scan_net = $r->{network} }   # append only: numbers never change
+      $dirty = 1;
+    }
+  }
+}
+sub net_label { my $n = shift // ''; return $n eq 'tailscale' ? 'Tailscale' : $n eq 'lan' ? 'this network' : $n eq 'custom' ? 'configured addresses' : 'network' }
+
+# ---------------------------------------------------------------- screens
+sub fmt_mb { my $kb = shift; return defined $kb ? sprintf('%.1f MB to copy', $kb / 1024) : 'size unknown' }
+# Footer: rule, key hints, optional number input, then a notice (orange) or a quiet hint (muted).
+sub footer { my ($keys, $notice, $number, $hint) = @_; return (MercuryScreen::line(MercuryScreen::rule(), $MercuryScreen::muted), MercuryScreen::line('  ' . $keys, $MercuryScreen::muted), (defined $number ? (MercuryScreen::line("  Number $number")) : ()), $notice ? MercuryScreen::line('  ' . $notice, $MercuryScreen::orange) : MercuryScreen::line('  ' . ($hint // ''), $MercuryScreen::muted)) }
+# $focus_line (optional) is the body line that must stay visible: the body scrolls to keep it on screen.
+sub render {
+  my ($title, $right, $body, $foot, $focus_line) = @_;
+  MercuryScreen::dimensions($tty);
+  my @h = MercuryScreen::header($title, $right);
+  my $room = $MercuryScreen::height - @h - @$foot; $room = 1 if $room < 1;
+  my @b = @$body;
+  my $start = (defined $focus_line && $focus_line >= $room) ? $focus_line - $room + 1 : 0;
+  @b = @b[$start .. ($start + $room - 1 < $#b ? $start + $room - 1 : $#b)] if @b > $room;
+  MercuryScreen::draw(@h, @b, (('') x ($room - @b)), @$foot); $dirty = 0;
+}
+my $updown = ($MercuryScreen::unicode ? '↑/↓' : 'Up/Down');
+
+sub choose_source {
+  my ($focus, $number, $notice) = (0, '', ''); drain(); $dirty = 1; trace('screen', 'source');
+  my @opt = ('From another Mercury computer (Tailscale or this network)', 'From a Claude session dossier (MERCURY-DOSSIER.md)');
+  while (1) {
+    render('IMPORT A PROJECT', undef, [map { MercuryScreen::row($_ == $focus, ($_ + 1) . '. ' . $opt[$_]) } 0 .. 1],
+      [footer("$updown move · Enter select · type number", $notice, "[1-2] > $number", 'Esc back to the menu')], $focus) if $dirty;
+    for my $k (wait_keys(0.25)) {
+      my ($kind, $ch) = ref $k ? @$k : ($k, '');
+      if ($kind eq 'up') { ($focus, $number, $notice) = (0, '', ''); $dirty = 1 } elsif ($kind eq 'down') { ($focus, $number, $notice) = (1, '', ''); $dirty = 1 }
+      elsif ($kind eq 'home') { ($focus, $number, $notice) = (0, '', ''); $dirty = 1 } elsif ($kind eq 'end') { ($focus, $number, $notice) = (1, '', ''); $dirty = 1 }
+      elsif ($kind eq 'char' && $ch =~ /\A[0-9]\z/) {
+        if ($ch =~ /\A[12]\z/) { ($focus, $number, $notice) = ($ch - 1, $ch, '') } else { ($number, $notice) = ('', 'Choose 1 or 2.') }
+        $dirty = 1;
+      }
+      elsif ($kind eq 'backspace') { $number = ''; $dirty = 1 }
+      elsif ($kind eq 'esc' || $kind eq 'ctrl-c') { finish(outcome => 'back') }
+      elsif ($kind eq 'enter') { return $focus }
+    }
+  }
+}
+
+# A one- or two-field dialog in the rename-dialog style. Returns the values, or undef on Esc.
+sub dialog {
+  my ($title, $intro, @fields) = @_;   # fields: [label, value]
+  my ($f, $msg) = (0, '');
+  my @cur = map { length $_->[1] } @fields;
+  drain(); $dirty = 1;
+  while (1) {
+    if ($dirty) {
+      my @body = (map { MercuryScreen::line('  ' . $_) } @$intro);
+      push @body, '', map { MercuryScreen::field($fields[$_][0], $fields[$_][1], $_ == $f, $cur[$_]) } 0 .. $#fields;
+      render($title, undef, \@body, [footer(@fields > 1 ? 'Tab move · Enter continues · Esc back' : 'Enter continues · Esc back', $msg)]);
+    }
+    for my $k (wait_keys(0.25)) {
+      my $v = \$fields[$f][1];
+      if (ref $k) { my $t = MercuryScreen::safe($k->[1]); $t =~ s/\s+/ /g; substr($$v, $cur[$f], 0) = $t; $cur[$f] += length $t; $dirty = 1; next }
+      if ($k eq 'esc' || $k eq 'ctrl-c') { return }
+      elsif ($k eq 'enter') { return map { $_->[1] } @fields }
+      elsif ($k eq 'tab' || $k eq 'down') { $f = ($f + 1) % @fields; $dirty = 1 }
+      elsif ($k eq 'btab' || $k eq 'up') { $f = ($f - 1) % @fields; $dirty = 1 }
+      elsif ($k eq 'left') { $cur[$f]-- if $cur[$f] > 0; $dirty = 1 }
+      elsif ($k eq 'right') { $cur[$f]++ if $cur[$f] < length $$v; $dirty = 1 }
+      elsif ($k eq 'home') { $cur[$f] = 0; $dirty = 1 } elsif ($k eq 'end') { $cur[$f] = length $$v; $dirty = 1 }
+      elsif ($k eq 'backspace') { if ($cur[$f] > 0) { substr($$v, $cur[$f] - 1, 1) = ''; $cur[$f]-- } $dirty = 1 }
+      elsif ($k eq 'ctrl-u') { $$v = ''; $cur[$f] = 0; $dirty = 1 }
+    }
+  }
+}
+
+# Selection is an identity, never a position: 'manual' or a computer's instance/address/port. Live arrivals
+# append rows and never change what is selected. With nothing found at entry, the manual action is selected.
+sub ckey { my $c = shift; return join('|', 'c', $c->{instance} // '', $c->{ip} // '', $c->{ssh_port} // '') }
+sub choose_computer {
+  my ($notice) = @_;
+  my ($sel, $number) = (undef, '');
+  scan_start($network) unless $scan_pid || @computers || ($scan_state // '') eq 'done';
+  drain(); $dirty = 1;
+  while (1) {
+    scan_poll();
+    my @items = ((map { ckey($_) } @computers), 'manual');
+    $sel //= $items[0];
+    if ($dirty) {
+      my $state = $scan_state // '';
+      my $right = net_label($scan_net) . ' · ' . ($state eq 'searching' ? 'searching…' : $state eq 'failed' ? 'unavailable' : scalar(@computers) . ' found');
+      my $section = ($scan_net // '') eq 'tailscale' ? 'ON TAILSCALE' : ($scan_net // '') eq 'lan' ? 'ON THIS NETWORK' : 'FOUND';
+      my @body = (MercuryScreen::line('  ' . $section, $MercuryScreen::muted)); my $focus_line;
+      for my $i (0 .. $#computers) { my $c = $computers[$i]; my $on = ckey($c) eq $sel; $focus_line = @body if $on;
+        push @body, MercuryScreen::row($on, sprintf('%d. %-18s %-12s %s', $i + 1, $c->{host}, $c->{user}, $c->{ip})) }
+      if (!@computers) {
+        push @body, MercuryScreen::line('     ' . ($state eq 'searching' ? 'Looking for open Mercury…' : $state eq 'failed' ? $scan_err : 'No open Mercury found on ' . net_label($scan_net) . '.'), $state eq 'failed' ? $MercuryScreen::orange : '');
+        push @body, map { MercuryScreen::line('     ' . $_, $MercuryScreen::muted) }
+          ('Mercury must be open on the other computer (menu or session).', 'Discovery uses UDP port 49733; you can also enter an address.') if $state ne 'searching';
+      }
+      push @body, MercuryScreen::line('  OTHER', $MercuryScreen::muted);
+      $focus_line = @body if $sel eq 'manual';
+      push @body, MercuryScreen::row($sel eq 'manual', 'm. Enter an address…');
+      render('CHOOSE A COMPUTER', $right, \@body,
+        [footer("$updown move · Enter select · type number", $notice, '[1-' . (@computers || 1) . "] > $number", 'R search again · L this network · Esc back')], $focus_line);
+    }
+    my ($pos) = grep { $items[$_] eq $sel } 0 .. $#items; $pos //= $#items;
+    for my $k (wait_keys(0.2)) {
+      my ($kind, $ch) = ref $k ? @$k : ($k, '');
+      next if $kind eq 'paste';
+      if ($kind eq 'esc' || $kind eq 'ctrl-c') { scan_stop(); @computers = (); $scan_state = ''; return }
+      elsif ($kind eq 'up') { $pos-- if $pos > 0; $sel = $items[$pos]; $number = ''; $dirty = 1 }
+      elsif ($kind eq 'down') { $pos++ if $pos < $#items; $sel = $items[$pos]; $number = ''; $dirty = 1 }
+      elsif ($kind eq 'home') { $pos = 0; $sel = $items[0]; $number = ''; $dirty = 1 }
+      elsif ($kind eq 'end') { $pos = $#items; $sel = 'manual'; $number = ''; $dirty = 1 }
+      elsif ($kind eq 'backspace') { chop $number; $dirty = 1 }
+      elsif ($kind eq 'char' && $ch =~ /\A[0-9]\z/) {
+        # A typed number binds only to a row already on screen, and selects that computer's identity.
+        my $n = $number . $ch; if ($n >= 1 && $n <= @computers) { $number = $n; $sel = ckey($computers[$n - 1]); $pos = $n - 1 } $dirty = 1;
+      }
+      elsif ($kind eq 'char' && lc $ch eq 'r') { scan_start($network); ($sel, $number, $notice) = (undef, '', ''); $dirty = 1; last }
+      elsif ($kind eq 'char' && lc $ch eq 'l') { $network = 'lan'; scan_start('lan'); ($sel, $number, $notice) = (undef, '', ''); $dirty = 1; last }
+      elsif (($kind eq 'char' && lc $ch eq 'm') || ($kind eq 'enter' && $sel eq 'manual')) {
+        my ($addr) = dialog('ENTER AN ADDRESS', ['The computer running Mercury, as user@host or host, optionally :port.'], ['Address', '']);
+        drain(); $dirty = 1;
+        if (defined $addr && length $addr) { scan_stop(); return { target => $addr, host => $addr } }
+      }
+      elsif ($kind eq 'enter') {
+        my ($c) = grep { ckey($_) eq $sel } @computers; $number = '';
+        if ($c) { scan_stop(); return { target => "$c->{user}\@$c->{ip}:$c->{ssh_port}", host => $c->{host} } }
+        $dirty = 1;
+      }
+    }
+  }
+}
+
+# Sign-in. First a quiet key attempt on the Mercury screen (ssh in BatchMode cannot ask anything), so a
+# working key goes straight to the projects without leaving the screen; Esc cancels it. A refused key opens
+# the username dialog. Anything else (a host-key question, a changed key, an unreachable host) and every
+# password attempt run with the real terminal restored: ssh alone asks host-key, passphrase or password
+# questions, and the screen resumes only after the attempt ends, with stale input discarded.
+sub sign_in {
+  my ($c) = @_;
+  worker_send(op => 'connect', target => $c->{target}, quiet => 1);
+  my $q = worker_wait(progress_screen('SIGNING IN', $c->{host}, 'Signing in with your SSH key…'), 1);
+  my $qs = $q->{status} // '';
+  if ($qs eq 'cancelled') { worker_stop(1); return (0, 'Sign-in cancelled.') }
+  return (1) if $qs eq 'connected';
+  my $pending = $qs eq 'need_username' ? $q : undef;
+  my $user;
+  while (1) {
+    my $r;
+    if ($pending) { ($r, $pending) = ($pending, undef) }
+    else {
+      MercuryScreen::leave(); drain();
+      print STDERR "\nSSH sign-in to " . MercuryScreen::safe(defined $user ? "$user\@$c->{host}" : $c->{target}) . " …\n";
+      worker_send(op => 'connect', target => $c->{target}, (defined $user ? (user => $user) : ()));
+      $r = worker_wait();
+      if (($r->{status} // '') eq 'error') {
+        # Keep ssh's own diagnostic (for example a changed host key) readable before Mercury redraws.
+        print STDERR MercuryScreen::safe($_) . "\n" for grep { /\S/ } split /\n/, ($r->{detail} // '');
+        drain();   # before the prompt: only an Enter typed after it is shown counts
+        print STDERR 'Sign-in failed: ' . MercuryScreen::safe($r->{message} // 'could not connect') . "\nPress Enter to return to Mercury.";
+        while (1) { my @k = wait_keys(0.5); last if grep { !ref $_ && ($_ eq 'enter' || $_ eq 'esc' || $_ eq 'ctrl-c') } @k }
+        print STDERR "\n";
+      }
+      MercuryScreen::enter(); drain(); $dirty = 1;
+    }
+    return (1) if ($r->{status} // '') eq 'connected';
+    if (($r->{status} // '') eq 'need_username') {
+      my ($u) = dialog('SIGN IN TO ' . uc(MercuryScreen::safe($r->{host})),
+        ['SSH key login did not complete (no accepted key, or a password is also required).', 'ssh will then ask for the password on the normal screen; Mercury never sees it.'],
+        ['Username', $r->{default} // '']);
+      return (0, 'Sign-in cancelled.') unless defined $u && length $u;
+      $user = $u; next;
+    }
+    return (0, $r->{message} // 'could not connect');
+  }
+}
+
+sub choose_project {
+  my ($c, $projects, $notice) = @_;
+  my ($focus, $number) = (0, '');
+  drain(); $dirty = 1;
+  while (1) {
+    if ($dirty) {
+      my @body = map { my $p = $projects->[$_];
+        MercuryScreen::row($_ == $focus, sprintf('%d. %-22s %-18s %s', $_ + 1, $p->{name}, fmt_mb($p->{kb}), $p->{active} ? 'open session' : '')) } 0 .. $#$projects;
+      render('CHOOSE A PROJECT', $c->{host}, \@body, [footer("$updown move · Enter select · type number", $notice, '[1-' . scalar(@$projects) . "] > $number", 'Esc back to computers')], $focus);
+    }
+    for my $k (wait_keys(0.25)) {
+      my ($kind, $ch) = ref $k ? @$k : ($k, '');
+      next if $kind eq 'paste';
+      if ($kind eq 'esc' || $kind eq 'ctrl-c') { return }
+      elsif ($kind eq 'up') { $focus-- if $focus > 0; $number = ''; $dirty = 1 }
+      elsif ($kind eq 'down') { $focus++ if $focus < $#$projects; $number = ''; $dirty = 1 }
+      elsif ($kind eq 'home') { $focus = 0; $number = ''; $dirty = 1 }
+      elsif ($kind eq 'end') { $focus = $#$projects; $number = ''; $dirty = 1 }
+      elsif ($kind eq 'backspace') { chop $number; $dirty = 1 }
+      elsif ($kind eq 'char' && $ch =~ /\A[0-9]\z/) { my $n = $number . $ch; if ($n >= 1 && $n <= @$projects) { $number = $n; $focus = $n - 1 } $dirty = 1 }
+      elsif ($kind eq 'enter') { return $projects->[$focus] }
+    }
+  }
+}
+
+sub progress_screen {
+  my ($title, $right, @lines) = @_;
+  my $keys = $title =~ /\AINSTALLING/ ? 'Installing; this finishes and reports its result' : 'Esc cancels (nothing is installed)';
+  return sub { my $s = int(shift); render($title, $right, [map { MercuryScreen::line('  ' . $_) } @lines, "$s s"], [footer($keys, '')]) };
+}
+
+# REVIEW: essential facts always visible (or install is disabled); details scroll. Focus starts on CANCEL,
+# and INSTALL needs a deliberate move plus a fresh Enter after the review has been shown.
+sub review {
+  my ($c, $r) = @_;
+  my ($focus, $scroll, $msg) = (2, 0, '');
+  drain(); $dirty = 1;
+  while (1) {
+    if ($dirty) {
+      MercuryScreen::dimensions($tty);
+      my @ess = (MercuryScreen::line('  Project      ' . $r->{name} . '  (id ' . $r->{id} . ')'),
+        MercuryScreen::line('  From         ' . $r->{source} . sprintf(' · %s files, %.1f MB', $r->{files} // 0, ($r->{bytes} // 0) / 1048576)),
+        (map { MercuryScreen::line($_) } MercuryScreen::wrap('  Repository   ', $r->{repo})),
+        (map { MercuryScreen::line($_) } MercuryScreen::wrap('  History      ', $r->{collab})));
+      # Replacing an installed project is an essential line: REPLACE is only offered while it is on screen.
+      push @ess, map { MercuryScreen::line($_, $MercuryScreen::orange) } MercuryScreen::wrap('  ', $r->{warning}) if $r->{replace} && !$r->{error} && $r->{warning};
+      my @det;
+      push @det, MercuryScreen::line('  STAYS BEHIND (ignored — recreate if needed)', $MercuryScreen::muted), map { MercuryScreen::line($_) } MercuryScreen::wrap('     ', join(' · ', @{ $r->{excluded} })) if @{ $r->{excluded} || [] };
+      my @notes;
+      push @notes, 'The source had an open session; review recent work before continuing.' if $r->{active};
+      push @notes, 'Git history is not included (kept outside the folder): ' . join(', ', @{ $r->{git_external} }) if @{ $r->{git_external} || [] };
+      push @notes, 'Changed during the copy: ' . join(', ', @{ $r->{changed} }) if @{ $r->{changed} || [] };
+      push @notes, 'Absolute links kept as-is: ' . join(', ', @{ $r->{absolute_links} }) if @{ $r->{absolute_links} || [] };
+      push @notes, 'Not installed (machine runtime or links in history): ' . join(', ', @{ $r->{dropped} }) if @{ $r->{dropped} || [] };
+      push @det, MercuryScreen::line('  NOTES', $MercuryScreen::muted), map { MercuryScreen::line($_) } map { MercuryScreen::wrap('     ', $_) } @notes if @notes;
+      my @h = MercuryScreen::header('REVIEW IMPORT', $c->{host});
+      my $foot_n = 4;
+      my $room = $MercuryScreen::height - @h - $foot_n - @ess;
+      my $fits = $room >= 1 && $MercuryScreen::width >= 40;
+      my $install_ok = $fits && !$r->{error};
+      $focus = 2 if $focus == 0 && !$install_ok;
+      my @body = @ess;
+      if ($r->{error}) { push @body, map { MercuryScreen::line($_, $MercuryScreen::orange) } MercuryScreen::wrap('  ', 'Cannot install here: ' . $r->{error}) }
+      $room = $MercuryScreen::height - @h - $foot_n - @body; $room = 0 if $room < 0;
+      $scroll = 0 if $scroll > @det; $scroll = @det - $room if @det > $room && $scroll > @det - $room;
+      my @shown = @det > $room ? @det[$scroll .. $scroll + $room - 2] : @det;
+      push @shown, MercuryScreen::line('  … ' . (@det - $scroll - @shown) . " more lines ($updown scroll)", $MercuryScreen::muted) if @det > $room && $room > 0;
+      push @body, @shown;
+      my $buttons = '  ' . join('  ', MercuryScreen::button($focus == 0, $r->{replace} ? 'REPLACE' : 'INSTALL', !$install_ok), MercuryScreen::button($focus == 1, 'CHANGE NAME / FOLDER'), MercuryScreen::button($focus == 2, 'CANCEL'));
+      my $hint = !$fits ? 'Enlarge the terminal to review everything before installing.' : $msg;
+      MercuryScreen::draw(@h, @body, (('') x ($MercuryScreen::height - @h - $foot_n - @body)), MercuryScreen::line(MercuryScreen::rule(), $MercuryScreen::muted), $buttons,
+        MercuryScreen::line('  ' . ($MercuryScreen::unicode ? '←/→' : 'Left/Right') . ' move · Enter select · Esc cancel', $MercuryScreen::muted),
+        MercuryScreen::line('  ' . ($hint // ''), $hint ? $MercuryScreen::orange : $MercuryScreen::muted));
+      $dirty = 0; $r->{_install_ok} = $install_ok;
+    }
+    for my $k (wait_keys(0.25)) {
+      my ($kind) = ref $k ? @$k : ($k);
+      next if $kind eq 'paste' || $kind eq 'char';
+      if ($kind eq 'esc' || $kind eq 'ctrl-c') { return 'cancel' }
+      elsif ($kind eq 'left' || $kind eq 'btab') { $focus-- if $focus > ($r->{_install_ok} ? 0 : 1); $dirty = 1 }
+      elsif ($kind eq 'right' || $kind eq 'tab') { $focus++ if $focus < 2; $dirty = 1 }
+      elsif ($kind eq 'up') { $scroll-- if $scroll > 0; $dirty = 1 } elsif ($kind eq 'down') { $scroll++; $dirty = 1 }
+      elsif ($kind eq 'enter') {
+        return 'cancel' if $focus == 2;
+        return 'change' if $focus == 1;
+        return 'install' if $focus == 0 && $r->{_install_ok};
+      }
+    }
+  }
+}
+
+# ---------------------------------------------------------------- flow
+MercuryScreen::enter();
+while (1) {
+  my $src = choose_source();
+  finish(outcome => 'dossier') if $src == 1;
+  my $notice = '';
+  COMPUTER: while (1) {
+    my $c = choose_computer($notice) or last COMPUTER;
+    $notice = '';
+    worker_stop();
+    my ($ok, $why) = sign_in($c);
+    unless ($ok) { $notice = $why; worker_stop(); next COMPUTER }
+    worker_send(op => 'list'); my $l = worker_wait(progress_screen('CONNECTING', $c->{host}, 'Reading the project list…'), 1);
+    if (($l->{status} // '') eq 'cancelled') { worker_stop(1); next COMPUTER }
+    if (($l->{status} // '') ne 'ok') { $notice = $l->{message} // 'could not list projects'; worker_stop(); next COMPUTER }
+    unless (@{ $l->{projects} || [] }) { $notice = 'No projects to copy on ' . $c->{host} . '.'; worker_stop(); next COMPUTER }
+    PROJECT: while (1) {
+      my $p = choose_project($c, $l->{projects}, $notice) or next COMPUTER;
+      $notice = '';
+      worker_send(op => 'fetch', project => $p->{id});
+      my $r = worker_wait(progress_screen('COPYING ' . uc(MercuryScreen::safe($p->{name})), $c->{host}, "Copying $p->{name} from $c->{host}.", 'Verifying copied files as they arrive…'), 1);
+      finish(outcome => 'cancelled') if ($r->{status} // '') eq 'cancelled';
+      if (($r->{op} // '') ne 'review') { $notice = $r->{message} // 'the copy failed'; drain(); next PROJECT }
+      while (1) {
+        my $act = review($c, $r);
+        finish(outcome => 'cancelled') if $act eq 'cancel';
+        if ($act eq 'change') {
+          my ($id, $repo) = dialog('CHANGE NAME / FOLDER', ['Project id: lowercase letters, digits and dashes.', 'Folder: where the repository will be created (must not exist).'], ['Project id', $r->{id}], ['Folder    ', $r->{repo}]);
+          next unless defined $id;
+          worker_send(op => 'review', id => $id, repo => $repo); my $n = worker_wait();
+          $r = $n if ($n->{op} // '') eq 'review';
+          next;
+        }
+        $publishing = 1;
+        worker_send(op => 'install', id => $r->{id}, repo => $r->{repo});
+        my $o = worker_wait(progress_screen('INSTALLING ' . uc(MercuryScreen::safe($r->{name})), $c->{host}, 'Placing the repository and the project record…'), 0);
+        my $st = $o->{status} // 'failed';
+        $o->{message} = "the import engine stopped during installation, so the outcome is unknown; check whether project $r->{id} and $r->{repo} exist before retrying" if $o->{lost};
+        finish(outcome => ($st eq 'installed' || $st eq 'retained') ? $st : 'failed', id => $o->{id} // $r->{id}, repo => $o->{repo} // $r->{repo}, name => $r->{name}, source => $r->{source}, message => $o->{message}, replaced => ($o->{replaced} ? 1 : undef));
+      }
+    }
+  }
+}

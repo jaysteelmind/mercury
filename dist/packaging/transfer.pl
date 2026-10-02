@@ -351,6 +351,65 @@ sub rename_noreplace {
   if ($^O eq 'darwin') { return syscall(488, -2, $f, -2, $t, 4) == 0 }  # renameatx_np, RENAME_EXCL
   fail("no create-only rename on $^O");
 }
+# move SRC DEST IDENTITY [RECORD_SHA]: create-only rename (never onto an existing path), then verify that the
+# moved object is the expected directory: dev:inode, and its project.md SHA-256 when given. Exit 0 moved and
+# verified; 1 nothing moved; 3 not the expected object, moved back to SRC; 4 not the expected object and SRC
+# is occupied meanwhile, so it was left at DEST.
+sub cmd_move {
+  my ($src, $dest, $want, $sha) = @_;
+  rename_noreplace($src, $dest) or exit 1;
+  my @s = lstat($dest);
+  my $ok = @s && !-l _ && -d _ && "$s[0]:$s[1]" eq $want;
+  if ($ok && defined $sha && length $sha) {
+    require Digest::SHA; my $f = "$dest/project.md";
+    $ok = !-l $f && -f $f && (eval { Digest::SHA->new(256)->addfile($f)->hexdigest } // '') eq $sha;
+  }
+  exit 0 if $ok;
+  exit(rename_noreplace($dest, $src) ? 3 : 4);
+}
+# safe-remove [--check] DIR: delete DIR without ever leaving it, as the guarded project delete does. Refuse
+# when anything is mounted at or below it (Linux mountinfo: a same-filesystem bind mount has no device
+# boundary), when DIR is a link, when the tree crosses a filesystem boundary, or when a folder in it is not
+# writable. Links inside are removed, never followed. --check only inspects. Exit 0 done (or safe); 2
+# refused before anything was removed; 3 deletion incomplete (what remains is still at DIR).
+sub tree_problem {
+  my ($dir) = @_;
+  my @base = lstat($dir) or return "cannot inspect $dir: $!";
+  return "$dir is a link" if -l _;
+  return undef unless -d _;
+  if (-e '/proc/self/mountinfo') {
+    open my $m, '<', '/proc/self/mountinfo' or return "cannot inspect mounts: $!";
+    while (<$m>) {
+      my $p = (split / /)[4]; $p =~ s/\\([0-7]{3})/chr(oct($1))/ge;
+      return "mounted content at $p (unmount it first)" if $p eq $dir || index($p, "$dir/") == 0;
+    }
+  }
+  my $problem;
+  require File::Find;
+  File::Find::find({ no_chdir => 1, follow => 0, wanted => sub {
+    return if $problem;
+    my @s = lstat($_) or do { $problem = "cannot inspect $_: $!"; return };
+    return if -l _;
+    if ($s[0] != $base[0]) { $problem = "another filesystem is mounted at $_ (unmount it first)"; return }
+    $problem = "folder not writable: $_" if -d _ && (!-r _ || !-w _ || !-x _);
+  } }, $dir);
+  return $problem;
+}
+sub cmd_safe_remove {
+  my $check = @_ && $_[0] eq '--check' ? shift : 0; my ($dir) = @_;
+  if (my $p = tree_problem($dir)) { print STDERR "mercury transfer: $p\n"; exit 2 }
+  exit 0 if $check || !-e $dir;
+  my @base = lstat($dir);
+  require File::Find;
+  eval { File::Find::finddepth({ no_chdir => 1, follow => 0, wanted => sub {
+    my @s = lstat($_) or die "changed during deletion: $_: $!\n";
+    if (-l _) { unlink($_) or die "unlink $_: $!\n"; return }
+    die "filesystem boundary at $_\n" if $s[0] != $base[0];
+    if (-d _) { rmdir($_) or die "rmdir $_: $!\n" } else { unlink($_) or die "unlink $_: $!\n" }
+  } }, $dir) };
+  if ($@ || -e $dir) { my $e = $@ || 'not empty'; chomp $e; print STDERR "mercury transfer: deletion incomplete ($e); what remains is at $dir\n"; exit 3 }
+  exit 0;
+}
 sub cmd_place {
   my ($src, $dest) = @_;
   -d $src && !-l $src or fail("staged tree missing: $src");
@@ -524,7 +583,11 @@ sub cmd_respond {
     $sock->send($out, 0, $peer);
   }
 }
+# discover-stream: one JSON line per newly validated computer as it answers, then a final
+# {"done":1,...} line. Same loop, checks, retry schedule and bounds as discover.
+sub cmd_discover_stream { $| = 1; cmd_discover(@_, sub { print $json->encode($_[0]), "\n" }) }
 sub cmd_discover {
+  my $emit = ref $_[-1] eq 'CODE' ? pop : undef;
   my ($seconds, $local, @addrs) = @_;
   my $network = 'custom';
   if (@addrs && $addrs[0] eq '--network') {
@@ -560,7 +623,9 @@ sub cmd_discover {
     next if $network eq 'tailscale' && !$allowed{$address};
     next if $r->{instance} eq $local || $seen{$r->{instance}}++;
     push @found, { instance => $r->{instance}, user => $r->{user}, host => $r->{host}, ip => $address, ssh_port => 0 + $r->{ssh_port} };
+    $emit->({ %{ $found[-1] }, network => $network }) if $emit;
   }
+  if ($emit) { print $json->encode({ done => 1, network => $network, found => scalar @found, queried => scalar @queried }), "\n"; return }
   print $json->encode({ network => $network, computers => \@found, queried => \@queried }), "\n";
 }
 
@@ -568,7 +633,10 @@ my $cmd = shift // '';
 if ($cmd eq 'export') { cmd_export(@ARGV) }
 elsif ($cmd eq 'extract') { cmd_extract(@ARGV) }
 elsif ($cmd eq 'place' && @ARGV == 2) { cmd_place(@ARGV) }
+elsif ($cmd eq 'move' && (@ARGV == 3 || @ARGV == 4)) { cmd_move(@ARGV) }
+elsif ($cmd eq 'safe-remove' && (@ARGV == 1 || (@ARGV == 2 && $ARGV[0] eq '--check'))) { cmd_safe_remove(@ARGV) }
 elsif ($cmd eq 'respond' && @ARGV == 4) { cmd_respond(@ARGV) }
 elsif ($cmd eq 'size' && @ARGV == 3) { cmd_size(@ARGV) }
 elsif ($cmd eq 'discover' && @ARGV >= 2) { cmd_discover(@ARGV) }
+elsif ($cmd eq 'discover-stream' && @ARGV >= 2) { cmd_discover_stream(@ARGV) }
 else { fail('usage: transfer.pl export REPO COLLAB HEADER EXCLUDES DEST | extract SRC STAGE | place SRC DEST') }

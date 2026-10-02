@@ -1473,3 +1473,144 @@ reports the addresses it `queried`. Coverage observes actual datagrams on distin
 (the swept peer answers only its second query; two sweep and four broadcast sends; none to the own or
 network address), plus malformed-mask and overlapping-interface cases.
 
+### Interactive import engine (private; menu-design stage A)
+
+<!-- 2026-09-29 — protocol_version: 1 -->
+`mercury-transfer __worker` is private to Mercury's import screens. It reads one UTF-8 JSON request per line and
+writes one JSON response per line. A failed request answers `status:error` with `message` (Mercury's reason) and
+`detail`: the request's own diagnostics, such as ssh's changed-host-key warning or `Connection refused`, bounded
+to 2000 bytes. Callers render it as untrusted text. The terminal is reached only by ssh; passwords never pass
+through the worker. It owns exactly one SSH ControlMaster and one verified stage in a private session directory.
+Requests and request completions form one event stream, so `cancel`, input end-of-file (the caller disappeared)
+or TERM/INT/HUP is acted on while a copy or listing is still running: the connection is closed, which ends it
+even when the source is stalled but connected, the request is awaited, and stage, session and connection are
+removed. The request's own processes are ended even before any connection exists (for example an ssh still
+waiting for the server's banner): TERM to its process tree, then KILL after 3 s, then reaped. A running
+`install` is never interrupted: it completes, and its real outcome is still reported, also when the worker
+itself is signalled.
+- `connect {target[,user]}`: ends any previous transfer (stage and approval) first. Key-first login;
+  `need_username {host, default}` when no key completes. With `user`, ssh asks the password or passphrase on the
+  terminal. Returns `connected`. It runs in the foreground so Ctrl+C at an ssh prompt reaches ssh.
+- `list`: `{projects:[{id,name,kb,active}]}` over the same connection.
+- `fetch {project}`: one export over the same connection, verified into the stage (never published), then the
+  default `review`.
+- `review {id?,repo?}`: revokes the previous approval first, then re-plans the destination against the same
+  stage. Destinations containing control characters are refused. The record is rewritten from a pristine staged
+  copy, so repeated reviews never add provenance twice; a failed preparation restores the pristine record and
+  grants no approval. The response is structured: name, source,
+  id, repo, collab, files, bytes, excluded, dropped, absolute_links, changed, git_external, active, and `error` for
+  an unusable destination.
+- `install {id,repo}`: publishes only the exact last successful review, under the home lock with no-replace
+  placement. Outcome `installed`, `retained` (repository kept, path given) or `failed`.
+Refactored shared steps (`extract_stage`, `stage_checks`, `plan_destination`, `prepare_record`, `publish_staged`,
+`key_login`, `password_login`, `parse_target`, `remote_listing`) back both the worker and the unchanged scripted CLI.
+`mercury-transfer __discover-stream [network]` emits each validated computer as one JSON line as it answers, then
+`{"done":1,"network","found","queried"}`. It shares the discovery loop and bounds with the unchanged public
+`discover --json`. Coverage in `tests/mercury-transfer-ssh.test.sh`:
+- one authentication and one export per session;
+- two reviews, then a source change, then install of the reviewed bytes with one provenance note;
+- refusal of an unreviewed destination;
+- an arrival kept on collision;
+- the retained outcome;
+- EOF cleanup;
+- the username request;
+- early/late streamed answers;
+- revision R1–R4: a failed review or preparation revokes the earlier approval; a successful or unfinished
+  switch to another computer does not install the old review; cancel, EOF and TERM during a copy stalled on a
+  healthy connection end promptly with nothing left before the source continues; a cancel during publication
+  reports `installed`; a changed host key and a refused connection carry ssh's reason.
+
+### Interactive import screens (menu-design stage B)
+
+<!-- 2026-09-29 — protocol_version: 1 -->
+Menu `1. Import a project`, and `mercury project import [--network auto|tailscale|lan]` with nothing else
+on a terminal, open `bin/mercury-import-ui` (Perl); an explicit `--network` wins over
+`MERCURY_DISCOVERY_NETWORK`. It follows the launcher's design: the wordmark header, a muted screen title,
+`›` rows with arrows, typed numbers and Home/End, `[value]` fields, `[ BUTTONS ]`, a muted footer and Esc
+for one step back. The shared drawing and raw-terminal primitives are in `packaging/menu-screen.pl`. The
+launcher menu and the registration form keep their own loops. Giving `--project`, `--id`, `--repo`,
+`--dry-run` or `--yes` without `--from` is refused; the scripted CLI is unchanged.
+Screens: source (another computer or a Claude dossier), then the computer, then the project, then copying,
+then review:
+- **Source:** `1`/`2` or arrows; other digits say "Choose 1 or 2.".
+- **Computer:** a live list that appends rows as computers answer. Numbers never renumber, and a typed number
+  binds to a shown row. The selection is an identity (a computer's instance/address/port, or the manual
+  action), so arrivals never change it; with nothing found at entry the manual action is selected. R
+  searches again, L switches to the local network, and m opens an address dialog. The scan stops when a
+  computer or address is chosen.
+- **Lists** scroll to keep the focused row visible (also after a resize); Home/End jump.
+- **Sign-in:** before each sign-in the screens are left, so ssh asks any host-key question, passphrase or
+  password itself on the normal terminal. A `need_username` reply opens a username dialog. A failure keeps
+  ssh's own reason readable, then waits for Enter.
+- **Copying:** shows the elapsed time. Esc cancels, and nothing is installed.
+- **Replacing (screens only; the scripted CLI never replaces):** importing a project whose id is already
+  installed proposes replacing it. The destination defaults to that project's own repository folder.
+  - **Warning:** shown in orange with a `[ REPLACE ]` button (the Operator's choice: button, no typed
+    confirmation). It says that REPLACE permanently deletes the project's Mercury history and, when the copy
+    goes into its folder, that repository folder too. CHANGE NAME / FOLDER can install a separate copy
+    instead; a different folder keeps the old one.
+  - **Refused at review, with the reason:** while the project has an open session (tmux, bound pane or live
+    coordinator). Also when the folder is `/`, the home folder, the Mercury home or contains them, when
+    another project uses it, or when any other project's record or repository path cannot be read or
+    resolved (fail closed).
+  - **Approval binding:** the approval covers the record's fingerprint, the history folder's identity, and
+    the old repository folder's path and identity (device/inode).
+  - **Locking:** installing runs one transaction (`mercury-transfer __replace`) under the home lock. It also
+    holds the project's runtime `state/live/launch.lock` (non-blocking, as the guarded delete does), so
+    registration, repository changes and launches (including one already admitted by the runtime lock) wait
+    or are refused. It re-plans and re-checks everything; any difference refuses with "nothing was changed".
+  - **Moves:** every move is `transfer.pl move`: a create-only rename (never onto an occupied path), then a
+    check that the moved object is the reviewed one. A swapped history, folder, link or parent is moved back
+    untouched. The copy is then published create-only, and only then are the held copies deleted.
+  - **Failure outcomes:** the old repository and history are restored as a pair. If the record could not be
+    registered, the incoming repository is first moved aside and its location reported. History is
+    registered again only once its own repository is back. Anything that cannot be put back exactly is
+    reported where it is kept. Messages never say "restored" or "nothing was changed" unless that is true.
+    Notes and locations reach the menu notice, which wraps over as many lines as it needs and is never
+    clipped.
+  - **Deletion never leaves the project:** as with the guarded project delete, the history and the old
+    repository folder are deleted only if nothing is mounted at or below them (Linux `mountinfo`; a
+    same-filesystem bind mount has no device boundary), no filesystem boundary is crossed, and every folder
+    is writable. This is checked at REVIEW (a review error), again inside the transaction after the moves (a
+    failure puts everything back), and by the final deletion itself (`transfer.pl safe-remove`, which never
+    follows links or crosses into a mount). A mount that appears after the checks is never deleted through,
+    and what remains is reported.
+- **Installing:** cannot be cancelled. A signal is noted and the real outcome reported. A lost engine is
+  reported as an unknown outcome to check, never as "nothing was installed".
+- **Review:** shows project, source, repository, history, what stays behind and notes. It opens focused on
+  `[ CANCEL ]`. `[ INSTALL ]` needs deliberate focus plus a fresh Enter, and is disabled when the essentials do
+  not fit or the destination is unusable. `[ CHANGE NAME / FOLDER ]` re-reviews in place.
+Input safety: typed-ahead keys are discarded before every step and prompt, and whenever the terminal changes
+owner. The key parser is incremental: escape sequences, UTF-8 characters and bracketed pastes split across
+reads are reassembled. Paste content (bounded to 64 KiB) is never an action. A paste without a terminator is
+abandoned after 5 s of silence. On every exit the terminal is fully restored.
+The outcome goes to a `--result` JSON file: `installed` 0, `retained` 4, `failed` 2, `cancelled`/`back` 3,
+`dossier` 5. It is also printed on the normal screen. The launcher returns to its menu focused on the new
+project with the notice "Imported NAME from SOURCE. Enter opens it." It never launches it automatically.
+Coverage in `tests/mercury-transfer-ssh.test.sh`, in a real PTY against the private sshd:
+- keys typed during a copy, held Enter and pasted arrows/Enter never install;
+- a terminal too small cannot install;
+- a first-contact host-key question, a changed host key and key-plus-password sign-in happen on the normal
+  screen, and the terminal is restored after each;
+- Ctrl+C at ssh's password prompt, and Esc during a stalled copy, cancel promptly with nothing left;
+- a listing failure shows its reason;
+- a kept repository prints its path;
+- keys queued while installing never open the project from the menu;
+- revision U1–U6/R3a:
+  - a paste split at every byte never acts; split arrows and UTF-8 arrive whole; an oversized
+    unterminated paste is harmless;
+  - a signal or a lost engine during publication reports the real or unknown outcome (CLI and launcher);
+  - a sign-in stalled before the SSH banner is cancelled by cancel, EOF or TERM;
+  - late arrivals keep the manual or numbered choice, and the scan stops on leaving;
+  - source numbers work;
+  - 18 projects at 80×24 scroll, also on resize;
+  - `--network` wins over the environment.
+- replacement: an installed id is offered as REPLACE with a warning; open sessions, shared, unreadable or
+  unresolvable owners and home-containing folders are refused. A link, parent or same-path swap and a record
+  change after REVIEW are refused with everything intact, also when swapped inside the transaction (history
+  or folder). A registration during the transaction cannot land inside it, and a held launch lock refuses
+  it. A failed record registration restores the old pair and keeps the incoming copy aside. An occupied
+  original path is never nested into or reported as restored. A real bind mount inside the history (present
+  at REVIEW, added after REVIEW, or added during publication) or a mounted repository folder never has its
+  contents deleted.
+

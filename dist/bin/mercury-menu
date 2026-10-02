@@ -65,6 +65,23 @@ sub clip {
  return $out;
 }
 sub line { my ($s,$color)=@_; return ($color//'').clip($s).$reset; }
+# Wrap text into lines of at most LIMIT cells, breaking at spaces where possible (long paths break anywhere).
+sub wrap_cells {
+ my ($s,$limit)=@_; $s =~ s/[\x00-\x1f\x7f-\x9f]/ /g; $limit=8 if $limit<8;
+ my @out; my ($cur,$n)=('',0);
+ for my $word (split / /,$s) {
+  my $wn=0; $wn+=($_ =~ /\p{M}/ ? 0 : $_ =~ /\p{East_Asian_Width=Wide}|\p{East_Asian_Width=Fullwidth}/ ? 2 : 1) for split //,$word;
+  if ($n && $n+1+$wn>$limit) { push @out,$cur; ($cur,$n)=('',0); }
+  if ($wn>$limit) {
+   for my $c (split //,$word) { my $w=$c =~ /\p{M}/ ? 0 : $c =~ /\p{East_Asian_Width=Wide}|\p{East_Asian_Width=Fullwidth}/ ? 2 : 1;
+    if ($n+$w>$limit) { push @out,$cur; ($cur,$n)=('',0); } $cur.=$c; $n+=$w; }
+   next;
+  }
+  ($cur,$n)=($n ? ("$cur $word",$n+1+$wn) : ($word,$wn));
+ }
+ push @out,$cur if length $cur;
+ return @out ? @out : ('');
+}
 sub render {
  dimensions();
  my @header;
@@ -86,7 +103,7 @@ sub render {
   my $shown=clip('  > '.substr($input,$start));my $pos=4+$cursor-$start;
   $shown.=' ' if $pos>=length($shown);
   substr($shown,$pos,1)="\e[7m".substr($shown,$pos,1)."\e[0m";
-  push @view,$shown,line('  Enter confirms · Esc cancels',$muted),line('  '.$error,$muted);
+  push @view,$shown,line('  Enter confirms · Esc cancels',$muted),line('  '.$error,$error?$orange:$muted);
   $dialog_fits=@view<=$height && $width>=32;
   @view=(line('  Enlarge terminal to review this project.'),line('  Esc cancels.')) unless $dialog_fits;
   print STDERR "\e[H\e[2J",join("\n",@view);$dirty=0;return;
@@ -98,11 +115,14 @@ sub render {
   push @rows,line(($i==$focus?'  '.($unicode?'›':'>').'  ':'     ').$i.'. '.$labels[$i],$i==$focus?$orange:'');
  }
  push @rows,map { line('     -  '.$_,$muted) } @invalid;
- my $available=$height-@header-4; $available=1 if $available<1;
+ # A notice (an import result with its notes and recovery locations, a rename/delete result or an error) is
+# shown in full: it wraps over as many footer lines as it needs. Hints stay one muted line.
+ my @notice=$error ? (map { line('  '.$_,$orange) } wrap_cells($error,$width-3)) : ();
+ my $available=$height-@header-3-(@notice||1); $available=1 if $available<1;
  $offset=$selected_row if $selected_row<$offset;
  $offset=$selected_row-$available+1 if $selected_row >= $offset+$available;
  my $end=$offset+$available-1; $end=$#rows if $end>$#rows;
- my @footer=(line($rule,$muted),line('  '.($unicode?'↑/↓':'Up/Down').' move · Enter select · type number',$muted),line("  Number [0-$top] > $number"),line('  '.($error || ($mode eq 'manage'?'R rename · D delete · Esc exit':'Esc / Ctrl+C exit').(@rows>$available?' · Home/End jump':'')),$muted));
+ my @footer=(line($rule,$muted),line('  '.($unicode?'↑/↓':'Up/Down').' move · Enter select · type number',$muted),line("  Number [0-$top] > $number"),(@notice ? @notice : line('  '.(($mode eq 'manage'?'R rename · D delete · Esc exit':'Esc / Ctrl+C exit').(@rows>$available?' · Home/End jump':'')),$muted)));   # a notice stands out in full; hints stay muted
  # For extremely short terminals keep the focused row and the input visible.
  my @view=(@header,@rows[$offset..$end],@footer);
  @view=($rows[$selected_row],$footer[2]) if $height<7;

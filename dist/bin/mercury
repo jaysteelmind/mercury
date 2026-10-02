@@ -396,25 +396,31 @@ mercury_menu_responder_stop() {
   wait "$MENU_RESPONDER_PID" 2>/dev/null || true
   MENU_RESPONDER_PID=""
 }
-# Interactive Import: copy from another Mercury computer (then return to the menu), or continue to the
-# dossier route. Returns 0 to continue with the dossier, 3 to show the menu again.
+# Interactive Import in Mercury's screens (bin/mercury-import-ui): copy from another Mercury computer and
+# return to the menu focused on the new project, or continue to the dossier route. Returns 0 to continue
+# with the dossier, 3 to show the menu again.
 mercury_menu_import() {
-  local choice rc=0 scrub="-u MERCURY_COLLAB -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_PROJECT_ID"
-  printf '\n  IMPORT A PROJECT\n    1. From another Mercury computer (Tailscale or this network)\n    2. From a Claude session dossier (MERCURY-DOSSIER.md)\n' >/dev/tty
-  printf '  Choice [1-2, Enter returns to the menu] > ' >/dev/tty
-  IFS= read -r choice </dev/tty || choice=""
-  case "$choice" in
-    2) return 0 ;;
-    1)
-      # shellcheck disable=SC2086
-      env $scrub MERCURY_HOME="$HOME_ROOT" "$BASH" "$SOURCE_ROOT/bin/mercury-transfer" import </dev/tty >&2 || rc=$? # transitional-exception: import into the selected home root (2026-09-28).
-      case "$rc" in
-        0) MENU_NOTICE='Project imported. Choose it below to open it.' ;;
-        4) MENU_NOTICE='Import incomplete: a repository copy was kept (see the message above).' ;;
-        *) MENU_NOTICE='Import cancelled or failed; nothing was installed.' ;;
-      esac
-      printf '\n  Press Enter to return to the menu ' >/dev/tty
-      IFS= read -r choice </dev/tty || true ;;
+  local rc=0 result outcome id repo name source replaced message scrub="-u MERCURY_COLLAB -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_PROJECT_ID"
+  result="$(mktemp "${TMPDIR:-/tmp}/mercury-import-result.XXXXXX")"
+  # shellcheck disable=SC2086
+  env $scrub MERCURY_HOME="$HOME_ROOT" perl "$SOURCE_ROOT/bin/mercury-import-ui" --result "$result" </dev/tty 2>/dev/tty || rc=$? # transitional-exception: import into the selected home root (2026-09-29).
+  IFS=$'\t' read -r outcome id repo name source replaced message < <(perl -MJSON::PP -e '
+    my $r=eval{JSON::PP->new->utf8->decode(do{local $/;open my $f,"<",$ARGV[0] or exit;<$f>})} or exit;
+    binmode STDOUT,":encoding(UTF-8)"; print join("\t",map {my $v=$_ eq "replaced" ? ($r->{replaced} ? 1 : 0) : $r->{$_}//""; $v=~s/[\t\n]/ /g; $v} qw(outcome id repo name source replaced message)),"\n"' "$result") || true
+  rm -f "$result"
+  case "${outcome:-}" in
+    dossier) return 0 ;;
+    installed)
+      if [ -n "$id" ] && [ -f "$HOME_ROOT/projects/$id/project.md" ]; then
+        MENU_FOCUS_ID="$id"
+        if [ "${replaced:-}" = 1 ]; then MENU_NOTICE="Replaced $id with $name from $source. Enter opens it."; else MENU_NOTICE="Imported $name from $source. Enter opens it."; fi
+        [ -z "${message:-}" ] || MENU_NOTICE="$MENU_NOTICE Note: $message."
+      else MENU_NOTICE="Imported $name, but project $id is no longer in the list."; fi ;;
+    retained) MENU_NOTICE="Import incomplete: ${message:-repository copy kept at $repo}." ;;
+    failed) MENU_NOTICE="Import failed: ${message:-nothing was installed}." ;;
+    cancelled) MENU_NOTICE='Import cancelled; nothing was installed.' ;;
+    back) ;;
+    *) [ "$rc" -eq 0 ] || MENU_NOTICE='Import stopped without reporting a result; check the project list before retrying.' ;;
   esac
   return 3
 }

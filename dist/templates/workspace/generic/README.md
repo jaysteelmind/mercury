@@ -621,10 +621,21 @@ such as `.venv` or `node_modules` are not counted, because they stay behind). Th
 needs the same Mercury version, reachable as `mercury` on PATH or at `~/.local/bin/mercury`.
 Connecting back to this same Mercury is refused.
 
-In the launcher menu, `1. Import a project` asks where the project comes from:
-`1. From another Mercury computer` runs the discovery → SSH → preview → confirmation flow below and then
-returns to the menu (the new project is listed, or a note says nothing was installed); `2. From a Claude
-session dossier` keeps the dossier import described in "Transferring a project from another Claude session".
+In the launcher menu, `1. Import a project` opens full-screen import screens in the menu's own design
+(also opened by `mercury project import` with nothing else on a terminal). Arrows or numbers move; Enter
+selects; Esc goes back one step. The steps are: where the project comes from, then the computer, then the
+project, then copying, then review. `1. From another Mercury computer` shows computers as they answer. R
+searches again, L switches to the local network, and m enters an address. If a password or a host-key
+answer is needed, Mercury briefly leaves the screen so ssh asks it itself. The review lists what will be
+installed and what stays behind. It opens on `[ CANCEL ]`; installing takes moving to `[ INSTALL ]` and
+pressing Enter. Keys typed earlier, and pasted text, never install. `[ CHANGE NAME / FOLDER ]` edits the
+destination. Importing a project that is already installed offers `[ REPLACE ]` with an orange warning:
+replacing permanently deletes that project's Mercury history and (when the copy goes into its folder) its
+repository folder, including work that exists only on this computer. It is refused while that project has
+an open session or when another project uses the folder. Afterwards the menu returns focused on the new
+project ("Imported … Enter opens it."), or a
+note says nothing was installed; nothing launches by itself. `2. From a Claude session dossier` keeps the
+dossier import described in "Transferring a project from another Claude session".
 Copying needs no agent programs. Scripted selectors (`--select 1`, `MERCURY_PROJECT_SELECT=1`) keep the
 dossier route. While the launcher menu is open it answers discovery too, handing over to the session once
 a project opens.

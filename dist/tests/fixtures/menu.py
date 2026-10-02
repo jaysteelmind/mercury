@@ -58,4 +58,28 @@ with tempfile.TemporaryDirectory(prefix='mercury-menu-') as tmp:
  # An invalid record remains visible but unnumbered, including in the new terminal presentation.
  bad=h/'.mercury/projects/broken';bad.mkdir();(bad/'project.md').write_text('protocol_version: 999\n')
  rc,raw,out=terminal();plain=ansi.sub('',raw);check('invalid record still visible and unselectable','broken' in plain.lower() and not re.search(r'4\.[^\n]*broken',plain,re.I),plain)
+
+ # 2026-09-30 — protocol_version: 1: a long notice (an import result with notes and recovery locations) is shown
+ # in full, wrapped over the footer, at an ordinary 80x24 terminal; a short notice stays one line.
+ def menu_screen(notice, rows=24, cols=80):
+  master,slave=pty.openpty();fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',rows,cols,0,0))
+  def ctty(): os.setsid(); fcntl.ioctl(0,termios.TIOCSCTTY,0)
+  p=subprocess.Popen(['perl',str(src/'bin/mercury-menu'),'select','0','1','Mercury'],env={**env,'MERCURY_MENU_NOTICE':notice},stdin=slave,stdout=subprocess.PIPE,stderr=slave,preexec_fn=ctty)
+  os.close(slave);data=b'';end=time.monotonic()+15;sent=False
+  try:
+   while time.monotonic()<end and p.poll() is None:
+    if select.select([master],[],[],.1)[0]:
+     try:data+=os.read(master,65536)
+     except OSError:break
+     if not sent and b'Number [' in data: time.sleep(.3); os.write(master,b'\x1b'); sent=True
+   p.wait(timeout=5)
+  finally:
+   if p.poll() is None:p.kill();p.wait()
+   os.close(master)
+  return ansi.sub('',data.decode(errors='replace'))
+ long=('Replaced mounted-history with Example App from ice@alice-host. Enter opens it. Note: the previous Mercury history could not be fully deleted '
+       '(deletion incomplete); what remains is at /tmp/mercury-example/bob/.mercury/.replace-mounted-history.AbCdEf and the repository folder is kept at /tmp/mercury-example/bob/work/.mercury-replaced-mounted-history-1234.')
+ screen=menu_screen(long); flat=re.sub(r'\s+','',screen)
+ check('a long result notice is visible in full at 80x24 (wrapped, nothing clipped)',re.sub(r'\s+','',long) in flat,screen[-1200:])
+ screen=menu_screen('Project renamed.'); check('a short notice stays a single line','Project renamed.' in screen,screen[-400:])
 print(f'{passed} passed, 0 failed')
