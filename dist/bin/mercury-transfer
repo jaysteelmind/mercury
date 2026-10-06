@@ -14,6 +14,17 @@ APP="$(cd "$(dirname "$SCRIPT")/.." && pwd -P)"
 mercury_resolve
 ROOT="$MERCURY_HOME_RESOLVED"
 STAGE=""; CTL=""; SSH_DEST=""
+# Construction policy is local stage metadata, outside the archive's repo/ and collab/ namespaces.
+audit_import_begin() {
+  [ -x "$APP/bin/mercury-audit" ] || return 0
+  "$APP/bin/mercury-audit" creation-policy > "$STAGE/audit-creation-policy" 2>/dev/null || : > "$STAGE/audit-creation-policy"
+}
+audit_import_finish() {
+  local policy=""
+  [ -x "$APP/bin/mercury-audit" ] || return 0
+  if [ -f "$1/audit-creation-policy" ] && [ ! -L "$1/audit-creation-policy" ]; then policy="$(head -c 256 "$1/audit-creation-policy")"; fi
+  "$APP/bin/mercury-audit" created --project "$2" --policy "$policy" >&2 || printf 'mercury: audit could not establish the imported project boundary; work continues\n' >&2
+}
 fail() { printf 'mercury project: %s\n' "$*" >&2; exit 2; }
 cleanup() {
   [ -z "$STAGE" ] || rm -rf -- "$STAGE"
@@ -168,6 +179,7 @@ physical_dest() {
 # destination can be re-planned any number of times without compounding edits.
 extract_stage() {
   STAGE="$(mktemp -d "$ROOT/.import-XXXXXX")"
+  [ "${2:-0}" = 1 ] || audit_import_begin
   perl "$APP/packaging/transfer.pl" extract "$1" "$STAGE" || fail 'import refused; nothing was installed'
   stage_checks
 }
@@ -288,7 +300,7 @@ publish_staged() {
 
 import_project() {
   local src="$1" id="$2" repo="$3" dry="$4" ask="${5:-0}" from="${6:-}" answer plan
-  extract_stage "$src"
+  extract_stage "$src" "$dry"
   plan="$(plan_destination "$id" "$repo")" || exit 2
   id="${plan%%$'\t'*}"; repo="${plan#*$'\t'}"
   prepare_record "$id" "$repo"
@@ -569,6 +581,7 @@ worker_fetch() {
   valid_id "$project" || fail "invalid project id: $project"
   worker_drop_stage
   STAGE="$(mktemp -d "$ROOT/.import-XXXXXX")"; printf '%s' "$STAGE" > "$SESSION/stage"
+  audit_import_begin
   set +e; remote_run export "$project" -o - | perl "$APP/packaging/transfer.pl" extract - "$STAGE"; st=("${PIPESTATUS[@]}"); set -e
   if [ "${st[1]}" -ne 0 ]; then
     worker_drop_stage
@@ -796,6 +809,7 @@ EOF_PLAN
     else incoming="$repo"; fi
     rollback "the new record could not be registered ($msg)"
   fi
+  audit_import_finish "$stage" "$d"
   rm -rf -- "$stage"
   # Commit: delete the held copies without ever leaving them (never through a mount, link or boundary).
   msg=""
@@ -816,6 +830,7 @@ publish() {
     printf 'mercury project: the repository was placed at %s but its project record could not be registered; the copy is kept (remove it or import again under another name)\n' "$repo" >&2
     exit 4
   fi
+  audit_import_finish "$stage" "$dest"
   rm -rf -- "$stage"
 }
 

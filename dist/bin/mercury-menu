@@ -48,6 +48,7 @@ if (!$ENV{NO_COLOR} && ($ENV{TERM}||'dumb') ne 'dumb') {
  ($muted,$reset)=("\e[2m","\e[0m");
 }
 my ($height,$width,$offset,$number,$error)=(24,80,0,'',$ENV{MERCURY_MENU_NOTICE}//'');
+my ($pager,$pager_off)=(0,0);   # M: the current notice in full, in a scrollable view
 $error=decode('UTF-8',$error);
 sub dimensions {
  # stty reads the same tty even when the launcher captures stdout for the selection.
@@ -84,6 +85,17 @@ sub wrap_cells {
 }
 sub render {
  dimensions();
+ if ($pager) {
+  # The full notice: wrapped to the width, scrolled with the arrows; Esc or Enter returns to the menu.
+  my @lines=map { line('  '.$_,$orange) } wrap_cells($error,$width-3);
+  my $prule='  '.(($unicode?'─':'-') x ($width>48?46:$width>3?$width-3:1));
+  my @top=(line('  MESSAGE',$muted)); my @foot=(line($prule,$muted),line('  '.($unicode?'↑/↓':'Up/Down').' scroll · Home/End · Esc or Enter back',$muted));
+  my $room=$height-@top-@foot; $room=1 if $room<1;
+  my $max=@lines>$room ? @lines-$room : 0; $pager_off=$max if $pager_off>$max; $pager_off=0 if $pager_off<0;
+  my $end=$pager_off+$room-1; $end=$#lines if $end>$#lines;
+  my @body=@lines[$pager_off..$end]; push @body,('') x ($room-@body);
+  print STDERR "\e[H\e[2J",join("\n",@top,@body,@foot); $dirty=0; return;
+ }
  my @header;
  if ($unicode && $width>=30 && $height>=16) {
   push @header,map { line('  '.$_,$orange) } ('╔╦╗╔═╗╦═╗╔═╗╦ ╦╦═╗╦ ╦','║║║║╣ ╠╦╝║  ║ ║╠╦╝╚╦╝','╩ ╩╚═╝╩╚═╚═╝╚═╝╩╚═ ╩');
@@ -118,6 +130,10 @@ sub render {
  # A notice (an import result with its notes and recovery locations, a rename/delete result or an error) is
 # shown in full: it wraps over as many footer lines as it needs. Hints stay one muted line.
  my @notice=$error ? (map { line('  '.$_,$orange) } wrap_cells($error,$width-3)) : ();
+ # Bounded: the notice never pushes the last project row off the screen. A longer one shows what fits and
+ # says how to read all of it (M opens the full message).
+ my $cap=$height-@header-3-1; $cap=1 if $cap<1;
+ if (@notice>$cap) { @notice=$cap>1 ? (@notice[0..$cap-2],line('  … M shows the full message',$orange)) : (line('  Long message: M shows the full message',$orange)); }
  my $available=$height-@header-3-(@notice||1); $available=1 if $available<1;
  $offset=$selected_row if $selected_row<$offset;
  $offset=$selected_row-$available+1 if $selected_row >= $offset+$available;
@@ -125,7 +141,12 @@ sub render {
  my @footer=(line($rule,$muted),line('  '.($unicode?'↑/↓':'Up/Down').' move · Enter select · type number',$muted),line("  Number [0-$top] > $number"),(@notice ? @notice : line('  '.(($mode eq 'manage'?'R rename · D delete · Esc exit':'Esc / Ctrl+C exit').(@rows>$available?' · Home/End jump':'')),$muted)));   # a notice stands out in full; hints stay muted
  # For extremely short terminals keep the focused row and the input visible.
  my @view=(@header,@rows[$offset..$end],@footer);
- @view=($rows[$selected_row],$footer[2]) if $height<7;
+ if ($height<7) {
+  # Very short terminal: the focused row, the input, and the notice itself if it fits on one line,
+  # otherwise a pointer to M.
+  my @w=$error ? wrap_cells($error,$width-3) : ();
+  @view=($rows[$selected_row],$footer[2],(@w==1 ? line('  '.$w[0],$orange) : @w ? line('  M shows the message',$orange) : ()));
+ }
  print STDERR "\e[H\e[2J",join("\n",@view); $dirty=0;
 }
 sub byte {
@@ -162,10 +183,13 @@ sub key {
    $tail.=$c;
    if ($tail eq "\e[201~") { last; }
    while (length($tail) && index("\e[201~",$tail)!=0) {
-    $paste.=substr($tail,0,1,'') unless $overflow;
+    # Always consume the byte (the loop must keep draining to the end marker); keep it only within the limit.
+    my $b1=substr($tail,0,1,'');
+    $paste.=$b1 unless $overflow;
     $overflow=1 if length($paste)>($dialog?48000:128);
    }
   }
+  return 'paste' if $pager;   # the message view is read-only: a paste is read in full, then discarded
   if ($dialog) {
    my $text=eval {decode('UTF-8',$paste,FB_CROAK)};
    if ($overflow || !defined($text) || $text =~ /[\x00-\x1f\x7f-\x9f]/) {$error='Paste a single line of text.';}
@@ -182,6 +206,15 @@ sub key {
 while (1) {
  render() if $dirty;
  my $key=key(); next unless defined $key;
+ if ($pager) {
+  exit 130 if $key eq "\x03" || $key eq "\x04";
+  if ($key eq 'cancel' || $key eq "\r" || $key eq "\n" || $key =~ /^[mM]$/) { $pager=0; }
+  elsif ($key eq 'up') { $pager_off--; } elsif ($key eq 'down') { $pager_off++; }
+  elsif ($key eq 'pageup') { $pager_off-=($height>6?$height-4:1); } elsif ($key eq 'pagedown') { $pager_off+=($height>6?$height-4:1); }
+  elsif ($key eq 'home') { $pager_off=0; } elsif ($key eq 'end') { $pager_off=1e9; }
+  $dirty=1; next;
+ }
+ if (!$dialog && $error ne '' && $key =~ /^[mM]$/) { ($pager,$pager_off)=(1,0); $dirty=1; next; }
  if ($dialog) {
   if ($key eq 'cancel') {$dialog='';$input='';$error='';$dirty=1;next;}
   exit 130 if $key eq "\x03" || $key eq "\x04";

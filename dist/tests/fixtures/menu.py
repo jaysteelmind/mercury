@@ -61,25 +61,65 @@ with tempfile.TemporaryDirectory(prefix='mercury-menu-') as tmp:
 
  # 2026-09-30 — protocol_version: 1: a long notice (an import result with notes and recovery locations) is shown
  # in full, wrapped over the footer, at an ordinary 80x24 terminal; a short notice stays one line.
- def menu_screen(notice, rows=24, cols=80):
+ def menu_screen(notice, rows=24, cols=80, keys=(b'\x1b',), frames=False, with_out=False):
+  # Runs the real menu in a PTY; sends each key after the screen settles. frames=True returns the list of
+  # complete frames drawn (each starts with the home/clear sequence), else the whole plain transcript.
   master,slave=pty.openpty();fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',rows,cols,0,0))
   def ctty(): os.setsid(); fcntl.ioctl(0,termios.TIOCSCTTY,0)
   p=subprocess.Popen(['perl',str(src/'bin/mercury-menu'),'select','0','1','Mercury'],env={**env,'MERCURY_MENU_NOTICE':notice},stdin=slave,stdout=subprocess.PIPE,stderr=slave,preexec_fn=ctty)
-  os.close(slave);data=b'';end=time.monotonic()+15;sent=False
+  os.close(slave);data=b'';end=time.monotonic()+20;pending=list(keys);ready=False
   try:
    while time.monotonic()<end and p.poll() is None:
     if select.select([master],[],[],.1)[0]:
      try:data+=os.read(master,65536)
      except OSError:break
-     if not sent and b'Number [' in data: time.sleep(.3); os.write(master,b'\x1b'); sent=True
+     if b'Number [' in data or b'Esc' in data: ready=True
+    elif ready and pending: os.write(master,pending.pop(0)); time.sleep(.3)
    p.wait(timeout=5)
   finally:
    if p.poll() is None:p.kill();p.wait()
    os.close(master)
-  return ansi.sub('',data.decode(errors='replace'))
+  menu_screen.rc=p.returncode
+  text=data.decode(errors='replace'); out=p.stdout.read().decode(errors='replace')
+  if frames: res=[ansi.sub('',f) for f in text.split('\x1b[H')[1:]]
+  else: res=ansi.sub('',text)
+  return (res,out) if with_out else res
  long=('Replaced mounted-history with Example App from ice@alice-host. Enter opens it. Note: the previous Mercury history could not be fully deleted '
        '(deletion incomplete); what remains is at /tmp/mercury-example/bob/.mercury/.replace-mounted-history.AbCdEf and the repository folder is kept at /tmp/mercury-example/bob/work/.mercury-replaced-mounted-history-1234.')
  screen=menu_screen(long); flat=re.sub(r'\s+','',screen)
  check('a long result notice is visible in full at 80x24 (wrapped, nothing clipped)',re.sub(r'\s+','',long) in flat,screen[-1200:])
  screen=menu_screen('Project renamed.'); check('a short notice stays a single line','Project renamed.' in screen,screen[-400:])
+ # N2: a very long notice in a short terminal is bounded (rows stay visible) and fully readable via M.
+ huge=' '.join('step%02d: kept at /tmp/mercury-example/recovery/path-%02d;'%(i,i) for i in range(1,31))+' END-OF-MESSAGE'
+ fr=menu_screen(huge,rows=12,cols=80,frames=True)
+ first=fr[0] if fr else ''
+ check('N2 a very long notice in a 12-row terminal leaves the project row visible and says how to read it all','\u203a' in first and 'M shows the full message' in first and len(first.split('\n'))<=12 and 'END-OF-MESSAGE' not in first,first)
+ fr=menu_screen(huge,rows=12,cols=80,keys=(b'm',)+(b'\x1b[6~',)*6+(b'\x1b',b'\x1b'),frames=True)   # M, Page Down to the end, Esc, Esc
+ whole=re.sub(r'\s+','',''.join(fr)); tail=fr[-3] if len(fr)>=3 else ''
+ pages=''.join(f for f in fr if 'MESSAGE' in f and 'Esc or Enter back' in f)
+ check('N2 M opens the full message and scrolling reaches its end',pages and all('step%02d'%i in pages for i in range(1,31)) and 'END-OF-MESSAGE' in pages,[f[:300] for f in fr[-4:]])
+ check('N2 Esc returns from the message to the menu',any('\u203a' in f and 'Number [' in f for f in fr[-2:]),[f[:300] for f in fr[-2:]])
+ fr=menu_screen(huge,rows=6,cols=60,frames=True)
+ check('N2 under 7 rows the notice is not dropped: the screen says M shows it',fr and 'M shows' in fr[0],fr[:1])
+ fr=menu_screen('Project renamed.',rows=6,cols=60,frames=True)
+ check('N2 under 7 rows a short notice is shown itself',fr and 'Project renamed.' in fr[0],fr[:1])
+ # N2-R1: a paste while the message view is open is discarded: it never changes the notice or the selection.
+ fr,out=menu_screen(huge,rows=12,cols=80,keys=(b'm',b'\x1b[200~1\x1b[201~',b'\r',b'\r'),frames=True,with_out=True)
+ check('N2-R1 a numeric paste in the message view changes neither the message nor the pending selection',out.strip()=='0' and not any('Paste a project number' in f for f in fr) and all('step01' in f for f in fr if 'Esc or Enter back' in f),(out,[f[:200] for f in fr[-3:]]))
+ fr=menu_screen(huge,rows=12,cols=80,keys=(b'm',b'\x1b[200~clipboard text\x1b[201~',b'\x1b',b'\x1b'),frames=True)
+ check('N2-R1 a text paste in the message view leaves the notice intact after returning',not any('Paste a project number' in f for f in fr) and any('M shows the full message' in f for f in fr[1:]),[f[:200] for f in fr[-3:]])
+ fr,out=menu_screen('Project renamed.',rows=24,cols=80,keys=(b'\x1b[200~1\x1b[201~',b'\r'),frames=True,with_out=True)
+ check('N2-R1 a numeric paste in the menu itself still selects by number',out.strip()=='1',out)
+ fr=menu_screen(huge,rows=12,cols=80,keys=(b'm',b'\x1b[200~ab\x03'),frames=True)
+ check('N2-R1 Ctrl+C inside a paste in the message view still interrupts the menu',menu_screen.rc==130,menu_screen.rc)
+ # N2-R2: an oversized paste (beyond the 128-byte menu limit) is drained to its end marker, never spins.
+ big=b'x'*300
+ fr,out=menu_screen(huge,rows=12,cols=80,keys=(b'm',b'\x1b[200~'+big+b'\x1b[201~',b'\r',b'\r'),frames=True,with_out=True)
+ check('N2-R2 an oversized paste in the message view is discarded and the menu still selects',out.strip()=='0' and menu_screen.rc==0,(menu_screen.rc,out))
+ fr,out=menu_screen(huge,rows=12,cols=80,keys=(b'm',b'\x1b[200~'+big+b'\x1b[20',b'1~',b'\r',b'\r'),frames=True,with_out=True)
+ check('N2-R2 an oversized paste with a split end marker is drained',out.strip()=='0' and menu_screen.rc==0,(menu_screen.rc,out))
+ fr=menu_screen(huge,rows=12,cols=80,keys=(b'm',b'\x1b[200~'+big,b'\x03'),frames=True)
+ check('N2-R2 Ctrl+C after an oversized, unfinished paste still interrupts the menu',menu_screen.rc==130,menu_screen.rc)
+ fr,out=menu_screen('Project renamed.',rows=24,cols=80,keys=(b'\x1b[200~'+big+b'\x1b[201~',b'\r'),frames=True,with_out=True)
+ check('N2-R2 an oversized paste in the menu shows the paste notice and the menu stays responsive',any('Paste a project number' in f for f in fr) and out.strip()=='0' and menu_screen.rc==0,(menu_screen.rc,out,[f[-200:] for f in fr[-2:]]))
 print(f'{passed} passed, 0 failed')

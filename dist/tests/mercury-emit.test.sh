@@ -17,6 +17,10 @@ bad() { FAIL=$((FAIL+1)); printf 'FAIL %s\n' "$1"; }
 has() { case "$2" in *"$1"*) return 0 ;; *) return 1 ;; esac; }
 
 TMP="$(mktemp -d)"; export HOME="$TMP/home"; mkdir -p "$HOME"
+# 2026-10-04 — protocol_version: 1: this suite tests the legacy spool path, which (since the A5 cut-over and the
+# Operator's off decision) is used only in an install without the audit module. The library is therefore tested
+# from a copy without the module beside it; the audit route is covered by tests/mercury-audit-collect.test.sh.
+if [ -z "${MERCURY_EMIT_LIB:-}" ]; then mkdir -p "$TMP/legacy-bin"; cp "$LIB" "$TMP/legacy-bin/mercury-emit.sh"; LIB="$TMP/legacy-bin/mercury-emit.sh"; fi
 SPOOL="$TMP/telemetry"
 
 # Run a snippet under a FRESH `set -euo pipefail` shell that sources the lib; success = it prints the

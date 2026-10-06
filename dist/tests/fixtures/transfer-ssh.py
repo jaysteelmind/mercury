@@ -5,7 +5,7 @@ Every remote session is pinned by its authorized key to a disposable HOME and PA
 ever reads the real home. The client uses a PATH ssh wrapper that adds this test's config (keys,
 known_hosts, port); the product itself runs plain `ssh`.
 """
-import fcntl, hashlib, json, os, pty, re, select, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, termios, threading, time
+import fcntl, gzip, hashlib, json, os, pty, re, select, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, termios, threading, time
 from pathlib import Path
 src = Path(sys.argv[1]).resolve(); passed = 0
 def check(name, ok, detail=''):
@@ -197,10 +197,18 @@ with tempfile.TemporaryDirectory(prefix='mercury-ssh-') as temp:
                         except OSError: return
                     if w: b = b[os.write(self.m, b[:4096]):]
             def finish(self):
+                # Drain through process exit, not just the first quiet 200 ms: publication can still
+                # be working and print its completion later. Keep reading so a full PTY cannot block it.
+                deadline = time.monotonic() + 60
                 try:
-                    while select.select([self.m], [], [], .2)[0]: self.data += os.read(self.m, 65536)
-                except OSError: pass
-                try: rc = self.p.wait(timeout=60)
+                    while time.monotonic() < deadline:
+                        if select.select([self.m], [], [], .2)[0]:
+                            try: chunk = os.read(self.m, 65536)
+                            except OSError: break
+                            if not chunk: break
+                            self.data += chunk
+                        elif self.p.poll() is not None: break
+                    rc = self.p.wait(timeout=max(.001, deadline - time.monotonic()))
                 except subprocess.TimeoutExpired:
                     tr = t / 'ui-trace.log'; procs = subprocess.run(['ps', '-eo', 'pid,ppid,stat,args'], capture_output=True, text=True).stdout
                     raise AssertionError('program did not exit; screen tail: ' + ANSI_ANY.sub('', self.data.decode(errors='replace'))[-1500:]
@@ -220,6 +228,13 @@ with tempfile.TemporaryDirectory(prefix='mercury-ssh-') as temp:
             return term.mark()
         def ui_install(term):
             term.send(LEFT); time.sleep(0.2); term.send(LEFT); time.sleep(0.2); term.send(b'\r')
+
+        # Regression: a quiet terminal is not a finished process. This fails with the old finish()
+        # even without Mercury, which could lose an otherwise successful import's completion message.
+        delayed = t / 'delayed-terminal.sh'
+        delayed.write_text('sleep 0.5\nprintf "LATE COMPLETION\\n"\n')
+        term = Term(program=str(delayed)); rc, screen = term.finish()
+        check('terminal harness retains completion printed after an idle interval', rc == 0 and 'LATE COMPLETION' in screen, (rc, screen))
 
         term = Term('project', 'import', '--from', user + '@alice-box', '--id', 'picked', '--repo', str(homes['bob'] / 'projects/picked'))
         term.send(b'1\ny\n')                     # typed ahead before any question: must be discarded
@@ -611,7 +626,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-ssh-') as temp:
 
             ra.terminate(); ra.wait(timeout=10)
             term = Term('project', 'import', extra_env={'MERCURY_DISCOVERY_ADDRS': addrs, 'MERCURY_DISCOVERY_SECONDS': '1'})
-            term.until('IMPORT A PROJECT'); m = term.mark(); term.send(b'\r'); screen = term.until('No open Mercury found', since=m)
+            term.until('IMPORT A PROJECT'); m = term.mark(); term.send(b'\r'); term.until('No open Mercury found', since=m); screen = term.until('49733', since=m, seconds=10)
             check('with nothing found the computer screen explains and offers an address', 'Enter an address' in screen and '49733' in screen, screen[-600:])
             m = term.mark(); term.send(b'm'); term.until('ENTER AN ADDRESS', since=m)
             m = term.mark(); term.send(b'\x1b'); term.until('CHOOSE A COMPUTER', since=m)
@@ -701,6 +716,47 @@ with tempfile.TemporaryDirectory(prefix='mercury-ssh-') as temp:
                 return json.loads(line)
             def close(self):
                 self.p.stdin.close(); rc = self.p.wait(timeout=60); self.p.stdout.close(); self.p.stderr.close(); return rc
+
+        # F5: real SSH INSTALL and REPLACE may reuse paths with pre-existing native session logs.
+        for operation in ('install', 'replace'):
+            pid = 'audit-f5-' + operation; dest_repo = homes['bob'] / 'projects' / pid; dest_collab = bh / 'projects' / pid
+            audit_store = t / ('audit-store-' + operation); claude_home = t / ('claude-home-' + operation); external_inbox = t / ('inbox-' + operation)
+            (external_inbox / 'codex').mkdir(parents=True)
+            bindings = dict(MERCURY_AUDIT_STORE=str(audit_store), CLAUDE_CONFIG_DIR=str(claude_home), MERCURY_INBOX_DIR=str(external_inbox))
+            def aud(*args):
+                r = mercury('bob', 'audit', *args, extra=bindings); assert r.returncode == 0, (r.stdout, r.stderr); return r
+            def tr(path, sid, body):
+                d = claude_home / 'projects' / str(path).replace('/', '-').replace('.', '-'); d.mkdir(parents=True, exist_ok=True)
+                with (d / (sid + '.jsonl')).open('a') as f: f.write(json.dumps({'type':'user', 'timestamp':'2026-10-06T00:00:00.000Z', 'sessionId':sid, 'cwd':str(path), 'message':{'role':'user', 'content':body}}) + '\n')
+            def all_audit_bytes():
+                chunks = []
+                for area in ('events', 'raw', 'blobs'):
+                    for f in (audit_store / area).rglob('*'):
+                        if f.is_file(): chunks.append(gzip.decompress(f.read_bytes()) if f.suffix == '.gz' else f.read_bytes())
+                return b'\n'.join(chunks)
+            if operation == 'replace':
+                # A returning project may predate this store, so its native roots were unknown at disable.
+                dest_repo.mkdir(); (dest_repo / 'local-only.txt').write_text('synthetic replacement fixture\n')
+                r = mercury('bob', 'add-project', pid, str(dest_repo), extra=dict(bindings, MERCURY_AUDIT_STORE=str(t / 'previous-project-store'))); assert r.returncode == 0, r.stderr
+            tr(dest_repo, 'older', 'F5-PRIOR-' + operation); aud('disable')
+            secrets = ['F5-SSH-SECRET-' + operation + '-' + part for part in ('new', 'append', 'collab', 'inbox')]
+            tr(dest_repo, 'off', secrets[0]); tr(dest_repo, 'older', secrets[1]); tr(dest_collab, 'collab-old', secrets[2]); (external_inbox / 'codex/old.md').write_text(secrets[3] + '\n')
+            aud('enable')
+            w = Worker(**bindings)
+            try:
+                w.req(op='connect', target=user + '@alice-box'); w.req(op='fetch', project='example-app')
+                r = w.req(op='review', id=pid, repo=str(dest_repo)); assert r.get('error') is None, r
+                r = w.req(op='install', id=pid, repo=str(dest_repo))
+                check('F5 SSH ' + operation + ' completes', r.get('status') == 'installed', r)
+            finally: w.close()
+            aud('collect', '--project', str(dest_collab)); data = all_audit_bytes()
+            check('F5 SSH ' + operation + ' excludes all prior external off content', all(s.encode() not in data for s in secrets))
+            tr(dest_repo, 'after', 'F5-SSH-AFTER-' + operation); tr(dest_repo, 'older', 'F5-SSH-APPEND-AFTER-' + operation)
+            hint = dest_collab / 'state/audit/collector-state.json'
+            if hint.exists(): hint.unlink()
+            aud('collect', '--project', str(dest_collab)); data = all_audit_bytes()
+            check('F5 SSH ' + operation + ' resumes later external content without recovering excluded bytes', ('F5-SSH-AFTER-' + operation).encode() in data and ('F5-SSH-APPEND-AFTER-' + operation).encode() in data and all(s.encode() not in data for s in secrets))
+            aud('verify')
         def calls(): return sum(1 for x in (t / 'remote-calls').read_text().splitlines() if x.startswith(str(homes['alice']) + ' ') and ' project export ' in x + ' ')
         def leftovers(): return [x.name for x in bh.iterdir() if x.name.startswith('.import-')], list((t / 'tmp').glob('mercury-import-ui.*')), list((t / 'tmp').glob('mercury-ssh.*'))
         before_auth, before_exports = accepted(), calls()

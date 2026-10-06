@@ -49,6 +49,23 @@ MENU_FOCUS_ID=""
 # structurally fail-safe (cannot abort this set -euo pipefail launcher).
 [ -f "$SCRIPT_DIR/mercury-emit.sh" ] && . "$SCRIPT_DIR/mercury-emit.sh" 2>/dev/null || true
 type m_emit >/dev/null 2>&1 || m_emit() { :; }
+# 2026-10-05 — protocol_version: 1: the audit producer journal (stub-guarded), for the agents' launch prompts.
+[ -f "$SCRIPT_DIR/mercury-audit-journal.sh" ] && . "$SCRIPT_DIR/mercury-audit-journal.sh" 2>/dev/null || true
+type audit_journal >/dev/null 2>&1 || audit_journal() { :; }
+# Audit failures never abort creation or launch. Construction tokens remain private to this operation;
+# no destination is observed while it is still an empty claim awaiting atomic publication.
+audit_creation_begin() {
+  [ -x "$SCRIPT_DIR/mercury-audit" ] || return 0
+  "$SCRIPT_DIR/mercury-audit" creation-policy 2>/dev/null || true
+}
+audit_creation_finish() {
+  [ -x "$SCRIPT_DIR/mercury-audit" ] || return 0
+  "$SCRIPT_DIR/mercury-audit" created --project "$1" --policy "$2" >&2 || printf 'mercury: audit could not establish the new project boundary; work continues\n' >&2
+}
+audit_observe_project() {
+  [ -x "$SCRIPT_DIR/mercury-audit" ] || return 0
+  "$SCRIPT_DIR/mercury-audit" register --project "$1" --pid "$$" --launch "${MERCURY_LAUNCH_ID:-}" --inbox "${MERCURY_INBOX_DIR:-}" >&2 || printf 'mercury: audit registration observation failed; work continues\n' >&2
+}
 # The launch id this process INHERITED (empty in a plain shell); `whoami` reports this, never the id
 # minted below for the launcher's own forensic events.
 INBOUND_LAUNCH_ID="${MERCURY_LAUNCH_ID:-}"
@@ -780,7 +797,7 @@ mercury_runtime_gate() {
 
 usage() {
   cat <<'EOF'
-usage: mercury [--profile generic|trusted] [add-project <name> <repo> | add-project --provisional [label] | add-project --finalize <id> <name> <repo>|import <dossier.md> [--dry-run] [--finalize <id>]|init [DIR] [--dry-run] [--layout v2] [--refresh]|migrate layout (--dry-run|--confirm|--rollback)|migrate status|new [label]|sessions|resume <id> [--full]|plan <command>|doctor [--profile live|generic]|whoami|forensics <command>|package ...|update ...|release ...|--check [--profile live|generic]|--dry-run|--help]
+usage: mercury [--profile generic|trusted] [add-project <name> <repo> | add-project --provisional [label] | add-project --finalize <id> <name> <repo>|import <dossier.md> [--dry-run] [--finalize <id>]|init [DIR] [--dry-run] [--layout v2] [--refresh]|migrate layout (--dry-run|--confirm|--rollback)|migrate status|new [label]|sessions|resume <id> [--full]|plan <command>|doctor [--profile live|generic]|whoami|audit <command>|forensics <command>|package ...|update ...|release ...|--check [--profile live|generic]|--dry-run|--help]
 
 With no arguments, shows the PROJECT MENU: 0. Register a new project (agent-driven onboarding),
 1. Import a project (agents receive a completed Mercury Transfer Dossier; MERCURY_IMPORT_MODE=1),
@@ -940,7 +957,7 @@ mercury_v2_registration_cleanup() {
   if [ -n "$V2_CLAIM" ] && [ -d "$V2_CLAIM" ]; then rmdir "$V2_CLAIM" 2>/dev/null || true; fi
 }
 mercury_add_project_v2() {
-  local name="$1" repo="$2" dossier="${3:-}" slug pre now locator final lock reason origin
+  local name="$1" repo="$2" dossier="${3:-}" slug pre now locator final lock reason origin audit_policy
   command -v perl >/dev/null 2>&1 || die_usage "Perl is required for project registration"
   mercury_require_complete_home   # S3b r3 (RC3): runs before the lock and again under it (the arm re-executes)
   # S3b r2 (R1/R5): every input is validated by the shared READ-ONLY preflight before any write (control bytes, absolute
@@ -961,6 +978,7 @@ mercury_add_project_v2() {
   V2_CLAIM="$final"
   trap mercury_v2_registration_cleanup EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
   V2_STAGE="$(mktemp -d "$HOME_ROOT/projects/.stage-$slug.XXXXXX")" || die_usage "cannot create the staging directory"
+  audit_policy="$(audit_creation_begin)"
   mercury_v2_stage_collab "$V2_STAGE" "$repo" "$final"
   now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   locator="$repo"; case "$repo" in "$HOME"/*) locator='$HOME/'"${repo#"$HOME"/}" ;; esac
@@ -979,6 +997,7 @@ mercury_add_project_v2() {
   perl -e 'rename($ARGV[0], $ARGV[1]) or die "mercury: publish: $!\n"' "$V2_STAGE" "$final" || die_usage "publishing the record failed"
   V2_STAGE=""; V2_CLAIM=""
   trap - EXIT INT TERM
+  audit_creation_finish "$final" "$audit_policy"
   if ! reason="$(mercury_project_validate "$final" 2>&1)"; then echo "mercury: published record failed validation: $(printf '%s' "$reason" | head -n 1)" >&2; exit 1; fi
   if [ -n "$dossier" ]; then echo "mercury: imported project '$name' (id $slug) -> collab=$final repo=$repo record=$final/project.md"; else echo "mercury: registered project '$name' (id $slug) -> collab=$final repo=$repo record=$final/project.md"; fi
   mercury_registration_note "$name" "$final" "$repo"
@@ -1011,7 +1030,7 @@ mercury_v2_stage_collab() { # STAGE REPO FINAL
 # `mercury add-project` / `mercury import` then FINALIZE that record in place (name, repo, state, finalized) - the
 # id, the directory, the runtime, logs, memory and the ledger are untouched; nothing is moved or re-pointed.
 mercury_add_project_provisional() { # [LABEL] -> stdout `PROVISIONAL id=<id> collab=<dir> record=<dir>/project.md`
-  local label="${1:-}" id="" stamp k lock final now reason pname
+  local label="${1:-}" id="" stamp k lock final now reason pname audit_policy
   command -v perl >/dev/null 2>&1 || die_usage "Perl is required for project registration"
   mercury_require_complete_home
   case "$label" in *[[:cntrl:]]*) echo "mercury: project label must not contain control bytes (tabs, newlines)" >&2; exit 2 ;; esac
@@ -1038,6 +1057,7 @@ mercury_add_project_provisional() { # [LABEL] -> stdout `PROVISIONAL id=<id> col
   V2_CLAIM="$final"
   trap mercury_v2_registration_cleanup EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
   V2_STAGE="$(mktemp -d "$HOME_ROOT/projects/.stage-$id.XXXXXX")" || die_usage "cannot create the staging directory"
+  audit_policy="$(audit_creation_begin)"
   mercury_v2_stage_collab "$V2_STAGE" "$final" "$final"
   mercury_write_clean_handoff "$V2_STAGE/HANDOFF.md" "(not yet registered: the project is being configured)" "$final" add-project
   now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; pname="$label"; [ -n "$pname" ] || pname="(being configured)"
@@ -1054,6 +1074,7 @@ mercury_add_project_provisional() { # [LABEL] -> stdout `PROVISIONAL id=<id> col
   perl -e 'rename($ARGV[0], $ARGV[1]) or die "mercury: publish: $!\n"' "$V2_STAGE" "$final" || die_usage "publishing the provisional record failed"
   V2_STAGE=""; V2_CLAIM=""
   trap - EXIT INT TERM
+  audit_creation_finish "$final" "$audit_policy"
   if ! reason="$(mercury_project_validate "$final" 2>&1)"; then echo "mercury: published record failed validation: $(printf '%s' "$reason" | head -n 1)" >&2; exit 1; fi
   printf 'PROVISIONAL id=%s collab=%s record=%s/project.md\n' "$id" "$final" "$final"
   printf 'mercury: allocated provisional project %s (collab=%s; being configured - add-project/import finalize it in place)\n' "$id" "$final" >&2
@@ -1086,6 +1107,7 @@ mercury_finalize_project_v2() { # ID NAME REPO [DOSSIER]
   if ! pre="$(mercury_v2_registration_preflight "$HOME_ROOT" "$name" "$repo" "$id")"; then printf 'mercury: %s\n' "$pre" >&2; exit 2; fi
   if [ -n "$dossier" ] && ! copy="$(mercury_import_copy_preflight "$HOME_ROOT/projects/$id" "$id" "$dossier")"; then printf 'mercury: %s\n' "$copy" >&2; exit 2; fi
   final="$HOME_ROOT/projects/$id"; rec="$final/project.md"
+  audit_observe_project "$final"
   if [ -e "$final/state/registration.json" ] || [ -L "$final/state/registration.json" ]; then
     [ -z "$dossier" ] || die_usage "this project has a submitted registration form; finalize it with add-project"
     form_body="$(perl "$SOURCE_ROOT/bin/mercury-register-form" brief "$final/state/registration.json" "$name" "$repo" "${MERCURY_AGENT:-}")" || exit 2
@@ -1920,6 +1942,12 @@ case "${1:-}" in
     warn_unused_launch_profile
     exec_resolved_env "$SOURCE_ROOT/bin/mercury-plan" "$@"
     ;;
+  audit)
+    # 2026-10-03 — protocol_version: 1: the local audit store's switches (status/enable/disable).
+    shift
+    warn_unused_launch_profile
+    exec_resolved_env "$SOURCE_ROOT/bin/mercury-audit" "$@"
+    ;;
   forensics)
     # Forensic-capture module (removable): status/enroll/enable/disable/tick/remove-help.
     shift
@@ -2200,6 +2228,11 @@ for _v in $(tmux show-environment -g 2>/dev/null | sed -n 's/^\(MERCURY_[A-Za-z0
 done
 for _v in $STALE_NAMES; do SCRUB_ENV="$SCRUB_ENV -u $_v"; done
 SCRUB_ENV="${SCRUB_ENV# }"
+# Establish coverage while audit configuration is still exported, before either agent can write.
+audit_observe_project "$COLLAB"
+if [ "${MERCURY_AUDIT:-1}" = 0 ] && [ -x "$SCRIPT_DIR/mercury-audit" ]; then
+  "$SCRIPT_DIR/mercury-audit" offmark --project "$COLLAB" --action start --launch "$MERCURY_LAUNCH_ID" --inbox "${MERCURY_INBOX_DIR:-}" >&2 || true
+fi
 mercury_unexport_bindings
 SESSION_KV=("MERCURY_HOME=$LAUNCH_HOME" "MERCURY_COLLAB=$COLLAB" "MERCURY_STARTUP_DOC=$STARTUP_DOC" "MERCURY_PROTOCOL_DOC=$PROTOCOL_DOC" "MERCURY_LIVE_DIR=$LIVE_DIR" "MERCURY_SESSION=$SESSION" "MERCURY_LAUNCH_ID=$MERCURY_LAUNCH_ID" "MERCURY_PROJECT_ID=$PROJECT_ID" "MERCURY_APP=$SOURCE_ROOT")
 if [ "$IMPORT_MODE" = "1" ]; then SESSION_KV+=("MERCURY_IMPORT_MODE=1")
@@ -2242,6 +2275,9 @@ tmux select-pane -t "$CODEX_PANE" -T codex 2>/dev/null || true
 tmux select-pane -t "$PANEL_PANE" -T mercury-panel 2>/dev/null || true
 tmux select-pane -t "$LIVE_PANE" -T mercury-live 2>/dev/null || true
 # MERCURY_AGENT is the launcher-only pane marker `mercury whoami` fails closed without.
+# the launch prompts are Mercury's deliveries: journaled, so a transcript collector never mistakes them for the Operator's
+audit_journal "$COLLAB" mercury-wake --content "$P_CLAUDE" outcome=launch-prompt wake_target=claude-code
+audit_journal "$COLLAB" mercury-wake --content "$P_CODEX" outcome=launch-prompt wake_target=codex
 submit_pane_command "$CLAUDE_PANE" "cd $(quote "$CLAUDE_DIR") && env $SCRUB_ENV MERCURY_AGENT=claude-code $AGENT_ENV$SETTINGS_ENV $(quote "$CLAUDE_BIN")$CLAUDE_FLAGS_Q${BIND_CLAUDE_SESSION:+ $BIND_CLAUDE_SESSION}${BIND_FLAGS_CLAUDE:+ $BIND_FLAGS_CLAUDE} $(quote "$P_CLAUDE")"
 submit_pane_command "$CODEX_PANE" "cd $(quote "$CODEX_DIR") && env $SCRUB_ENV MERCURY_AGENT=codex $AGENT_ENV$SETTINGS_ENV $(quote "$CODEX_BIN")$CODEX_FLAGS_Q${BIND_FLAGS_CODEX:+ $BIND_FLAGS_CODEX} $(quote "$P_CODEX")"
 # 2026-09-24 — protocol_version: 1: routine peer logs stay in shared records.

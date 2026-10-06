@@ -1566,8 +1566,11 @@ then review:
     registered, the incoming repository is first moved aside and its location reported. History is
     registered again only once its own repository is back. Anything that cannot be put back exactly is
     reported where it is kept. Messages never say "restored" or "nothing was changed" unless that is true.
-    Notes and locations reach the menu notice, which wraps over as many lines as it needs and is never
-    clipped.
+    Notes and locations reach the menu notice. It wraps over the footer as far as the terminal allows while
+    keeping the focused row visible. A notice too long for the screen shows what fits, then "… M shows the
+    full message". **M** opens the whole message in a scrollable view (↑/↓, Page Up/Down, Home/End; Esc or
+    Enter returns). Under 7 rows the notice is shown on its own line if it fits, otherwise "M shows the
+    message".
   - **Deletion never leaves the project:** as with the guarded project delete, the history and the old
     repository folder are deleted only if nothing is mounted at or below them (Linux `mountinfo`; a
     same-filesystem bind mount has no device boundary), no filesystem boundary is crossed, and every folder
@@ -1614,3 +1617,486 @@ Coverage in `tests/mercury-transfer-ssh.test.sh`, in a real PTY against the priv
   at REVIEW, added after REVIEW, or added during publication) or a mounted repository folder never has its
   contents deleted.
 
+### Audit store: record contract (phase 1a)
+
+<!-- 2026-10-02 — protocol_version: 1 -->
+The local audit store keeps a labeled record of everything Mercury and its agents receive, investigate,
+run and output. Its policy is continuous capture with no storage limit and no time frame; it is local only
+and never uploaded. Its record contract ships in `packaging/audit/`:
+- `SCHEMA.md` defines the `maudit-v1` event envelope, identities, canonical form, hash chain and what
+  verification proves;
+- `registry.tsv` is the closed vocabulary of actors, kinds, labels, links, flags, coverage classes and
+  source kinds;
+- `sources.tsv` is the source inventory with each source's coverage class;
+- `audit.pl` (core Perl) implements the canonical form, genesis, event and chain hashes, validation and
+  day-file chain verification.
+
+New homes receive these files from `mercury init`. Collection, the store and the `mercury audit` commands
+arrive in later phases. Coverage in `tests/mercury-audit-contract.test.sh`:
+- the vocabulary is well formed and matches `SCHEMA.md`;
+- the canonical form, genesis and event identity are computed independently in Python and match;
+- a golden day file validates and verifies;
+- invalid records are rejected (unregistered vocabulary, wrong types, missing or extra keys, oversized or
+  incomplete inline content, a mismatched event id, floats);
+- tampering is detected (edit, reorder, deletion, a broken sequence, non-canonical lines, the wrong
+  genesis).
+
+### Audit store: the writer (phase 1b)
+
+<!-- 2026-10-02 — protocol_version: 1 -->
+`packaging/audit/store.pl` (core Perl) is the store's single writer: `init`, `commit`, `seal`, `verify`,
+`status`. Its specification, with revisions r1–r4, is the phase-1b note of the audit-store task.
+- **Layout:**
+  - `inventory.json`;
+  - `events/YYYY/MM/<segment>.ndjson` (open) or `.ndjson.gz` (sealed). A segment is a UTC ingestion day, or
+    `<day>~N` after a clock rollback, so a sealed segment is never reopened;
+  - `commits/YYYY/MM/<segment>.log`: completion records;
+  - `ids/<aa>.idx`: the store-wide committed-id index, in fixed-width records; `progress.json` records how
+    far it has caught up;
+  - `sources/<aa>.idx`: a derived index of each source identity and its first completion record;
+  - `raw/` and `blobs/`: content-addressed and gzip'd;
+  - `cursors/`: a cache that names the completion record it reflects;
+  - `recovered/`: bytes set aside, never discarded.
+- **Commit:** one writer at a time (`flock`, bounded wait, taken before any metadata is read; `verify` and
+  `status` hold it shared). Each capture commits raw evidence, then blobs,
+  then event lines, then **a completion record** in the commit log, then the id index, then the cursor
+  cache. Only the completion record makes a capture committed.
+- **Recovery:** one validated recovery runs under the lock before every `commit` and `seal`.
+  - Bytes after the last completion record are provably uncommitted: they are moved to `recovered/` and
+    reported as a `health` event, and their capture is replayed whole.
+  - A commit-log tail that is a complete, valid record missing only its newline is finished.
+  - History shorter than its completion record, or uncommitted bytes the index already names, is damage, and
+    commits are refused.
+- **Completion records are validated before they are trusted:**
+  - their exact event interval: ids, chain, sequence and terminal;
+  - a source claim (identity, generation, range, digest) equal to that of the events they commit, or, for a
+    replay that adds no event, named already-committed events (`known`);
+  - raw evidence;
+  - progress justified by the captured range and the identity's previous record.
+- **Source progress:** an identity's progress is its latest completion record, however old. A lost or
+  disagreeing cursor cache is rebuilt from that record, which is validated first. Generations are ordered
+  by epoch: a stale retry of an earlier epoch never becomes current again, even from another inode, and a
+  different file claiming the current epoch is refused. Every capture must carry at least one event; a
+  repeated capture, even in the same invocation, names its already-committed events as evidence. The writer
+  never acknowledges a completion record that fails the rules recovery applies.
+- **Index:** a torn index fragment is trimmed, and every completion record beyond the progress marker is
+  re-indexed. Dedup is store-wide, through the index.
+- **Seal authority:** a sealed archive recorded in the inventory is never replaced or deleted; a conflicting
+  leftover is kept in `recovered/` and reported as `unhealthy`.
+- **I/O:** the store root is held open for the whole operation, and everything, the lock included, is
+  resolved from it: no-follow opens, checked through the opened handle. A capture file is resolved against
+  the caller's directory. Every file must be a regular file, owned by this account, mode 0600, with
+  **one link**. Directories are 0700. An unsafe store is refused and never repaired.
+- **Durability:** every file and directory sync is checked, and a failure stops before acknowledgement.
+- **Decoding:** every JSON input is decoded exactly (`decode_exact`), and identities are hashed as UTF-8
+  bytes.
+- **`verify`** checks:
+  - permissions and links;
+  - inventory against disk;
+  - line framing;
+  - every line (canonical, contract, chain);
+  - each completion record against its exact event interval and source progress;
+  - `seq` across segments;
+  - sealed counts and terminals;
+  - raw evidence and blobs, including that each preview equals its blob's cut;
+  - **event-id link targets anywhere in the store**;
+  - **no duplicate event ids** (bucketed);
+  - the id index against the events, and the source index against the completion records.
+
+  This is self-consistency. A consistent rewrite of a whole capture still verifies, as documented and
+  tested.
+
+Coverage in `tests/mercury-audit-store.test.sh` (161 checks, with test hooks `MERCURY_AUDIT_NOW` and
+`MERCURY_AUDIT_FAULT`): every case above, including codex's AS1–AS11, WR1–WR8 and r2 source-progress reproductions:
+- partial multi-part captures;
+- an out-of-range cursor;
+- a replay three days later;
+- recovery under 8 hash seeds;
+- seal conflicts;
+- rollback after an explicit seal;
+- an injected sync failure;
+- nested-symlink and hard-link aliases;
+- a fractional number in a capture;
+- broken framing;
+- missing link targets and mismatched previews;
+- Unicode source identities;
+- a seal after an interrupted capture or index update;
+- a torn index append;
+- contradictory or newline-less completion records;
+- a root swapped mid-transaction;
+- an out-of-order replay;
+- a relative capture file;
+- forged source ranges and bases, with and without new events;
+- an inactive source's lost cursor;
+- stale retries across inode replacement and truncation, and an epoch clash;
+- captures repeated within one invocation;
+- a writer and a verify paused mid-inspection while another writer replaces the inventory.
+
+### Audit store: the producer journal and switches (phase 1c-i)
+
+<!-- 2026-10-03 — protocol_version: 1 -->
+Mercury records its own transitions at the moment they happen. Each is one canonical JSON record
+(`mjournal-v1`) appended to `<collab>/state/audit/journal.ndjson`. The phase 1c-ii collector commits the
+journal into the store. Nothing is ever uploaded.
+- **Library:** `bin/mercury-audit-journal.sh` (sourced, stub-guarded like `mercury-emit.sh`):
+  `audit_journal COLLAB KIND [--content TEXT | --content-file FILE] [key=value ...]`.
+  - Kinds: `mercury-wake`, `mercury-dispatch`, `queue`, `baton`, `presence`, `lock`, `launch`, `resume`.
+  - Context comes from `MERCURY_LAUNCH_ID`, `MERCURY_SESSION_ID`, `MERCURY_TASK_ID` and `MERCURY_AGENT`.
+  - Content is kept byte for byte (`--content-file` reads a file exactly): UTF-8 text inline, other bytes as
+    base64.
+- **Never affects the caller:**
+  - The call runs in one isolating subshell with all output discarded.
+  - The writer is bounded as a whole: on a 5 s alarm it exits at once, failure reporting included. Every
+    open is non-blocking.
+  - Any refusal leaves the caller's output and status unchanged.
+- **Private I/O:** below the project directory, `state/`, `audit/` and `journal-content/` are entered one at
+  a time, never through a link. `audit/` and `journal-content/` must be 0700. The journal, the failure
+  counter and the sidecars are checked through their handles: regular, owned, 0600, one link. A failure
+  appends one byte to `journal-failures` only where that is safe.
+- **Records and framing:**
+  - Every journal line is at most 64 KiB.
+  - Larger content goes to a verified sidecar, `journal-content/<sha256>.bin`. A record that is still too
+    large is kept whole in `<sha256>.record.json`, and its line names it by digest.
+  - An existing sidecar is reused only if its bytes match; a mismatching one is kept aside.
+  - Producers serialize the line-boundary check and the append with a short `flock`. Its wait is bounded at
+    3 s, well inside the deadline, and a producer that cannot get it counts a failure. A record after a torn
+    tail starts on its own line, and torn bytes stay as evidence.
+  - A directory another producer has just created is reopened and checked, not treated as a failure.
+- **Write sites** (`bin/mercury-live`):
+  - inbox wake files and pane deliveries (`mercury-wake`);
+  - **every queue mutation**: `queued`; `dropped` with reason `replaced` for coalesced entries; and each
+    removal from the queue as `drained` or `dropped`, with its reason (`delivered`, `recorded-in-inbox`,
+    `at-cap`, `stale-handoff`, `superseded-by-handoff`, `workflow-suppressed`, `assignment-suppressed`) and
+    the whole queue line;
+  - every `dispatch_log` decision;
+  - baton-ledger writes and clears (the prior and the new row);
+  - presence briefs (byte for byte);
+  - the coordinator instance lock;
+  - launch and per-agent resume intervals.
+
+  The per-tick queue and plan locks are not journaled: every action under them is.
+- **Switches:** `mercury audit status`, `enable` and `disable`, plus `MERCURY_AUDIT=0`.
+  - They run through the pinned store root under the store lock. A symlinked or non-private store, or a
+    linked marker, is refused.
+  - The history line in `<store>/switches.ndjson` is written durably **before** the state changes. Only
+    complete, valid lines count as transitions. A torn or malformed line is kept, terminated, reported by
+    `status` as damaged, and never extended.
+  - New and recovered history alike is synced, file and then store folder (through the pinned root), under
+    the lock and before the state changes. If either sync fails, the switch stops with the state unchanged.
+  - A later `enable` or `disable` reconciles history and state after any failure; `status` reports a
+    disagreement.
+  - The default store `${MERCURY_AUDIT_STORE:-$HOME/.local/share/mercury/audit}` is created with private
+    parent folders on first use.
+- **Legacy capture is unchanged in 1c-i:** `mercury forensics` and `m_emit` behave as before. The cut-over
+  (A5) comes with the collector in 1c-ii.
+
+Coverage in `tests/mercury-audit-journal.test.sh` (116 checks):
+- the record's shape and canonical form, exact bytes, sidecars, the 64 KiB line bound;
+- a strict caller unaffected by every unsafe or blocking state: links at any level, modes, hard links,
+  read-only, FIFOs for both the journal and the counter, no library, no Perl;
+- short and crash-torn appends, an append in progress, concurrent writers, first-use directory races, and a
+  held journal lock;
+- switch failures, torn history in both directions, failed history file and folder syncs (transient and persistent, ordering traced) and retries,
+  reconciliation, refused aliases, default
+  first use;
+- each write site, including every queue removal path and coalescing (with empty fields), through the
+  coordinator's own
+  function region.
+
+### Audit store: the collector (phase 1c-ii-a)
+
+<!-- 2026-10-04 — protocol_version: 1 -->
+`packaging/audit/collect.pl`, run as `mercury audit collect --project COLLAB`, makes one bounded pass over
+one bound project and hands its captures to the store's single writer. The coordinator runs it every 15 s
+(`MERCURY_AUDIT_COLLECT_SECONDS`) as the supervised `audit-collector` entry, and once more, detached, at exit.
+Nothing is ever uploaded.
+- **Private I/O:** the project directory and an explicitly configured `MERCURY_INBOX_DIR` are the authorized
+  roots. Below them, every component is entered one at a time, never through a link, and must belong to
+  this account. A linked or foreign component is reported as `unsafe` health and is neither read nor
+  written through.
+- **One pass per project:** `<store>/.collect-<project hash>.lock` is held across progress, reading and
+  commit. A second pass of the same project exits at once, and different projects run concurrently.
+- **Progress:** `store.pl progress STORE` is the only cursor source. It reads identities on stdin and, under
+  the store lock and after recovery, reports each source's latest completion record, validated as for a
+  receipt (generation, offset, range, digest) or nulls.
+- **Hints:** the collector's state file holds hints only, bound to the store's id and to the digest the
+  store holds. A version that changes while it is read stays eligible for the next pass.
+- **Sources:**
+  - **append streams:**
+    - `state/audit/journal.ndjson`: each record as its own kind, with its registry labels, context and
+      content, sidecars resolved and verified. A whole-record sidecar is retained as raw evidence (its own
+      capture), and the event links to it. A malformed or unsupported record becomes `unclassified`, with
+      the reason in its summary, and never blocks the records after it;
+    - `state/live/dispatch.log`;
+    - `state/live/panes.log`: `pane-raw`, kept exactly;
+    - `state/plans/*.events.log`;
+    - `log/handoff.*.md`;
+    - `state/audit/journal-failures`: a `store-unwritable` gap and a health event;
+    - `state/audit/off.ndjson`;
+    - the store's `switches.ndjson`: `audit-off` gaps;
+  - **inbox files** (`MERCURY_INBOX_DIR` or `state/inbox/<agent>/`): captured once whole; a later change is a
+    `file-snapshot`;
+  - **observed snapshots** of `HANDOFF.md` (a `baton`, with status/to/from), `project.md`, `reviews/`, `notes/`,
+    `state/presence/` and `locks/`, each version once.
+- **Streams:**
+  - A partial last line waits.
+  - A truncation, or a truncation regrown beyond the cursor (the last captured bytes no longer match), is a
+    `truncated` gap and the next epoch.
+  - A replaced file is a `rotated` gap and the next epoch.
+  - An in-place rewrite of any size, noticed by re-hashing the last capture whenever the file's ctime or
+    size changes, is a gap and the next epoch.
+  - A committed stream that disappears is one `disappeared` gap. The streams a project has committed are
+    kept in the store, so this also holds after the collector state is lost. A stream that returns starts a
+    new epoch.
+- **Torn or unreadable** journal and switch lines are kept verbatim as `unclassified`.
+- **Health** is committed once per distinct condition and day, each condition with its own identity:
+  - an unsafe journal folder (not collected);
+  - a snapshot too large to collect yet;
+  - recovery after failed passes (the failure streak and the last error).
+
+  A failed or busy commit advances nothing and is retried at the next pass.
+- **Budget:** a byte budget (`--budget`, default 8 MiB, which bounds each chunk too) and a time budget
+  (`--seconds`, default 10) for reading sources after authoritative metadata is ready. Metadata
+  validation and commit time are additional; a slow metadata read cannot consume every pass before it
+  reaches any source. Work is round robin, resumed at the next pass. A budget smaller than one line
+  still takes one line.
+- **Audit off means never collected** (Operator decision), under a boundary contract.
+  - **Known projects:** `<store>/projects/` is a persistent registry of every known project, written by
+    the coordinator's registration and the collector's first pass.
+  - **Previously unknown projects:** an absent project at a global disable has no proven pre-disable
+    backlog. Existing content is excluded through its first recorded enable snapshot, or through a
+    durable first observation if it was also unknown at enable. This includes projects created or imported
+    while off, and a start mark made after the global disable does not legitimize earlier bytes. It can
+    also exclude legitimate older content of a project first registered later; privacy takes precedence
+    when its age cannot be proven. Absence from the snapshots does not prove creation after enable:
+    snapshots enumerate known projects only. The same conservative rule applies to an unregistered
+    project first observed after enable, even if it was in fact created later. Gaps describe an audit-off
+    policy exclusion, not a proven creation time. Later appends/new versions resume normally, including
+    after collector hints are lost.
+  - **Registration boundary:** a successful on-period `audit register` performs a metadata-only observation
+    before returning, using the collector's project lock and the writer's switch guard. Any missing end
+    boundary is saved in the store then, without capturing project content. Content written afterward is
+    eligible normally; existing unknown-age content stays excluded. Register before writing a new
+    project's content to retain it after a historical off interval. Registration reports a busy project
+    boundary or failed commit rather than claiming the observation succeeded. The launcher observes
+    before clearing exported audit settings and before starting either agent; failure produces a notice
+    and work continues. Environment-off launches record an early start boundary there too, so transcript
+    turns preceding the coordinator's later start cannot escape the exclusion.
+  - Project transcript roots resolve the record's `$HOME/...` and `~/...` repository locators to this
+    account's home, consistently for boundary snapshots and collection; no shell expansion is executed.
+  - **Mercury creation and import:** `add-project`, new-project allocation, dossier import and archive/SSH
+    import capture the current store id and audit policy before constructing/copying the new project.
+    After atomic publication, a metadata-only observation can use the empty construction boundary only
+    when the same store and enabled policy remain in force; the writer checks the policy again at commit.
+    This proof covers only the constructed project tree and its internal inbox. Native transcript roots
+    (including the repo and collab transcript folders) and an external inbox get a real snapshot at
+    publication: their existing content keeps the strict unknown-age exclusion. Directory membership
+    uses opened directory identities, so an inbox alias cannot bypass it. Initial HANDOFF/project brief
+    and subsequent transcript appends or new sessions are then eligible. A disabled
+    or changed policy, an environment-off creation, or a failed observation records a conservative
+    `created` boundary (empty start, fingerprinted completed tree) instead. Construction stays atomic and
+    audit errors do not abort it. The construction token is an internal producer attestation, not a
+    general API for declaring arbitrary existing content on-period. Older unscoped creation receipts
+    retain their project-tree proof, but a durable companion observation excludes existing independent
+    content before it is collected. This does not remove content already committed by an older version.
+    Provisional finalization observes before changing the record. Read-only import previews never capture
+    a construction token.
+  - **Observation order:** a durable first observation records the writer-guarded switch policy.
+    When a later global disable is processed, an observation proven to precede that record closes the
+    earlier interval first. The new disable then keeps its actual opening snapshot, preserving any
+    on-period backlog not yet collected. Ordering uses complete switch-history prefixes, not timestamps.
+    Older observations without ordering evidence remain conservative.
+  - **Snapshots:** every `disable` and `enable` records a boundary snapshot of **every known project**,
+    running or not (`packaging/audit/boundary.pl`, read-only). It holds each content stream's
+    `dev:ino:size:full-<SHA256>` (the SHA-256 of every byte before `size`) and each whole file's SHA-256. It also names the bound inbox and transcript roots, including empty roots.
+    A repository or inbox first attached later gets its own durable observation: existing content has
+    unknown age and is excluded, while subsequent appends and new records remain eligible. The saved
+    cutoff is bound to the closing boundary and its record position as well as the source root; a later
+    off interval cannot reuse an earlier observation, even when timestamps coincide. This also
+    applies to a repository attached when a provisional project is finalized. Older snapshots without
+    root evidence are handled conservatively at first observation.
+    A coordinator running while audit is off records the same at its start and stop
+    (`mercury audit offmark`). Marks identify their scope: global-off coordinator activity, or a
+    `MERCURY_AUDIT=0` launch. Global switch intervals and each launch's intervals are paired independently
+    in record order and their exclusions combined. A stop never ends the global off period, and a global
+    enable never closes a launch interval. Older unscoped marks are treated as independent launch marks;
+    they cannot shorten a global interval. If their end is missing this may conservatively exclude more
+    content until the first on-period observation.
+  - **Streams:** the entire pre-disable prefix must match its recorded fingerprint before that backlog
+    can be collected. Changed prefixes are excluded. If the start has no source, the gap instead says
+    "unknown age at first observation"; it does not claim a pre-disable prefix existed. A changed or missing end boundary is closed
+    conservatively at its first observation, with the resolution committed to the store. Lost local
+    hints cannot expose the excluded bytes or extend the gap over later appends. Old tail-only boundaries
+    are treated as uncertain evidence. Fingerprinting costs one streaming read of the protected prefix.
+  - **Enable transition:** the enable action is made durable before removing `DISABLED`. The closing
+    snapshots are taken afterward and atomically published in `enable-boundaries/<switch SHA256>.json`.
+    `ENABLING` pauses collection and rejects collector commits until publication finishes. Thus writes
+    while `DISABLED` still existed are included in the exclusion. On-period writes racing the closing
+    scan may also be excluded conservatively. Failed enables remain paused and can be retried; a retry
+    reuses an already published closure rather than extending it. A lost or damaged published closure
+    stops collection visibly: the failure streak records it, `audit status` warns even without an
+    `ENABLING` marker, and a successful later pass commits recovery health. Missing latest closure
+    metadata can be repaired with `audit enable`; damaged metadata is retained and refused.
+  - A disable after an interrupted enable cancels that incomplete transition. Its off interval stays
+    open until a later valid enable boundary; the conservative gap and damaged evidence are retained.
+  - **Whole files:** a version whose digest appears at an end boundary and differs from its start
+    boundary is excluded permanently, recorded in the store. Neither a metadata change nor lost collector
+    state brings it back, and a later version with new content is collected. If a known file was missing
+    at enable, its first changed version on return is excluded durably; later versions can be collected.
+  - **Unended intervals:** an interval without a recorded end is closed at its first on-period observation
+    (registration or collection), with one full snapshot kept in the store. Observation means collection
+    is resuming after an unended launch; it does not authorize concurrent off and on collectors of the
+    same project. Multiple unresolved intervals retain separate evidence.
+  - **One validation rule:** switch records and off marks count only as complete lines of their exact form;
+    torn tails are damaged evidence.
+  - **No commit across a switch:** the collector passes `--policy` (the SHA-256 of the complete switch
+    history, plus whether audit is enabled and its enable transition complete) to `store.pl commit`. Under its exclusive lock, which switches
+    also take, the writer refuses with exit 8 if the policy changed. Nothing is committed, and the pass is
+    retried.
+  - **While off:** the collector does nothing.
+  - **Never skipped:** the store's switch history and Mercury's own audit files.
+  - **Not covered:** versions created and replaced entirely within an off interval were never observed.
+- **Exclusions:** any path inside the store is never a source, except the store's own `switches.ndjson`.
+- **The A5 cut-over (1c-ii-b, with the Operator's decision that off captures nothing new):**
+  - With the audit module installed, the legacy `forensics` entry is never registered and `m_emit` never
+    writes the legacy spool. While audit is on, `m_emit` events go to the bound project's journal
+    (`launch`, `session-start`, `check`), and only into a project that already has its `state` folder.
+    While audit is off, they go nowhere.
+  - Dispatch and plan events are not doubled.
+  - The historical spool is left byte-identical. It is drained only by an explicit `mercury forensics`
+    command. The legacy path applies only in an install without the audit module.
+- **Not yet:** home-level sources (`update.log`, the home lock, `m_emit` without a bound project), and
+  per-pane splitting of `panes.log`.
+
+Coverage in `tests/mercury-audit-collect.test.sh` (121 original checks, 46 boundary regressions, and 73 creation/launch checks):
+- every source class;
+- idempotent passes and lost hints;
+- growth, partial lines, truncation in place and regrown, rotation;
+- torn journal lines, sidecars, failure counts;
+- snapshot versions, including a same-size, same-mtime rewrite;
+- switch history, environment-off intervals and disabled collection;
+- unsafe folders, oversized snapshots, a held lock, a refused commit and recovery;
+- byte budgets, including a budget smaller than one line;
+- a store inside the project, and two projects in one store;
+- the coordinator's entry, final pass and off mark;
+- codex's C1–C6 reproductions: a fresh store, a read race, linked roots, sidecar retention after the project
+  is gone, malformed records, overlapping passes, a same-size rewrite, and disappearance;
+- the exact off policy: a backlog before the disable, bytes while off, a quick disable and enable with no
+  pass between, a file replaced while off, a coordinator started while off, restarts without collector
+  state, snapshots written while off, environment-off launches with and without a stop, and a project not
+  running while off;
+- codex's r1 findings: store exclusion from any inbox root, unsafe leaves reported (links, FIFOs,
+  unreadable), impossible switch dates, malformed collector state;
+- coordinator registration and unregistration;
+- codex's B1–B6: a pass across a disable (and a rapid disable and enable), rewrites while off (shorter,
+  equal, longer, replaced) next to a genuine backlog, known projects without a coordinator and a late
+  start, excluded versions after a metadata change and state loss, recovery of an unended launch, and a
+  torn switch record;
+- the A5 cut-over: the legacy entry, the `m_emit` routes (on, off, and no module), the spool left
+  untouched, no double dispatch, and no state created in an unbound folder.
+
+The writer suite adds the `progress` cases.
+
+
+### Audit store: index, read commands and streaming verify (phase 1d)
+
+<!-- 2026-10-04 — protocol_version: 1 -->
+- **Read commands:**
+  - `mercury audit timeline [--project P] [--task T] [--kind K] [--since TIME] [--limit N]`;
+  - `mercury audit show EVENT_ID`: the event, its content (from its blob when long) and its verified raw
+    evidence;
+  - `mercury audit query [--kind K] [--label NAME=VALUE]… [--json]`;
+  - `mercury audit index [--rebuild]`.
+
+  They read the store through a derived SQLite index (`packaging/audit/index.py`), which needs Python 3.8
+  or newer with its `sqlite3` module. Without either, they say so and exit 3, and collection, switches,
+  `status` and `verify` keep working.
+- **The index:**
+  - **Derived:** it is built only from committed events, each segment up to its last completion record. It
+    is never an input to the writer, the collector or `verify`.
+  - **Validated:** each command checks complete completion-record shapes, source progress and known
+    evidence, event sequences and chain hashes, and sealed-file inventory hashes. Invalid completion
+    records cannot expose an uncommitted tail. It also calls the writer verifier through the held root
+    descriptor (`store.pl verify-committed-fd`), sharing event-contract/registry, raw evidence, blob,
+    link-target and id/source-index validation. The internal reader check alone ignores an uncommitted
+    open-segment tail or incomplete final completion line. With a torn completion, derivative indexes may
+    be ahead of the committed view: extra ids and new sources starting after its last complete record
+    confer no visibility; every committed id/source and link target is still required. The public
+    `verify` still reports the unfinished tail.
+    Damaged committed history is refused, including on rebuild.
+  - **Bound:** the cache is tied to its store and fingerprints of the actual indexed prefixes. A cache
+    mismatch rebuilds it from validated history; a corrupt segment is never legitimized by rebuilding.
+  - **One builder at a time** (`index/.lock`); readers take the store's shared lock.
+  - **Private:** a 0700 folder and 0600 files, with no WAL. SQLite operates only in memory; cache bytes
+    are read and atomically published through checked directory descriptors, so SQLite never reopens
+    a swapped filesystem path. With SQLite serialization support (normally Python 3.11+), the cache is
+    persisted as `index/audit.sqlite`. Older Python versions still support the commands, rebuilding the
+    memory index per invocation without a persistent cache. Index memory scales with index size.
+  - **Exact representation:** ids and digests as text, numbers as 64-bit integers, label values as
+    canonical JSON.
+  - **Fresh reads:** each committed segment is copied once to a private temporary snapshot and validated.
+    `show` and `--json` seek event slices in those snapshots; result count does not multiply whole-segment
+    reads or decompression. Temporary disk space scales with committed history; snapshots are removed
+    when the command exits. Shared verification and snapshot validation still scan committed history
+    and hold the shared store lock during the command. Their I/O cost does not depend on result count;
+    a raw object or blob cited by many events is checked once per verification invocation.
+- **`mercury audit verify`** runs the store's verify. It now streams: each segment is read one completion
+  record at a time (sealed archives through a gunzip stream), so memory is bounded by one record's slice
+  plus object/source/id metadata. Verified object contents are discarded after retaining their checksum,
+  length and (for blobs) preview, avoiding repeated reads for events sharing one object. The public checks
+  are unchanged; the reader uses the same checks on its committed view.
+- **`mercury audit status`** also reports store size (no limit, report only), and each
+  registered project's collector state: running or not, its last pass, its failure streak and its journal
+  write failures. Optional diagnostics use nonblocking regular-file reads through checked ancestors,
+  capped at 1 MiB; unsafe or missing diagnostics are shown as unavailable. The store lock is released
+  before reading project diagnostics. Growth rates, lagging-source summaries and open-health summaries
+  are not implemented in this command yet.
+
+Coverage in `tests/mercury-audit-index.test.sh` (22 original checks plus 22 failure regressions):
+- an incremental index equals a rebuild;
+- timeline, show (inline and blob content) and query `--json` (byte-equal to the stored lines);
+- uncommitted events are never indexed;
+- another store's index is rebuilt, and damaged segment content is refused;
+- one builder at a time; private files;
+- no Python, and no `sqlite3`;
+- streaming verify memory: tripling a segment adds less than a third of that growth, open and sealed.
+
+### Audit store: the Claude Code collector (phase 2)
+
+<!-- 2026-10-05 — protocol_version: 1 -->
+The collector also reads the project's Claude Code transcripts, and only those: `~/.claude/projects/<dir>`
+(`CLAUDE_CONFIG_DIR` when set) for the folders that encode the project's collab or its `repo_dir`. They are
+read-only and never written; no link is followed, and other projects' folders are never opened. Nothing is
+ever uploaded.
+- **Binding:**
+  - `binding=exact`, with the launch id, when `state/conversations.tsv` records the session;
+  - `binding=heuristic` when the session works in the project's repo or collab;
+  - `binding=unmatched` otherwise. It is stored, never attached to a launch.
+- **Mapping** (each line kept verbatim as raw evidence):
+  - **Prompts:**
+    - a typed human prompt is `operator-prompt`;
+    - a prompt that is a Mercury delivery is `mercury-wake`. Deliveries are recognised by content digest:
+      the journal lists each one in `state/audit/wake-digests`, and the launcher journals both launch
+      prompts. The Mercury wake-line and launch-prompt forms are recognised too;
+    - any other input is `agent-input`.
+  - **Assistant output:** text is `agent-message`; reasoning is `agent-reasoning`, with
+    `reasoning_exposure` plain, encrypted or redacted (nothing inferred).
+  - **Tool use and results:**
+    - each tool use is `tool-call` (`call=<id>`), with a derived `command`, `file-read`, `file-write`,
+      `file-edit`, `search`, `web-fetch` or `subagent` (`links.derived_from`);
+    - each tool result is `tool-result` (`result=<id>`), and a Bash result also gives a `command-output`
+      with its exit code.
+  - **Everything else** is `unclassified`, never dropped.
+- **Off intervals** cover transcripts like any stream: the boundary snapshots include them.
+- **Not yet:** `task_id` (the baton join is phase 4), secret flags (phase 4), and the source's format
+  version as a label (it stays in the raw record).
+
+Coverage in `tests/mercury-audit-claude.test.sh` (28 checks):
+- every record and block type, with its labels and discriminators;
+- derived links;
+- provenance (Operator, Mercury by digest and by form, other input);
+- exact, heuristic and unmatched binding;
+- another project's folder, a linked transcript, and the agent folder left byte-identical;
+- idempotency and a partial last line;
+- the off policy;
+- the launch-prompt journal records.

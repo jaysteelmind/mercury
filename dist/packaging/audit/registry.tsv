@@ -1,0 +1,109 @@
+# 2026-10-02 — protocol_version: 1
+# Closed vocabulary of the audit store (maudit-v1). type<TAB>name<TAB>value_type<TAB>applies_to<TAB>meaning.
+# value_type: labels string | integer | boolean | enum:a|b|...; links event-id | native-id; kinds - or requires:<link>.
+# applies_to: comma-separated kinds, or * for any kind.
+actor	operator	-	*	the human Operator
+actor	mercury	-	*	Mercury itself (launcher, coordinator, collectors)
+actor	claude-code	-	*	the Claude Code agent
+actor	codex	-	*	the codex agent
+actor	tool	-	*	a tool or process acting for an agent (subagent, hook)
+actor	unknown	-	*	origin not established
+kind	operator-prompt	-	-	text the Operator typed to an agent, admitted only with positive evidence of human authorship (a Mercury Operator-prompt marker or a native field identifying human input); without it the text is agent-input
+kind	agent-input	-	-	text given to an agent whose origin is not established (not a known Mercury wake, tool result or evidenced Operator prompt)
+kind	mercury-wake	-	-	a prompt Mercury delivered to an agent (inbox file content, wake line)
+kind	mercury-dispatch	-	-	a coordinator dispatch decision
+kind	startup-doc	-	-	a startup or protocol document given to an agent at launch
+kind	baton	-	-	a HANDOFF baton version (producer journal or observed snapshot)
+kind	agent-message	-	-	visible text an agent produced
+kind	agent-reasoning	-	-	an agent's reasoning as exposed by its source (see reasoning_exposure)
+kind	tool-call	-	-	a native tool call as the agent issued it
+kind	tool-result	-	-	a native tool result as the agent received it
+kind	command	requires:derived_from	-	a shell command (derived from a tool-call)
+kind	command-output	requires:derived_from	-	output of a shell command (derived from a tool-result)
+kind	file-read	requires:derived_from	-	a file read (derived)
+kind	file-write	requires:derived_from	-	a whole-file write (derived)
+kind	file-edit	requires:derived_from	-	an in-place file edit (derived)
+kind	search	requires:derived_from	-	a search over files or content (derived)
+kind	web-fetch	requires:derived_from	-	a web request (derived)
+kind	subagent	requires:derived_from	-	a delegated sub-agent task (derived)
+kind	check	-	-	a test suite, build, mutant, verify or doctor run and its established result
+kind	review	-	-	a review verdict file or status
+kind	handoff	-	-	an agent handoff shard entry
+kind	release	-	-	a release or publication record
+kind	lock	-	-	a lock taken or released
+kind	presence	-	-	a presence brief or marker
+kind	queue	-	-	a prompt queued or drained
+kind	launch	-	-	a Mercury launch interval start or stop
+kind	resume	-	-	an agent session resume interval
+kind	session-start	-	-	start of a Mercury or agent session
+kind	session-end	-	-	end of a Mercury or agent session
+kind	file-snapshot	-	-	an observed version of a mutable file (not every version)
+kind	pane-raw	-	-	raw terminal bytes from the pane log (fallback)
+kind	gap	-	-	a detected coverage gap (truncation, rotation, disappearance, off interval, unwritable store)
+kind	health	-	-	collector or store health state
+kind	correction	requires:corrects	-	a later re-binding or re-parse of an earlier event
+kind	unclassified	-	-	raw bytes no parser understood; kept verbatim
+label	tool	string	tool-call,tool-result,command,command-output,file-read,file-write,file-edit,search,web-fetch,subagent	native tool name
+label	path	string	file-read,file-write,file-edit,file-snapshot,search,review,handoff,release,lock,presence,baton,startup-doc,mercury-wake	file path as named by the source
+label	cwd	string	command,tool-call	working directory
+label	exit_code	integer	command,command-output,check	process exit status
+label	duration_ms	integer	command,command-output,check,tool-result	duration in milliseconds
+label	suite	string	check	suite or check name
+label	result	enum:pass|fail|error|unknown	check	result established from exit status and parsed summary
+label	passed	integer	check	parsed passed count (null if not reported)
+label	failed	integer	check	parsed failed count (null if not reported)
+label	skipped	integer	check	parsed skipped count (null if not reported)
+label	check_confidence	enum:exact|pattern	check	exact for Mercury suites; pattern for generic recognition
+label	verdict	string	review	verdict word as written
+label	review_status	string	review	status field of the review
+label	outcome	string	*	outcome token of a Mercury operation
+label	url	string	web-fetch	requested URL
+label	pattern	string	search	search pattern
+label	bytes	integer	*	size of the item in bytes
+label	release	string	release	release version
+label	commit	string	release	commit id
+label	fingerprint	string	mercury-wake,queue,mercury-dispatch	Mercury prompt fingerprint
+label	wake_target	string	mercury-wake,queue	agent the prompt was for
+label	queue_action	enum:queued|drained|dropped	queue	queue transition
+label	lock_name	string	lock	lock file name
+label	lock_action	enum:taken|released|observed	lock	lock transition
+label	baton_status	string	baton	status field of the baton
+label	baton_to	string	baton	to field of the baton
+label	baton_from	string	baton	from field of the baton
+label	binding	enum:exact|heuristic|unmatched	*	how the source was tied to a Mercury launch
+label	binding_evidence	string	*	short description of the binding evidence
+label	task_inference	enum:explicit|baton-interval|none	*	how task_id was established
+label	reasoning_exposure	enum:plain|summary|encrypted|redacted	agent-reasoning	how the source exposes reasoning
+label	gap_reason	enum:truncated|rotated|disappeared|inaccessible|audit-off|store-unwritable|unknown	gap	why coverage is missing
+label	gap_bytes	integer	gap	bytes known missing (null if unknown)
+label	component	string	health	collector or store component
+label	state	enum:ok|lagging|unhealthy|unsafe	health	health state
+label	detail	string	health,gap,correction	human-readable detail
+label	scanner	string	*	secret scanner name and version that flagged this event
+link	derived_from	event-id	*	generic event a specialized kind was derived from
+link	corrects	event-id	*	event a correction supersedes in interpretation
+link	call_id	native-id	*	namespaced native call id
+link	turn_id	native-id	*	namespaced turn or prompt id
+link	parent	event-id	*	event that caused this one
+link	launch	event-id	*	launch event of the session
+link	wake	event-id	*	mercury-wake event this agent turn answers
+flag	possible-secret:private-key	-	*	PEM or OpenSSH private key block
+flag	possible-secret:aws-key	-	*	AWS access key id
+flag	possible-secret:github-token	-	*	GitHub token
+flag	possible-secret:provider-key	-	*	Anthropic/OpenAI style API key
+flag	possible-secret:url-credentials	-	*	user:password@ in a URL
+flag	possible-secret:env-assignment	-	*	secret-looking KEY=value assignment
+coverage	append-stream	-	-	append-only source captured byte-exact by offset
+coverage	immutable-record	-	-	file written once
+coverage	observed-snapshot	-	-	mutable file captured when observed; not every version
+coverage	producer-journal	-	-	record appended by Mercury at the moment of the transition
+source-kind	claude-jsonl	-	-	Claude Code session JSONL
+source-kind	codex-rollout	-	-	codex session rollout JSONL
+source-kind	mercury-journal	-	-	Mercury producer journal
+source-kind	mercury-inbox	-	-	Mercury inbox prompt file
+source-kind	dispatch-log	-	-	state/live/dispatch.log
+source-kind	update-log	-	-	update.log
+source-kind	panes-log	-	-	state/live/panes.log
+source-kind	plan-log	-	-	state/plans/<id>.events.log
+source-kind	collab-snapshot	-	-	observed collaboration file
+source-kind	store	-	-	the audit store itself (gap, health)

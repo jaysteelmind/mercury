@@ -32,6 +32,12 @@ FORENSICS_BIN="${MERCURY_FORENSICS_BIN:-${LIVE_SELF_DIR:+$LIVE_SELF_DIR/}mercury
 # Inline forensic emit lib (slice 3): stub-guarded source so a missing/broken lib is a silent no-op.
 [ -f "${LIVE_SELF_DIR:+$LIVE_SELF_DIR/}mercury-emit.sh" ] && . "${LIVE_SELF_DIR:+$LIVE_SELF_DIR/}mercury-emit.sh" 2>/dev/null || true
 type m_emit >/dev/null 2>&1 || m_emit() { :; }
+# 2026-10-03 — protocol_version: 1: the audit producer journal (bin/mercury-audit-journal.sh), the same
+# stub-guarded sourcing: a missing or broken library is a silent no-op and never changes a caller's result.
+[ -f "${LIVE_SELF_DIR:+$LIVE_SELF_DIR/}mercury-audit-journal.sh" ] && . "${LIVE_SELF_DIR:+$LIVE_SELF_DIR/}mercury-audit-journal.sh" 2>/dev/null || true
+type audit_journal >/dev/null 2>&1 || audit_journal() { :; }
+type audit_store_dir >/dev/null 2>&1 || audit_store_dir() { printf '%s' "${MERCURY_AUDIT_STORE:-${HOME:-/nonexistent}/.local/share/mercury/audit}"; }
+type audit_enabled >/dev/null 2>&1 || audit_enabled() { return 1; }
 # map a dispatch.log leading token to a closed-vocabulary auto-label (best-effort; defaults to noop)
 m_dispatch_outcome() {
   case "${1:-}" in
@@ -271,6 +277,7 @@ dispatch_log() {
   # forensic auto-labeled event for every dispatch (the richest existing insight stream). m_emit is
   # structurally fail-safe; the leading token drives the outcome label.
   m_emit live dispatch "live.dispatch" "$(m_dispatch_outcome "${1:-}")" msg="$*"
+  audit_journal "$COLLAB" mercury-dispatch --content "$*" outcome="${1%% *}"
 }
 
 baton_ledger_file() {
@@ -281,11 +288,18 @@ baton_ledger_file() {
 # state: armed (watched, not yet re-dispatched) | sent (dispatch attempted) | pickup (verified in shard).
 write_baton_ledger() {
   mkdir -p "$LIVE_DIR"
+  local prior=""
+  [ -f "$(baton_ledger_file)" ] && { IFS= read -r prior < "$(baton_ledger_file)" || true; }
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" "$6" > "$(baton_ledger_file)" 2>/dev/null || true
+  audit_journal "$COLLAB" baton --content "prior: $prior"$'\n'"new: $1"$'\t'"$2"$'\t'"$3"$'\t'"$4"$'\t'"$5"$'\t'"$6" \
+    outcome=ledger-"$6" fingerprint="$1" baton_to="$2"
 }
 
 clear_baton_ledger() {
+  local prior=""
+  [ -f "$(baton_ledger_file)" ] && { IFS= read -r prior < "$(baton_ledger_file)" || true; }
   rm -f "$(baton_ledger_file)"
+  audit_journal "$COLLAB" baton --content "prior: $prior"$'\n'"new: (cleared)" outcome=ledger-cleared
 }
 
 read_baton_ledger() {
@@ -427,6 +441,8 @@ write_inbox_prompt_file() {
     printf '%s\n' "$prompt"
   } > "$tmp"
   mv "$tmp" "$file"
+  audit_journal "$COLLAB" mercury-wake --content "$prompt" outcome=inbox-written wake_target="$agent" label="$label" \
+    fingerprint="${expected_fp:--}" cap_key="${cap_key:-handoff}" path="$file"
   printf '%s\n' "$file"
 }
 
@@ -521,6 +537,8 @@ release_queue_lock() {
   rmdir "$(queue_lock_dir "$agent")" 2>/dev/null || true
 }
 
+# The coordinator's instance lock is journaled (taken/released). The per-tick queue and plan locks are not:
+# they are transient mutexes taken every poll while work waits, and every action under them is journaled.
 acquire_instance_lock() {
   local lock
   lock="$(instance_lock_dir)"
@@ -528,10 +546,12 @@ acquire_instance_lock() {
   while ! mkdir "$lock" 2>/dev/null; do
     sleep 0.1
   done
+  audit_journal "$COLLAB" lock lock_name=mercury-live.instance.lock lock_action=taken
 }
 
 release_instance_lock() {
   rmdir "$(instance_lock_dir)" 2>/dev/null || true
+  audit_journal "$COLLAB" lock lock_name=mercury-live.instance.lock lock_action=released
 }
 
 process_is_alive() {
@@ -611,11 +631,41 @@ release_single_instance() {
   release_instance_lock
 }
 
+# drop_first_queue_entry FILE [ACTION REASON]: every removal of a real queued item names its queue action
+# (drained = handed on, dropped = discarded) and its reason; the removed entry is journaled exactly once.
 drop_first_queue_entry() {
-  local file="$1" tmp
+  local file="$1" action="${2:-}" reason="${3:-}" tmp entry=""
+  [ -z "$action" ] || { IFS= read -r entry < "$file" || true; }
   tmp="$(live_temp_file queue-drop)"
   tail -n +2 "$file" > "$tmp" || true
   mv "$tmp" "$file"
+  [ -n "$action" ] && [ -n "$entry" ] && queue_journal_entry "$file" "$entry" "$action" "$reason"
+  return 0
+}
+# queue_journal_replaced FILE AWK-CONDITION [FP]: the entries a coalescing enqueue is about to replace, each
+# journaled as dropped (replaced) before the new entry is journaled as queued.
+queue_journal_replaced() {
+  local file="$1" cond="$2" entry
+  [ -f "$file" ] || return 0
+  while IFS= read -r entry; do
+    [ -n "$entry" ] && queue_journal_entry "$file" "$entry" dropped replaced
+  done <<QUEUE_REPLACED_EOF
+$(awk -F '\t' -v fp="${3:-}" "$cond" "$file" 2>/dev/null)
+QUEUE_REPLACED_EOF
+  return 0
+}
+# queue_journal_entry FILE ENTRY ACTION REASON: one queue record for one queue line (fp TAB cap TAB transport TAB prompt)
+queue_journal_entry() {
+  local agent="${1##*/queued-}" rest fp="" cap="" transport="" tab=$'\t'
+  agent="${agent%.prompts}"
+  # fixed fields by parameter expansion (read with IFS=tab would merge an empty field into its neighbour)
+  rest="$2"
+  if [[ "$rest" == *"$tab"* ]]; then fp="${rest%%"$tab"*}"; rest="${rest#*"$tab"}"
+    if [[ "$rest" == *"$tab"* ]]; then cap="${rest%%"$tab"*}"; rest="${rest#*"$tab"}"
+      transport="${rest%%"$tab"*}"
+    fi
+  fi
+  audit_journal "$COLLAB" queue --content "$2" queue_action="$3" outcome="$4" wake_target="$agent" fingerprint="${fp:-}" cap_key="${cap:-}" transport="${transport:-}"
 }
 
 pane_looks_busy() {
@@ -1335,6 +1385,8 @@ send_prompt_to_agent() {
     fi
   fi
   LAST_DELIVERY_KIND="pane"
+  audit_journal "$COLLAB" mercury-wake --content "$delivery_prompt" outcome=delivered wake_target="$agent" label="$label" \
+    fingerprint="${expected_fp:--}" cap_key="${cap_key:-}" transport="$transport" path="${LAST_INBOX_FILE:-}"
 }
 
 queue_prompt() {
@@ -1351,14 +1403,17 @@ queue_prompt() {
     current_queue="$(queue_file "$agent")"; staged_workflow="$(live_temp_file workflow-queue)"
     printf '%s\t%s\t%s\t%s\n' "$expected_fp" "$cap_key" "$transport" "$prompt" > "$staged_workflow"
     if [ -f "$current_queue" ]; then awk -F '\t' '$2 !~ /^workflow:/' "$current_queue" >> "$staged_workflow"; fi
+    queue_journal_replaced "$current_queue" '$2 ~ /^workflow:/'
     mv "$staged_workflow" "$current_queue"
     release_queue_lock "$agent"
+    audit_journal "$COLLAB" queue --content "$prompt" queue_action=queued wake_target="$agent" fingerprint="$expected_fp" cap_key="$cap_key" transport="$transport"
     return 0
   fi
   if [[ "$cap_key" == team:* ]]; then
     local staged; staged="$(live_temp_file team-queue)"
     printf '%s\t%s\t%s\t%s\n' "$expected_fp" "$cap_key" "$transport" "$prompt" > "$staged"
     if [ -f "$(queue_file "$agent")" ]; then awk -F '\t' '$2 !~ /^team:/' "$(queue_file "$agent")" >> "$staged"; fi
+    queue_journal_replaced "$(queue_file "$agent")" '$2 ~ /^team:/'
     mv "$staged" "$(queue_file "$agent")"
   elif workflow_enabled && [ "$transport" = handoff ]; then
     local staged_handoff; staged_handoff="$(live_temp_file handoff-queue)"
@@ -1366,11 +1421,13 @@ queue_prompt() {
       awk -F '\t' -v fp="$expected_fp" '!($1 == fp && $3 == "handoff")' "$(queue_file "$agent")" > "$staged_handoff"
     fi
     printf '%s\t%s\t%s\t%s\n' "$expected_fp" "$cap_key" "$transport" "$prompt" >> "$staged_handoff"
+    queue_journal_replaced "$(queue_file "$agent")" '$1 == fp && $3 == "handoff"' "$expected_fp"
     mv "$staged_handoff" "$(queue_file "$agent")"
   else
     printf '%s\t%s\t%s\t%s\n' "$expected_fp" "$cap_key" "$transport" "$prompt" >> "$(queue_file "$agent")"
   fi
   release_queue_lock "$agent"
+  audit_journal "$COLLAB" queue --content "$prompt" queue_action=queued wake_target="$agent" fingerprint="$expected_fp" cap_key="$cap_key" transport="$transport"
 }
 
 deliver_or_queue_prompt() {
@@ -1470,7 +1527,7 @@ flush_agent_queue() {
     prompt="$entry"
   fi
   if [[ "$cap_key" == presence:* ]] && current_actionable_handoff_targets "$agent"; then
-    drop_first_queue_entry "$file"
+    drop_first_queue_entry "$file" dropped superseded-by-handoff
     release_queue_lock "$agent"
     printf '%s [mercury-live] suppressed queued presence update for %s: actionable handoff will dispatch\n' \
       "$(date '+%H:%M:%S')" "$agent"
@@ -1479,7 +1536,7 @@ flush_agent_queue() {
   if workflow_enabled; then
     case "$transport" in
       presence|presence-trigger|peer|default)
-        drop_first_queue_entry "$file"; release_queue_lock "$agent"; return 0 ;;
+        drop_first_queue_entry "$file" dropped workflow-suppressed; release_queue_lock "$agent"; return 0 ;;
     esac
   fi
   if queued_handoff_changed "$expected_fp"; then
@@ -1489,7 +1546,7 @@ flush_agent_queue() {
   fi
   case "$handoff_status" in
     0)
-      drop_first_queue_entry "$file"
+      drop_first_queue_entry "$file" dropped stale-handoff
       release_queue_lock "$agent"
       printf '%s [mercury-live] suppressed stale queued handoff for %s\n' "$(date '+%H:%M:%S')" "$agent"
       return 0
@@ -1500,7 +1557,7 @@ flush_agent_queue() {
       ;;
   esac
   if send_prompt_to_agent "$agent" "$prompt" "queued prompt" "$cap_key" "$expected_fp" "$transport"; then
-    drop_first_queue_entry "$file"
+    drop_first_queue_entry "$file" drained delivered
     release_queue_lock "$agent"
     if [ -n "$LAST_INBOX_FILE" ]; then
       printf '%s [mercury-live] delivered queued prompt to %s via pane wake %s\n' \
@@ -1513,20 +1570,20 @@ flush_agent_queue() {
     send_status=$?
   fi
   if [ "$send_status" -eq 5 ]; then
-    drop_first_queue_entry "$file"
+    drop_first_queue_entry "$file" dropped assignment-suppressed
     release_queue_lock "$agent"
     dispatch_log "assignment-suppressed agent=$agent transport=$transport queued=1"
     return 0
   fi
   if [ "$send_status" -eq 4 ]; then
-    drop_first_queue_entry "$file"
+    drop_first_queue_entry "$file" drained recorded-in-inbox
     release_queue_lock "$agent"
     printf '%s [mercury-live] recorded queued prompt for %s in %s (auto input disabled)\n' \
       "$(date '+%H:%M:%S')" "$agent" "$LAST_INBOX_FILE"
     return 0
   fi
   if [ "$send_status" -eq 3 ]; then
-    drop_first_queue_entry "$file"
+    drop_first_queue_entry "$file" dropped at-cap
     release_queue_lock "$agent"
     printf '%s [mercury-live] dropped queued prompt for %s after auto-dispatch cap\n' "$(date '+%H:%M:%S')" "$agent"
     if [ "$transport" = "handoff" ]; then
@@ -1739,6 +1796,8 @@ write_presence_brief() {
     printf 'ownership: context only; HANDOFF.md controls baton ownership and file claims.\n'
   } > "$tmp"
   mv "$tmp" "$(presence_file "$source")"
+  audit_journal "$COLLAB" presence --content-file "$(presence_file "$source")" outcome=brief-written \
+    path="$(presence_file "$source")" fingerprint="$fingerprint"
 }
 
 write_task_brief() {
@@ -3244,12 +3303,47 @@ run_forensics_module() {
   MERCURY_LIVE_DIR="$LIVE_DIR" MERCURY_FORENSICS="$MERCURY_FORENSICS" "$FORENSICS_BIN" run >/dev/null 2>&1 || true
 }
 
+# 2026-10-04 — protocol_version: 1: the audit collector (phase 1c-ii-a). One bounded pass every
+# MERCURY_AUDIT_COLLECT_SECONDS (default 15) over this project, run as a separate process with `|| true`, so a slow
+# or failing collector can never stall or crash the coordinator; the writer it calls is the store's only writer.
+AUDIT_BIN="${MERCURY_AUDIT_BIN:-${LIVE_SELF_DIR:+$LIVE_SELF_DIR/}mercury-audit}"
+audit_collector_enabled() { [ -x "$AUDIT_BIN" ] && audit_enabled; }
+run_audit_collector() {   # the collector itself handles disable (one closing pass) and enable (one skip pass)
+  while true; do
+    "$AUDIT_BIN" collect --project "$COLLAB" >/dev/null 2>&1 </dev/null || true
+    sleep "${MERCURY_AUDIT_COLLECT_SECONDS:-15}"
+  done
+}
+audit_final_pass() {   # one bounded pass at coordinator exit; the rest is caught up at the next start
+  audit_collector_enabled || return 0
+  "$AUDIT_BIN" collect --project "$COLLAB" --seconds 10 >/dev/null 2>&1 </dev/null || true
+}
+# A launch that runs with audit off by the environment leaves only its interval (timestamps and launch id, no
+# content) in state/audit/off.ndjson, so the collector reports it as an audit-off gap instead of silence.
+audit_off_now() { [ "${MERCURY_AUDIT:-1}" = "0" ] || [ -e "$(audit_store_dir)/DISABLED" ] || [ -L "$(audit_store_dir)/DISABLED" ]; }
+audit_register() {   # a running coordinator registers itself, so a switch records this project's positions
+  [ "${MERCURY_AUDIT:-1}" != "0" ] && [ -x "$AUDIT_BIN" ] || return 0
+  "$AUDIT_BIN" "$1" --project "$COLLAB" --pid "$$" --launch "${MERCURY_LAUNCH_ID:-}" --inbox "${MERCURY_INBOX_DIR:-}" >/dev/null 2>&1 </dev/null || true
+}
+audit_off_mark() {   # start|stop while audit is off: a boundary snapshot of this project (packaging/audit/boundary.pl)
+  audit_off_now || return 0
+  [ -x "$AUDIT_BIN" ] || return 0
+  "$AUDIT_BIN" offmark --project "$COLLAB" --action "$1" --launch "${MERCURY_LAUNCH_ID:-}" --inbox "${MERCURY_INBOX_DIR:-}" >/dev/null 2>&1 </dev/null || true
+  return 0
+}
+
 run_feed() {
   claim_single_instance
   # Forensic session id (slice 3): mint once, export so supervised loops + inline emits share it.
   MERCURY_SESSION_ID="${MERCURY_SESSION_ID:-s-$(date -u '+%Y%m%dT%H%M%SZ' 2>/dev/null || printf 'now')-$$}"
   export MERCURY_SESSION_ID
   m_emit live session-start "live.session-started" success session="$MERCURY_SESSION_ID"
+  audit_journal "$COLLAB" launch outcome=start project_id="${MERCURY_PROJECT_ID:-}" session="$SESSION" coordinator_pid="$$" \
+    claude_pane="${MERCURY_CLAUDE_PANE:-}" codex_pane="${MERCURY_CODEX_PANE:-}" workflow="${MERCURY_WORKFLOW:-}"
+  audit_journal "$COLLAB" resume outcome=start agent_name=claude-code pane="${MERCURY_CLAUDE_PANE:-}"
+  audit_journal "$COLLAB" resume outcome=start agent_name=codex pane="${MERCURY_CODEX_PANE:-}"
+  audit_register register
+  audit_off_mark start
   trap 'release_single_instance' EXIT
   trap 'release_single_instance; exit 0' INT TERM
   setup_pipes
@@ -3302,13 +3396,24 @@ run_feed() {
   sup_register baton-reconcile   "watch_baton_reconcile"         ""
   sup_register phase-walker      "watch_phase_walker"            ""
   sup_register presence-trigger  "watch_presence_triggers"       '! workflow_enabled && [ "$PRESENCE_LISTENER" = "1" ] && [ "$PRESENCE_TRIGGER" = "1" ]'
-  sup_register forensics         "run_forensics_module"          '[ "$MERCURY_FORENSICS" = "1" ] && [ -x "$FORENSICS_BIN" ]'
+  # A5 (2026-10-04 — protocol_version: 1): the legacy recorder runs only in an install without the audit module; with the
+  # module, turning audit off captures nothing new by any route (Operator decision).
+  sup_register forensics         "run_forensics_module"          '[ "$MERCURY_FORENSICS" = "1" ] && [ -x "$FORENSICS_BIN" ] && [ ! -x "$AUDIT_BIN" ]'
+  sup_register audit-collector   "run_audit_collector"           'audit_collector_enabled'
   # 2026-09-28 — protocol_version: 1: answer same-network Mercury discovery while this session runs.
   sup_register discovery         "run_discovery_responder"       '[ "${MERCURY_DISCOVERY:-on}" != off ]'
   local i
   for i in "${!SUP_LABELS[@]}"; do sup_spawn "$i"; done
 
   cleanup_run_feed() {
+    if [ -z "${AUDIT_LAUNCH_STOPPED:-}" ]; then   # the EXIT trap may run this a second time after INT/TERM
+      AUDIT_LAUNCH_STOPPED=1
+      audit_journal "$COLLAB" resume outcome=stop agent_name=claude-code pane="${MERCURY_CLAUDE_PANE:-}"
+      audit_journal "$COLLAB" resume outcome=stop agent_name=codex pane="${MERCURY_CODEX_PANE:-}"
+      audit_journal "$COLLAB" launch outcome=stop project_id="${MERCURY_PROJECT_ID:-}" session="$SESSION" coordinator_pid="$$"
+      audit_off_mark stop
+      audit_register unregister
+    fi
     if [ -n "${tail_pid:-}" ]; then
       kill "$tail_pid" 2>/dev/null || true
     fi
@@ -3316,6 +3421,8 @@ run_feed() {
     for p in "${SUP_PIDS[@]}"; do
       if [ -n "$p" ]; then kill "$p" 2>/dev/null || true; fi
     done
+    # one final bounded collector pass, detached so it never delays the coordinator's exit
+    if [ -z "${AUDIT_FINAL_DONE:-}" ]; then AUDIT_FINAL_DONE=1; ( audit_final_pass ) >/dev/null 2>&1 </dev/null & fi
     release_single_instance
   }
   shutdown_run_feed() {

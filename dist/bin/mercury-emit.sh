@@ -63,8 +63,44 @@ m_js() {
   printf '%s' "$s"
 }
 
+# 2026-10-04 — protocol_version: 1: A5 (audit store phase 1c-ii-b). With the audit module installed (its command sits
+# next to this file) nothing is ever written to the legacy telemetry spool. While audit is on (MERCURY_AUDIT is not 0
+# and <store>/DISABLED is absent) the event goes to the bound project's producer journal; while it is off, nowhere
+# (Operator decision: off captures nothing new). Dispatch and plan events are already journaled by their site.
+m_audit_present() { local d="${BASH_SOURCE[0]%/*}"; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; [ -x "$d/mercury-audit" ]; }
+m_audit_active() {
+  [ "${MERCURY_AUDIT:-1}" = "0" ] && return 1
+  local d="${BASH_SOURCE[0]%/*}"; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.
+  [ -x "$d/mercury-audit" ] || return 1
+  type audit_enabled >/dev/null 2>&1 || { [ -f "$d/mercury-audit-journal.sh" ] && . "$d/mercury-audit-journal.sh" 2>/dev/null; }
+  type audit_enabled >/dev/null 2>&1 && type audit_journal >/dev/null 2>&1 || return 1
+  audit_enabled
+}
+m_audit_route() {
+  local subsystem="${1:-}" cp="${2:-}" outcome="${4:-}" collab="${MERCURY_COLLAB:-}" result
+  shift 4 2>/dev/null || true
+  # only into a bound project that already has its state folder: a check of some other folder (an export, a fresh
+  # workspace) must never gain state from being checked
+  [ -n "$collab" ] && [ -d "$collab/state" ] && [ ! -L "$collab/state" ] || return 0
+  case "$outcome" in success|validated) result=pass ;; *) result=fail ;; esac
+  local arg pass="" fail="" failures=""
+  for arg in "$@"; do case "$arg" in pass=*) pass="${arg#pass=}" ;; fail=*) fail="${arg#fail=}" ;; failures=*) failures="${arg#failures=}" ;; esac; done
+  case "$subsystem:$cp" in
+    launcher:L01) audit_journal "$collab" launch outcome=launcher-start "$@" ;;
+    live:session-start) audit_journal "$collab" session-start outcome="$outcome" "$@" ;;
+    live:dispatch|plan:plan-event) : ;;
+    doctor:summary) audit_journal "$collab" check suite=doctor result="$result" passed="$pass" failed="$fail" outcome="$outcome" "$@" ;;
+    verify:check) audit_journal "$collab" check suite=verify result="$result" failed="$failures" outcome="$outcome" "$@" ;;
+    update:log) audit_journal "$collab" check suite=update result="$result" outcome="$outcome" "$@" ;;
+    *) : ;;
+  esac
+  return 0
+}
+
 # real implementation, only ever called inside the isolating subshell of m_emit.
 __m_emit_impl() {
+  # with the audit module installed, the legacy spool is never written: on → the journal, off → nothing (Operator decision)
+  if m_audit_present; then m_audit_active && m_audit_route "$@"; return 0; fi
   m_disabled && return 0
   local subsystem="${1:-unknown}" capture_point="${2:-unknown}" event_type="${3:-unknown}" outcome="${4:-noop}"
   shift 4 2>/dev/null || true

@@ -1,0 +1,326 @@
+#!/usr/bin/env bash
+# 2026-10-03 — protocol_version: 1
+# mercury-audit - the local audit store's switches (phase 1c). Nothing here is ever uploaded.
+#   mercury-audit status    whether the audit journal is on, why, where the store is, and whether the switch
+#                           history agrees with the switch state
+#   mercury-audit disable   turn the audit journal off for this account (persisted: <store>/DISABLED)
+#   mercury-audit enable    turn it back on
+#   mercury-audit collect --project COLLAB   one bounded collector pass (run by the coordinator every 15 s)
+#   mercury-audit verify                     check the whole store (self-consistency; streaming)
+#   mercury-audit timeline|show|query|index  read the store through its derived index (Python 3.8+ with sqlite3)
+# MERCURY_AUDIT=0 in the environment also turns it off. Every switch change is recorded in
+# <store>/switches.ndjson BEFORE the switch state changes, under the store lock, so the collector can record
+# an off interval as a gap (audit-off); a later enable/disable reconciles history and state after any
+# failure. Store: ${MERCURY_AUDIT_STORE:-$HOME/.local/share/mercury/audit}; it is created (with private
+# parent folders) on first use, and refused if it is a link or not private, like the store's writer.
+set -euo pipefail
+SELF_DIR="$(cd "$(dirname "$(perl -e 'use Cwd "realpath"; print realpath($ARGV[0])' -- "${BASH_SOURCE[0]}")")" && pwd -P)"
+STORE_PL="${MERCURY_AUDIT_STORE_PL:-$SELF_DIR/../packaging/audit/store.pl}"
+. "$SELF_DIR/mercury-audit-journal.sh"
+STORE="$(audit_store_dir)"
+
+switch() {   # switch ACTION (disable | enable | status) — everything through the pinned store root, under its lock
+  perl -e '
+    use strict; use warnings;
+    use Fcntl qw(:flock O_RDONLY O_WRONLY O_RDWR O_CREAT O_EXCL O_APPEND O_NOFOLLOW O_NONBLOCK);
+    use POSIX qw(strftime); use JSON::PP (); use Time::HiRes (); use Digest::SHA qw(sha256_hex);
+    my ($store, $action, $envoff, $libdir) = @ARGV;
+    my $JS = JSON::PP->new->canonical;   # byte strings throughout: paths are kept exactly as the filesystem has them
+    my $O_DIRECTORY = eval { Fcntl::O_DIRECTORY() } // 0;
+    sub unsafe { print STDERR "mercury audit: unsafe: $_[0] (nothing was changed)\n"; exit 3 }
+    sub leaf_ok { my ($fh) = @_; my @s = stat $fh; return @s && -f _ && $s[3] == 1 && $s[4] == $< && ($s[2] & 07777) == 0600 }
+    my @r = lstat $store or do { print $envoff ? "audit: off (MERCURY_AUDIT=0 in the environment)\n" : "audit: on\n"; print "store: $store (not created yet)\n"; exit 0 };
+    -l _ and unsafe("$store is a symbolic link");
+    sysopen my $root, $store, O_RDONLY | O_NOFOLLOW | $O_DIRECTORY or unsafe("$store cannot be opened as a folder");
+    my @s = stat $root; -d _ && $s[4] == $< && ($s[2] & 07777) == 0700 or unsafe("$store is not a private folder of this account");
+    chdir $root or unsafe("cannot enter $store");
+    sysopen my $lock, ".lock", O_RDWR | O_NOFOLLOW or unsafe("the store lock cannot be opened");
+    leaf_ok($lock) or unsafe("the store lock is not a private file");
+    local $SIG{ALRM} = sub { print STDERR "mercury audit: the store is busy for more than 60 s; try again\n"; exit 4 }; alarm 60;
+    flock($lock, $action eq "status" ? LOCK_SH : LOCK_EX) or unsafe("cannot lock the store"); alarm 0;
+    # Only complete, valid records are authority. A torn tail (no final newline) or a malformed line is kept as
+    # evidence, counted as damaged, and never read as a transition; the next record starts on its own line.
+    my ($last, $damaged, $torn) = ("", 0, 0); my ($last_r, $last_line); my @switch_records;
+    if (lstat "switches.ndjson") {
+      sysopen my $h, "switches.ndjson", O_RDONLY | O_NOFOLLOW | O_NONBLOCK or unsafe("switches.ndjson is a link or unreadable");
+      leaf_ok($h) or unsafe("switches.ndjson is not a private regular file with one link");
+      local $/; my $d = <$h> // "";
+      $torn = length($d) && substr($d, -1) ne "\n";
+      my @l = split /\n/, $d, -1; pop @l;   # the element after the last newline: empty, or the torn tail
+      for (@l) {   # a transition is a complete line that decodes to exactly the record form
+        my $r = eval { JSON::PP->new->decode($_) };
+        my $ok = ref $r eq "HASH" && !grep({ !/\A(?:action|pid|ts|projects|boundary)\z/ } keys %$r) && defined $r->{action} && !ref $r->{action} && $r->{action} =~ /\A(?:enable|disable)\z/
+          && defined $r->{pid} && !ref $r->{pid} && $r->{pid} =~ /\A[0-9]+\z/ && defined $r->{ts} && !ref $r->{ts} && $r->{ts} =~ /\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{3})?Z\z/
+          && (!exists $r->{projects} || ref $r->{projects} eq "HASH") && (!exists $r->{boundary} || ($r->{action} eq "enable" && ($r->{boundary} // "") eq "after-enable"));
+        if ($ok) { $last = $r->{action}; $last_r = $r; $last_line = $_; push @switch_records, [$r, $_] } else { $damaged++ }
+      }
+      $damaged++ if $torn;
+    }
+    my $off = 0;
+    if (lstat "DISABLED") { -f _ && !-l _ or unsafe("DISABLED is a link or not a regular file"); $off = 1 }
+    # The directory entry of the history file is made durable through the pinned store root itself; a failure
+    # stops the switch before any state change.
+    my $dirsync = sub { $root->sync or do { print STDERR "mercury audit: cannot make the store folder durable: $!\n"; exit 5 } };
+    # A boundary snapshot of every known project (running or not) at the moment of the switch: stream versions and
+    # whole-file digests, read-only (packaging/audit/boundary.pl), so the collector can tell exactly what was
+    # produced while audit was off (Operator decision: never collected).
+    my $positions = sub {
+      my %p; require "$libdir/boundary.pl";
+      opendir(my $d, "projects") or return {};
+      for my $f (sort grep { /\A[0-9a-f]{16}\.json\z/ } readdir $d) {
+        sysopen(my $h, "projects/$f", O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or next; leaf_ok($h) or next;
+        local $/; my $r = eval { JSON::PP->new->decode(<$h> // "") }; close $h;
+        next unless ref $r eq "HASH" && defined $r->{collab} && !ref $r->{collab};
+        $p{ $r->{collab} } = boundary_snapshot($r->{collab}, $store, (defined $r->{inbox} && !ref $r->{inbox} && length $r->{inbox} ? $r->{inbox} : undef));
+        chdir $root or unsafe("cannot re-enter $store");
+      }
+      return \%p;
+    };
+    my $record = sub {
+      my ($a) = @_;
+      sysopen my $h, "switches.ndjson", O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK, 0600 or unsafe("switches.ndjson cannot be opened safely");
+      leaf_ok($h) or unsafe("switches.ndjson is not a private regular file with one link");
+      my $t = Time::HiRes::time();
+      $last_r = { action => $a, pid => 0 + $$, ts => strftime("%Y-%m-%dT%H:%M:%S", gmtime int $t) . sprintf(".%03dZ", int(($t - int $t) * 1000)), projects => $positions->() };
+      $last_r->{boundary} = "after-enable" if $a eq "enable";
+      $last_line = $JS->encode($last_r);
+      my $line = $last_line . "\n";
+      $line = "\n" . $line if $torn;   # terminate the kept fragment first, so this record is its own line
+      my $w = syswrite $h, $line;
+      unless (defined $w && $w == length $line && $h->sync && close $h) { syswrite $h, "\n" if defined $w && $w > 0; print STDERR "mercury audit: cannot record the switch: $!\n"; exit 5 }
+      $torn = 0;
+      $dirsync->();   # a newly created history file is durable only once its folder entry is
+    };
+    my $finish_enable = sub {
+      # The action is durable before DISABLED is removed. Collection remains paused by ENABLING until
+      # every closing snapshot is taken AFTER removal, including writes during the durable-action window.
+      # Any on-period writes racing this closing scan are conservatively excluded, with the gap reported.
+      sysopen(my $pending, "ENABLING", O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600) or unsafe("cannot prepare enable");
+      leaf_ok($pending) or unsafe("unsafe enable marker"); $pending->sync or die "cannot sync enable marker: $!\n"; close $pending; $dirsync->();
+      if (lstat "DISABLED") { unlink "DISABLED" or die "cannot enable: $!\n"; $dirsync->() }
+      my $key = sha256_hex($last_line); my $projects = $positions->();
+      mkdir "enable-boundaries", 0700 unless lstat "enable-boundaries";
+      sysopen(my $d, "enable-boundaries", O_RDONLY | O_NOFOLLOW | $O_DIRECTORY) or die "unsafe enable boundaries\n";
+      my @s = stat $d; -d _ && $s[4] == $< && ($s[2] & 07777) == 0700 or die "unsafe enable boundaries\n";
+      chdir $d or die "cannot enter enable boundaries\n";
+      my $published = 0;
+      if (lstat "$key.json") {
+        sysopen(my $existing, "$key.json", O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or die "unsafe saved enable boundary\n";
+        leaf_ok($existing) or die "unsafe saved enable boundary\n";
+        my $r = eval { local $/; $JS->decode(<$existing>) };
+        ref $r eq "HASH" && ($r->{switch} // "") eq $key && ref $r->{projects} eq "HASH" or die "damaged saved enable boundary\n";
+        $published = 1;
+      }
+      # Atomic publication: a failed write cannot leave a readable partial closure. Retrying safely
+      # takes a later conservative boundary if an earlier attempt did not publish one.
+      unless ($published) {
+        my $tmp = ".$key.$$";
+        sysopen(my $f, $tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600) or die "cannot write enable boundary: $!\n";
+        my $bytes = $JS->encode({ switch => $key, projects => $projects }) . "\n";
+        my $written = syswrite($f, $bytes);
+        defined $written && $written == length($bytes) && $f->sync && close($f) or die "cannot save enable boundary: $!\n";
+        rename($tmp, "$key.json") or die "cannot publish enable boundary: $!\n";
+      }
+      $d->sync or die "cannot sync enable boundary folder: $!\n";
+      chdir $root or die "cannot return to store\n";
+      unlink "ENABLING" or die "cannot finish enable: $!\n"; $dirsync->();
+    };
+    # Recovered history (a complete record written by an earlier attempt whose sync may have failed) is made
+    # durable here, under the lock, before any state change relies on it.
+    my $durable = sub {
+      sysopen my $h, "switches.ndjson", O_RDONLY | O_NOFOLLOW | O_NONBLOCK or do { print STDERR "mercury audit: cannot open the switch history: $!\n"; exit 5 };
+      leaf_ok($h) or unsafe("switches.ndjson is not a private regular file with one link");
+      $h->sync or do { print STDERR "mercury audit: cannot make the switch history durable: $!\n"; exit 5 };
+      close $h;
+      $dirsync->();
+    };
+    my $agree = ($off ? $last eq "disable" : $last ne "disable");
+    if ($action eq "status") {
+      print $envoff ? "audit: off (MERCURY_AUDIT=0 in the environment)\n" : $off ? "audit: off (disabled with mercury audit disable)\n" : "audit: on\n";
+      print "store: $store\n";
+      print "transition: enable is incomplete; collection is paused, retry mercury audit enable\n" if lstat "ENABLING";
+      # A completed enable can lose its closure after ENABLING is removed. Inspect the same required
+      # history the collector uses; optional project diagnostics must not be the only outage signal.
+      my $last_disable = -1;
+      for my $i (0 .. $#switch_records) { $last_disable = $i if $switch_records[$i][0]{action} eq "disable" }
+      for my $i ($last_disable + 1 .. $#switch_records) {
+        my ($r, $line) = @{ $switch_records[$i] }; next unless ($r->{boundary} // "") eq "after-enable";
+        my $ok = eval {
+          chdir $root or die "store";
+          sysopen(my $d, "enable-boundaries", O_RDONLY | O_NOFOLLOW | $O_DIRECTORY) or die "folder";
+          my @s = stat $d; -d _ && $s[4] == $< && ($s[2] & 07777) == 0700 or die "folder mode";
+          chdir $d or die "folder"; my $key = sha256_hex($line);
+          sysopen(my $h, "$key.json", O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or die "closure";
+          leaf_ok($h) or die "closure mode";
+          my $saved = do { local $/; $JS->decode(<$h>) };
+          ref $saved eq "HASH" && ($saved->{switch} // "") eq $key && ref $saved->{projects} eq "HASH";
+        };
+        chdir $root or unsafe("cannot return to store");
+        unless ($ok) { print "transition: enable boundary is incomplete (missing, damaged or unsafe); collection is paused, retry mercury audit enable\n"; last }
+      }
+      print "history: the switch history disagrees with the switch state; run mercury audit ", ($off ? "disable" : "enable"), " to reconcile it\n" unless $agree;
+      print "history: $damaged damaged line(s) are kept in switches.ndjson (an interrupted write); they are not used as transitions\n" if $damaged;
+      # Optional diagnostics must never hold up writers/switches. The switch-state snapshot above is complete.
+      flock($lock, LOCK_UN) or unsafe("cannot release the store lock");
+      my $diagnostic = sub {
+        my ($base, @parts) = @_;
+        sysopen(my $dir, $base, O_RDONLY | O_NOFOLLOW | $O_DIRECTORY) or return undef;
+        my @r = stat $dir; return undef unless -d _ && $r[4] == $<;
+        chdir $dir or return undef;
+        my $leaf = pop @parts;
+        for my $p (@parts) {
+          sysopen(my $next, $p, O_RDONLY | O_NOFOLLOW | $O_DIRECTORY) or return undef;
+          my @s = stat $next; return undef unless -d _ && $s[4] == $<;
+          chdir $next or return undef;
+        }
+        sysopen(my $f, $leaf, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or return undef;
+        return undef unless leaf_ok($f);
+        my $data = "";
+        while (length($data) <= 1048576) { my $n = sysread($f, my $b, 65536); return undef unless defined $n; last unless $n; $data .= $b }
+        return undef if length($data) > 1048576;
+        return $data;
+      };
+      # size is reported only: the store has no limit and nothing is ever pruned
+      my $bytes = 0; require File::Find; File::Find::find({ no_chdir => 1, wanted => sub { my @x = lstat $_; $bytes += $x[7] if @x && -f _ } }, ".");
+      printf "size: %.1f MB (no limit; nothing is pruned)\n", $bytes / 1048576;
+      if (opendir(my $d, "live")) {   # registered projects and their collectors
+        for my $f (sort grep { /\A[0-9a-f]{16}\.json\z/ } readdir $d) {
+          chdir $root or next;
+          my $data = $diagnostic->(".", "live", $f); chdir $root or next;
+          my $r = eval { JSON::PP->new->decode($data // "") };
+          next unless ref $r eq "HASH" && defined $r->{collab} && !ref $r->{collab} && ($r->{pid} // "") =~ /\A[1-9][0-9]*\z/;
+          my $c = $r->{collab}; my $raw = $diagnostic->($c, "state", "audit", "collector-state.json");
+          my $st = eval { JSON::PP->new->decode($raw // "") };
+          my $failraw = $diagnostic->($c, "state", "audit", "journal-failures"); my $fails = defined $failraw ? length $failraw : 0;
+          chdir $root or next;
+          printf "project %s: %s; last pass %s%s%s\n", $c, (kill(0, $r->{pid}) ? "running" : "not running"), (ref $st eq "HASH" ? $st->{last_pass} // "never" : "unavailable (missing or unsafe diagnostics)"),
+            (ref $st eq "HASH" && ($st->{streak} // 0) ? sprintf("; %d failed pass(es): %s", $st->{streak}, $st->{last_error} // "") : ""), ($fails ? "; $fails journal write failure(s)" : "");
+        }
+      }
+    } elsif ($action eq "disable") {
+      if ($off && $agree) { print "audit: already off\n"; exit 0 }
+      if ($last eq "disable") { $durable->() } else { $record->("disable") }   # the history first, durably: never an unrecorded off interval
+      unless ($off) { sysopen my $m, "DISABLED", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600 or unsafe("cannot create DISABLED: $!"); close $m }
+      print "audit: off. Mercury captures nothing new (no audit journal, no collection, no legacy forensic recording) until mercury audit enable; the store is kept.\n";
+    } elsif ($action eq "enable") {
+      my $pending = lstat "ENABLING";
+      if (!$off && $agree && !$pending && ($last_r->{boundary} // "") eq "after-enable") {
+        # A missing or damaged closing snapshot must not turn the advertised retry into a no-op.
+        # Re-enter finish_enable: missing metadata is repaired conservatively; damaged evidence is kept
+        # and refused, with collection paused until it can be repaired explicitly.
+        my $valid = eval {
+          sysopen(my $d, "enable-boundaries", O_RDONLY | O_NOFOLLOW | $O_DIRECTORY) or die "missing boundaries";
+          my @s = stat $d; -d _ && $s[4] == $< && ($s[2] & 07777) == 0700 or die "unsafe boundaries";
+          chdir $d or die "unreadable boundaries";
+          my $key = sha256_hex($last_line);
+          sysopen(my $f, "$key.json", O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or die "missing boundary";
+          leaf_ok($f) or die "unsafe boundary";
+          my $r = do { local $/; $JS->decode(<$f>) };
+          ref $r eq "HASH" && ($r->{switch} // "") eq $key && ref $r->{projects} eq "HASH";
+        };
+        chdir $root or unsafe("cannot return to store");
+        $pending = 1 unless $valid;
+      }
+      if (!$off && $agree && !$pending) { print "audit: already on\n"; exit 0 }
+      if ($last eq "enable" && !$off) { $durable->() } else { $record->("enable") }
+      $finish_enable->();
+      print $envoff ? "audit: enabled, but MERCURY_AUDIT=0 in this environment still keeps it off\n" : "audit: on\n";
+    }
+  ' "$STORE" "$1" "$( [ "${MERCURY_AUDIT:-1}" = "0" ] && printf 1 || printf 0 )" "$SELF_DIR/../packaging/audit"
+}
+
+live_entry() {   # register|unregister COLLAB PID [LAUNCH]: a running coordinator, so a switch can record its positions
+  perl -e '
+    use strict; use warnings; use Fcntl qw(O_RDONLY O_WRONLY O_CREAT O_EXCL O_NOFOLLOW O_NONBLOCK); use Digest::SHA qw(sha256_hex); use JSON::PP ();
+    my ($store, $what, $collab, $pid, $launch, $inbox) = @ARGV;
+    my $O_DIRECTORY = eval { Fcntl::O_DIRECTORY() } // 0;
+    sysopen(my $root, $store, O_RDONLY | O_NOFOLLOW | $O_DIRECTORY) or exit 3; my @s = stat $root; -d _ && $s[4] == $< && ($s[2] & 07777) == 0700 or exit 3;
+    chdir $root or exit 3; mkdir "live", 0700 unless lstat "live";
+    sysopen(my $l, "live", O_RDONLY | O_NOFOLLOW | $O_DIRECTORY) or exit 3; my @t = stat $l; -d _ && $t[4] == $< && ($t[2] & 07777) == 0700 or exit 3; chdir $l or exit 3;
+    my $b = $collab; utf8::encode($b); my $name = substr(sha256_hex($b), 0, 16) . ".json";
+    if ($what eq "unregister") {
+      sysopen(my $h, $name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or exit 0; local $/; my $r = eval { JSON::PP->new->decode(<$h> // "") };
+      unlink $name if ref $r eq "HASH" && ($r->{pid} // "") eq $pid; exit 0;
+    }
+    my $tmp = ".$name.$$"; sysopen(my $f, $tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600) or exit 3;
+    print {$f} JSON::PP->new->canonical->encode({ collab => $collab, pid => 0 + $pid, launch_id => $launch // "" }); close $f or exit 3;
+    rename $tmp, $name or exit 3;
+    # the persistent registry of known projects: a switch snapshots every one of them, running or not
+    chdir $root or exit 3; mkdir "projects", 0700 unless lstat "projects";
+    sysopen(my $pd, "projects", O_RDONLY | O_NOFOLLOW | $O_DIRECTORY) or exit 3; my @u = stat $pd; -d _ && $u[4] == $< && ($u[2] & 07777) == 0700 or exit 3; chdir $pd or exit 3;
+    my $ptmp = ".$name.$$"; sysopen(my $pf, $ptmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600) or exit 3;
+    print {$pf} JSON::PP->new->canonical->encode({ collab => $collab, inbox => $inbox // "" }); close $pf or exit 3;
+    rename $ptmp, $name or exit 3;
+  ' "$STORE" "$@"
+}
+
+prepare_store() {   # create the store's missing parent folders privately, then the store (the writer validates it)
+  perl -e '
+    use strict; my ($store) = @ARGV; my @p; my $d = $store;
+    while (1) { $d =~ s{/+[^/]+/*\z}{} or last; last if $d eq "" || -e $d || -l $d; unshift @p, $d }
+    for (@p) { mkdir $_, 0700 or die "mercury audit: cannot create $_: $!\n" }
+  ' "$STORE"
+  perl "$STORE_PL" init "$STORE"
+}
+
+case "${1:-status}" in
+  status) switch status ;;
+  disable) prepare_store; switch disable ;;
+  enable)
+    if [ ! -e "$STORE" ] && [ ! -L "$STORE" ]; then printf 'audit: already on\n'; exit 0; fi
+    switch enable
+    ;;
+  creation-policy)   # internal: before Mercury starts constructing a new project or copying an import
+    [ "${MERCURY_AUDIT:-1}" != 0 ] || exit 0
+    prepare_store >/dev/null
+    perl "$STORE_PL" creation-policy "$STORE" ;;
+  created)   # internal: successful atomic publication; a token attests uninterrupted on-period construction
+    shift; [ "${1:-}" = --project ] && [ "${3:-}" = --policy ] || exit 2
+    # On failure or a changed policy, never trust the proposed empty boundary. Record the constructed
+    # versions as an uncertain/off interval instead. This also covers an environment-off creation.
+    if [ "${MERCURY_AUDIT:-1}" != 0 ] && [ -n "${4:-}" ]; then
+      if perl "$SELF_DIR/../packaging/audit/collect.pl" --store "$STORE" --project "$2" --observe-only --creation-policy "$4"; then exit 0; fi
+    fi
+    "$SELF_DIR/mercury-audit" offmark --project "$2" --action created --launch "creation-$$"
+    perl "$SELF_DIR/../packaging/audit/collect.pl" --store "$STORE" --project "$2" --observe-only ;;
+  register) shift; [ "${1:-}" = --project ] && [ "${3:-}" = --pid ] || { printf 'usage: mercury audit register --project COLLAB --pid PID [--launch ID] [--inbox DIR]\n' >&2; exit 2; }
+    prepare_store >/dev/null; live_entry register "$2" "$4" "${6:-}" "${8:-}"
+    # Observe before returning so subsequent on-period writes do not become unknown-age backlog.
+    # The writer commits only boundary metadata, subject to the normal switch policy and project lock.
+    if [ -n "${8:-}" ]; then
+      MERCURY_INBOX_DIR="$8" perl "$SELF_DIR/../packaging/audit/collect.pl" --store "$STORE" --project "$2" --observe-only
+    else
+      perl "$SELF_DIR/../packaging/audit/collect.pl" --store "$STORE" --project "$2" --observe-only
+    fi ;;
+  offmark)   # offmark --project COLLAB --action start|stop [--launch ID] [--inbox DIR]: a coordinator running while audit is off
+    shift; [ "${1:-}" = --project ] && [ "${3:-}" = --action ] || exit 2
+    perl -e '
+      use strict; use warnings; use Fcntl qw(O_RDONLY O_WRONLY O_CREAT O_APPEND O_NOFOLLOW O_NONBLOCK); use POSIX qw(strftime); use Time::HiRes qw(time); use JSON::PP ();
+      my ($c, $action, $launch, $inbox, $store, $libdir) = @ARGV; alarm 30;
+      $action =~ /\A(?:start|stop|created)\z/ or exit 2;
+      my $O_DIRECTORY = eval { Fcntl::O_DIRECTORY() } // 0;
+      sysopen(my $root, $c, O_RDONLY | $O_DIRECTORY) or exit 0;
+      require "$libdir/boundary.pl";
+      my $scope = $action eq "created" ? "launch" : ($ENV{MERCURY_AUDIT} // "1") eq "0" ? "launch" : (-e "$store/DISABLED" || -l "$store/DISABLED") ? "global" : "launch";
+      my $snap = boundary_snapshot($c, (-d $store ? $store : undef), (length $inbox ? $inbox : undef));
+      chdir $root or exit 0;
+      for my $d ("state", "audit") { mkdir $d, 0700 unless lstat $d; sysopen(my $h, $d, O_RDONLY | O_NOFOLLOW | $O_DIRECTORY) or exit 0; my @s = stat $h; -d _ && $s[4] == $< or exit 0; chdir $h or exit 0 }
+      my @a = stat "."; ($a[2] & 07777) == 0700 or exit 0;
+      sysopen(my $f, "off.ndjson", O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK, 0600) or exit 0;
+      my @s = stat $f; -f _ && $s[3] == 1 && $s[4] == $< && ($s[2] & 07777) == 0600 or exit 0;
+      my $t = time; (my $l = $launch) =~ s/[^A-Za-z0-9._:-]//g;
+      my $line = JSON::PP->new->canonical->encode({ action => $action, scope => $scope, launch_id => $l, snapshot => $snap, ts => strftime("%Y-%m-%dT%H:%M:%S", gmtime int $t) . sprintf(".%03dZ", int(($t - int $t) * 1000)) }) . "\n";
+      syswrite($f, $line) == length $line or exit 1;
+    ' "$2" "$4" "${6:-}" "${8:-}" "$STORE" "$SELF_DIR/../packaging/audit" ;;
+  unregister) shift; [ "${1:-}" = --project ] && [ "${3:-}" = --pid ] || exit 2; [ -d "$STORE" ] || exit 0; live_entry unregister "$2" "$4" ;;
+  index|timeline|show|query)   # phase 1d: the derived index and the read commands (Python >= 3.8 with sqlite3)
+    if ! command -v python3 >/dev/null 2>&1; then printf 'mercury audit %s needs Python 3.8 or newer with its sqlite3 module; collection and verify do not\n' "$1" >&2; exit 3; fi
+    if ! python3 -c 'import sys, sqlite3; sys.exit(0 if sys.version_info >= (3, 8) else 1)' >/dev/null 2>&1; then printf 'mercury audit %s needs Python 3.8 or newer with its sqlite3 module (found: %s)\n' "$1" "$(python3 --version 2>&1)" >&2; exit 3; fi
+    [ -f "$STORE/inventory.json" ] || { printf 'mercury audit: no audit store at %s yet\n' "$STORE" >&2; exit 3; }
+    exec python3 "$SELF_DIR/../packaging/audit/index.py" --store "$STORE" "$@" ;;
+  verify) perl "$STORE_PL" verify "$STORE" ;;
+  collect)   # one bounded collector pass for a bound project: collect --project COLLAB [--budget BYTES] [--seconds N]
+    shift; exec perl "$SELF_DIR/../packaging/audit/collect.pl" --store "$STORE" "$@" ;;
+  -h|--help|help) awk 'NR > 2 && /^#/ { sub(/^# ?/, ""); print; next } NR > 2 { exit }' "$0" ;;
+  *) printf 'usage: mercury audit status|enable|disable|verify|timeline|show|query|index|collect --project COLLAB\n' >&2; exit 2 ;;
+esac
