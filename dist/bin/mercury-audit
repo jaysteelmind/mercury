@@ -7,7 +7,7 @@
 #   mercury-audit enable    turn it back on
 #   mercury-audit collect --project COLLAB   one bounded collector pass (run by the coordinator every 15 s)
 #   mercury-audit verify                     check the whole store (self-consistency; streaming)
-#   mercury-audit timeline|show|query|index  read the store through its derived index (Python 3.8+ with sqlite3)
+#   mercury-audit timeline|show|query|index|attribution|checks|reviews  read the store through its derived index (Python 3.8+ with sqlite3)
 # MERCURY_AUDIT=0 in the environment also turns it off. Every switch change is recorded in
 # <store>/switches.ndjson BEFORE the switch state changes, under the store lock, so the collector can record
 # an off interval as a gap (audit-off); a later enable/disable reconciles history and state after any
@@ -25,7 +25,7 @@ switch() {   # switch ACTION (disable | enable | status) — everything through 
     use Fcntl qw(:flock O_RDONLY O_WRONLY O_RDWR O_CREAT O_EXCL O_APPEND O_NOFOLLOW O_NONBLOCK);
     use POSIX qw(strftime); use JSON::PP (); use Time::HiRes (); use Digest::SHA qw(sha256_hex);
     my ($store, $action, $envoff, $libdir) = @ARGV;
-    my $JS = JSON::PP->new->canonical;   # byte strings throughout: paths are kept exactly as the filesystem has them
+    my $JS = JSON::PP->new->ascii->canonical;   # escape filesystem byte paths, so UTF-8 readers preserve the same byte values
     my $O_DIRECTORY = eval { Fcntl::O_DIRECTORY() } // 0;
     sub unsafe { print STDERR "mercury audit: unsafe: $_[0] (nothing was changed)\n"; exit 3 }
     sub leaf_ok { my ($fh) = @_; my @s = stat $fh; return @s && -f _ && $s[3] == 1 && $s[4] == $< && ($s[2] & 07777) == 0600 }
@@ -69,8 +69,25 @@ switch() {   # switch ACTION (disable | enable | status) — everything through 
       opendir(my $d, "projects") or return {};
       for my $f (sort grep { /\A[0-9a-f]{16}\.json\z/ } readdir $d) {
         sysopen(my $h, "projects/$f", O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or next; leaf_ok($h) or next;
-        local $/; my $r = eval { JSON::PP->new->decode(<$h> // "") }; close $h;
-        next unless ref $r eq "HASH" && defined $r->{collab} && !ref $r->{collab};
+        local $/; my $bytes = <$h> // ""; close $h; my $r;
+        # Registry writers historically use both JSON UTF-8 and raw-byte encodings. Paths are
+        # filesystem bytes: recover the encoding whose collab matches the registry key, then
+        # remove the Unicode flag so sysopen does not encode those bytes a second time.
+        for my $json (JSON::PP->new->utf8, JSON::PP->new) {
+          my $candidate = eval { $json->decode($bytes) };
+          next unless ref $candidate eq "HASH" && defined $candidate->{collab} && !ref $candidate->{collab};
+          my $ok = 1;
+          for my $key (qw(collab inbox codex_home)) {
+            next unless exists $candidate->{$key};
+            if (!defined $candidate->{$key} || ref $candidate->{$key} || !utf8::downgrade($candidate->{$key}, 1)) { $ok = 0; last }
+          }
+          next unless $ok;
+          my $b = $candidate->{collab}; utf8::encode($b);
+          next unless substr(sha256_hex($b), 0, 16) . ".json" eq $f;
+          $r = $candidate; last;
+        }
+        next unless $r;
+        local $ENV{CODEX_HOME} = $r->{codex_home} if defined $r->{codex_home} && !ref $r->{codex_home} && $r->{codex_home} =~ m{\A/};
         $p{ $r->{collab} } = boundary_snapshot($r->{collab}, $store, (defined $r->{inbox} && !ref $r->{inbox} && length $r->{inbox} ? $r->{inbox} : undef));
         chdir $root or unsafe("cannot re-enter $store");
       }
@@ -231,7 +248,7 @@ switch() {   # switch ACTION (disable | enable | status) — everything through 
 
 live_entry() {   # register|unregister COLLAB PID [LAUNCH]: a running coordinator, so a switch can record its positions
   perl -e '
-    use strict; use warnings; use Fcntl qw(O_RDONLY O_WRONLY O_CREAT O_EXCL O_NOFOLLOW O_NONBLOCK); use Digest::SHA qw(sha256_hex); use JSON::PP ();
+    use strict; use warnings; use Fcntl qw(O_RDONLY O_WRONLY O_CREAT O_EXCL O_NOFOLLOW O_NONBLOCK); use Digest::SHA qw(sha256_hex); use JSON::PP (); use Cwd ();
     my ($store, $what, $collab, $pid, $launch, $inbox) = @ARGV;
     my $O_DIRECTORY = eval { Fcntl::O_DIRECTORY() } // 0;
     sysopen(my $root, $store, O_RDONLY | O_NOFOLLOW | $O_DIRECTORY) or exit 3; my @s = stat $root; -d _ && $s[4] == $< && ($s[2] & 07777) == 0700 or exit 3;
@@ -243,13 +260,13 @@ live_entry() {   # register|unregister COLLAB PID [LAUNCH]: a running coordinato
       unlink $name if ref $r eq "HASH" && ($r->{pid} // "") eq $pid; exit 0;
     }
     my $tmp = ".$name.$$"; sysopen(my $f, $tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600) or exit 3;
-    print {$f} JSON::PP->new->canonical->encode({ collab => $collab, pid => 0 + $pid, launch_id => $launch // "" }); close $f or exit 3;
+    print {$f} JSON::PP->new->ascii->canonical->encode({ collab => $collab, pid => 0 + $pid, launch_id => $launch // "" }); close $f or exit 3;
     rename $tmp, $name or exit 3;
     # the persistent registry of known projects: a switch snapshots every one of them, running or not
     chdir $root or exit 3; mkdir "projects", 0700 unless lstat "projects";
     sysopen(my $pd, "projects", O_RDONLY | O_NOFOLLOW | $O_DIRECTORY) or exit 3; my @u = stat $pd; -d _ && $u[4] == $< && ($u[2] & 07777) == 0700 or exit 3; chdir $pd or exit 3;
     my $ptmp = ".$name.$$"; sysopen(my $pf, $ptmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600) or exit 3;
-    print {$pf} JSON::PP->new->canonical->encode({ collab => $collab, inbox => $inbox // "" }); close $pf or exit 3;
+    print {$pf} JSON::PP->new->ascii->canonical->encode({ collab => $collab, inbox => $inbox // "", codex_home => Cwd::abs_path($ENV{CODEX_HOME} // "$ENV{HOME}/.codex") // ($ENV{CODEX_HOME} // "$ENV{HOME}/.codex") }); close $pf or exit 3;
     rename $ptmp, $name or exit 3;
   ' "$STORE" "$@"
 }
@@ -309,11 +326,11 @@ case "${1:-status}" in
       sysopen(my $f, "off.ndjson", O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK, 0600) or exit 0;
       my @s = stat $f; -f _ && $s[3] == 1 && $s[4] == $< && ($s[2] & 07777) == 0600 or exit 0;
       my $t = time; (my $l = $launch) =~ s/[^A-Za-z0-9._:-]//g;
-      my $line = JSON::PP->new->canonical->encode({ action => $action, scope => $scope, launch_id => $l, snapshot => $snap, ts => strftime("%Y-%m-%dT%H:%M:%S", gmtime int $t) . sprintf(".%03dZ", int(($t - int $t) * 1000)) }) . "\n";
+      my $line = JSON::PP->new->ascii->canonical->encode({ action => $action, scope => $scope, launch_id => $l, snapshot => $snap, ts => strftime("%Y-%m-%dT%H:%M:%S", gmtime int $t) . sprintf(".%03dZ", int(($t - int $t) * 1000)) }) . "\n";
       syswrite($f, $line) == length $line or exit 1;
     ' "$2" "$4" "${6:-}" "${8:-}" "$STORE" "$SELF_DIR/../packaging/audit" ;;
   unregister) shift; [ "${1:-}" = --project ] && [ "${3:-}" = --pid ] || exit 2; [ -d "$STORE" ] || exit 0; live_entry unregister "$2" "$4" ;;
-  index|timeline|show|query)   # phase 1d: the derived index and the read commands (Python >= 3.8 with sqlite3)
+  index|timeline|show|query|attribution|checks|reviews)   # derived evidence views (Python >= 3.8 with sqlite3)
     if ! command -v python3 >/dev/null 2>&1; then printf 'mercury audit %s needs Python 3.8 or newer with its sqlite3 module; collection and verify do not\n' "$1" >&2; exit 3; fi
     if ! python3 -c 'import sys, sqlite3; sys.exit(0 if sys.version_info >= (3, 8) else 1)' >/dev/null 2>&1; then printf 'mercury audit %s needs Python 3.8 or newer with its sqlite3 module (found: %s)\n' "$1" "$(python3 --version 2>&1)" >&2; exit 3; fi
     [ -f "$STORE/inventory.json" ] || { printf 'mercury audit: no audit store at %s yet\n' "$STORE" >&2; exit 3; }
@@ -322,5 +339,5 @@ case "${1:-status}" in
   collect)   # one bounded collector pass for a bound project: collect --project COLLAB [--budget BYTES] [--seconds N]
     shift; exec perl "$SELF_DIR/../packaging/audit/collect.pl" --store "$STORE" "$@" ;;
   -h|--help|help) awk 'NR > 2 && /^#/ { sub(/^# ?/, ""); print; next } NR > 2 { exit }' "$0" ;;
-  *) printf 'usage: mercury audit status|enable|disable|verify|timeline|show|query|index|collect --project COLLAB\n' >&2; exit 2 ;;
+  *) printf 'usage: mercury audit status|enable|disable|verify|timeline|show|query|attribution|checks|reviews|index|collect --project COLLAB\n' >&2; exit 2 ;;
 esac

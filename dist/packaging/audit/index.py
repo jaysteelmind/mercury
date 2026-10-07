@@ -11,8 +11,14 @@
 #   index.py --store STORE query [--kind K] [--label NAME=VALUE]... [--project P] [--json] [--limit N]
 # Requires Python >= 3.8 with sqlite3 (checked by bin/mercury-audit before this runs).
 import errno, fcntl, gzip, hashlib, json, os, re, sqlite3, stat, sys, time, tempfile, uuid, subprocess
+# Reading audit history must not write interpreter caches into installed or exported code.
+sys.dont_write_bytecode = True
+# Also works when the regression harness loads this script by absolute importlib path.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import tasks
+import results
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 4
 
 def die(msg, code=1):
     sys.stderr.write('mercury audit: %s\n' % msg); sys.exit(code)
@@ -287,7 +293,23 @@ def build(store, rebuild=False):
             db.close(); db = sqlite3.connect(':memory:', isolation_level=None)
             db.execute('PRAGMA temp_store=MEMORY'); db.execute('PRAGMA trusted_schema=OFF'); db.executescript(DDL)
             db.execute('INSERT INTO meta VALUES (?,?)', ('store_id', store.store_id)); db.execute('INSERT INTO meta VALUES (?,?)', ('schema', str(SCHEMA_VERSION)))
-        update(store, db); publish(store, ifd, db)
+        update(store, db)
+        # Task associations are interpretations of this validated committed snapshot. Recompute rather
+        # than trusting persisted cache rows or editing the canonical task_id/hash of an older event.
+        attribution = tasks.resolve(store)
+        db.execute('BEGIN')
+        db.execute('DROP TABLE IF EXISTS task_attribution')
+        db.execute('CREATE TABLE task_attribution (event_id TEXT PRIMARY KEY, task_id TEXT, confidence TEXT NOT NULL, interpretation TEXT NOT NULL)')
+        db.executemany('INSERT INTO task_attribution VALUES (?,?,?,?)',
+                       ((eid, a['task_id'], a['confidence'], canon(a)) for eid, a in attribution.items()))
+        db.execute('CREATE INDEX task_attribution_task ON task_attribution(task_id)')
+        checks, reviews = results.resolve(store, attribution)
+        for table, records in (('check_results', checks), ('review_results', reviews)):
+            db.execute('DROP TABLE IF EXISTS ' + table)
+            db.execute('CREATE TABLE ' + table + ' (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, payload TEXT NOT NULL)')
+            db.executemany('INSERT INTO ' + table + ' VALUES (?,?,?)', ((r['id'], r['seq'], canon(r)) for r in records))
+        db.execute('COMMIT')
+        publish(store, ifd, db)
         return db
     finally: os.close(lk); os.close(ifd)
 
@@ -321,7 +343,8 @@ def event_line(store, db, eid):
 def where(args):
     w, p = [], []
     if args.get('project'): w.append('project_id = ?'); p.append(args['project'])
-    if args.get('task'): w.append('task_id = ?'); p.append(args['task'])
+    if args.get('task'): w.append('event_id IN (SELECT event_id FROM task_attribution WHERE task_id = ?)'); p.append(args['task'])
+    if args.get('task-confidence'): w.append('event_id IN (SELECT event_id FROM task_attribution WHERE confidence = ?)'); p.append(args['task-confidence'])
     if args.get('kind'): w.append('kind IN (' + ','.join('?' for _ in args['kind']) + ')'); p.extend(args['kind'])
     if args.get('since'): w.append('COALESCE(ts, ingested) >= ?'); p.append(args['since'])
     for nv in args.get('label', []):
@@ -335,11 +358,34 @@ def main(argv):
     args = {'kind': [], 'label': []}; pos = []; i = 0
     while i < len(rest):
         a = rest[i]
-        if a in ('--project', '--task', '--since', '--limit'): args[a[2:]] = rest[i + 1]; i += 2
+        if a in ('--project', '--task', '--since', '--limit', '--task-confidence', '--status', '--outcome', '--family', '--finding', '--review', '--author', '--disposition', '--verdict', '--record', '--state', '--text', '--failed-at-least'):
+            if i + 1 >= len(rest): die('%s needs a value' % a, 2)
+            args[a[2:]] = rest[i + 1]; i += 2
         elif a in ('--kind', '--label'): args[a[2:]].append(rest[i + 1]); i += 2
-        elif a in ('--json', '--rebuild'): args[a[2:]] = True; i += 1
+        elif a in ('--json', '--rebuild', '--attribution', '--summary'): args[a[2:]] = True; i += 1
         else: pos.append(a); i += 1
+    if args.get('task-confidence') not in (None, 'explicit', 'linked', 'inferred', 'ambiguous', 'unknown'):
+        die('task confidence must be explicit, linked, inferred, ambiguous or unknown', 2)
+    special = {'status','outcome','family','finding','review','author','disposition','verdict','record','state','text','failed-at-least','summary'}
+    if cmd not in ('checks', 'reviews') and special.intersection(args): die('recognition filters require checks or reviews', 2)
+    if cmd in ('checks', 'reviews'):
+        if pos: die('unexpected argument: ' + pos[0], 2)
+        common = {'project','task','task-confidence','since','limit','json','summary','text'}
+        allowed = common | ({'status','outcome','family','failed-at-least'} if cmd=='checks' else {'finding','review','author','disposition','verdict','record','state'})
+        if any(name not in allowed and value for name,value in args.items()): die('unsupported filter for ' + cmd, 2)
+        for name, allowed in (('status', results.STATUSES), ('outcome', results.OUTCOMES), ('disposition', results.DISPOSITIONS), ('verdict', results.VERDICTS)):
+            if args.get(name) is not None and args[name] not in allowed: die('invalid ' + name + ' filter', 2)
+        if args.get('state') not in (None,'recorded','superseded','ambiguous','invalid'): die('invalid state filter', 2)
+        if args.get('record') not in (None,'review','finding','disposition','invalid-review'): die('invalid record filter', 2)
+        for name in ('limit', 'failed-at-least'):
+            if name in args and not re.fullmatch(r'[0-9]{1,9}', args[name]): die(name + ' must be a nonnegative integer', 2)
     db = build(store, rebuild=bool(args.get('rebuild')))
+    if cmd in ('checks', 'reviews'):
+        results.render(db, cmd, args, canon)
+        return 0
+    def attribution(eid):
+        row = db.execute('SELECT interpretation FROM task_attribution WHERE event_id=?', (eid,)).fetchone()
+        return exact(row[0]) if row else tasks.answer()
     limit = int(args.get('limit') or 1000)
     if cmd == 'index':
         n = db.execute('SELECT COUNT(*) FROM events').fetchone()[0]
@@ -349,15 +395,21 @@ def main(argv):
         rows = db.execute('SELECT event_id, seq, COALESCE(ts, ingested), kind, actor, summary FROM events%s ORDER BY seq LIMIT ?' % w, p + [limit]).fetchall()
         for eid, seq, t, kind, actor, summ in rows:
             if args.get('json'):
-                e = event_line(store, db, eid); sys.stdout.write(canon(e) + '\n')
+                e = event_line(store, db, eid)
+                sys.stdout.write(canon({'event': e, 'attribution': attribution(eid)} if args.get('attribution') else e) + '\n')
             else:
-                sys.stdout.write('%d  %s  %-16s %-12s %s\n' % (seq, t, kind, actor, summ))
+                a = attribution(eid)
+                sys.stdout.write('%d  %s  %-16s %-12s %s  [task=%s; %s]\n' % (seq, t, kind, actor, summ, a['task_id'] or '-', a['confidence']))
         return 0
-    if cmd == 'show':
-        if len(pos) != 1: die('usage: mercury audit show EVENT_ID', 2)
+    if cmd in ('show', 'attribution'):
+        if len(pos) != 1: die('usage: mercury audit %s EVENT_ID' % cmd, 2)
         e = event_line(store, db, pos[0])
         if e is None: die('no such event: %s' % pos[0], 1)
+        if cmd == 'attribution':
+            sys.stdout.write(canon(attribution(pos[0])) + '\n'); return 0
         sys.stdout.write(json.dumps(e, sort_keys=True, indent=2, ensure_ascii=False) + '\n')
+        sys.stdout.write('--- task attribution (derived; original event above is unchanged) ---\n')
+        sys.stdout.write(json.dumps(attribution(pos[0]), sort_keys=True, indent=2, ensure_ascii=False) + '\n')
         c = e['content']
         if c.get('blob'):
             b = store.obj('blobs', c['blob'])

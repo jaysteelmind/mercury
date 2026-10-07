@@ -839,6 +839,56 @@ sub cmd_status {
   printf "store %s: %d segments (%d sealed), open %s\n", $inv->{store_id}, scalar @d, scalar(grep { $inv->{days}{$_}{state} eq 'sealed' } @d), open_key($inv) // 'none';
 }
 
+# Internal collector lookup. Only completed captures of the exact native source/generation and
+# session, preceding this read, can supply a tool name. No transcript or collector hint is authority.
+sub cmd_codex_calls {
+  my ($root) = @_;
+  my $input = ''; while (length($input) <= 1048576) { my $n = sysread(STDIN, my $b, 65536); defined $n or die_msg('cannot read call lookup'); last unless $n; $input .= $b }
+  length($input) <= 1048576 or die_msg('call lookup is too large', 2);
+  my ($ok, $q) = decode_exact($input);
+  $ok && ref $q eq 'HASH' && identity_field_ok($q->{identity}) && generation_ok($q->{generation}) && is_int($q->{before}) && $q->{before} >= 0 &&
+    defined $q->{session_id} && !ref $q->{session_id} && $q->{session_id} =~ /\A[A-Za-z0-9_-]{1,128}\z/ &&
+    ref $q->{call_ids} eq 'ARRAY' && @{ $q->{call_ids} } <= 10000 && !grep { !defined $_ || ref $_ || !/\A[A-Za-z0-9_-]{1,256}\z/ } @{ $q->{call_ids} }
+    or die_msg('invalid call lookup', 2);
+  open_store($root, LOCK_EX); load_registry(); my $inv = recover_all(inventory());
+  # A cold lookup walks older captures. Share immutable segment reads while holding the store lock.
+  my %logs_cache; my ($day_key, $day_data); my ($logs_orig, $day_orig) = (\&commit_log_lines, \&read_day_any);
+  no warnings 'redefine';
+  local *commit_log_lines = sub { my ($k) = @_; my $m = $logs_cache{$k} //= [$logs_orig->($k)]; return @$m };
+  local *read_day_any = sub { my ($i, $k) = @_; if (!defined $day_key || $day_key ne $k) { $day_key = $k; $day_data = $day_orig->($i, $k) } return $day_data };
+  my %wanted = map { ("codex-rollout:$q->{session_id}:$_" => $_) } @{ $q->{call_ids} }; my %found;
+  my $before;
+  while (keys %wanted) {
+    my ($r, $k, $logs, $j) = find_source_record($inv, $q->{identity}, $before); last unless $r;
+    validate_source_record($inv, $k, $logs, $j); $before = $r->{n};
+    next unless $r->{capture_generation} eq $q->{generation} && $r->{range}[1] <= $q->{before};
+    my $data = read_day_any($inv, $k); my $start = $j ? $logs->[$j - 1]{day_len} : 0;
+    my (@events, %derived);
+    for my $line (grep { length } split /\n/, substr($data, $start, $r->{day_len} - $start)) {
+      my $e = dec($line, 'call evidence');
+      eval {
+        canon_bytes($e) eq $line or die "noncanonical call evidence\n";
+        check_event($e); chain_hash($e->{prev}, $e) eq $e->{hash} or die "call evidence hash differs\n";
+        if (my $blob = $e->{content}{blob}) {
+          my $b = object_bytes('blobs', substr($blob, 7));
+          defined $b && 'sha256:' . sha256_hex($b) eq $blob && length($b) == $e->{content}{bytes} or die "call evidence blob missing or changed\n";
+          !defined $e->{content}{inline} || enc($e->{content}{inline}) eq preview($b) or die "call evidence preview differs\n";
+        }
+        1;
+      } or damaged($@ =~ s/\n\z//r);
+      next unless $e->{source}{kind} eq 'codex-rollout' && ($e->{session_id} // '') eq $q->{session_id};
+      push @events, $e;
+      if ($e->{kind} eq 'command' || $e->{kind} eq 'file-edit') { $derived{ $e->{links}{derived_from} } = $e->{kind} if defined $e->{links}{derived_from} }
+    }
+    for my $e (reverse @events) {
+      next unless $e->{kind} eq 'tool-call' && defined $e->{links}{call_id} && exists $wanted{ $e->{links}{call_id} };
+      my $call = delete $wanted{ $e->{links}{call_id} };
+      $found{$call} = { tool => $e->{labels}{tool}, kind => $derived{ $e->{event_id} }, event_id => $e->{event_id} };
+    }
+  }
+  print $jout->encode({ calls => \%found }), "\n";
+}
+
 my $cmd = shift // '';
 if ($cmd eq 'init' && @ARGV == 1) { cmd_init(@ARGV) }
 elsif ($cmd eq 'commit' && @ARGV == 2) { cmd_commit(@ARGV) }
@@ -853,4 +903,5 @@ elsif ($cmd eq 'verify-committed-fd' && @ARGV == 1 && $ARGV[0] =~ /\A[0-9]+\z/) 
 elsif ($cmd eq 'creation-policy' && @ARGV == 1) { open_store($ARGV[0], LOCK_SH); print inventory()->{store_id}, '/', policy_now(), "\n" }
 elsif ($cmd eq 'status' && @ARGV == 1) { cmd_status(@ARGV) }
 elsif ($cmd eq 'progress' && @ARGV == 1) { cmd_progress(@ARGV) }
+elsif ($cmd eq 'codex-calls' && @ARGV == 1) { cmd_codex_calls(@ARGV) }
 else { print STDERR "usage: store.pl init|commit|seal|verify|status|progress STORE [FILE|-]\n"; exit 2 }

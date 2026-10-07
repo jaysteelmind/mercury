@@ -489,6 +489,9 @@ with tempfile.TemporaryDirectory(prefix='mercury-ssh-') as temp:
             term.until('IMPORT A PROJECT'); m=term.mark(); term.send(b'\r'); screen=term.until('unavailable',since=m)
             time.sleep(0.5); ts_calls=[json.loads(x) for x in network_log.read_text().splitlines()]
             term.send(b'\x1b'); time.sleep(0.3); term.send(b'\x1b'); rc,screen2=term.finish()
+            # 2026-10-07 — protocol_version: 1: the header can arrive before its diagnostic line.
+            # Check the completed capture, not the snapshot returned at the word "unavailable".
+            screen = screen2
             check('a failed Tailscale lookup is shown as unavailable and never queries the LAN by itself',rc==3
                   and 'Tailscale' in screen and ['ifconfig'] not in ts_calls and ['ip','-4','-o','addr','show','up'] not in ts_calls,(rc,screen[-600:],ts_calls))
             network_log.write_text('')

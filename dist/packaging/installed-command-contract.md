@@ -2100,3 +2100,216 @@ Coverage in `tests/mercury-audit-claude.test.sh` (28 checks):
 - idempotency and a partial last line;
 - the off policy;
 - the launch-prompt journal records.
+
+
+### Audit store: the Codex collector (phase 3)
+
+<!-- 2026-10-06 — protocol_version: 1 -->
+The existing supervised collector also reads native Codex rollouts under
+`${CODEX_HOME:-$HOME/.codex}/sessions/YYYY/MM/DD/rollout-*.jsonl`. CODEX_HOME must be an absolute path.
+These files are read-only. This does not launch Codex or upload data.
+
+- **Project selection:** `packaging/audit/codex.pl` supplies one selector to collection and boundary
+  snapshots. It reads at most 64 KiB of the opening header through the first complete user message.
+  An explicit Mercury identity in developer context must name this exact project and collab; conflicting
+  or foreign identities refuse even if cwd matches a shared repository. Without that identity, matching
+  `session_meta.cwd` is labeled `heuristic`, with no claimed launch id. User/tool quotations do not bind a
+  project. Heuristic matching uses the exact repo or collab path: subdirectories and trailing-slash aliases
+  do not match, and two projects sharing that path may both bind the same heuristic rollout.
+  Incomplete or oversized headers defer with health evidence. There is no inode-only binding cache.
+  The opened source is checked again at use, and a source changed during reading is retried before commit.
+- **Private paths:** only the dated session tree is enumerated. Directory/file links, foreign-owned entries
+  and non-regular files below CODEX_HOME are not followed. Native source identity includes the project
+  and Codex root, preventing cursor reuse between independently bound projects or configured homes.
+- **Inputs and output:** user messages are `agent-input`, or `mercury-wake` when established by a journaled
+  delivery digest or Mercury prompt form. They are never asserted to be human merely because their role
+  is user. Developer/system messages are `startup-doc`; assistant text is `agent-message`, or
+  `agent-reasoning` with `reasoning_exposure=plain` when explicitly in the analysis channel.
+- **Reasoning records:** exposed summary/plain text is retained with its exposure label. An encrypted-only
+  record has no readable text; its opaque native bytes remain raw evidence. Nothing is decrypted or inferred.
+- **Tools:** function and custom calls/results retain their native payloads and namespaced `call_id` links,
+  including when calls and results arrive in separate passes. Known shell calls derive `command` events;
+  apply_patch derives `file-edit`. JavaScript orchestration is not presented as a shell command. A result
+  derives `command-output` with a matching shell call and a recognized native exit-status envelope.
+  A later pass obtains the tool and derived kind from validated committed call evidence through the internal
+  `store.pl codex-calls` lookup, including sealed history; loss of collector or cursor hints does not change
+  the mapping. Lookups require the same source, session and generation, before the result's capture range.
+  Unknown, excluded or prior-generation calls cannot establish attribution. Damaged evidence pauses the
+  pass for retry rather than storing an incomplete mapping. A cold lookup may walk older source captures
+  under the store lock; it creates no new store format, persistent call index or Python dependency.
+- **Unknown records:** metadata, context, compaction, mirror event_msg records, malformed/unsupported items
+  and overlong record fragments remain `unclassified` with byte-exact raw evidence. Mirror messages do not
+  double-count assistant output. Partial final lines wait for completion.
+- **Audit off:** Codex rollouts participate in the same global/environment-off union and writer policy guard.
+  A newly created Mercury project never attests that its independent Codex history began empty. Root
+  observations include project selection, so a later repo attachment cannot inherit another repo's baseline.
+  Registration records the configured Codex home for switch commands run from a different shell.
+  Bound sources use full-prefix hashes; other candidates contribute only dev/inode/size metadata, never
+  their bodies, to boundary snapshots. If such a header becomes eligible later, its unknown-age prefix is
+  conservatively skipped at first observation with a durable gap; later on-period activity resumes.
+  Loss of local hints does not remove those exclusions.
+- **Scope:** active dated rollouts only, not archived_sessions. As with the Claude transcript collector,
+  deletion of a native file does not yet produce a disappeared event. A previously committed copy remains
+  in the store. Task/baton joins and secret flags remain phase 4 work.
+
+`tests/mercury-audit-codex.test.sh` exercises native mappings, source isolation, idempotency, partial and
+oversized records, source races, custom homes, strict off boundaries, unknown projects, real project
+creation and repository rebinding. It is included in the package's release gates.
+
+
+### Audit store: task attribution (phase 4A)
+
+<!-- 2026-10-06 — protocol_version: 1 -->
+The read/index layer derives versioned task associations from **verified committed evidence**. It never
+opens a live transcript or inbox to establish a task, re-collects audit-off data, edits a canonical event,
+or changes its hash. The collector and writer retain their existing Perl-only dependencies. Attribution
+uses the existing Python 3.8+ read/index requirement and is rebuilt from the committed snapshot on every
+read; its SQLite cache is not authority. This includes older committed events and sealed history.
+
+- `mercury audit timeline --task TASK` and `query --task TASK` filter by the derived association. A
+  known inferred association can match, but an ambiguous or unknown one does not. Human rows display
+  the task and confidence, including `unknown` and `ambiguous` when no task is established.
+- `mercury audit attribution EVENT_ID` explains one association as JSON: algorithm `version`, `task_id`
+  or null, `confidence`, `method`, candidate task ids, immediate evidence event ids, and `reason`.
+- `mercury audit query --json --attribution` returns wrappers with separate `event` and `attribution`
+  objects. Ordinary `query --json` remains the exact original canonical event. Its original `task_id`
+  may therefore be null even when a task filter matched the derived view. `show` presents both separately.
+- `--task-confidence explicit|linked|inferred|ambiguous|unknown` filters timeline/query by confidence.
+  For example, `mercury audit query --task-confidence ambiguous --json --attribution` lists conflicts.
+
+Evidence and uncertainty:
+- `explicit`: the event's recorded task, supported document-header metadata, or a Mercury journal/inbox
+  fingerprint declares the task. Arbitrary native prompt text, quoted examples, commands and review body
+  prose are not parsed for task-looking strings. Conflicting declarations remain ambiguous.
+- `linked`: native parent or call relationships, derived-event links, or an exact match to a committed
+  delivery/inbox reference carry an established task. Matching is scoped to home/project/recipient;
+  native relationships also require the same source identity, session and generation. Repeated delivery
+  content for different tasks is ambiguous; timestamps do not choose a convenient match.
+- `inferred`: weaker context such as a review folder, preceding input in the same uninterrupted native
+  source, or a producer-journal baton interval. Inference remains inferred when followed through a call
+  or parent. A new unbound input, native turn boundary or damaged context clears prior source context.
+- `ambiguous`: supported alternatives disagree, or a required set of linked evidence cannot establish
+  one task. Candidate ids and evidence remain visible. `unknown` means there is no usable task evidence.
+
+Results follow the original call rather than a newer prompt or baton, including across collection passes
+and lost hints. Missing or conflicting call/parent evidence is never repaired by attaching the result to
+the current task. Baton fallback requires a source timestamp, the same launch and recipient, and an
+active producer-journal record; closed/cleared batons and observed HANDOFF snapshots do not prove an
+active interval. Recorded audit-off gaps also end this inference; a later explicit task can establish
+new context. No role is inferred from the current team assignment.
+
+Later committed evidence can improve the derived view without altering the old event; the evidence links
+explain the new interpretation. Algorithm changes are versioned. These are rebuildable interpretations,
+not new canonical correction events. Source-order attribution is not proof of causation; unsupported or
+missing native context can leave records unknown. Task-attribution queries reprocess committed metadata;
+no incremental or constant-time performance claim is made. Historical capture limits remain unchanged.
+
+`tests/mercury-audit-tasks.test.sh` covers real collector-to-reader behavior using synthetic sources:
+late results for both agents, native branches, mixed/text-block inputs, uncertain/conflicting evidence,
+source/generation/project/home/recipient isolation, source framing and damaged context, baton limits,
+late evidence, index-cache tampering/rebuild, sealed history, preserved originals and strict audit-off.
+The suite is a package release gate. Check/review verdict recognition, secret flags and export are later
+slices and are not added here.
+
+
+### Audit store: checks and reviews (phase 4B)
+
+<!-- 2026-10-06 — protocol_version: 1 -->
+`mercury audit checks` and `mercury audit reviews` derive searchable results from the verified committed
+snapshot. They never open live logs, recover audit-off bytes, or edit original events/raw/blob evidence.
+The existing Python 3.8+ read dependency applies. Version `check-review-v1` and its SQLite tables are
+rebuildable interpretations, not authority; every read rechecks evidence and rebuilds the view. Existing
+whole-history verification/read cost still applies. Ordinary `query --json` remains the original event.
+
+Examples:
+
+```sh
+mercury audit checks --task TASK --status verified --failed-at-least 1 --json
+mercury audit checks --status claimed --json
+mercury audit checks --summary
+mercury audit reviews --task TASK --finding F1 --json
+mercury audit reviews --author claude-code --verdict needs-revision
+mercury audit reviews --state ambiguous --json
+mercury audit show EVENT_ID
+```
+
+Both commands support `--project`, `--task`, `--task-confidence`, `--since`, `--limit` (default 1000),
+`--text` (case-insensitive search of the interpreted row), `--json` (one object per line) and `--summary`.
+Summary output is JSON and counts **records by status/outcome**, not assertion totals. It applies all
+filters before counting; `--limit` limits listed rows, not the summary. Checks additionally support
+`--status`, `--outcome`, `--family` and `--failed-at-least N`. The last matches a reported failure count
+in any individual summary, without adding nested totals. Reviews additionally support `--finding`,
+`--review`, `--author`, `--disposition`, `--verdict`, `--record` and `--state`. Unsupported combinations
+are refused. Task filters use phase 4A's association and retain its confidence, including uncertainty.
+
+Check status and evidence:
+
+- `attempted`: a recognized native check command without a result; outcome is unknown.
+- `observed`: output exists but complete supported execution evidence is absent. Generic patterns,
+  opaque code wrappers and commands that print/read an old log cannot become verified checks.
+- `verified`: a supported direct invocation, complete recognized output and native exit agree. This
+  means consistency of recorded execution evidence, **not authentication of the runner, independent
+  review, or proof that the code is correct**. A verified run can fail.
+- `claimed`: supported count lines or constrained success/failure statements in an agent message or
+  review. Quoted/code examples are ignored. Claims never turn into execution evidence.
+- `conflicting`: exits, counts or call identities disagree. Actual outcome remains unknown.
+
+Outcomes are `passed`, `failed`, `warnings`, `unknown`, or `incomplete`. Actual `outcome` and the footer's
+`reported_outcome` are separate; a footer without an exit cannot establish success. `counts_basis` is
+`runner-reported` or `agent-reported`. No missing count is invented. Multiple/nested summaries stay in
+`summaries` with top-level `counts: null`; they are not added together. Numeric counts longer than 18
+digits are unsupported and retained only in the original output. Mutation counts use `caught` and
+`escaped`, audit verification uses `events` and `segments`, and memory verification uses `facts`.
+
+Supported direct commands/formats are Mercury `mercury-*.test.sh` suite footers, package build's unique
+matching `SMOKE_START`/`SMOKE_DONE` gates plus terminal `BUILD PASS|FAIL`, doctor lines plus reconciled
+`SUMMARY doctor`, Mercury verification footers, audit-store verification and memory verification.
+Simple `bash`/`sh`, `env -u` and environment assignments are supported; shell evaluation, pipelines,
+compound commands and opaque `functions.exec` code are not verified. Pytest summaries and mutation
+runner JSON lines `{name, rc, caught}` are pattern observations only. Other frameworks remain original
+evidence; this is not an exhaustive natural-language or test-runner parser.
+
+Native calls/results must share home/project/source identity/generation/session and an earlier unique
+call id. Async `write_stdin` output joins a unique active recorded process in the same scope. Injected
+input, colliding process ids, reused calls, known truncation or interruption cannot verify a completion.
+Duplicate native results and derived command/output mirrors do not add runs. Late results retain the
+originating call's task. Each row retains original evidence event ids for `audit show`/`query`.
+
+Review records are `review`, `finding`, `disposition`, or `invalid-review`; states are `recorded`,
+`superseded`, `ambiguous`, or `invalid`. Every decision has `verification: reported`: accepting or resolving
+an issue is a recorded decision, not proof that a fix works. The view preserves author and author basis;
+a declared author is not authenticated identity. Top-level document headers and exact existing headings
+are supported: `status: needs-revision`, `task_id: TASK · status: **needs-revision**`,
+`### F1 — P1: title`, and `## F1 disposition: accepted and implemented`. A legacy disposition without a
+qualified review target remains unresolved. Arbitrary prose never silently approves or closes a finding.
+
+For explicit qualified references, place a top-level fenced JSON block in a collected review document.
+Keep the document's `task_id` in its header; the block does not invent task attribution:
+
+````markdown
+task_id: TASK
+
+```mercury-review
+{"schema":"mercury-review-v1","review_id":"review-B","author":"claude-code","verdict":"needs-revision","findings":[{"id":"F1","severity":"P1","title":"Missing completion"}],"dispositions":[{"review_id":"review-A","finding_id":"F2","action":"resolved","reason":"Rechecked the corrected output"}],"supersedes":["review-A"]}
+```
+````
+
+Required fields are `schema`, `review_id`, `author`, `verdict`. Optional lists are `findings`,
+`dispositions`, `supersedes`; absent lists are empty. IDs use the same bounded identifier grammar as task
+ids. Verdicts: `accepted`, `needs-revision`, `rejected`, `needs-validation`, `comment`, `in-progress`.
+Findings require unique `id`, `severity` (`P0`–`P3` or `note`) and nonempty `title`. Dispositions require
+`review_id`, `finding_id`, `action` (`open`, `accepted`, `rejected`, `deferred`, `resolved`) and `reason`.
+No other fields are accepted; duplicate keys, malformed/unfinished blocks and author/path conflicts
+produce diagnostics rather than approval. Blocks inside quoted/code examples are ignored.
+
+References must resolve uniquely within the same home/project/established task. Missing or duplicate
+targets stay unresolved/ambiguous. Supersession must name a unique review by the same author explicitly;
+it never follows timestamps or the latest file automatically. Cyclic references remain ambiguous.
+Superseded findings stay searchable. Multiple versions reusing one review id can be ambiguous: use a new
+review id per revision with explicit `supersedes`. No global “fixed” conclusion is inferred.
+
+`tests/mercury-audit-results.test.sh` is a package release gate. It exercises real collector/writer/reader
+behavior with synthetic native logs and review files: execution vs claims, conflicting/missing evidence,
+native polling and isolation, recorded counts, review references, malformed/quoted inputs, audit-off,
+cache tampering and unchanged originals. Secret flags, export/doctor integration and later roadmap work
+are separate slices.
