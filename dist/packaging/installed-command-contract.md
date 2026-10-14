@@ -964,6 +964,36 @@ update; inspection failures do. Unrelated sessions, other installations and save
 shutdown, caller survival, durable failure status, last-session shutdown, stale sockets, retained
 checkpoints, foreign processes, candidate failure, dry-run, launch exclusion and pending retry.
 
+### Update progress and bounded checks (2026-10-14 — protocol_version: 1)
+
+Normal terminal updates show stages and an elapsed-time heartbeat every five seconds. The file
+comparison, inventory, provenance and complete command output remain in the private
+`update-run-*/output.log`; `status` records the worker's exit code. `--verbose` displays that full output.
+Redirected/script output stays machine-readable. Deferred applies retain logs too. A staged result is
+labelled staged, never installed. The worker continues if its calling Mercury pane closes.
+
+Verified channel updates use the published export, verify its inventory and run installation checks;
+they do not run the development test battery. Explicit-source and source-role updates still build and
+test the source. Older installed updaters may still rebuild the download. To upgrade such a client
+once, update its distribution clone and run that clone's `./install.sh --upgrade`; subsequent
+`mercury --update` runs use the verified-release path.
+
+`--timeout SECONDS` sets each fetch, release-verification, comparison and installation deadline
+(default 180 seconds). Source builds have a separate `MERCURY_UPDATE_BUILD_TIMEOUT` deadline
+(default 7200 seconds). Each package gate has a `MERCURY_PACKAGE_TEST_TIMEOUT` deadline (default
+900 seconds). Values must be positive seconds; zero does not disable a deadline. A timeout sends
+TERM to that command's private process group, allows cleanup (five seconds; two for an individual
+package gate), then sends KILL and returns 124. These are per-operation limits, not one overall
+update deadline. Package checks emit `SMOKE_WAIT` heartbeats and stop on the first failure. The
+entire failed check output is printed before temporary updater scratch is removed. Standalone failed
+package builds retain their work directory and print its location.
+
+An installation error reports the observed current symlink. It does not assume activation failed or
+claim the old version is unchanged; installer transaction recovery remains authoritative. Tests:
+`tests/mercury-update-progress.test.sh`, `tests/mercury-package-progress.test.sh`, and the existing
+consumer and update-stop suites exercise terminal output, retained logs, timeouts, process isolation,
+fail-fast behavior, release verification and session shutdown.
+
 
 Project menu actions — codex, 2026-09-21, protocol_version: 1:
 `mercury-menu manage` retains numeric output for normal selection; R/D on a user project opens a

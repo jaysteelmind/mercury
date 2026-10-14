@@ -729,8 +729,16 @@ controls where queries are sent; the responder still listens on available IPv4 i
   (`0` means success). Unrelated tmux sessions and other installations are preserved. A failed candidate
   check leaves sessions running; a shutdown failure leaves the current version unchanged. Inventory,
   source classification, installed checks and doctor still run locally before activation. Developer
-  source updates retain the full packaging suite, with named checks and elapsed times. The first
-  update from an older updater may still run that suite once; later channel updates use this faster path.
+  source updates retain the full packaging suite, with named checks, a heartbeat and a stop at the first
+  failure. Terminal updates show concise stages; `--verbose` shows all details. Scripts retain the raw
+  output. Each fetch, verification, comparison and installation has a 180-second deadline, adjustable
+  with `--timeout SECONDS`. Source builds have a separate 7200-second limit
+  (`MERCURY_UPDATE_BUILD_TIMEOUT`) and 900 seconds per check (`MERCURY_PACKAGE_TEST_TIMEOUT`).
+  Timeout cleanup adds up to five seconds. Full failed-check output stays in the update log. A staged
+  update is labelled staged; an installation failure reports where `current` actually points.
+  Older updaters may still run the full suite once. To bypass that old updater, update the distribution
+  clone (`git pull --ff-only origin main` there), then run its `./install.sh --upgrade`.
+  Later channel updates use the faster verified-release path.
   `--defer` keeps sessions running and stages a pending release instead (`<install root>/pending`);
   `--activate-pending` activates only when idle. `--activate-now` publishes immediately while existing
   sessions keep their version. A normal update also verifies and activates an existing pending release

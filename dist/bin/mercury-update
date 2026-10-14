@@ -57,6 +57,7 @@ ORIGINAL_ARGS=("$@")
 SOURCE_EXPLICIT=0; [ -n "${MERCURY_UPDATE_SOURCE:-}" ] && SOURCE_EXPLICIT=1
 WORKSPACE_EXPLICIT=0; { [ -n "${MERCURY_UPDATE_WORKSPACE:-}" ] || [ -n "${MERCURY_INSTALL_WORKSPACE:-}" ]; } && WORKSPACE_EXPLICIT=1
 CHECK=0; FROM=""; REF=""; SAVE=0; ROLE=""; QUIET=0
+OP_TIMEOUT=180
 ACTIVATE_NOW=0; ACTIVATE_PENDING=0; DISCARD_PENDING=0; ROLLBACK=0; TO=""; ALLOW_DOWNGRADE=0; ALLOW_REWIND=0
 STOP_SESSIONS=1
 PRUNE=0; KEEP=3; INCLUDE_LEGACY=0
@@ -102,6 +103,10 @@ Options:
   --project DIR      project directory passed to installed checks (default: cwd)
   --profile NAME     install/check profile (default: generic)
   --version NAME     version directory name (default: update timestamp + source commit)
+  --verbose          show full diagnostic output in a terminal (scripts already receive it)
+  --timeout SECONDS  deadline for each fetch, verification, comparison or install (default: 180)
+                     source builds use MERCURY_UPDATE_BUILD_TIMEOUT (default: 7200);
+                     each build check uses MERCURY_PACKAGE_TEST_TIMEOUT (default: 900)
 EOF
 }
 
@@ -135,6 +140,18 @@ run_mercury_env() {
     -u MERCURY_TRUSTED_CLAUDE_BIN -u MERCURY_TRUSTED_CODEX_BIN -u MERCURY_SOURCE_ROOT \
     MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_HOME="$home" MERCURY_COLLAB="$home" \
     MERCURY_PROJECT="$project" MERCURY_REPO="$project" MERCURY_PROFILE="$profile" "$@"
+}
+
+update_stage() { [ "$CHECK" -eq 1 ] || [ "$DRY_RUN" -eq 1 ] || printf 'UPDATE_PROGRESS phase=%s\n' "$1"; }
+bounded() {
+  local label="$1"; shift
+  perl "$SCRIPT_DIR/mercury-update-session" step "$OP_TIMEOUT" "$label" "$@"
+}
+installation_failure() {
+  # An installer may have committed before a failure/timeout. Report the observed
+  # link, leaving recovery to the installer's transaction journal on the next run.
+  printf '%s; current now points to %s (previously %s); inspect the log before retrying' \
+    "$1" "$(readlink "$CURRENT_LINK" 2>/dev/null || printf missing)" "${OLD_TARGET:-unknown}"
 }
 
 tree_hash() {
@@ -223,6 +240,8 @@ while [ $# -gt 0 ]; do
     --save) SAVE=1; shift ;;
     --role) [ $# -ge 2 ] || die "--role requires NAME"; ROLE="$2"; shift 2 ;;
     --quiet) QUIET=1; shift ;;
+    --verbose) export MERCURY_UPDATE_VERBOSE=1; shift ;;
+    --timeout) [ $# -ge 2 ] || die "--timeout requires SECONDS"; OP_TIMEOUT="$2"; shift 2 ;;
     --activate-now) ACTIVATE_NOW=1; shift ;;
     --defer) STOP_SESSIONS=0; shift ;;
     --activate-pending) ACTIVATE_PENDING=1; shift ;;
@@ -299,6 +318,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+case "$OP_TIMEOUT" in ''|0*|*[!0-9]*) die "--timeout requires positive seconds" ;; esac
+[ "${#OP_TIMEOUT}" -le 6 ] || die "--timeout is too large"
 [ "$DRY_RUN" -eq 0 ] || [ "$CONFIRM" -eq 0 ] || die "--dry-run and --confirm are mutually exclusive"
 
 # ===== consumer verbs (2026-09-09 — protocol_version: 1) ==============================
@@ -405,7 +426,7 @@ fi
 # ---- --discard-pending
 # Read-only and explicit maintenance policies do not inherit the normal apply shutdown policy.
 if [ "$CHECK" -eq 1 ] || [ "$ACTIVATE_NOW" -eq 1 ] || [ "$ACTIVATE_PENDING" -eq 1 ] || [ "$DISCARD_PENDING" -eq 1 ] || [ "$ROLLBACK" -eq 1 ] || [ "$PRUNE" -eq 1 ]; then STOP_SESSIONS=0; fi
-if [ "$STOP_SESSIONS" -eq 1 ] && [ "$DRY_RUN" -eq 0 ] && [ -d "$INSTALL_ROOT" ] &&
+if [ "$verbs" -eq 0 ] && [ "$DRY_RUN" -eq 0 ] && [ -d "$INSTALL_ROOT" ] &&
    { [ "$SOURCE_EXPLICIT" -eq 0 ] || [ "$CONFIRM" -eq 1 ]; } && [ "${MERCURY_UPDATE_WORKER_PID:-}" != "$$" ]; then
   # The worker detaches before taking locks or allocating build scratch. Killing the invoking pane
   # cannot interrupt this update or its cleanup; status/output are durable under the installation.
@@ -433,9 +454,11 @@ activate_dir() { # target expected_current pending_hash logresult [extra install
   [ -x "$INSTALLED_SCRIPT" ] || die "installed installer missing: $INSTALLED_SCRIPT"
   OLD_TARGET="$(readlink "$CURRENT_LINK" 2>/dev/null || printf none)"; INSTALL_DIR="$target"; SOURCE="$target"; SOURCE_COMMIT="$(marker_of "$target" channel_commit)"
   local noop=0; [ "$OLD_TARGET" != "$target" ] || noop=1   # already current: the installer only completes recovery
-  if ! MERCURY_INSTALL_PROFILE="$PROFILE" scrub "$INSTALLED_SCRIPT" "${args[@]}" "$@"; then
-    append_update_log "failed" "$logresult refused; current remained at $OLD_TARGET"
-    die "$logresult refused; current remained at $OLD_TARGET"
+  update_stage activate
+  if ! MERCURY_INSTALL_PROFILE="$PROFILE" scrub perl "$SCRIPT_DIR/mercury-update-session" step "$OP_TIMEOUT" activate "$INSTALLED_SCRIPT" "${args[@]}" "$@"; then
+    local failure; failure="$(installation_failure "$logresult failed")"
+    append_update_log "failed" "$failure"
+    die "$failure"
   fi
   if [ "$(readlink "$CURRENT_LINK" 2>/dev/null || printf none)" != "$target" ]; then
     # the installer deferred (a session became live before publication): the intent is pending
@@ -561,7 +584,7 @@ else
     [ -z "$FROM" ] || die "this host publishes (role=source in $CONF); update it from its source home, not a channel"
     SOURCE="${HOME_SOURCE_DEFAULT:-$(conf_get source)}"; [ -n "$SOURCE" ] || die "role=source but no source= in $CONF"
     if [ "$CHECK" -eq 1 ]; then
-      st="$(run_mercury_env "$SOURCE" "$PROJECT_DIR" "$PROFILE" "$SOURCE/bin/mercury" package status --source "$SOURCE" --installed "$CURRENT_LINK" 2>&1 | sed -n 's/^STATUS .*result=\([a-z-]*\).*/\1/p' | head -n 1)"
+      st="$(run_mercury_env "$SOURCE" "$PROJECT_DIR" "$PROFILE" perl "$SCRIPT_DIR/mercury-update-session" step "$OP_TIMEOUT" compare "$SOURCE/bin/mercury" package status --source "$SOURCE" --installed "$CURRENT_LINK" 2>&1 | sed -n 's/^STATUS .*result=\([a-z-]*\).*/\1/p' | head -n 1)" || st=""
       printf 'UPDATE_CHECK channel=source source=%s result=%s writes=none\n' "$SOURCE" "${st:-unverifiable}"
       case "$st" in up-to-date) exit 0 ;; stale) exit 10 ;; not-installed) exit 12 ;; *) exit 3 ;; esac
     fi
@@ -596,13 +619,23 @@ if [ "$CONSUMER" -eq 1 ]; then
   [ -n "${GIT_SSH_COMMAND:-}" ] || export GIT_SSH_COMMAND='ssh -o BatchMode=yes'
   case "$REF" in refs/*) refspec="$REF" ;; *) refspec="refs/heads/$REF" ;; esac
   fetched=0
-  if scrub git -C "$CACHE" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 fetch -q --no-tags "$CHANNEL" "+$refspec:refs/mercury/candidate" 2>"$WORK/fetch.err"; then fetched=1
-  else case "$REF" in refs/*) ;; *) scrub git -C "$CACHE" fetch -q --no-tags "$CHANNEL" "+refs/tags/$REF:refs/mercury/candidate" 2>>"$WORK/fetch.err" && fetched=1 ;; esac; fi
+  update_stage download
+  if scrub perl "$SCRIPT_DIR/mercury-update-session" step "$OP_TIMEOUT" download git -C "$CACHE" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 fetch -q --no-tags "$CHANNEL" "+$refspec:refs/mercury/candidate" 2>"$WORK/fetch.err"; then fetched=1
+  else
+    fetch_status=$?
+    # A stalled connection must not immediately spend a second deadline trying a tag.
+    if [ "$fetch_status" -ne 124 ]; then
+      case "$REF" in refs/*) ;; *) scrub perl "$SCRIPT_DIR/mercury-update-session" step "$OP_TIMEOUT" download git -C "$CACHE" fetch -q --no-tags "$CHANNEL" "+refs/tags/$REF:refs/mercury/candidate" 2>>"$WORK/fetch.err" && fetched=1 ;; esac
+    fi
+  fi
   if [ "$fetched" -eq 0 ] || ! commit="$(git -C "$CACHE" rev-parse --verify -q 'refs/mercury/candidate^{commit}' 2>/dev/null)" || [ -z "$commit" ]; then
+    cat "$WORK/fetch.err" >&2
     printf 'UPDATE_CHECK channel=%s ref=%s result=fetch-failed installed=%s writes=cache note=%s\n' "$CHANNEL" "$REF" "$(installed_real)" "$(tr '\n' ' ' < "$WORK/fetch.err" | cut -c1-160)"
     exit 11
   fi
-  if ! vout="$(scrub "$PKG" verify-commit "$CACHE" "$commit" 2>&1)"; then
+  update_stage verify
+  if ! vout="$(scrub perl "$SCRIPT_DIR/mercury-update-session" step "$OP_TIMEOUT" verify "$PKG" verify-commit "$CACHE" "$commit" 2>&1)"; then
+    printf '%s\n' "$vout" >&2
     printf 'UPDATE_CHECK channel=%s ref=%s commit=%s result=unverifiable writes=cache reason=%s\n' "$CHANNEL" "$REF" "$commit" "$(printf '%s\n' "$vout" | sed -n 's/.*reason=//p' | head -n 1)"
     exit 3
   fi
@@ -616,7 +649,7 @@ if [ "$CONSUMER" -eq 1 ]; then
     # The cache is disposable; the installed commit is authoritative. Ancestry must be PROVEN: the installed
     # commit must be present (a full fetch of the ref brings every ancestor of the candidate; a missing one
     # means the channel moved backwards or is a different history) and be an ancestor of the candidate.
-    git -C "$CACHE" cat-file -e "$inst_commit^{commit}" 2>/dev/null || scrub git -C "$CACHE" fetch -q --no-tags "$CHANNEL" "$inst_commit" >/dev/null 2>&1 || true
+    git -C "$CACHE" cat-file -e "$inst_commit^{commit}" 2>/dev/null || scrub perl "$SCRIPT_DIR/mercury-update-session" step "$OP_TIMEOUT" ancestry git -C "$CACHE" fetch -q --no-tags "$CHANNEL" "$inst_commit" >/dev/null 2>&1 || true
     if ! { git -C "$CACHE" cat-file -e "$inst_commit^{commit}" 2>/dev/null && git -C "$CACHE" merge-base --is-ancestor "$inst_commit" "$commit" 2>/dev/null; }; then
       if [ "$ALLOW_REWIND" -eq 0 ]; then
         printf 'UPDATE_CHECK channel=%s ref=%s commit=%s result=unverifiable writes=cache reason=rewind installed_commit=%s note=the installed commit is not an ancestor of the channel head (rewind, or a different channel); pass --allow-rewind deliberately\n' "$CHANNEL" "$REF" "$commit" "$inst_commit"
@@ -649,9 +682,9 @@ if [ "$CONSUMER" -eq 1 ]; then
   # Owned, verified staging input: the commit's dist/ extracted from the cache objects; its inventory
   # must equal the commit's manifest BEFORE anything from it executes.
   mkdir -p "$WORK/cand"
-  git -C "$CACHE" archive "$commit" dist | tar -x -C "$WORK/cand" || die "cannot extract the candidate"
+  bounded extract git -C "$CACHE" archive "$commit" dist | bounded extract tar -x -C "$WORK/cand" || die "cannot extract the candidate"
   git -C "$CACHE" cat-file blob "$commit:RELEASE-MANIFEST.tsv" > "$WORK/cand/manifest"
-  "$PKG" inventory "$WORK/cand/dist" 2>/dev/null | cmp -s - "$WORK/cand/manifest" || die "extracted candidate does not match its manifest; nothing executed, nothing installed"
+  bounded verify "$PKG" inventory "$WORK/cand/dist" | cmp -s - "$WORK/cand/manifest" || die "extracted candidate does not match its manifest; nothing executed, nothing installed"
   SOURCE="$WORK/cand/dist"; SOURCE_EXPLICIT=1
   [ -n "$VERSION" ] || VERSION="$CANDIDATE_RELEASE-$(git -C "$CACHE" rev-parse --short "$commit")"
   EXTRA_INSTALL_ARGS=(--release "$CANDIDATE_RELEASE" --channel-commit "$commit" --state-schema "${CANDIDATE_SCHEMA:-1}")
@@ -753,7 +786,8 @@ if [ "$CONFIRM" -eq 1 ]; then
 fi
 
 set +e
-STATUS_OUTPUT="$(run_mercury_env "$SOURCE" "$PROJECT_DIR" "$PROFILE" "$SOURCE/bin/mercury" package status --source "$SOURCE" --installed "$CURRENT_LINK" 2>&1)"
+update_stage compare
+STATUS_OUTPUT="$(run_mercury_env "$SOURCE" "$PROJECT_DIR" "$PROFILE" perl "$SCRIPT_DIR/mercury-update-session" step "$OP_TIMEOUT" compare "$SOURCE/bin/mercury" package status --source "$SOURCE" --installed "$CURRENT_LINK" 2>&1)"
 STATUS_CODE=$?
 set -e
 printf '%s\n' "$STATUS_OUTPUT"
@@ -802,22 +836,24 @@ if [ "$CONSUMER" -eq 1 ]; then
   # reuse this export; source updates must still build and test. Recheck with the installed tool
   # after candidate status execution and immediately before handing the bytes to the installer.
   printf 'UPDATE_PACKAGE mode=prebuilt-release inventory_hash=%s checks=inventory,install\n' "$CANDIDATE_HASH"
-  "$PKG" inventory "$SOURCE" 2>/dev/null | cmp -s - "$WORK/cand/manifest" \
+  bounded verify "$PKG" inventory "$SOURCE" | cmp -s - "$WORK/cand/manifest" \
     || fail_update "candidate changed after verification; nothing installed"
   EXPORT_DIR="$SOURCE"
 else
   printf 'UPDATE_PACKAGE mode=source-build checks=full-package-suite\n'
+  update_stage build
   BUILD_WORK="$(mktemp -d "$INSTALL_ROOT/.update-build.XXXXXX")"
   EXPORT_DIR="$BUILD_WORK/export"
-  if ! run_mercury_env "$SOURCE" "$PROJECT_DIR" "$PROFILE" "$SOURCE/bin/mercury" package build --source "$SOURCE" --output "$EXPORT_DIR"; then
+  if ! run_mercury_env "$SOURCE" "$PROJECT_DIR" "$PROFILE" perl "$SCRIPT_DIR/mercury-update-session" step "${MERCURY_UPDATE_BUILD_TIMEOUT:-7200}" build "$SOURCE/bin/mercury" package build --source "$SOURCE" --output "$EXPORT_DIR"; then
     fail_update "package build failed"
   fi
 fi
 EXPORT_HASH="$(tree_hash "$EXPORT_DIR")"
-if ! MERCURY_INSTALL_PROFILE="$PROFILE" scrub "$EXPORT_DIR/install.sh" --install --confirm --source "$EXPORT_DIR" \
+update_stage install
+if ! MERCURY_INSTALL_PROFILE="$PROFILE" scrub perl "$SCRIPT_DIR/mercury-update-session" step "$OP_TIMEOUT" install "$EXPORT_DIR/install.sh" --install --confirm --source "$EXPORT_DIR" \
   --install-dir "$INSTALL_DIR" --current-link "$CURRENT_LINK" --bin-dir "$BIN_DIR" \
   --workspace "$WORKSPACE_DIR" --project "$PROJECT_DIR" --version "$VERSION" ${EXTRA_INSTALL_ARGS[@]+"${EXTRA_INSTALL_ARGS[@]}"}; then
-  fail_update "install failed; current remained at $OLD_TARGET"
+  fail_update "$(installation_failure 'install failed')"
 fi
 
 if [ "$(readlink "$CURRENT_LINK")" != "$INSTALL_DIR" ]; then

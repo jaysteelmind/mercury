@@ -20,12 +20,70 @@ sub capture {
     local $/; my $s=<$f>//''; close($f); return ($?==0,$s);
 }
 my $mode=shift(@ARGV)//'';
+# 2026-10-14 — protocol_version: 1: bounded operations without an external timeout utility.
+sub progress_interval {
+    my $n=$ENV{MERCURY_UPDATE_PROGRESS_INTERVAL}//5;
+    return $n =~ /\A[1-9][0-9]{0,3}\z/ ? $n : 5;
+}
+if ($mode eq 'step' || $mode eq 'step-log') {
+    my ($limit,$label)=splice(@ARGV,0,2);
+    my $log=$mode eq 'step-log' ? shift(@ARGV) : undef;
+    defined($limit) && $limit =~ /\A[1-9][0-9]{0,5}\z/ && defined($label) &&
+        $label =~ /\A[a-zA-Z0-9_-]+\z/ && @ARGV or fail('step requires positive timeout seconds, label and command');
+    pipe(my $ready,my $ready_writer) or fail('cannot create step handshake');
+    my $signal='';
+    local $SIG{TERM}=sub {$signal='TERM'};
+    local $SIG{INT}=sub {$signal='INT'};
+    my $pid=fork(); defined($pid) or fail('cannot fork step');
+    if (!$pid) {
+        close $ready;
+        $SIG{TERM}='DEFAULT'; $SIG{INT}='DEFAULT';
+        setsid()>=0 or exit 125;
+        print {$ready_writer} "ready\n"; close $ready_writer;
+        if (defined $log) {
+            open STDOUT,'>', $log or exit 125;
+            open STDERR,'>&',\*STDOUT or exit 125;
+        }
+        exec @ARGV; exit 127;
+    }
+    close $ready_writer;
+    my $handshake=<$ready>//''; close $ready;
+    $handshake eq "ready\n" or do {waitpid($pid,0); fail('step could not start its process group')};
+    my $start=time(); my $next=$start+progress_interval();
+    while (1) {
+        # Once cancellation is selected, keep the leader unreaped until the final
+        # group signal. Its reserved PID prevents signalling a reused process group.
+        if ($signal || time()-$start >= $limit) {
+            my $rc=$signal ? ($signal eq 'INT' ? 130 : 143) : 124;
+            print STDERR "UPDATE_TIMEOUT step=$label timed out after ${limit}s\n" unless $signal;
+            kill 'TERM', -$pid;
+            # A source build contains per-check runners. Give those runners time
+            # to terminate their own child groups before ending the outer build.
+            my $grace=($ENV{MERCURY_UPDATE_STEP_KIND}//'') eq 'smoke' ? 2 : 5;
+            my $end=time()+$grace; sleep .05 while time()<$end;
+            kill 'KILL', -$pid;
+            waitpid($pid,0);
+            exit $rc;
+        }
+        if (waitpid($pid,WNOHANG)==$pid) {
+            my $status=$?; exit(($status & 127) ? 128+($status & 127) : $status>>8);
+        }
+        if (time()>=$next) {
+            my $prefix=($ENV{MERCURY_UPDATE_STEP_KIND}//'') eq 'smoke' ? 'SMOKE_WAIT' : 'UPDATE_WAIT';
+            print STDERR "$prefix step=$label elapsed_seconds=".int(time()-$start)." timeout_seconds=$limit\n";
+            $next=time()+progress_interval();
+        }
+        sleep .1;
+    }
+}
 if ($mode eq 'run') {
     my $root=shift @ARGV; @ARGV && -d $root && !-l $root or fail('worker requires a real installation directory and command');
     umask 0077;
     my $dir=tempdir('update-run-XXXXXXXX',DIR=>$root,CLEANUP=>0);
     open(my $log,'> :raw',"$dir/output.log") or fail("worker log: $!"); close $log;
-    print "UPDATE_WORKER log=$dir/output.log status=$dir/status note=Mercury sessions will close after verification; this worker survives session closure\n";
+    my $human=-t STDOUT && ($ENV{MERCURY_UPDATE_VERBOSE}//'0') ne '1';
+    print $human ? "Updating Mercury\nDetails: $dir/output.log\n" :
+        "UPDATE_WORKER log=$dir/output.log status=$dir/status note=This worker survives session closure\n";
     STDOUT->flush;
     my $monitor=fork(); defined($monitor) or fail('cannot fork update monitor');
     if (!$monitor) {
@@ -50,16 +108,53 @@ if ($mode eq 'run') {
     }
     open(my $reader,'< :raw',"$dir/output.log") or fail('cannot follow update log');
     STDOUT->autoflush(1);
+    my ($pending,$phase,$outcome,$error)=('','Checking for updates','','');
+    my $start=time(); my $next=$start+progress_interval();
+    my %labels=(download=>'Downloading release',verify=>'Verifying release',compare=>'Checking installation',
+        build=>'Validating source',install=>'Installing update',activate=>'Activating update');
+    my $line=sub {
+        my ($s)=@_; $s =~ s/[\x00-\x1f\x7f-\x9f]//g;
+        if ($s =~ /^UPDATE_PROGRESS phase=(\w+)/ && exists $labels{$1}) {
+            $phase=$labels{$1}; print "$phase...\n";
+        } elsif ($s =~ /^SMOKE_START step=([\w-]+)/) {
+            $phase="Checking $1"; print "$phase...\n";
+        } elsif ($s =~ /^UPDATE PASS(?: |$)/) { $outcome='Update complete'; }
+        elsif ($s =~ /^UPDATE result=up-to-date/) { $outcome='Mercury is already up to date'; }
+        elsif ($s =~ /^UPDATE result=(?:staged|pending-exists)/) { $outcome='Update staged; run mercury update --activate-pending when ready'; }
+        elsif ($s =~ /^UPDATE_CHECK .*result=(fetch-failed|unverifiable)/ ||
+               $s =~ /^(?:mercury-update:|mercury update sessions:|UPDATE_TIMEOUT |INSTALL.*FAIL|GENERIC_SMOKE FAIL)/) {
+            $error=substr($s,0,1000);
+        }
+    };
+    my $consume=sub {
+        my ($chunk)=@_;
+        if (!$human) { print $chunk; return }
+        $pending.=$chunk;
+        while ($pending =~ s/\A([^\n]*)\n//) {$line->($1)}
+        # Only display bounded diagnostic lines; the complete bytes stay in the log.
+        $pending=substr($pending,-8192) if length($pending)>8192;
+    };
     while (1) {
-        while (sysread($reader,my $chunk,8192)) { print $chunk }
+        while (sysread($reader,my $chunk,8192)) { $consume->($chunk) }
         last if waitpid($monitor,WNOHANG)==$monitor;
+        if ($human && time()>=$next) {
+            print "$phase — still working (".int(time()-$start)."s elapsed)\n";
+            $next=time()+progress_interval();
+        }
         sleep .1;
     }
-    while (sysread($reader,my $chunk,8192)) { print $chunk }
+    while (sysread($reader,my $chunk,8192)) { $consume->($chunk) }
+    $line->($pending) if $human && length($pending);
     open(my $status,'<',"$dir/status") or fail("worker interrupted; inspect $dir/output.log");
-    my $rc=<$status>; chomp $rc; exit $rc;
+    my $rc=<$status>; chomp $rc;
+    if ($human) {
+        print $rc ? "Update failed during $phase\n" : ($outcome || 'Update operation finished')."\n";
+        print "$error\n" if $rc && length($error);
+        print "Details: $dir/output.log\n";
+    }
+    exit $rc;
 }
-$mode eq 'stop' && @ARGV==2 or fail('usage: mercury-update-session run ROOT COMMAND... | stop CURRENT WORKSPACE');
+$mode eq 'stop' && @ARGV==2 or fail('usage: mercury-update-session run ROOT COMMAND... | step SECONDS LABEL COMMAND... | stop CURRENT WORKSPACE');
 my ($current,$workspace)=@ARGV;
 my $root; # Use the containing directory of current, not the target of its symlink.
 $current =~ m{\A(/.*)/[^/]+\z} or fail('current link must be absolute');
