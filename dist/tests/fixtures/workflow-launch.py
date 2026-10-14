@@ -15,6 +15,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-workflow-launch-') as td:
         MERCURY_LIVE_POLL_SECONDS='1',MERCURY_BATON_RECONCILE_SECONDS='1',
         MERCURY_BATON_BACKOFF_BASE_SECONDS='1',MERCURY_BATON_BACKOFF_MAX_SECONDS='2',
         MERCURY_HANDOFF_STABLE_SECONDS='0',MERCURY_CODEX_SUBMIT_VERIFY_SECONDS='0.05')
+    env['MERCURY_ASSIGNMENT_RETRY_SECONDS']='1'
     def script(name,text):
         p=tools/name;p.write_text('#!/bin/sh\n'+text+'\n');p.chmod(0o755);return str(p)
     script('tmux','if [ "$1" = send-keys ]; then printf "%s\\n" "$*" >> '+shlex.quote(str(h/'keys'))+'; fi\nexec '+shlex.quote(shutil.which('tmux'))+' -S '+shlex.quote(str(socket))+' -f /dev/null "$@"')
@@ -73,6 +74,32 @@ with tempfile.TemporaryDirectory(prefix='mercury-workflow-launch-') as td:
         check('reviewer findings return automatically to lead',wait(lambda:'ack ' in (h/'codex/accepted').read_text()))
         wf('codex','complete');before={a:len(inputs(a)) for a in agent_env};time.sleep(3)
         check('completion stops all work wakes',all(len(inputs(a))==before[a] for a in agent_env))
+        # Managed review with real idle chrome, a missed role acknowledgement, and a
+        # successful return to its original owner despite changed standing roles.
+        (c/'HANDOFF.md').write_text('protocol_version: 1\ntask_id: managed\nfrom: operator\nto: codex\nstatus: in-progress\nclaimed_files: none\n')
+        for a in agent_env:
+            (c/'notes'/a).mkdir(parents=True,exist_ok=True)
+            (c/'notes'/a/'review.md').write_text('Independent evidence and checkpoint.\n')
+        wf('codex','start','managed','--operator-request','Implement and review this task.')
+        state=json.loads(wf('codex','status'))
+        (h/'claude-code/mode').write_text('footer');time.sleep(.4)
+        result=json.loads(wf('codex','review','--expect-request',state['request_id'],'--artifact','notes/codex/review.md'))
+        rid=result['request_id']
+        check('managed review reaches idle Claude with update and context footers',wait(lambda:rid in (h/'claude-code/accepted').read_text()))
+        (h/'claude-code/accept-role').touch()
+        old={a:len(inputs(a)) for a in agent_env}
+        rev=json.loads(must(str(src/'bin/mercury-team'),'status',extra=binding))['revision']
+        must(str(src/'bin/mercury-team'),'set','claude-code','--expect-revision',str(rev),'--operator-request','Claude leads now.',extra=binding)
+        check('missed role acknowledgement retries beyond the old dispatch cap',wait(lambda:len(inputs('codex'))>=old['codex']+4,18))
+        (h/'codex/accept-role').touch()
+        check('acknowledging changed roles restores active workflow',wait(lambda:json.loads(wf('codex','status'))['phase']=='active'))
+        # Re-acknowledgement must bind to the new assignment epoch.
+        check('pending review obtains receipt under the new roles',wait(lambda:run(str(src/'bin/mercury-workflow'),'received','claude-code',extra=agent_env['claude-code']).returncode==0))
+        returned=json.loads(wf('claude-code','return','--expect-request',rid,'--artifact','notes/claude-code/review.md','--outcome','accepted'))
+        check('passing review returns automatically to its existing task owner',wait(lambda:returned['request_id'] in (h/'codex/accepted').read_text()))
+        wf('codex','accept','--expect-request',returned['request_id'],'--artifact','notes/codex/review.md')
+        time.sleep(2);before={a:len(inputs(a)) for a in agent_env};time.sleep(3)
+        check('completed review and role acknowledgements leave both agents quiet',all(len(inputs(a))==before[a] for a in agent_env))
     finally:
         if sys.exc_info()[0]:
             print('KEYS: '+(h/'keys').read_text() if (h/'keys').exists() else 'no keys')

@@ -76,12 +76,13 @@ Follow STARTUP's exact workflow commands. The lead records the actual Operator i
 Pause, completion and done/blocked checkpoints stop automatic restart. Existing autonomous review
 plans remain available and use their plan ID as the authorization scope.
 
-Authorization is distinct from transport. An authorized lead passes work by writing HANDOFF; the
-coordinator retries until its recipient records `workflow ack REQUEST_ID` for that exact revision,
-before marking it in progress. Incidental mentions in logs never count as acceptance. Stale wakes
+Authorization is distinct from transport. For ordinary tasks the authorized owner uses the managed
+review/return/transfer operations in STARTUP. The coordinator retries until the recipient records
+`workflow ack REQUEST_ID` for that exact request and current assignment; use `progress` to record work. Incidental mentions in logs never count as acceptance. Stale wakes
 and receipts grant nothing. The reviewer returns findings through the same HANDOFF mechanism; no
 Operator relay or blank prompt is needed. Routine acknowledgements stay in local logs without wakes.
-Mode and role notices still deliver, but active agents must refresh readiness after assignment changes.
+Mode and role notices retry until their exact assignment is acknowledged. Active agents reload context;
+standby agents checkpoint and pause before acknowledging. A role change never grants a new task.
 Shutdown/document-save requests keep their own explicit receipt and acknowledgement contracts.
 The initial registration first job retains its existing authorization; on a returning competition,
 both read only permitted common/own context, then the coordinator asks whether to finish it.
@@ -189,14 +190,21 @@ ONLY your own $MERCURY_COLLAB/memory/INDEX.<agent>.md shard; never edit the othe
 
 ## Handoff
 For Mercury application implementation, a self-addressed Codex in-progress baton records implementation
-ownership. Claude may review concurrently on an explicit peer request in its own review files, without
-taking that implementation baton. A needs-validation handoff transfers the review task to Claude, who
-returns findings to Codex for final disposition. Existing coordinator dispatch semantics stay unchanged.
+ownership. Claude reviews an explicit durable review request in its own files. In workflow mode use
+`workflow review` to schedule it and `workflow return` for both passing and revision outcomes.
+A log-only peer request does not schedule a review. The requesting owner records final disposition
+through `workflow accept`; receipt and review completion are separate from whole-task acceptance.
+Role switches preserve this unfinished cycle and file claims. Transfer unfinished ordinary work only
+through the owner checkpoint/transfer operation described in STARTUP. Autonomous plans retain their
+existing generation and evidence checks.
 
-HANDOFF.md = current baton only, edited only by the baton holder or Operator. Required fields:
+HANDOFF.md = current baton only. Managed requests are published by workflow commands; do not edit
+their fields alongside that writer. Legacy/plan batons are edited only by their holder, coordinator
+or Operator. A durable pending managed transition recovers after interruption and refuses conflicting
+external edits. Required legacy fields:
 protocol_version, task_id, from, to, repo, working_tree, branch, task, status, claimed_files,
 acceptance_criteria, artifacts, verification, baseline, blocked_reason (when blocked), next, updated.
-States: ready->in-progress->needs-validation|blocked|needs-revision; needs-validation->done|
+Legacy states: ready->in-progress->needs-validation|blocked|needs-revision; needs-validation->done|
 needs-revision (validator/Operator, or Codex under the Mercury application assignment above, may set done); needs-revision->ready|in-progress;
 blocked->ready|done after resolution/Operator. Log history only in $MERCURY_COLLAB/log/handoff.<agent>.md.
 

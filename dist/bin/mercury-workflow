@@ -15,4 +15,4 @@ ID="$(mercury_record_raw_field "$COLLAB/project.md" project_id)"
 [ -z "${MERCURY_PROJECT_ID:-}" ] || [ "$ID" = "$MERCURY_PROJECT_ID" ] || fail 'project identity conflict'
 mercury_project_validate "$COLLAB" "$ID" "$ROOT" allow-missing-repo || fail 'invalid project record'
 TEAM="$("$APP/bin/mercury-team" status)" || fail 'valid registered team state required'
-MERCURY_WORKFLOW_TEAM="$TEAM" exec perl "$APP/packaging/workflow.pl" "$COLLAB" "$ID" "$@"
+MERCURY_WORKFLOW_TEAM="$TEAM" MERCURY_WORKFLOW_TEAM_BIN="$APP/bin/mercury-team" exec perl "$APP/packaging/workflow.pl" "$COLLAB" "$ID" "$@"

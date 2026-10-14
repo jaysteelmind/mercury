@@ -274,6 +274,30 @@ mercury_record_raw_field "$2/project.md" state},'mercury-panel',"$app/bin/mercur
   my $plan=readfile("$collab/state/plans/$active.state.tsv")//'';my ($meta)=grep{/^_plan\t/}split /\n/,$plan;my @m=split /\t/,$meta//'';
   if(@m>=4 && $m[3] eq $active && $m[1] =~ /^(paused|aborted|complete|operator-review)$/){$s->{stage}='PLAN '.uc($m[1]);$s->{delivery}=signal_value('PARKED','muted');$s->{next}='Operator';$s->{attention}=signal_value($s->{stage},'muted','Automatic dispatch is parked')}
  }
+ # Use the same authorization/progress diagnostics as the coordinator. A ledger
+ # receipt alone does not prove that a review is progressing or roles are ready.
+ if($launch && defined($tv) && -f "$collab/state/workflow.json") {
+  local $ENV{MERCURY_WORKFLOW_TEAM}=$tv;local $ENV{MERCURY_LAUNCH_ID}=$launch;local $ENV{MERCURY_AGENT}='';
+  my $wv=command(.8,'perl',"$app/packaging/workflow.pl",$collab,$id,'status');my $w=defined($wv)?eval{$json->decode($wv)}:undef;
+  if(ref($w) eq 'HASH') {
+   $s->{workflow}=$w;
+   if(my $b=$w->{blocker}) {
+    my %labels=('assignment-unacknowledged'=>'ASSIGNMENT PENDING','progress-stalled'=>'PROGRESS STALLED',
+     'handoff-publication-pending'=>'HANDOFF RECOVERING','handoff-conflict'=>'HANDOFF CONFLICT',
+     'task-mismatch'=>'TASK MISMATCH','task-not-authorized'=>'WAITING FOR TASK',
+     'task-completion-unrecorded'=>'COMPLETION PENDING','task-blocked'=>'TASK BLOCKED','handoff-invalid'=>'HANDOFF INVALID');
+    my $label=$labels{$b->{code}}//'WORKFLOW BLOCKED';my $tone=$b->{code} eq 'task-not-authorized'?'muted':'amber';
+    $s->{delivery}=signal_value($label,$tone,$b->{detail});$s->{attention}=signal_value($label,$tone,$b->{detail});
+   }elsif(my $d=$w->{delivery}) {
+    $s->{delivery}=signal_value(uc($d->{stage}),'cyan',"$d->{kind}: ".($names{$d->{to}}//$d->{to}));
+   }
+   if(@{$w->{transport_blocks}//[]}) {
+    my $detail=join('; ',map {"$_->{agent}: $_->{reason}"} @{$w->{transport_blocks}});
+    $s->{delivery}=signal_value('INPUT BLOCKED','amber',$detail);
+    $s->{attention}=signal_value('INPUT BLOCKED','amber',$detail) unless $w->{blocker};
+   }
+  }else{$s->{delivery}=signal_value('WORKFLOW UNAVAILABLE','amber','Inspect mercury workflow status')}
+ }
  my $rt=runtime();$s->{$_}=$rt->{$_} for qw(coordinator agents);
  if($s->{coordinator}{tone} eq 'red'){$s->{attention}=signal_value('COORDINATOR UNAVAILABLE','red','Check the Mercury log pane')}
  for(qw(codex claude-code)){if($s->{agents}{$_}{tone} eq 'red'){$s->{attention}=signal_value(uc($names{$_}).' '.$s->{agents}{$_}{label},'red','The agent process is not running; inspect its pane')}}

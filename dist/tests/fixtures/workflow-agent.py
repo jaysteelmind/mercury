@@ -11,6 +11,7 @@ while True:
     if new!=mode or redraw:
         mode=new;redraw=False
         if mode=='busy':screen='Working (1s · esc to interrupt)'
+        elif mode=='footer':screen='❯ '+draft+'\r\n─────────────────\r\n  ⏵⏵ bypass permissions on\r\n  ✔ Update installed · Restart to update\r\n  new task? /clear to save 254.1k tokens'
         elif a=='claude-code':screen='❯ '+draft+'\r\n? for shortcuts'
         else:screen='› '+draft+'\r\ngpt-test ready'
         sys.stdout.write('\x1b[2J\x1b[H'+screen);sys.stdout.flush()
@@ -26,6 +27,8 @@ while True:
             text=Path(m[1]).read_text();cmd=None
             if 'mercury workflow ask' in text:cmd=['ask']
             if 'mercury workflow continue' in text:cmd=['continue']
+            assignment=re.search(r'mercury workflow ready --expect-assignment ([0-9a-f]{64})',text)
+            if assignment and (c/'accept-role').exists():cmd=['ready','--expect-assignment',assignment[1]]
             m=re.search(r'mercury workflow ack ([0-9a-f]{64})',text)
             if m and (c/'accept').exists():cmd=['ack',m[1]]
             if cmd:

@@ -1244,6 +1244,49 @@ Historical current-task presence summaries are not lifecycle authorization; work
 private-tmux returning-project startup with inert agents, safe busy-pane delivery, missing receipts,
 retries and quiet completion. It is a mandatory package setup gate. No model or live home is used.
 
+<!-- 2026-10-14 — protocol_version: 1 -->
+### Handoff and assignment hardening
+`team status` exposes `assignment_revision`, an operational epoch persisted with role/mode changes;
+older records derive the initial epoch from their retained history.
+A switch A→B→A invalidates old readiness/receipts; reaffirmed roles and competition submissions do not.
+`ready --expect-assignment ID` refuses stale role notices. Both agents may acknowledge orientation or
+stand-down, while only the required active set authorizes work. `oriented AGENT` checks that exact epoch.
+Team notices observed in the current launch retry every 30 seconds until acknowledged, coalescing one
+queued assignment; initial bootstrap does not gain a role wake loop. Enqueue failure propagates, so it
+cannot falsely advance last-notified state. Known Claude update/context footers below the input separator
+are idle chrome. Unknown dialogs and real drafts still block input. Queue diagnostics count the actual file.
+
+`workflow review --expect-request ID --artifact FILE`, `return ... --outcome accepted|needs-revision`,
+`transfer --expect-request ID --to AGENT --checkpoint FILE`, `progress --expect-request ID --checkpoint FILE`
+and `accept --expect-request ID --artifact FILE` use one task authorization and exact current request.
+Artifacts must be nonempty regular files within COLLAB without linked components. Only the existing
+owner can transition; review returns require the recipient's current receipt. A passing review schedules
+an actionable result to its original owner. Acceptance records disposition and completes the task;
+revision results require another review. Selected single-agent completion is explicitly labelled.
+Transfer preserves checkpoints and refuses outstanding owned edit claims. It never silently takes over
+another agent's task or transfers an independent review to its implementer in dual mode.
+
+Managed transitions hold the team shared lock then workflow exclusive lock, bounded to three seconds.
+The team snapshot is refreshed while locked. workflow.json records the new delivery and a pending
+HANDOFF projection before publishing HANDOFF atomically. `sync` finishes an interrupted publication
+only when the physical HANDOFF matches its recorded before/after hash; observed conflicts remain intact.
+The pending state blocks delivery. Repeating the same successful transition is idempotent. Legacy and
+plan handoffs remain supported; an active plan owns its own transition path. Cooperating managed writers
+serialize through this lock; hand-editing a managed request concurrently is unsupported.
+
+Status includes `assignment_id`, `delivery`, `blocker` and fresh launch-bound `transport_blocks`,
+shared with doctor and the panel. Input diagnostics use the actual readiness parser and never include
+Operator draft text. They expire after 15 seconds or when the matching queue empties. Receipt,
+checkpoint progress, result return and acceptance are separate states. Missing progress is visible after
+120 seconds acknowledged or 1800 seconds working; the coordinator sends at most three recovery notices
+for an unchanged revision, no more often than every 45 seconds, preserving drafts and existing ownership.
+An unchanged checkpoint does not reset progress. Legacy in-progress handoffs without a receipt
+remain observable and can adopt the checkpoint command. Progress or another legitimate state change resets that recovery revision; pause/completion remove its
+authority. No claim is made that a failed model will complete work; its task remains visibly stalled.
+`MERCURY_ASSIGNMENT_RETRY_SECONDS` and `MERCURY_WORKFLOW_RECOVERY_RETRY_SECONDS` configure retry intervals.
+The workflow gate includes failure-seeking command tests and private-terminal tests of real idle footers,
+missed assignment acknowledgements, review return through role changes, and quiet completion.
+
 ## Human-only credit at launch
 
 Every launch prompt carries the human-only credit policy after mode/registration context, including

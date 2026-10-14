@@ -3,4 +3,5 @@
 set -eu
 ROOT="${MERCURY_SOURCE_ROOT_UNDER_TEST:-$(cd "$(dirname "$0")/.." && pwd -P)}"
 python3 "$ROOT/tests/fixtures/workflow.py" "$ROOT"
+python3 "$ROOT/tests/fixtures/workflow-hardening.py" "$ROOT"
 exec python3 "$ROOT/tests/fixtures/workflow-launch.py" "$ROOT"

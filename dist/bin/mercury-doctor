@@ -446,6 +446,20 @@ check_queues() {
 # Closed-loop baton delivery (20260703-mercury-handoff-review): the coordinator keeps a delivery ledger
 # (fp/target/attempts/baseline/state) and marks `pickup` when the target's log shard proves it. A LOST
 # BATON — actionable HANDOFF, no verified pickup, aging — was previously invisible to everyone.
+check_workflow() {
+  [ -f "$COLLAB/state/workflow.json" ] || return 0
+  [ -n "${MERCURY_LAUNCH_ID:-}" ] || return 0
+  local diagnostic
+  diagnostic="$("$SCRIPT_DIR/mercury-workflow" status 2>/dev/null | perl -MJSON::PP -0777 -ne '
+    my $s=eval{decode_json($_)};exit 1 unless $s;
+    if(@{$s->{transport_blocks}//[]}){print "WARN workflow.input-blocked ".join("; ",map {"$_->{agent}: $_->{reason}"} @{$s->{transport_blocks}})}
+    elsif(my $b=$s->{blocker}){print(($b->{code} eq "task-not-authorized"?"PASS":"WARN")." workflow.$b->{code} $b->{detail}")}
+    else{print "PASS workflow.progress ".($s->{delivery}{stage}//$s->{phase})}
+  ')" || diagnostic='WARN workflow.unavailable Inspect mercury workflow status'
+  local level rest domain
+  level="${diagnostic%% *}"; rest="${diagnostic#* }"; domain="${rest%% *}"
+  emit "$level" "$domain" "${rest#* }"
+}
 check_baton_delivery() {
   local warn fail fp task_id from to status updated _hash age ledger line
   local l_fp l_target l_attempts l_last l_baseline l_state
@@ -1007,6 +1021,7 @@ check_project_records
 check_coordinator
 check_panes_log
 check_queues
+check_workflow
 check_baton_delivery
 check_plans
 check_current_task

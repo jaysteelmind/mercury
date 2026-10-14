@@ -335,29 +335,13 @@ baton_picked_up() {
 # Surfaced when a non-empty queue is blocked for a long time, so silent chrome-drift breakage in
 # pane_ready_for_auto_input becomes a one-line log read instead of an invisible wedge.
 pane_busy_reason() {
-  local pane="$1" agent="${2:-}" glyph recent prompt_line rest
-  case "$agent" in
-    claude-code) glyph="\u276f" ;;
-    codex) glyph="\u203a" ;;
-    *) printf 'unknown-agent\n'; return ;;
-  esac
-  glyph="$(printf '%b' "$glyph")"
-  recent="$(tmux capture-pane -p -t "$pane" -S -40 2>/dev/null | strip_ansi | tail -n 30 || true)"
-  if [ -z "${recent//[[:space:]]/}" ]; then
-    printf 'empty-capture\n'
-    return
+  if pane_ready_for_auto_input "$1" "${2:-}" "${3:-}"; then
+    printf 'idle\n'
+  else
+    # Share normalization and classification with the actual gate. Do not copy
+    # Operator draft text into diagnostics or mistake NBSP for a draft.
+    printf '%s\n' "${PANE_READY_REASON:-input-unavailable}"
   fi
-  prompt_line="$(printf '%s\n' "$recent" | awk -v g="$glyph" 'index($0, g) { last = $0 } END { print last }')"
-  if [ -z "$prompt_line" ]; then
-    printf 'no-prompt-glyph\n'
-    return
-  fi
-  rest="$(printf '%s' "${prompt_line#*"$glyph"}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | cut -c 1-40)"
-  if [ -n "$rest" ]; then
-    printf 'prompt-remainder:%s\n' "$rest"
-    return
-  fi
-  printf 'trailing:%s\n' "$(printf '%s\n' "$recent" | awk 'NF' | tail -n 1 | cut -c 1-60)"
 }
 
 compact_prompts_enabled() {
@@ -725,6 +709,7 @@ pane_leave_copy_mode() {
 
 pane_ready_for_auto_input() {
   local pane="$1" agent="${2:-}" glyph raw_recent recent prompt_record prompt_no prompt_line raw_prompt_line rest active_before_prompt goal_blocked trailing
+  PANE_READY_REASON=input-unavailable
   pane_accepts_input "$pane" || return 1
   local capture_start=-60
   workflow_enabled && capture_start=0
@@ -742,6 +727,7 @@ pane_ready_for_auto_input() {
   recent="$(printf '%s\n' "$raw_recent" \
     | strip_ansi \
     | perl -CS -pe 's/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]//g' || true)"
+  PANE_READY_REASON=empty-capture
   [ -n "${recent//[[:space:]]/}" ] || return 1
   prompt_record="$(printf '%s\n' "$recent" | awk -v glyph="$glyph" '
     {
@@ -758,6 +744,7 @@ pane_ready_for_auto_input() {
       }
     }
   ')"
+  PANE_READY_REASON=no-prompt-glyph
   [ -n "$prompt_record" ] || return 1
   prompt_no="${prompt_record%%$'\t'*}"
   prompt_line="${prompt_record#*$'\t'}"
@@ -766,6 +753,7 @@ pane_ready_for_auto_input() {
   rest="${prompt_line#"$glyph"}"
   rest="$(printf '%s' "$rest" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
   if [ -n "$rest" ] && ! prompt_remainder_is_dim_placeholder "$raw_prompt_line" "$glyph" "$rest"; then
+    PANE_READY_REASON=operator-draft
     return 1
   fi
   if [ "$agent" = "codex" ]; then
@@ -787,6 +775,7 @@ pane_ready_for_auto_input() {
       }
     ')"
     if [ -n "$active_before_prompt" ]; then
+      PANE_READY_REASON=agent-working
       return 1
     fi
     goal_blocked="$(printf '%s\n' "$recent" | awk -v start="$prompt_no" '
@@ -802,6 +791,7 @@ pane_ready_for_auto_input() {
       }
     ')"
     if [ -n "$goal_blocked" ]; then
+      PANE_READY_REASON=goal-blocked
       return 1
     fi
   fi
@@ -817,13 +807,18 @@ pane_ready_for_auto_input() {
 	        print line
 	        next
 	      }
-	      if (line ~ /^[─━═-]+$/) { next }
+	      if (line ~ /^[─━═-]+$/) { chrome=1; next }
 	      if (line ~ /^⏵/) { next }
           if (line ~ /^\? for shortcuts$/) { next }
 	      if (line ~ /bypass permissions/) { next }
+          # Known idle footers only below the input separator. Unknown dialogs and
+          # real drafts stay blocked; never clear input to make delivery fit.
+          if (chrome && line ~ /^✔ Update installed · Restart to update$/) { next }
+          if (chrome && line ~ /^new task\? \/clear to save [0-9.]+[kKmM]? tokens$/) { next }
 	      print line
 	    }
 	  ')"
+      PANE_READY_REASON=unrecognized-screen-text
 	  [ -z "$trailing" ]
 }
 
@@ -1267,7 +1262,23 @@ workflow_handoff_allowed() {
   local file="${1:-$(handoff_file)}" task
   task="$(field_value "$file" plan_id)"
   [ -n "$task" ] || task="$(field_value "$file" task_id)"
-  [ -n "$task" ] && workflow_work_allowed "$task"
+  if [ -n "$task" ] && workflow_work_allowed "$task"; then return 0; fi
+  workflow_blocker_log
+  return 1
+}
+workflow_blocker_log() {
+  workflow_enabled || return 0
+  local reason last
+  reason="$(workflow_command status 2>/dev/null | perl -MJSON::PP -0777 -ne '
+    my $s=eval{decode_json($_)};exit 1 unless $s;
+    print $s->{blocker}?"$s->{blocker}{code}: $s->{blocker}{detail}":"clear";
+  ')" || reason='workflow-unavailable: inspect mercury workflow status'
+  last="$(cat "$LIVE_DIR/workflow-blocker" 2>/dev/null || true)"
+  if [ "$reason" != "$last" ]; then
+    mkdir -p "$LIVE_DIR"
+    printf '%s\n' "$reason" > "$LIVE_DIR/workflow-blocker"
+    [ "$reason" = clear ] || dispatch_log "workflow-blocked $reason"
+  fi
 }
 workflow_question() {
   workflow_command status 2>/dev/null | perl -MJSON::PP -0777 -ne '
@@ -1279,7 +1290,10 @@ workflow_delivery_gate() {
   workflow_enabled || return 0
   local transport="$1" key="$2" agent="${3:-}" notice
   case "$transport" in
-    shutdown|assignment) return 0 ;;
+    shutdown) return 0 ;;
+    assignment)
+      if [ -n "$agent" ] && workflow_command oriented "$agent" >/dev/null 2>&1; then return 5; fi
+      return 0 ;;
     workflow)
       notice="$(workflow_question)" || return 5
       [ "${notice#* }" = "$key" ] || return 5 ;;
@@ -1298,18 +1312,34 @@ workflow_receipt_instruction() {
 }
 workflow_tick() {
   workflow_enabled || return 0
+  workflow_command sync >/dev/null 2>&1 || true
+  workflow_blocker_log
   local notice agent key stamp last now
   notice="$(workflow_question)" || return 0
   agent="${notice%% *}"; key="${notice#* }"; now="$(date +%s)"
   stamp="$LIVE_DIR/workflow-notice"; last="$(cat "$stamp" 2>/dev/null || true)"
-  if [[ "$last" == "$key "* ]] && [ $((now - ${last##* })) -lt 45 ]; then return 0; fi
+  if [[ "$key" != *:recovery && "$last" == "$key "* ]] && [ $((now - ${last##* })) -lt 45 ]; then return 0; fi
   local instruction
   case "$key" in
+    *:ownership)
+      instruction="Mercury ownership transfer: the previous owner saved a checkpoint and released claims for your authorized single-agent task. Read mercury workflow status and HANDOFF.md, acknowledge the current request, then continue from that checkpoint. Preserve completed work and other agents' shards.$(workflow_receipt_instruction)" ;;
+    *:recovery)
+      local recovery_file count previous retry
+      recovery_file="$LIVE_DIR/workflow-recovery"; count=0
+      previous="$(cat "$recovery_file" 2>/dev/null || true)"
+      if [[ "$previous" == "$key "* ]]; then
+        count="${previous##* }"; case "$count" in ''|*[!0-9]*) count=3 ;; esac
+      fi
+      [ "$count" -lt 3 ] || return 0
+      retry="${MERCURY_WORKFLOW_RECOVERY_RETRY_SECONDS:-45}"; case "$retry" in ''|*[!0-9]*) retry=45 ;; esac
+      if [[ "$last" == "$key "* ]] && [ $((now - ${last##* })) -lt "$retry" ]; then return 0; fi
+      instruction='Mercury task recovery: your acknowledged task has no recent checkpoint. Read mercury workflow status and HANDOFF.md. If you still own this authorized request, continue from existing work, save a checkpoint, and run mercury workflow progress --expect-request CURRENT_REQUEST_ID --checkpoint RELATIVE_FILE. Return a completed review with mercury workflow return. Preserve file claims and never restart completed work. If blocked, report why; this notice does not transfer ownership or authorize a new task.' ;;
     *:continue) instruction='Mercury authorized continuation: required agents have loaded context. Read mercury workflow status and HANDOFF.md. Run mercury workflow continue; only if it succeeds, continue the saved authorized task from its checkpoint. Preserve other agents locks and unfinished ownership; never restart completed work. Do not log this notice as an Operator prompt.' ;;
     *) instruction='Mercury startup ready: both required agents have loaded context and roles. Run mercury workflow ask. Only if it succeeds, ask the Operator what task is next, or summarize unfinished work and ask whether to finish it. This is startup coordination, not task authorization; never create a PRESENCE marker for this notice. If the request is obsolete, wait silently.' ;;
   esac
-  deliver_or_queue_prompt "$agent" 'startup ready' "$instruction" \
-    - "$key" workflow
+  deliver_or_queue_prompt "$agent" 'workflow notice' "$instruction" \
+    - "$key" workflow || return 0
+  if [[ "$key" == *:recovery ]]; then printf '%s %s\n' "$key" "$((count+1))" > "$recovery_file"; fi
   printf '%s %s\n' "$key" "$now" > "$stamp"
 }
 team_delivery_gate() {
@@ -1358,7 +1388,7 @@ send_prompt_to_agent() {
 	      return 2
 	    fi
 	  fi
-  if [ "$transport" != workflow ] && ! reserve_auto_send "$agent" "$label" "$cap_key"; then
+  if [ "$transport" != workflow ] && [ "$transport" != assignment ] && ! reserve_auto_send "$agent" "$label" "$cap_key"; then
     return 3
   fi
   if [ "$active_input" -ne 1 ]; then
@@ -1389,45 +1419,54 @@ send_prompt_to_agent() {
     fingerprint="${expected_fp:--}" cap_key="${cap_key:-}" transport="$transport" path="${LAST_INBOX_FILE:-}"
 }
 
+# Write into a private staging file while holding the queue lock. Every I/O result
+# is explicit: callers commonly run in an if-condition, which disables shell errexit.
+queue_prompt_stage() {
+  local queue="$1" staged="$2" removed="$3" prompt="$4" expected_fp="$5" cap_key="$6" transport="$7" condition=''
+  [ ! -L "$queue" ] && { [ ! -e "$queue" ] || [ -f "$queue" ]; } || return 1
+  if [[ "$cap_key" == workflow:* ]]; then condition='$2 ~ /^workflow:/'
+  elif [[ "$cap_key" == team:* ]]; then condition='$2 ~ /^team:/'
+  elif workflow_enabled && [ "$transport" = handoff ]; then condition='$1 == fp && $3 == "handoff"'
+  fi
+  if [ -n "$condition" ] && [ -f "$queue" ]; then
+    awk -F '\t' -v fp="$expected_fp" "$condition" "$queue" > "$removed" || return 1
+  fi
+  case "$cap_key" in
+    workflow:*|team:*)
+      printf '%s\t%s\t%s\t%s\n' "$expected_fp" "$cap_key" "$transport" "$prompt" > "$staged" || return 1
+      if [ -f "$queue" ]; then awk -F '\t' -v fp="$expected_fp" "!($condition)" "$queue" >> "$staged" || return 1; fi ;;
+    *)
+      if [ -f "$queue" ]; then
+        if [ -n "$condition" ]; then awk -F '\t' -v fp="$expected_fp" "!($condition)" "$queue" > "$staged" || return 1
+        else cat "$queue" > "$staged" || return 1; fi
+      fi
+      printf '%s\t%s\t%s\t%s\n' "$expected_fp" "$cap_key" "$transport" "$prompt" >> "$staged" || return 1 ;;
+  esac
+  mv "$staged" "$queue" || return 1
+}
+
 queue_prompt() {
   local agent="$1" prompt="$2" expected_fp="${3:--}" cap_key="${4:-}" transport="${5:-default}"
-  mkdir -p "$LIVE_DIR"
+  mkdir -p "$LIVE_DIR" || return 1
   if ! acquire_queue_lock "$agent"; then
-    # Could not lock the queue (stale/contended). Do NOT hang and do NOT append unlocked. The reconciler
-    # re-drives an actionable baton regardless; a lost non-handoff wake is acceptable vs a hung loop.
     dispatch_log "queue-append-skipped agent=$agent transport=$transport (lock unavailable)"
     return 1
   fi
-  if [[ "$cap_key" == workflow:* ]]; then
-    local current_queue staged_workflow
-    current_queue="$(queue_file "$agent")"; staged_workflow="$(live_temp_file workflow-queue)"
-    printf '%s\t%s\t%s\t%s\n' "$expected_fp" "$cap_key" "$transport" "$prompt" > "$staged_workflow"
-    if [ -f "$current_queue" ]; then awk -F '\t' '$2 !~ /^workflow:/' "$current_queue" >> "$staged_workflow"; fi
-    queue_journal_replaced "$current_queue" '$2 ~ /^workflow:/'
-    mv "$staged_workflow" "$current_queue"
-    release_queue_lock "$agent"
+  local queue staged='' removed='' result=1 entry
+  queue="$(queue_file "$agent")"
+  if staged="$(live_temp_file queue-stage)" && removed="$(live_temp_file queue-removed)" &&
+     queue_prompt_stage "$queue" "$staged" "$removed" "$prompt" "$expected_fp" "$cap_key" "$transport"; then
+    # Report removals only after the replacement has actually committed.
+    while IFS= read -r entry; do
+      [ -z "$entry" ] || queue_journal_entry "$queue" "$entry" dropped replaced
+    done < "$removed"
     audit_journal "$COLLAB" queue --content "$prompt" queue_action=queued wake_target="$agent" fingerprint="$expected_fp" cap_key="$cap_key" transport="$transport"
-    return 0
+    result=0
   fi
-  if [[ "$cap_key" == team:* ]]; then
-    local staged; staged="$(live_temp_file team-queue)"
-    printf '%s\t%s\t%s\t%s\n' "$expected_fp" "$cap_key" "$transport" "$prompt" > "$staged"
-    if [ -f "$(queue_file "$agent")" ]; then awk -F '\t' '$2 !~ /^team:/' "$(queue_file "$agent")" >> "$staged"; fi
-    queue_journal_replaced "$(queue_file "$agent")" '$2 ~ /^team:/'
-    mv "$staged" "$(queue_file "$agent")"
-  elif workflow_enabled && [ "$transport" = handoff ]; then
-    local staged_handoff; staged_handoff="$(live_temp_file handoff-queue)"
-    if [ -f "$(queue_file "$agent")" ]; then
-      awk -F '\t' -v fp="$expected_fp" '!($1 == fp && $3 == "handoff")' "$(queue_file "$agent")" > "$staged_handoff"
-    fi
-    printf '%s\t%s\t%s\t%s\n' "$expected_fp" "$cap_key" "$transport" "$prompt" >> "$staged_handoff"
-    queue_journal_replaced "$(queue_file "$agent")" '$1 == fp && $3 == "handoff"' "$expected_fp"
-    mv "$staged_handoff" "$(queue_file "$agent")"
-  else
-    printf '%s\t%s\t%s\t%s\n' "$expected_fp" "$cap_key" "$transport" "$prompt" >> "$(queue_file "$agent")"
-  fi
+  [ -z "$staged" ] || rm -f "$staged"
+  [ -z "$removed" ] || rm -f "$removed"
   release_queue_lock "$agent"
-  audit_journal "$COLLAB" queue --content "$prompt" queue_action=queued wake_target="$agent" fingerprint="$expected_fp" cap_key="$cap_key" transport="$transport"
+  return "$result"
 }
 
 deliver_or_queue_prompt() {
@@ -1462,7 +1501,7 @@ deliver_or_queue_prompt() {
     dispatch_log "cap-suppressed agent=$agent label=$label transport=$transport"
     return 0
   fi
-  queue_prompt "$agent" "$prompt" "$expected_fp" "$cap_key" "$transport"
+  queue_prompt "$agent" "$prompt" "$expected_fp" "$cap_key" "$transport" || return 1
   printf '%s [mercury-live] queued %s for %s (pane busy/unavailable)\n' \
     "$(date '+%H:%M:%S')" "$label" "$agent"
   dispatch_log "queued agent=$agent label=$label transport=$transport"
@@ -1608,17 +1647,21 @@ watch_agent_queue() {
       target="$(resolve_agent_pane "$agent")"
       if [ -n "$target" ] && pane_looks_busy "$target" "$agent"; then
         now="$(date +%s)"
+        reason="$(pane_busy_reason "$target" "$agent" 2>/dev/null || printf 'diagnostic-failed')"
+        printf '%s\t%s\t%s\n' "${MERCURY_LAUNCH_ID:-}" "$now" "$reason" > "$LIVE_DIR/delivery-blocked-$agent"
         if [ "$blocked_since" -eq 0 ]; then blocked_since="$now"; fi
         if [ $((now - blocked_since)) -ge "$GATE_BLOCK_WARN_SECONDS" ]; then
           reason="$(pane_busy_reason "$target" "$agent" 2>/dev/null || printf 'diagnostic-failed')"
-          dispatch_log "gate-blocked agent=$agent queued=$(queue_count "$agent") for=$((now - blocked_since))s reason=$reason"
+          dispatch_log "gate-blocked agent=$agent queued=$(queue_count "$(queue_file "$agent")") for=$((now - blocked_since))s reason=$reason"
           blocked_since="$now"
         fi
       else
         blocked_since=0
+        rm -f "$LIVE_DIR/delivery-blocked-$agent"
       fi
     else
       blocked_since=0
+      rm -f "$LIVE_DIR/delivery-blocked-$agent"
     fi
   done
 }
@@ -2324,7 +2367,10 @@ poll_team_state() {
     case "$phase" in formed|unassigned) transport=assignment ;; esac
     # Saved roles are learned during bootstrap. Notify only changes observed in this launch.
     if [ "$(cat "$LIVE_DIR/team-watch-launch" 2>/dev/null || true)" != "$MERCURY_LAUNCH_ID" ]; then
-      for agent in codex claude-code; do printf '%s\n' "$summary" > "$LIVE_DIR/last-team-$agent"; done
+      for agent in codex claude-code; do
+        printf '%s\n' "$summary" > "$LIVE_DIR/last-team-$agent"
+        rm -f "$LIVE_DIR/last-team-time-$agent"
+      done
       printf '%s\n' "$MERCURY_LAUNCH_ID" > "$LIVE_DIR/team-watch-launch"
       return 0
     fi
@@ -2343,7 +2389,22 @@ poll_team_state() {
   for agent in codex claude-code; do
     stamp="$LIVE_DIR/last-team-$agent"
     last="$(cat "$stamp" 2>/dev/null || true)"
-    [ "$last" != "$summary" ] || continue
+    if [ "$last" = "$summary" ]; then
+      if workflow_enabled && [ "$transport" = assignment ]; then
+        # Initial context is loaded by bootstrap; retry only an assignment observed
+        # and notified in this launch, never wake an unopened returning task.
+        [ -f "$LIVE_DIR/last-team-time-$agent" ] || continue
+        workflow_command oriented "$agent" >/dev/null 2>&1 && continue
+        local retry last_time now
+        retry="${MERCURY_ASSIGNMENT_RETRY_SECONDS:-30}"; case "$retry" in ''|*[!0-9]*) retry=30 ;; esac
+        last_time="$(cat "$LIVE_DIR/last-team-time-$agent" 2>/dev/null || printf '0')"
+        case "$last_time" in ''|*[!0-9]*) last_time=0 ;; esac
+        now="$(date +%s)"
+        [ $((now-last_time)) -ge "$retry" ] || continue
+      else
+        continue
+      fi
+    fi
     # 2026-09-22 — protocol_version: 1: role changes (dashboard, verbal or competition) name each
     # agent's own role. Wording is provenance-neutral: formation may come from agreeing ballots, not the Operator.
     if [ "$mode" = single ]; then
@@ -2366,10 +2427,13 @@ poll_team_state() {
     if [ "$mode_revision" -gt 0 ]; then prompt="Dual-agent mode restored. $prompt"; fi
     fi
     if workflow_enabled && [ "$transport" = assignment ]; then
-      prompt="$prompt If you are active, reload the changed assignment and run mercury workflow ready, then check mercury workflow status. Assignment alone never authorizes a new task."
+      local assignment_id
+      assignment_id="$(workflow_command status 2>/dev/null | perl -MJSON::PP -0777 -ne 'my $s=eval{decode_json($_)};exit 1 unless $s;print $s->{assignment_id}')" || continue
+      prompt="$prompt Reload the changed assignment; if standing down, checkpoint and pause first. Run mercury workflow ready --expect-assignment $assignment_id to acknowledge this assignment, then check mercury workflow status. Existing ownership remains with its holder: finish a pending independent review using workflow return, or safely release claims and transfer a checkpoint using workflow transfer. Assignment alone never authorizes a new task."
     fi
     if deliver_or_queue_prompt "$agent" "team phase=$phase revision=$revision" "$prompt" "-" "team:$revision:$phase" "$transport"; then
       printf '%s\n' "$summary" > "$stamp"
+      date +%s > "$LIVE_DIR/last-team-time-$agent"
     fi
   done
 }

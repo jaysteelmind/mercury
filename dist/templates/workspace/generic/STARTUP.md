@@ -335,11 +335,13 @@ When the launcher exports `MERCURY_WORKFLOW=1`:
    Use the HANDOFF task ID (or the parent plan ID for a review plan). Do not invent consent or
    ask again for a task already assigned in this session. If a different task is still active,
    pause or complete it first. An ordinary reply such as a status question does not start work.
-5. The lead writes the actionable HANDOFF when work is ready for the reviewer. The coordinator
-   delivers it and quietly retries missed delivery. Before changing HANDOFF to `in-progress`,
-   the recipient runs the exact `mercury workflow ack <request-id>` command supplied in the wake,
-   or uses `request_id` from fresh workflow status. Continue only if the command succeeds.
-   A log mention, blank prompt or readiness acknowledgement is never proof of pickup.
+5. For ordinary tasks use the managed handoff commands below. The coordinator delivers the
+   request and quietly retries missed delivery. The recipient runs the exact
+   `mercury workflow ack <request-id>` supplied in the wake, or uses `request_id` from fresh
+   workflow status. Continue only if it succeeds. Keep managed HANDOFF fields under workflow
+   control; use `progress` to checkpoint work instead of hand-editing its status. A log mention,
+   blank prompt or assignment acknowledgement is never proof of pickup. Existing autonomous
+   plan handoffs retain their phase/generation transition contract.
 6. Interactive tasks use `--resume-policy ask` by default. Only explicit Operator authorization
    to continue this task across launches permits `--resume-policy automatic`. After orientation,
    saved automatic work resumes only its own scope. An actionable handoff uses normal receipt
@@ -347,11 +349,58 @@ When the launcher exports `MERCURY_WORKFLOW=1`:
    `mercury workflow continue` once before resuming. A done/blocked checkpoint is not restarted.
    `mercury workflow pause` stops the grant; `complete` closes it after applicable acceptance.
    Autonomous plan walking also requires a grant for that plan ID; existing plan controls remain.
-7. After a role/mode change, recheck context and run `ready` again if active. Preserve locks and
-   existing ownership; a role notice is not authorization for a new task. Read workflow status
-   before acting on an old wake. Old-launch queues are parked and do not replay.
+7. After a role/mode change, reload context and use the notice's exact
+   `ready --expect-assignment <id>` command. A standby agent checkpoints and safely pauses,
+   then acknowledges too; this does not permit it to work. Missing acknowledgements retry
+   without creating new tasks. Preserve locks and existing ownership: roles change immediately,
+   but unfinished work stays with its owner until a safe transfer or review return. Read workflow
+   status before acting on an old wake. Old-launch queues are parked and do not replay.
 
 The durable workflow state is `$MERCURY_COLLAB/state/workflow.json`; use the commands, not hand edits.
+
+<!-- 2026-10-14 — protocol_version: 1: managed handoff and recovery -->
+For managed ordinary tasks, read `mercury workflow status` for the current `request_id` before
+any transition. Replace `ID` with that exact id, and `ARTIFACT` or `CHECKPOINT` with an existing
+nonempty file's path relative to this project's COLLAB. For example, an artifact saved under
+`$MERCURY_COLLAB/notes/<you>/` is passed with the `$MERCURY_COLLAB/` prefix removed, regardless
+of the current working directory. Keep implementation evidence, independent review and disposition
+in their respective own shards. Linked files and paths outside COLLAB are refused.
+
+- Request independent review: the current owner runs
+  `mercury workflow review --expect-request ID --artifact ARTIFACT`.
+  This schedules the other agent and records who must receive its findings.
+- Record work after receipt, and during a long task:
+  `mercury workflow progress --expect-request ID --checkpoint CHECKPOINT`.
+  Save real progress first. An acknowledgement alone is not evidence of continued work.
+- Return the review, including a passing review:
+  `mercury workflow return --expect-request ID --artifact ARTIFACT --outcome accepted`
+  (use `needs-revision` when fixes are required). Both outcomes automatically return to the
+  original requesting owner. Never mark the whole task done merely because your review finished.
+- The requesting owner acknowledges the returned request, resolves findings, and records final
+  disposition with `mercury workflow accept --expect-request ID --artifact ARTIFACT`.
+  A `needs-revision` result cannot be accepted; fix it and request another independent review.
+- To move unfinished ownership after a role change, save a checkpoint and release owned edit
+  claims, then run `mercury workflow transfer --expect-request ID --to AGENT --checkpoint CHECKPOINT`.
+  Only the current owner may transfer; the recipient acknowledges the new request before working.
+  Finish an independent review before transferring it to its implementer. In explicitly selected
+  single mode, the former owner may transfer a paused checkpoint to the active agent; that agent's
+  final `accept` records single-agent completion, never independent review.
+
+A role change does not revoke an unfinished review's independence or silently move its claims.
+Finish its existing request/return cycle or use the safe transfer operation. The original requesting
+owner retains disposition of that cycle even if standing lead roles have changed. Subsequent work
+uses the new roles. Plan implementer/validator identities remain explicit in the plan; role notices
+never rewrite them or waive phase evidence.
+
+Status, the dashboard and doctor report missing assignment receipts, task mismatches, pending
+publication, conflicting edits and stalled progress. A missing checkpoint after receipt triggers
+at most three recovery notices for that unchanged workflow revision. Resume only the existing
+owned task, preserve user drafts and file claims, and report a blocker if progress is impossible.
+Do not use blank prompts, repeated status chatter or a second task grant to repair delivery.
+Interrupted publication is recovered from workflow state; conflicting manual HANDOFF edits are
+preserved and must be reconciled rather than overwritten. Direct HANDOFF edits remain a legacy/plan
+interface, not a parallel writer for a managed request.
+
 It is the current task authority for these launches. Historical `current-task.md` presence briefs
 are context only. Routine logs remain available for deliberate reads but do not wake the other agent.
 New-project registration, an explicitly supplied first job and import retain their first-contact path;

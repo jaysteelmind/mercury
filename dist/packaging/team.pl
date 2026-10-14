@@ -96,7 +96,18 @@ sub load_state {
 }
 sub view {
     my ($s) = @_;
-    return { map {$_=>$s->{$_}} qw(protocol_version project_id revision phase lead reviewer work_mode active_agent mode_revision) };
+    # Operational changes have an epoch, including A -> B -> A. Competition scores and
+    # reaffirming unchanged roles must not invalidate loaded context or receipts.
+    my ($prior,$epoch)=('',0);
+    for my $h (@{$s->{history}}) {
+        ref($h) eq 'HASH' or fail('invalid team history');
+        my $sig=join('|',map {$h->{$_}//($_ eq 'work_mode'?'dual':'unassigned')} qw(lead reviewer work_mode active_agent));
+        $epoch=$h->{revision} if $sig ne $prior && ($prior ne '' || ($h->{action}//'')=~/\A(?:set|decide|mode)\z/ || ($h->{phase}//'') eq 'formed');
+        $prior=$sig;
+    }
+    $epoch=$s->{assignment_revision} if exists $s->{assignment_revision};
+    defined($epoch) && !ref($epoch) && $epoch=~/\A\d+\z/ && $epoch<=$s->{revision} or fail('invalid assignment revision');
+    return { (map {$_=>$s->{$_}} qw(protocol_version project_id revision phase lead reviewer work_mode active_agent mode_revision)), assignment_revision=>$epoch };
 }
 sub status {
     my ($s) = @_;
@@ -144,6 +155,8 @@ if ($mutates) {
     flock($lock,LOCK_EX) or fail('cannot lock team state');
 }
 my $s=load_state();
+my $previous_assignment=join('|',map {$s->{$_}//''} qw(lead reviewer work_mode active_agent mode_revision));
+$s->{assignment_revision}=view($s)->{assignment_revision};
 if ($cmd eq 'status') { status($s); exit }
 if ($cmd eq 'guide') {
     print encode('UTF-8', "Mercury competition and team guide\nPhase: $s->{phase}; revision: $s->{revision}\nFirst real task: $s->{first_job}\n");
@@ -246,6 +259,7 @@ if ($cmd eq 'submit' || $cmd eq 'score') {
         @{$s}{qw(work_mode active_agent mode_revision)}=($winner eq 'dual'?'dual':'single',$winner eq 'dual'?'unassigned':$active,$s->{revision}+1);
     } elsif ($clear) { @{$s}{qw(phase lead reviewer)}=('unassigned','unassigned','unassigned') } else { form_team($s,$winner) }
 }
+$s->{assignment_revision}=$s->{revision}+1 if join('|',map {$s->{$_}//''} qw(lead reviewer work_mode active_agent mode_revision)) ne $previous_assignment;
 $s->{revision}++;
 push @{$s->{history}}, {revision=>$s->{revision}, action=>$cmd, author=>$actor||'operator',
     updated=>strftime('%Y-%m-%dT%H:%M:%SZ',gmtime), reason=>$reason, phase=>$s->{phase}, lead=>$s->{lead}, reviewer=>$s->{reviewer}, work_mode=>$s->{work_mode}, active_agent=>$s->{active_agent}};
