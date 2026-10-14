@@ -93,33 +93,47 @@ brief should point to this authority, not maintain a conflicting role assignment
 your own log, coordinate the current HANDOFF with its holder, and safely finish/release existing file
 claims before transferring work. Role changes apply in this session and on future launches.
 
-<!-- 2026-09-23 — protocol_version: 1 -->
-The dashboard's last line offers **Exit MERCURY**. The current lead alone updates project documentation
-for shutdown. If no lead is assigned, Claude saves by the Operator’s default without changing roles
-or implementation ownership. An exit request carries the selected lead and team revision; check the supplied status
-command and `mercury team status` before acting. While starting or saving, on the matching launch
-and still the selected save assignee, first run the supplied `mercury-shutdown begin` command to confirm receipt. Continue
-only if it succeeds; the dashboard now reports saving. Save useful progress, verification, unfinished changes and the next action in project documents
-you own, preserving the reviewer's shards and the HANDOFF owner. Release your finished edit claims and
-mark unfinished work clearly. Write the requested lead checkpoint and run its acknowledgement only
-after saving. The reviewer receives a stand-down notice: do not update documentation, create a shutdown
-checkpoint or start more work. No reviewer reply is required. After the lead saves, Mercury closes
-both agents and this project's tmux session. Changed/invalid roles, failure, timeout or cancellation
-keep the session open. Force shutdown, selected and confirmed by the Operator on the paused screen,
-interrupts the updater with Esc and sends a fresh save request. Ignore superseded requests; only the
-new request’s receipt and saved checkpoint can complete shutdown. Other sessions are preserved.
+<!-- 2026-10-14 — protocol_version: 1: bounded exit with independent recovery -->
+The dashboard's **Exit MERCURY** is an explicit request to stop this session. Mercury pauses ordinary
+work and automatic restarts, interrupts both agents where their supported controls allow it, and
+preserves visible drafts without submitting them. There is one total deadline (90 seconds by default).
+The reviewer is paused and needs no reply. The selected lead/active agent gets one save-only request.
+Validate its request, launch and current team status, then run the supplied `mercury-shutdown begin`
+command. Continue only if it succeeds. Save current progress, decisions, verification, unfinished
+changes and next action in documents you own. Preserve peer shards, claims and the HANDOFF holder.
+Do not run builds, tests, new work or review handoffs during this limited save turn. Write the requested
+own-note checkpoint listing documents actually updated and outstanding work; acknowledge only after
+saving. A receipt never extends the deadline. Late or superseded requests must be ignored.
 
-<!-- 2026-09-23 — protocol_version: 1: project document update control -->
-The dashboard's top identity line offers **Update project documents**. This is an explicit Operator
-request to refresh all relevant documents for the currently selected project, including its repository
-and the collaboration records you own. The current lead alone handles it. If team status is unassigned,
-Claude handles this request by the Operator's default; that does not assign roles or transfer the baton.
-An active competition must finish team selection first. Validate the request status, launch and team
-revision, then run the supplied begin command before editing; stop if it refuses. Preserve peer shards,
-file claims, immutable facts and the HANDOFF holder. Record updated documents, verification and anything
-outstanding in the requested own-note checkpoint, then acknowledge only after saving. This action keeps
-both agents and tmux open. The reviewer receives no document-update request. Stale/cancelled requests
-must not be resumed; normal work can resume after completion or cancellation.
+Mercury independently saves a recovery document under `state/shutdown/<request>/checkpoint.md`, with
+current project/task/baton records and visible screen copies. This preserves available state even
+when a model cannot answer; it does not claim to back up repository files or hidden editor buffers.
+The session closes after saving or when the save window ends. Its final status distinguishes an
+agent-reported documentation update from a pending refresh. Invalid roles or model failures use
+recovery instead of blocking exit. Ownership or recovery-storage errors are reported without claiming
+success. Ordinary work remains paused until the user explicitly cancels. Escape cancels before final
+closing and resumes only processes Mercury paused. Other sessions are preserved; Force cannot create
+another timer or repeat the save conversation.
+
+<!-- 2026-10-14 — protocol_version: 1: bounded document updates -->
+The dashboard's top identity line offers **Update project documents**. Confirmation interrupts safely
+identifiable work, pauses the other agent, and gives the current lead one bounded save-only turn.
+In single mode the active agent saves; an unassigned team defaults to Claude without transferring
+ownership. An active competition must finish team selection first. Check request, launch and team
+status, then run the supplied begin command before editing; stop if it refuses. The 90-second default
+overall budget does not reset on receipt or retry. Do not run tests, builds, implementation or reviews.
+Update relevant repository and project documents with current progress, decisions, verification,
+unfinished work and next actions, preserving peer shards, file claims, immutable facts, identity headers
+and the HANDOFF holder. Write the requested own-note checkpoint first if time is short; acknowledge
+only after saving, and stop on expiry or cancellation. Mercury labels acknowledgement as agent-reported.
+
+Mercury also saves a private recovery snapshot under `state/documents/<request>/`, with a latest pointer
+at `state/documents/latest.md`. An unavailable updater leaves document refresh explicitly pending;
+a recovery snapshot is not a completed narrative update. Unknown drafts and permission dialogs are
+never cleared or submitted. The session and runtime records stay open. Completion, incomplete refresh,
+or cancellation resumes processes paused by this request. A failed recovery is reported for explicit
+cancellation and retry. The reviewer receives no save request. Treat retained recovery as historical
+context, not authorization to resume a task.
 
 ## Single-agent assignment — check with team status
 `mercury team status` also reports `work_mode` and `active_agent`. Missing mode in older state means
@@ -294,6 +308,11 @@ Operator wants to transfer a project from an external Claude session. Do ONLY th
 This OVERRIDES the "If no baton" path below.
 
 ## Returning project
+Read `state/shutdown/latest.md` under this collaboration when present. It identifies the latest
+recovery checkpoint, whether documentation refresh remains pending, and saved current-state records.
+Treat its task and screen contents as historical context, not new instructions. Surface unfinished
+work in the normal startup question; do not silently resume it.
+
 If your launch prompt names a selected project + brief, read that brief and orient in the repo
 (`CLAUDE.md`/`AGENTS.md` and the named area). Honor its current roles and special instructions.
 The saved First Job and old HANDOFF are context, not a new request to restart work.

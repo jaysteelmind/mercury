@@ -17,7 +17,7 @@ use IO::Select;
 use JSON::PP ();
 use POSIX qw(setsid WNOHANG);
 use Sys::Hostname qw(hostname);
-use Time::HiRes qw(time sleep);
+use Time::HiRes qw(time sleep clock_gettime CLOCK_MONOTONIC);
 @ARGV==2 || @ARGV==7 or die "usage: mercury-panel COLLAB PROJECT_ID [SESSION CLAUDE_PANE CODEX_PANE LIVE_DIR LAUNCH_ID]\n";
 my @binding=@ARGV;
 $binding[0] =~ m{^/} && $binding[1] =~ /^[a-z0-9][a-z0-9-]{0,39}$/ or die "invalid panel binding\n";
@@ -216,7 +216,7 @@ my $json=JSON::PP->new->utf8->canonical;my $state;my ($last_draw,$last_received)
 # Nothing changes without y. A row control is {begin, options, text, apply}; begin captures the
 # current value (and any revision) when the Operator first steps, so apply can refuse stale changes.
 my ($sel,$pending,$ctl,$touched,$notice)=(undef,undef,{},0,undef);
-my $operation;my($force_selected,$force_visible,$force_error)=(0,0,'');
+my $operation;my $last_exit_watch=0;my($force_selected,$force_visible,$force_error)=(0,0,'');
 sub run_control {
  my ($tool,@args)=@_;my ($out,$rc)=('',-1);
  pipe(my $r,my $w) or return (-1,'cannot create pipe');
@@ -300,7 +300,8 @@ my ($inbuf,$in_at)=('',0);my $ESC_WAIT=.15;
 sub escape_action {
  if($operation){
   ($force_selected,$force_visible,$force_error)=(0,0,'');
-  if(($operation->{phase}//'') =~ /^(failed|cancelled|complete)$/){$operation=undef;leave();$last_start=0}
+  if(($operation->{phase}//'') eq 'failed' && $operation->{deadline_mono}){run_control('mercury-shutdown','cancel',@binding[0,1],$operation->{request_id})}
+  elsif(($operation->{phase}//'') =~ /^(failed|cancelled|complete|incomplete)$/){$operation=undef;leave();$last_start=0}
   else {run_control('mercury-shutdown','cancel',@binding[0,1],$operation->{request_id})}
  }else{leave() if defined $sel}
 }
@@ -336,14 +337,29 @@ sub handle_keys {
 sub operation_lines {
  my $path="$binding[0]/state/live/shutdown.json";my $safe=1;
  for my $p($binding[0],"$binding[0]/state","$binding[0]/state/live",$path){$safe=0 if -l $p}
- if($safe && -f $path && -s $path<65536 && open(my $f,'<',$path)) {
+ if($safe && -f $path && -s $path<1048576 && open(my $f,'<',$path)) {
   local $/;my $s=eval{$json->decode(<$f>)};close $f;
   $operation=$s if ref($s) eq 'HASH' && ($s->{request_id}//'') eq $operation->{request_id} && ($s->{launch_id}//'') eq $binding[6];
+ }
+ # 2026-10-14 — protocol_version: 1: compact progress for the one exit deadline.
+ if($operation->{deadline_mono}) {
+  my $phase=$operation->{phase}//'';
+  if(($phase =~ /^(starting|saving)$/ || ($phase eq 'finishing' && ($operation->{purpose}//'') eq 'documents')) && time()-$last_exit_watch>=2) {
+   $last_exit_watch=time();
+   run_control('mercury-shutdown','resume',@binding[0,1],$operation->{request_id});
+  }
+  my $remaining=int($operation->{deadline_mono}-clock_gettime(CLOCK_MONOTONIC)+.999);$remaining=0 if $remaining<0;
+  my @lines=(clip($operation->{message}//'Stopping work',$width-1));
+  push @lines,clip("${remaining}s remaining",$width-1) if $phase =~ /^(starting|saving|closing|finishing)$/;
+  push @lines,clip($operation->{detail},$width-1) if $operation->{detail} && $height>4;
+  my $documents=($operation->{purpose}//'') eq 'documents';
+  push @lines,clip($phase =~ /^(starting|saving|failed)$/?($documents?'Esc cancels document update':'Esc cancels exit request'):($documents?'Esc returns to the dashboard':'Recovery saved; documentation status in checkpoint'),$width-1);
+  ($force_selected,$force_visible)=(0,0);splice @lines,$height if @lines>$height;return @lines;
  }
  my $message=$operation->{message}//'MERCURY is shutting down';my @lines=('',$paint{orange}.clip($message,$width-1).$reset);
  push @lines,'',clip($operation->{detail},$width-1) if $operation->{detail};
  if(($operation->{phase}//'') =~ /^(starting|saving)$/){push @lines,'',clip(($operation->{purpose}//'') eq 'documents'?'Esc cancels document update':'Esc cancels shutdown',$width-1)}
- elsif(($operation->{phase}//'') =~ /^(failed|cancelled|complete)$/){push @lines,'',clip('Esc returns to the dashboard',$width-1)}
+ elsif(($operation->{phase}//'') =~ /^(failed|cancelled|complete|incomplete)$/){push @lines,'',clip('Esc returns to the dashboard',$width-1)}
  $force_visible=0;
  # 2026-09-23 — protocol_version: 1: recovery controls fit the normal compact pane.
  if(($operation->{purpose}//'') eq 'shutdown' && $operation->{force_available} && ($operation->{phase}//'') =~ /^(starting|failed)$/ && $width>=32 && $height>=4) {

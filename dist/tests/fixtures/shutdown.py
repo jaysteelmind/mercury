@@ -19,7 +19,7 @@ check('shutdown helper is shipped and executable', os.access(src/'bin/mercury-sh
 with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
     home=Path(td);repo=home/'repo';repo.mkdir();sock=home/'tmux.sock'
     env=dict(HOME=td,PATH='/usr/bin:/bin',SHELL='/bin/bash',LANG='C.UTF-8',TERM='xterm-256color',
-        MERCURY_DISABLE_LOCAL_PROFILE='1',MERCURY_TELEMETRY_DISABLE='1',MERCURY_FORENSICS='0',
+        MERCURY_DISABLE_LOCAL_PROFILE='1',MERCURY_TELEMETRY_DISABLE='1',MERCURY_FORENSICS='0',MERCURY_AUDIT='0',
         MERCURY_SHUTDOWN_TIMEOUT='12',MERCURY_SHUTDOWN_MESSAGE_SECONDS='.25',
         MERCURY_HANDOFF_AUTO_INPUT='0',MERCURY_PEER_AUTO_INPUT='0',MERCURY_PRESENCE_AUTO_INPUT='0',
         MERCURY_PRESENCE_TRIGGER_AUTO_INPUT='0')
@@ -82,11 +82,11 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
         for agent,pane in [('claude-code',cp),('codex',dp)]:
             control=home/(session+'-'+agent);control.mkdir();(control/'mode').write_text(mode)
             command=shlex.join(['env','MERCURY_AGENT='+agent,'/usr/bin/python3',str(src/'tests/fixtures/shutdown-agent.py'),agent,str(control)])
-            tx('respawn-pane','-k','-t',pane,command)
+            tx('respawn-pane','-k','-t',pane,command+'; '+sleeper)
         # Bind both external helper invocations and pane processes to this private server.
         env['TMUX']=str(sock)+','+tx('display-message','-p','-t',cp,'#{pid}').strip()+',0'
         command='env '+shlex.join([k+'='+v for k,v in env.items() if k.startswith('MERCURY_SHUTDOWN_')])+' '+shlex.join([str(src/'bin/mercury-panel'),str(collab),'exitcheck',session,cp,dp,str(live),launch])
-        tx('respawn-pane','-k','-t',panel,command)
+        tx('respawn-pane','-k','-t',panel,command+'; '+sleeper)
         (live/'session').write_text(session+'\n')
         pid=tx('display-message','-p','-t',coordinator,'#{pane_pid}').strip()
         (live/'mercury-live.pid').write_text(pid+'\n')
@@ -105,22 +105,309 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
     def kill(binding):
         if exists(binding[0]):tx('kill-session','-t','='+binding[0])
     try:
-        # 2026-09-23 — protocol_version: 1: compact force control and copy-mode regression.
-        for panel_height in [8,9,4]:
-            set_lead('claude-code');binding=setup(mode='busy');panel=binding[4]
-            tx('resize-pane','-t',panel,'-y','8')
-            control=agent_control(binding,'claude-code');(control/'after-escape').write_text('auto')
-            tx('send-keys','-t',panel,'Up','Right','y')
-            assert wait(lambda:state().get('force_available'))
-            tx('resize-pane','-t',panel,'-y',str(panel_height))
-            assert tx('display-message','-p','-t',panel,'#{pane_height}').strip()==str(panel_height)
-            check(str(panel_height)+'-line dashboard exposes force and confirmation instructions',wait(lambda:state().get('force_available') and 'Force shutdown' in shot(panel) and 'Left/Right' in shot(panel)),shot(panel))
-            old=state()['request_id'];tx('send-keys','-t',panel,'Right')
-            check(str(panel_height)+'-line force selection is visible before confirmation',wait(lambda:'[ Force shutdown ]' in shot(panel) and 'y confirms' in shot(panel)),shot(panel))
-            tx('send-keys','-t',panel,'y')
-            check(str(panel_height)+'-line force performs interrupt save and exit',wait(lambda:state().get('phase')=='complete',12) and state()['request_id']!=old and (control/'documents-saved').exists() and (control/'escapes').read_text()=='Esc\n',state())
+        # Losing session identity must not prevent releasing our own document-update request.
+        binding=setup(mode='hold');p=start(binding,'start-documents');assert p.returncode==0,p.stderr
+        assert wait(lambda:(agent_control(binding,'codex')/'began').exists())
+        worker=state()['worker_pid'];os.kill(worker,signal.SIGSTOP)
+        assert wait(lambda:'T' in run('ps','-o','stat=','-p',str(worker)).stdout)
+        try:
+            tx('set-environment','-t','='+binding[0],'MERCURY_LAUNCH_ID','changed-launch')
+            p=cmd('cancel',state()['request_id'])
+            check('changed identity still permits document cancellation without input injection',p.returncode==0 and state()['phase']=='cancelled' and not (agent_control(binding,'codex')/'escapes').exists(),(p.stderr,state()))
+        finally:os.kill(worker,signal.SIGCONT)
+        kill(binding);statefile.unlink()
+        # A slow but successful interruption must retain its chance to update documents.
+        binding=setup(mode='busy');p=start(binding,'start-documents');assert p.returncode==0,p.stderr
+        assert wait(lambda:(agent_control(binding,'codex')/'escapes').exists(),3)
+        time.sleep(3)
+        check('documents keep waiting for a slowly interrupted lead',state()['phase']=='starting',state())
+        agent_mode(binding,'codex','auto')
+        check('slowly interrupted lead eventually saves before the original deadline',wait(lambda:state().get('phase')=='complete',8) and ('for '+state()['request_id']) in (repo/'DOCUMENTATION.md').read_text(),state())
+        kill(binding);statefile.unlink()
+        # Validation itself may cross the save deadline; it may not commit a late receipt.
+        binding=setup(mode='hold');p=start(binding,'start-documents');assert p.returncode==0,p.stderr
+        assert wait(lambda:(agent_control(binding,'codex')/'began').exists())
+        worker=state()['worker_pid'];os.kill(worker,signal.SIGSTOP)
+        assert wait(lambda:'T' in run('ps','-o','stat=','-p',str(worker)).stdout)
+        slow=home/'slow-ack';slow.mkdir();tool=slow/'tmux';tool.write_text('#!/bin/sh\nsleep .4\nexec /usr/bin/tmux "$@"\n');tool.chmod(0o755)
+        original_path=env['PATH']
+        try:
+            saved=state();saved['save_until_mono']=time.monotonic()+.3;statefile.write_text(json.dumps(saved));env['PATH']=str(slow)+':'+original_path
+            p=acknowledge(binding,'codex')
+            check('document acknowledgement cannot cross the save deadline during validation',p.returncode!=0 and not state()['acks'],(p.stdout,p.stderr,state()))
+        finally:env['PATH']=original_path;os.kill(worker,signal.SIGCONT)
+        assert wait(lambda:state().get('phase')=='incomplete',5),state()
+        kill(binding);statefile.unlink()
+        # 2026-10-14 — protocol_version: 1: document updates interrupt and always leave a truthful result.
+        for selected in ['codex','claude-code']:
+            set_lead(selected);binding=setup(mode='busy')
+            for a in ['codex','claude-code']:(agent_control(binding,a)/'after-escape').write_text('auto')
+            before=time.monotonic();markers={n:(live/n).read_bytes() for n in ['session','mercury-live.pid','instance.md']}
+            p=start(binding,'start-documents');assert p.returncode==0,p.stderr
+            deadline=state()['expires']
+            check(selected+' document update interrupts busy agents',wait(lambda:all((agent_control(binding,a)/'escapes').exists() for a in ['codex','claude-code']),3),state())
+            check(selected+' interrupted updater saves actual repository documentation',wait(lambda:state().get('phase')=='complete',14) and ('saved by '+selected+' for '+state()['request_id']) in (repo/'DOCUMENTATION.md').read_text(),state())
+            s=state();check('document receipt never extends its deadline',s['expires']==deadline and time.monotonic()-before<14,s)
+            check('document result retains the exact acknowledged bytes',s['documentation']=='agent-reported' and (Path(s['checkpoint']).parent/'agent-checkpoint.md').read_bytes()==Path(s['acks'][selected]['path']).read_bytes(),s)
+            check('document saving preserves session and runtime ownership',exists(binding[0]) and all((live/n).read_bytes()==v for n,v in markers.items()))
+            check('document saving resumes every process it paused',all('T' not in run('ps','-o','stat=','-p',str(pid)).stdout for pid in s.get('paused',{}) if pid not in s.get('already_paused',{})),s)
+            check('document recovery has its own latest pointer',str(Path(s['checkpoint']).parent) in (collab/'state/documents/latest.md').read_text() and '/state/documents/' in s['checkpoint'])
+            check('document request is no longer an ordinary-work gate',cmd('active',binding[1]).returncode!=0)
+            kill(binding);statefile.unlink()
+        set_lead('codex')
+        for mode in ['busy','draft','permission','shell','silent','hold']:
+            binding=setup(mode=mode);before=time.monotonic();p=start(binding,'start-documents');assert p.returncode==0,p.stderr
+            req=state()['request_id']
+            check(mode+' documents finish within the budget without closing',wait(lambda:state().get('phase')=='incomplete',14) and exists(binding[0]) and time.monotonic()-before<14,state())
+            s=state();check(mode+' documents never report an unsaved refresh as complete',s['documentation']=='pending' and 'pending' in s['message'].lower() and 'Documentation refresh pending' in Path(s['checkpoint']).read_text(),s)
+            check(mode+' document recovery retains outcome', (Path(s['checkpoint']).parent/'outcome.json').is_file())
+            check(mode+' documents resume paused processes',all('T' not in run('ps','-o','stat=','-p',str(pid)).stdout for pid in s.get('paused',{}) if pid not in s.get('already_paused',{})),s)
+            check(mode+' stale document receipt is refused',cmd('begin',req,'codex',extra={'MERCURY_AGENT':'codex','MERCURY_LAUNCH_ID':binding[1]}).returncode!=0)
+            if mode in ['draft','permission','shell']:check(mode+' documents preserve unknown input',not (agent_control(binding,'codex')/'input').exists() and not (agent_control(binding,'codex')/'escapes').exists())
+            if mode=='hold':check('expired document save is interrupted', (agent_control(binding,'codex')/'escapes').exists())
+            kill(binding);statefile.unlink()
+        binding=setup(mode='hold');p=start(binding,'start-documents');assert p.returncode==0,p.stderr
+        assert wait(lambda:state().get('phase')=='saving' and (agent_control(binding,'codex')/'began').exists())
+        req=state()['request_id'];deadline=state()['expires'];pid=state()['worker_pid'];os.kill(pid,signal.SIGKILL)
+        check('dead document worker does not reopen ordinary delivery',cmd('active',binding[1]).returncode==0)
+        p=cmd('resume',req);check('document worker resumes its original request and deadline',p.returncode==0 and state()['expires']==deadline and state()['request_id']==req,p.stderr)
+        p=acknowledge(binding,'codex');assert p.returncode==0,p.stderr
+        check('resumed document worker finishes without closing',wait(lambda:state().get('phase')=='complete',14) and exists(binding[0]),state())
+        kill(binding);statefile.unlink()
+        binding=setup(mode='hold');p=start(binding,'start-documents');assert p.returncode==0,p.stderr
+        assert wait(lambda:state().get('phase')=='saving');req=state()['request_id']
+        p=cmd('cancel',req);check('cancelling documents interrupts the save turn',p.returncode==0 and (agent_control(binding,'codex')/'escapes').exists() and state()['phase']=='cancelled',state())
+        check('document cancellation releases paused work',all('T' not in run('ps','-o','stat=','-p',str(pid)).stdout for pid in state().get('paused',{})),state())
+        check('document cancellation rejects a late save',acknowledge(binding,'codex').returncode!=0)
+        kill(binding);statefile.unlink()
+        # A delayed worker cannot reopen or extend the document save window.
+        for mode,action in [('silent','begin'),('hold','acknowledge')]:
+            binding=setup(mode=mode);p=start(binding,'start-documents');assert p.returncode==0,p.stderr
+            assert wait(lambda:state().get('delivery',{}).get('codex',{}).get('submitted_at'))
+            if action=='acknowledge':assert wait(lambda:(agent_control(binding,'codex')/'began').exists())
+            worker=state()['worker_pid'];os.kill(worker,signal.SIGSTOP)
+            assert wait(lambda:'T' in run('ps','-o','stat=','-p',str(worker)).stdout)
+            try:
+                saved=state();saved['save_until_mono']=time.monotonic()-.1;statefile.write_text(json.dumps(saved))
+                p=cmd('begin',saved['request_id'],'codex',extra={'MERCURY_AGENT':'codex','MERCURY_LAUNCH_ID':binding[1]}) if action=='begin' else acknowledge(binding,'codex')
+                check('documents '+action+' rejects the expired window',p.returncode!=0,(p.stdout,p.stderr))
+            finally:os.kill(worker,signal.SIGCONT)
+            check('expired document worker releases its pauses',wait(lambda:state().get('phase')=='incomplete',5) and exists(binding[0]),state())
+            check('a submitted documents prompt is not duplicated',len((agent_control(binding,'codex')/'input').read_text().splitlines())==1)
+            kill(binding);statefile.unlink()
+        binding=setup(mode='hold');p=start(binding,'start-documents');assert p.returncode==0,p.stderr
+        assert wait(lambda:state().get('phase')=='saving' and (agent_control(binding,'codex')/'began').exists())
+        req=state()['request_id'];worker=state()['worker_pid'];os.kill(worker,signal.SIGKILL)
+        saved=state();saved['phase']='finishing';saved['deadline_mono']=time.monotonic()-.1;statefile.write_text(json.dumps(saved))
+        p=cmd('resume',req)
+        check('documents recover an expired worker during final cleanup',p.returncode==0 and wait(lambda:state().get('phase')=='incomplete',5) and exists(binding[0]),(p.stderr,state()))
+        check('recovered cleanup resumes reviewer',all('T' not in run('ps','-o','stat=','-p',str(pid)).stdout for pid in state().get('paused',{})),state())
+        kill(binding);statefile.unlink()
+        binding=setup(mode='hold');p=start(binding,'start-documents');assert p.returncode==0,p.stderr
+        assert wait(lambda:state().get('phase')=='saving');worker=state()['worker_pid'];os.kill(worker,signal.SIGSTOP)
+        assert wait(lambda:'T' in run('ps','-o','stat=','-p',str(worker)).stdout)
+        record=collab/'project.md';original=record.read_bytes();record.write_text('partially edited record')
+        check('document editing cannot reopen ordinary work',cmd('active',binding[1]).returncode==0)
+        p=cmd('cancel',state()['request_id'])
+        check('documents can be cancelled while their project record is being edited',p.returncode==0 and state()['phase']=='cancelled',p.stderr)
+        record.write_bytes(original);os.kill(worker,signal.SIGCONT);kill(binding);statefile.unlink()
+        binding=setup(mode='hold');outside=home/'documents-outside';outside.mkdir();target=collab/'state/documents';saved=collab/'state/documents-saved';target.rename(saved);target.symlink_to(outside,target_is_directory=True)
+        p=start(binding,'start-documents');assert p.returncode==0,p.stderr
+        check('unsafe document recovery never claims an update',wait(lambda:state().get('phase')=='failed') and exists(binding[0]) and not list(outside.iterdir()),state())
+        p=cmd('cancel',state()['request_id']);check('failed document recovery can be cancelled',p.returncode==0 and cmd('active',binding[1]).returncode!=0,p.stderr)
+        target.unlink();saved.rename(target);kill(binding);statefile.unlink()
+        binding=setup(mode='hold');before=time.monotonic()
+        p=cmd('start-documents',binding[0],binding[2],binding[3],str(live),binding[1],extra={'MERCURY_DOCUMENTS_TIMEOUT':'8'})
+        check('documents have an independent timeout override',p.returncode==0 and state()['deadline_mono']<=before+8.5,(p.stderr,state()))
+        p=cmd('cancel',state()['request_id']);assert p.returncode==0,p.stderr
+        kill(binding);statefile.unlink()
+        # 2026-10-14 — protocol_version: 1: bounded exit, independent recovery.
+        for selected in ['claude-code','codex']:
+            set_lead(selected);binding=setup(mode='busy')
+            for a in ['claude-code','codex']:(agent_control(binding,a)/'after-escape').write_text('auto')
+            before=time.monotonic();p=start(binding);assert p.returncode==0,p.stderr
+            req=state()['request_id'];deadline=state()['expires']
+            check(selected+' ordinary exit interrupts both agents',wait(lambda:all((agent_control(binding,a)/'escapes').exists() for a in ['claude-code','codex']),3),state())
+            check(selected+' saves and closes within one deadline',wait(lambda:state().get('phase')=='complete',14) and time.monotonic()-before<14 and not exists(binding[0]),state())
+            s=state();check('receipt never extends the overall deadline',s['expires']==deadline,s)
+            check('save acknowledgement is described honestly',s['documentation']=='agent-reported' and 'Agent-reported documentation update' in Path(s['checkpoint']).read_text(),s)
+            check('recovery records current task and baton', 'handoff' in Path(s['checkpoint']).read_text().lower() and (Path(s['checkpoint']).parent/'project.md').exists())
+            check('foreign session survives',exists('foreign'))
+            check('completed request evidence survives next request', (Path(s['checkpoint']).parent/'outcome.json').is_file())
             statefile.unlink()
 
+        set_lead('codex')
+        for mode in ['busy','draft','permission','shell','silent','hold']:
+            binding=setup(mode=mode);before=time.monotonic();p=start(binding);assert p.returncode==0,p.stderr
+            req=state()['request_id'];deadline=state()['expires']
+            check(mode+' closes even without a model checkpoint',wait(lambda:state().get('phase')=='complete',14) and not exists(binding[0]) and time.monotonic()-before<14,state())
+            s=state();text=Path(s['checkpoint']).read_text()
+            check(mode+' fallback explicitly leaves narrative refresh pending',s['documentation']=='pending' and 'Documentation refresh pending' in text and s['expires']==deadline,s)
+            check(mode+' recovery is private',Path(s['checkpoint']).stat().st_mode & 0o077==0)
+            if mode in ['draft','permission','shell']:
+                check(mode+' never submitted unknown input',all(not (agent_control(binding,a)/'input').exists() for a in ['claude-code','codex']))
+            if mode=='draft':check('visible draft preserved in recovery', 'Operator draft' in (Path(s['checkpoint']).parent/'codex-screen.txt').read_text())
+            check('late receipt cannot restart a closed exit',cmd('begin',req,'codex',extra={'MERCURY_AGENT':'codex','MERCURY_LAUNCH_ID':binding[1]}).returncode!=0)
+            statefile.unlink()
+
+        # A delayed receipt uses the original deadline, and only the selected updater can save.
+        binding=setup(mode='silent');p=start(binding);assert p.returncode==0,p.stderr
+        assert wait(lambda:state().get('delivery',{}).get('codex',{}).get('submitted_at'))
+        req=state()['request_id'];deadline=state()['expires'];time.sleep(.5)
+        p=cmd('begin',req,'codex',extra={'MERCURY_AGENT':'codex','MERCURY_LAUNCH_ID':binding[1]})
+        check('late begin never resets total budget',p.returncode==0 and state()['expires']==deadline,p.stderr)
+        check('reviewer cannot acknowledge',acknowledge(binding,'claude-code').returncode!=0 and not state()['acks'])
+        p=acknowledge(binding,'codex');assert p.returncode==0,p.stderr
+        check('late valid save closes with original deadline',wait(lambda:state().get('phase')=='complete',14) and state()['expires']==deadline,state())
+        statefile.unlink()
+
+        # Receipt and acknowledgement expire even when the worker is delayed.
+        for mode,action in [('silent','begin'),('hold','acknowledge')]:
+            binding=setup(mode=mode);p=start(binding);assert p.returncode==0,p.stderr
+            assert wait(lambda:state().get('delivery',{}).get('codex',{}).get('submitted_at'))
+            if action=='acknowledge':assert wait(lambda:state().get('phase')=='saving' and (agent_control(binding,'codex')/'began').exists())
+            worker=state()['worker_pid'];os.kill(worker,signal.SIGSTOP)
+            assert wait(lambda:'T' in run('ps','-o','stat=','-p',str(worker)).stdout)
+            try:
+                # Clock position models a delayed worker, without changing the request or its identity.
+                saved=state();saved['save_until_mono']=time.monotonic()-.1;statefile.write_text(json.dumps(saved))
+                if action=='begin':p=cmd('begin',saved['request_id'],'codex',extra={'MERCURY_AGENT':'codex','MERCURY_LAUNCH_ID':binding[1]})
+                else:p=acknowledge(binding,'codex')
+                check(action+' refuses a save after its window',p.returncode!=0,(p.stdout,p.stderr))
+            finally:os.kill(worker,signal.SIGCONT)
+            assert wait(lambda:state().get('phase')=='complete',14),state()
+            statefile.unlink()
+
+        # A nonstandard direct agent pane cannot be paused under tmux; use recovery promptly.
+        binding=setup(mode='busy');control=agent_control(binding,'codex')
+        tx('respawn-pane','-k','-t',binding[3],shlex.join(['env','MERCURY_AGENT=codex','/usr/bin/python3',str(src/'tests/fixtures/shutdown-agent.py'),'codex',str(control)]))
+        p=start(binding);assert p.returncode==0,p.stderr
+        check('direct pane uses bounded recovery instead of a false pause',wait(lambda:state().get('phase')=='complete',14) and state()['documentation']=='pending',state())
+        statefile.unlink()
+
+        # Slow preflight does not silently add a second budget.
+        binding=setup(mode='silent');shim=home/'slow';shim.mkdir();tool=shim/'tmux'
+        tool.write_text('#!/bin/sh\ncase " $* " in *list-sessions*) sleep 1 ;; esac\nexec /usr/bin/tmux "$@"\n');tool.chmod(0o755)
+        before=time.time();before_mono=time.monotonic();p=cmd('start',binding[0],binding[2],binding[3],str(live),binding[1],extra={'PATH':str(shim)+':'+env['PATH']})
+        assert p.returncode==0,p.stderr
+        check('preflight consumes the original total budget',state()['expires']<=before+float(env['MERCURY_SHUTDOWN_TIMEOUT'])+.5 and state()['deadline_mono']<=before_mono+float(env['MERCURY_SHUTDOWN_TIMEOUT'])+.5,state())
+        p=cmd('cancel',state()['request_id']);assert p.returncode==0,p.stderr
+        kill(binding);statefile.unlink()
+
+        # Cancellation resumes exactly the processes paused by this request.
+        binding=setup(mode='hold');p=start(binding);assert p.returncode==0,p.stderr
+        assert wait(lambda:bool(state().get('paused')))
+        req=state()['request_id'];p=cmd('cancel',req)
+        check('cancel resumes paused agents and preserves session',p.returncode==0 and exists(binding[0]) and wait(lambda:all('T' not in run('ps','-o','stat=','-p',str(pid)).stdout for pid in state().get('paused',{}))),state())
+        check('cancelled receipt and force are refused',acknowledge(binding,'codex').returncode!=0 and cmd('force',req).returncode!=0)
+        kill(binding);statefile.unlink()
+
+        # A pause that existed before the request is not ours to undo.
+        binding=setup(mode='hold');peer_root=int(tx('display-message','-p','-t',binding[2],'#{pane_pid}'));peer_pid=next(int(row.split()[0]) for row in run('ps','-eo','pid=,ppid=').stdout.splitlines() if row.split()[1]==str(peer_root))
+        os.kill(peer_pid,signal.SIGSTOP);p=start(binding);assert p.returncode==0,p.stderr
+        assert wait(lambda:bool(state().get('paused')))
+        p=cmd('cancel',state()['request_id'])
+        check('cancellation preserves a pre-existing pause',p.returncode==0 and 'T' in run('ps','-o','stat=','-p',str(peer_pid)).stdout)
+        os.kill(peer_pid,signal.SIGCONT);kill(binding);statefile.unlink()
+
+        # Final persistence failure occurs after trees pause; dashboard must remain usable.
+        binding=setup(mode='silent');p=start(binding);assert p.returncode==0,p.stderr
+        assert wait(lambda:bool(state().get('checkpoint')))
+        recdir=Path(state()['checkpoint']).parent;recdir.chmod(0o500)
+        try:
+            check('failed final checkpoint is visible without resuming agent work',wait(lambda:state().get('phase')=='failed',14) and exists(binding[0]) and 'T' not in run('ps','-o','stat=','-p',tx('display-message','-p','-t',binding[4],'#{pane_pid}').strip()).stdout,state())
+            check('paused agent work stays paused after failed final write',any('T' in run('ps','-o','stat=','-p',str(pid)).stdout for pid in state()['paused']))
+            p=cmd('cancel',state()['request_id']);check('final-write failure remains cancellable',p.returncode==0,p.stderr)
+        finally:recdir.chmod(0o700)
+        kill(binding);statefile.unlink()
+
+        # An exit takes priority over an in-progress document update.
+        binding=setup(mode='hold');p=start(binding,'start-documents');assert p.returncode==0,p.stderr
+        assert wait(lambda:state().get('phase')=='saving');old=state()['request_id'];p=start(binding)
+        check('exit supersedes stalled documents-only request',p.returncode==0 and state()['request_id']!=old,p.stderr)
+        check('superseded updater cannot acknowledge',acknowledge(binding,'codex',old).returncode!=0)
+        check('superseding exit still closes',wait(lambda:state().get('phase')=='complete',14),state())
+        statefile.unlink()
+
+        # Roles choose an updater; they cannot veto an owned session exit.
+        for kind in ['invalid','changed']:
+            binding=setup(mode='silent');teamfile=collab/'state/team.json';good=teamfile.read_bytes()
+            if kind=='invalid':teamfile.write_text('invalid')
+            p=start(binding);assert p.returncode==0,p.stderr
+            if kind=='changed':set_lead('claude-code')
+            check(kind+' team does not block safe fallback exit',wait(lambda:state().get('phase')=='complete',14),state())
+            teamfile.write_bytes(good);statefile.unlink()
+
+        # Mutable documentation is not the authority for an already confirmed exit.
+        binding=setup(mode='hold');p=start(binding);assert p.returncode==0,p.stderr
+        assert wait(lambda:state().get('phase')=='saving')
+        record=collab/'project.md';good=record.read_bytes()
+        try:
+            record.write_text('partially updated project document\n')
+            check('exit intent survives a damaged project record',cmd('active',binding[1]).returncode==0)
+            check('owned exit still closes using recovery',wait(lambda:state().get('phase')=='complete',14) and not exists(binding[0]),state())
+            check('initial project record is retained for repair', (Path(state()['checkpoint']).parent/'initial-project.md').read_bytes()==good)
+        finally:record.write_bytes(good)
+        statefile.unlink()
+
+        # Persisted intent gates work even if the worker has failed.
+        binding=setup(mode='silent');p=start(binding);assert p.returncode==0,p.stderr
+        assert wait(lambda:bool(state().get('checkpoint')))
+        req=state()['request_id'];s=state();os.kill(s['worker_pid'],signal.SIGKILL)
+        check('dead worker cannot release ordinary work gate',cmd('active',binding[1]).returncode==0)
+        p=cmd('resume',req);assert p.returncode==0,p.stderr
+        check('resume retains request and deadline',state()['request_id']==req and state()['expires']==s['expires'])
+        check('resumed worker finishes exit',wait(lambda:state().get('phase')=='complete',14),state())
+        statefile.unlink()
+
+        # Unsafe storage fails truthfully and leaves exit intent latched until cancel.
+        binding=setup(mode='silent');target=collab/'state/shutdown';saved=collab/'state/shutdown-saved'
+        target.rename(saved);outside=home/'outside';outside.mkdir(exist_ok=True);target.symlink_to(outside,target_is_directory=True)
+        p=start(binding);assert p.returncode==0,p.stderr
+        check('unsafe recovery path never claims success',wait(lambda:state().get('phase')=='failed') and exists(binding[0]) and not list(outside.iterdir()),state())
+        check('failure does not resume ordinary work',cmd('active',binding[1]).returncode==0)
+        req=state()['request_id'];p=cmd('cancel',req)
+        check('failed exit can be explicitly cancelled',p.returncode==0 and cmd('active',binding[1]).returncode!=0)
+        target.unlink();saved.rename(target);kill(binding);statefile.unlink()
+
+        # Changed launch identities and shared windows must remain protected.
+        binding=setup();tx('set-environment','-t','='+binding[0],'MERCURY_LAUNCH_ID','replacement')
+        p=start(binding);check('mismatched launch is refused before any interruption',p.returncode!=0 and not statefile.exists() and all(not (agent_control(binding,a)/'escapes').exists() for a in ['codex','claude-code']),p.stderr)
+        kill(binding)
+
+        binding=setup();tx('link-window','-s','='+binding[0]+':0','-t','=foreign:1')
+        p=start(binding);check('shared window refuses exit before mutation',p.returncode!=0 and not statefile.exists() and exists('foreign'),p.stderr)
+        tx('unlink-window','-t','=foreign:1');kill(binding)
+        binding=setup(mode='auto');foreign_pid=tx('display-message','-p','-t','=foreign:0.0','#{pane_pid}').strip()
+        (live/'mercury-live.pid').write_text(foreign_pid+'\n');p=start(binding);assert p.returncode==0,p.stderr
+        check('foreign coordinator record prevents teardown',wait(lambda:state().get('phase')=='failed') and exists(binding[0]) and running(int(foreign_pid)),state())
+        p=cmd('cancel',state()['request_id']);assert p.returncode==0,p.stderr
+        kill(binding);statefile.unlink()
+
+        # Freeze the tree before terminal teardown: no TERM handler may spawn an orphan.
+        binding=setup(mode='auto');late=home/'late.pid';script=home/'late.py'
+        script.write_text('import os,signal,subprocess,time\nfrom pathlib import Path\ndef end(*a):\n p=subprocess.Popen(["sleep","60"],start_new_session=True)\n Path('+repr(str(late))+').write_text(str(p.pid))\n raise SystemExit\nsignal.signal(signal.SIGTERM,end)\nwhile True: time.sleep(.05)\n')
+        coordinator_pane=[x for x in tx('list-panes','-t','='+binding[0],'-F','#{pane_id}').splitlines() if x not in binding[2:]][0]
+        tx('respawn-pane','-k','-t',coordinator_pane,shlex.join(['/usr/bin/python3',str(script)]))
+        pid=tx('display-message','-p','-t',coordinator_pane,'#{pane_pid}').strip()
+        (live/'mercury-live.pid').write_text(pid+'\n');(live/'instance.md').write_text('pid: '+pid+'\nsession: '+binding[0]+'\nlaunch_id: '+binding[1]+'\n')
+        p=start(binding);assert p.returncode==0,p.stderr
+        assert wait(lambda:state().get('phase')=='complete',14),state()
+        late_pid=int(late.read_text()) if late.exists() else None
+        try:check('teardown cannot leave a new detached child alive',not late_pid or not running(late_pid))
+        finally:
+            if late_pid and running(late_pid):os.kill(late_pid,signal.SIGKILL)
+        statefile.unlink()
+
+        # Compact dashboard shows the single deadline; no force loop.
+        for height in [4,8]:
+            binding=setup(mode='silent');panel=binding[4]
+            tx('send-keys','-t',panel,'Up','Right','y');assert wait(lambda:state().get('phase')=='starting')
+            tx('resize-pane','-t',panel,'-y',str(height))
+            check(str(height)+' line exit shows countdown and cancellation',wait(lambda:'remaining' in shot(panel) and 'Esc cancels' in shot(panel),4),shot(panel))
+            check('exit has no Force retry loop','Force shutdown' not in shot(panel))
+            p=cmd('cancel',state()['request_id']);assert p.returncode==0,p.stderr
+            kill(binding);statefile.unlink()
         for selected in ['claude-code','codex']:
             set_lead(selected);binding=setup(mode='auto');pane=binding[2] if selected=='claude-code' else binding[3]
             control=agent_control(binding,selected)
@@ -142,21 +429,6 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
             os.write(master,b'normal-client-input\r')
             check(selected+' client keyboard reaches agent after explicit save',wait(lambda:(control/'input').exists() and 'normal-client-input' in (control/'input').read_text()))
             kill(binding);client.wait(timeout=3);os.close(master);clients.remove((client,master));statefile.unlink()
-
-            binding=setup(mode='busy');pane=binding[2] if selected=='claude-code' else binding[3];panel=binding[4]
-            tx('resize-pane','-t',panel,'-y','8');tx('copy-mode','-t',pane)
-            control=agent_control(binding,selected);(control/'after-escape').write_text('auto')
-            tx('send-keys','-t',panel,'Up','Right','y')
-            check(selected+' busy copy view exposes compact force without interrupting',wait(lambda:'Force shutdown' in shot(panel)) and not (control/'escapes').exists(),state())
-            # User may start scrolling again while deciding whether to force.
-            tx('copy-mode','-t',pane);tx('send-keys','-t',panel,'Right','y')
-            check(selected+' force exits copy view before sending one actual Esc',wait(lambda:state().get('phase')=='complete',12) and (control/'documents-saved').exists() and (control/'escapes').read_text()=='Esc\n',state())
-            statefile.unlink()
-
-            binding=setup();pane=binding[2] if selected=='claude-code' else binding[3];control=agent_control(binding,selected)
-            p=coordinator(binding,'reserve_auto_send() { tmux copy-mode -t '+pane+'; }; send_prompt_to_agent '+selected+' "Mercury generated notice" notice race - assignment')
-            check(selected+' copy mode entered during preflight defers input',p.returncode==2 and tx('display-message','-p','-t',pane,'#{pane_in_mode}').strip()=='1' and not (control/'input').exists(),(p.stdout,p.stderr))
-            kill(binding)
         # Real terminal notifications: explicit assignment overrides disabled background wakes.
         for selected in ['codex','claude-code']:
             peer='claude-code' if selected=='codex' else 'codex'
@@ -174,129 +446,6 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
             set_mode('dual');p=coordinator(binding,'AUTO_HANDOFF=0; poll_team_state')
             check(selected+' dual return tells both real agents their saved roles',p.returncode==0 and wait(lambda:'now the LEAD' in (active/'prompt').read_text() and 'now the REVIEWER' in (standby/'prompt').read_text()),p.stderr)
             kill(binding)
-        # 2026-09-23 — protocol_version: 1: solo agent saves even when the saved lead stands down.
-        for active in ['codex','claude-code']:
-            peer='claude-code' if active=='codex' else 'codex'
-            set_lead(peer);set_mode(active);binding=setup();before_team=team('status').stdout
-            p=start(binding,'start-documents')
-            check(active+' solo document request selects active agent',p.returncode==0 and state()['lead']==active,p.stderr)
-            check(active+' solo updater receives request while standby stays quiet',wait(lambda:state().get('phase')=='saving') and not (agent_control(binding,peer)/'input').exists(),state())
-            check(active+' save prompt acknowledges solo ownership','active single agent' in (agent_control(binding,active)/'prompt').read_text())
-            check(active+' standby cannot acknowledge document save',acknowledge(binding,peer).returncode!=0)
-            p=acknowledge(binding,active)
-            check(active+' solo save completes without closing session or changing roles',p.returncode==0 and wait(lambda:state().get('phase')=='complete') and exists(binding[0]) and team('status').stdout==before_team,state())
-            kill(binding);binding=setup(mode='auto');p=start(binding)
-            check(active+' solo shutdown uses active checkpoint',p.returncode==0 and wait(lambda:state().get('phase')=='complete',12) and state()['lead']==active and list(state()['acks'])==[active],state())
-        set_lead('codex');set_mode('claude-code');binding=setup();p=start(binding,'start-documents');assert p.returncode==0,p.stderr
-        assert wait(lambda:state().get('phase')=='saving');set_mode('dual')
-        check('mode change refuses old solo checkpoint',acknowledge(binding,'claude-code').returncode!=0 and wait(lambda:state().get('phase')=='failed') and exists(binding[0]))
-        kill(binding)
-        # 2026-09-23 — protocol_version: 1: real Esc, fresh receipt, checkpoint-first exit.
-        for lead in ['unassigned','claude-code','codex']:
-            set_lead(lead);binding=setup(mode='busy');panel=binding[4]
-            chosen='claude-code' if lead=='unassigned' else lead
-            peer='codex' if chosen=='claude-code' else 'claude-code'
-            control=agent_control(binding,chosen);peer_control=agent_control(binding,peer)
-            before_team=team('status').stdout
-            (control/'after-escape').write_text('hold')
-            tx('send-keys','-t',panel,'Up','Right','y')
-            check(lead+' busy exit exposes a force choice',wait(lambda:state().get('force_available') and 'Force shutdown' in shot(panel)),state())
-            old=state()['request_id']
-            check(lead+' shutdown uses the requested save assignee',state()['lead']==chosen and team('status').stdout==before_team,state())
-            tx('send-keys','-t',panel,'y');time.sleep(.15)
-            check(lead+' y alone does not force or interrupt',not (control/'escapes').exists() and state()['request_id']==old)
-            tx('send-keys','-t',panel,'Right');time.sleep(.15)
-            check(lead+' selecting force alone does not interrupt',not (control/'escapes').exists())
-            tx('send-keys','-t',panel,'y')
-            check(lead+' force interrupts then submits a new save request',wait(lambda:state().get('request_id')!=old and state().get('phase')=='saving' and (control/'began').exists()),state())
-            check(lead+' exactly the chosen updater receives one Esc',(control/'escapes').read_text()=='Esc\n' and not (peer_control/'escapes').exists())
-            check(lead+' force still waits for documentation',exists(binding[0]) and not state()['acks'] and not (control/'documents-saved').exists(),state())
-            check(lead+' replaced request cannot acknowledge or force again',acknowledge(binding,chosen,old).returncode!=0 and cmd('force',old).returncode!=0 and not state()['acks'])
-            prompt=(control/'prompt').read_text()
-            check(lead+' shutdown prompt preserves roles and scope','only agent responsible' in prompt and ('No lead is assigned' in prompt if lead=='unassigned' else 'current lead' in prompt),prompt)
-            p=acknowledge(binding,chosen);assert p.returncode==0,p.stderr
-            check(lead+' force closes only after a valid new checkpoint',wait(lambda:state().get('phase')=='complete',12) and not exists(binding[0]) and exists('foreign'),state())
-            check(lead+' fallback never reassigns roles',team('status').stdout==before_team)
-            statefile.unlink()
-
-        set_lead('claude-code');binding=setup(mode='hold');panel=binding[4]
-        control=agent_control(binding,'claude-code');(control/'after-escape').write_text('auto')
-        tx('send-keys','-t',panel,'Up','Right','y')
-        check('saving timeout offers a confirmed force retry',wait(lambda:state().get('phase')=='failed' and 'Force shutdown' in shot(panel),18),state())
-        old=state()['request_id'];tx('send-keys','-t',panel,'Left','y')
-        check('force after saving timeout invokes the actual document updater',wait(lambda:state().get('phase')=='complete' and state().get('request_id')!=old,12) and (control/'documents-saved').exists() and (control/'escapes').read_text()=='Esc\n',state())
-        statefile.unlink()
-
-        for lead in ['claude-code','codex']:
-            set_lead(lead)
-            for mode,expected in [('busy-before','busy'),('busy-placeholder','busy'),('busy-draft','blocked'),('busy-permission','blocked'),('busy-shell','blocked')]:
-                binding=setup(mode=mode)
-                p=coordinator(binding,'shutdown_probe '+lead)
-                check(lead+' '+mode+' uses current prompt context',p.returncode==0 and p.stdout.strip()==expected,(p.stdout,p.stderr))
-                kill(binding)
-
-        set_lead('claude-code');binding=setup(mode='busy');panel=binding[4]
-        control=agent_control(binding,'claude-code')
-        tx('send-keys','-t',panel,'Up','Right','y')
-        assert wait(lambda:'Force shutdown' in shot(panel));req=state()['request_id']
-        tx('send-keys','-t',panel,'Right')
-        assert wait(lambda:'[ Force shutdown ]' in shot(panel))
-        tx('resize-window','-t','='+binding[0],'-x','45','-y','38')
-        tx('send-keys','-t',panel,'y');time.sleep(.3)
-        check('shrinking hides and discards the force selection',not (control/'escapes').exists() and state()['request_id']==req)
-        tx('resize-window','-t','='+binding[0],'-x','100','-y','38')
-        tx('send-keys','-t',panel,'y');time.sleep(.3)
-        check('restoring the pane does not restore force confirmation',not (control/'escapes').exists() and state()['request_id']==req)
-        tx('send-keys','-t',panel,'Right');assert wait(lambda:'[ Force shutdown ]' in shot(panel))
-        tx('resize-pane','-t',panel,'-y','3');tx('send-keys','-t',panel,'y');time.sleep(.3)
-        check('too-short pane clears and refuses the force selection',not (control/'escapes').exists() and state()['request_id']==req)
-        tx('resize-pane','-t',panel,'-y','8');tx('send-keys','-t',panel,'y');time.sleep(.3)
-        check('height recovery requires a fresh force selection',not (control/'escapes').exists() and state()['request_id']==req)
-        tx('set-environment','-t','='+binding[0],'MERCURY_LAUNCH_ID','replaced-launch')
-        p=cmd('force',req)
-        check('force refuses a replaced launch before sending Esc',p.returncode!=0 and not (control/'escapes').exists(),p.stderr)
-        kill(binding)
-        # Let the previous worker reach its failure before replacing its state file.
-        assert wait(lambda:state().get('phase')=='failed');statefile.unlink()
-
-        binding=setup(mode='busy');p=start(binding);assert p.returncode==0,p.stderr
-        assert wait(lambda:state().get('force_available'));req=state()['request_id']
-        control=agent_control(binding,'claude-code');set_lead('codex')
-        p=cmd('force',req)
-        check('force refuses a changed team revision before interrupting',p.returncode!=0 and not (control/'escapes').exists(),p.stderr)
-        assert wait(lambda:state().get('phase')=='failed')
-        check('role-change failure does not offer force',not state().get('force_available'))
-        kill(binding);statefile.unlink();set_lead('claude-code')
-
-        for action in ['cancel','reassign']:
-            binding=setup(mode='busy');p=start(binding);assert p.returncode==0,p.stderr
-            assert wait(lambda:state().get('force_available'));req=state()['request_id']
-            control=agent_control(binding,'claude-code')
-            p=cmd('force',req,extra={'MERCURY_SHUTDOWN_MESSAGE_SECONDS':'2'});assert p.returncode==0,p.stderr
-            if action=='cancel':
-                p=cmd('cancel',state()['request_id']);assert p.returncode==0,p.stderr
-            else: set_lead('codex')
-            time.sleep(2.3)
-            check(action+' before the scheduled Esc invalidates interruption',wait(lambda:state().get('phase') in ['cancelled','failed']) and not (control/'escapes').exists() and not (control/'input').exists() and exists(binding[0]),state())
-            kill(binding);statefile.unlink();set_lead('claude-code')
-
-        for mode in ['draft','permission','shell','busy']:
-            binding=setup(mode='busy');panel=binding[4];control=agent_control(binding,'claude-code')
-            tx('send-keys','-t',panel,'Up','Right','y')
-            assert wait(lambda:state().get('force_available'))
-            req=state()['request_id'];agent_mode(binding,'claude-code',mode)
-            if mode!='busy':
-                assert wait(lambda:('Operator draft' if mode=='draft' else 'Allow this command' if mode=='permission' else '$') in shot(binding[2]))
-                p=cmd('force',req)
-                check(mode+' cannot be interrupted as an active agent',p.returncode!=0 and not (control/'escapes').exists() and not (control/'input').exists() and state()['request_id']==req,p.stderr)
-            else:
-                p=cmd('force',req);assert p.returncode==0,p.stderr
-                check('failed interruption never injects into a still-busy agent',wait(lambda:(control/'escapes').exists()) and not (control/'input').exists() and exists(binding[0]),state())
-                req=state()['request_id']
-            p=cmd('cancel',req);assert p.returncode==0,p.stderr
-            check(mode+' cancelled request cannot force or save',cmd('force',req).returncode!=0 and acknowledge(binding,'claude-code',req).returncode!=0 and exists(binding[0]))
-            kill(binding);statefile.unlink()
-
         # 2026-09-23 — protocol_version: 1: top-row save without shutdown.
         # The same terminal delivery and receipt contract applies to a documents-only request.
         for lead in ['unassigned','codex','claude-code']:
@@ -324,8 +473,8 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
             check(lead+' saves preserve session, processes and runtime markers',exists(binding[0]) and all((live/n).read_bytes()==v for n,v in before_markers.items()) and all(running(int(tx('display-message','-p','-t',pane,'#{pane_pid}'))) for pane in binding[2:5]))
             check(lead+' agent saves into the repository bound by this project',('saved by '+chosen+' for '+state()['request_id']) in (repo/'DOCUMENTATION.md').read_text())
             check(lead+' fallback leaves authoritative team assignment unchanged',team('status').stdout==before_team)
-            check(lead+' dashboard confirms documents saved',wait(lambda:'Project documents updated' in shot(panel)),shot(panel))
-            check(lead+' documents lifecycle has no farewell or closing phase',state()['messages']==['Requesting project document update','updating project documents','Project documents updated'],state())
+            check(lead+' dashboard confirms documents saved',wait(lambda:'Agent reported project documents updated' in shot(panel)),shot(panel))
+            check(lead+' documents lifecycle has no farewell or closing phase',state()['messages']==['Requesting project document update','updating project documents','Agent reported project documents updated'],state())
             tx('send-keys','-t',panel,'Escape')
             check(lead+' Escape returns from document success to dashboard',wait(lambda:'REPO ' in shot(panel)),shot(panel))
             kill(binding);statefile.unlink()
@@ -338,13 +487,13 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
         check('unassigned fallback still refuses the other agent acknowledgement',p.returncode!=0 and not state()['acks'],p.stderr)
         set_lead('claude-code')
         p=acknowledge(binding,'claude-code')
-        check('assigning even the fallback lead invalidates its old request revision',p.returncode!=0 and wait(lambda:state().get('phase')=='failed') and exists(binding[0]),state())
-        check('documents failure names the document update rather than shutdown','Document update paused' in state()['message'],state())
+        check('assigning even the fallback lead invalidates its old request revision',p.returncode!=0 and wait(lambda:state().get('phase')=='incomplete') and exists(binding[0]),state())
+        check('documents failure names the document update rather than shutdown','document refresh pending' in state()['message'],state())
         kill(binding);statefile.unlink()
-        binding=setup(mode='busy');p=start(binding,'start-documents');assert p.returncode==0,p.stderr
-        req=state()['request_id'];p=start(binding)
-        check('exit cannot overlap an active documents update',p.returncode!=0 and 'already running' in p.stderr and state()['request_id']==req,p.stderr)
-        check('busy lead keeps documents request waiting for invocation',wait(lambda:'Waiting for Claude:' in state().get('detail','')) and state()['phase']=='starting',state())
+        binding=setup(mode='busy');(agent_control(binding,'claude-code')/'after-escape').write_text('hold')
+        p=start(binding,'start-documents');assert p.returncode==0,p.stderr
+        req=state()['request_id']
+        check('busy lead is interrupted and begins its document update',wait(lambda:state().get('phase')=='saving') and (agent_control(binding,'claude-code')/'escapes').exists(),state())
         req=state()['request_id'];p=cmd('cancel',req);assert p.returncode==0,p.stderr
         check('document cancellation preserves the session and refuses later receipt',exists(binding[0]) and cmd('begin',req,'claude-code',extra={'MERCURY_AGENT':'claude-code','MERCURY_LAUNCH_ID':binding[1]}).returncode!=0)
         kill(binding);statefile.unlink()
@@ -375,182 +524,38 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
         tx('send-keys','-t',binding[4],'y');time.sleep(.4)
         check('invisible document choice after shrinking cannot be applied',not statefile.exists())
         kill(binding)
-        # Lead must really receive a pane submission even with background auto-input disabled.
-        set_lead('claude-code');binding=setup(mode='auto')
-        tx('send-keys','-t',binding[4],'Up','Right','y')
-        control=agent_control(binding,'claude-code')
-        check('confirmed exit invokes Claude through actual terminal input',wait(lambda:(control/'began').exists(),8),(state(),[(p.name,p.read_text()) for p in control.glob('*')]))
-        check('Claude saves documentation only after receiving the request',wait(lambda:(control/'documents-saved').exists()),state())
-        check('agent-driven checkpoint completes shutdown without a manual acknowledgement',wait(lambda:state().get('phase')=='complete',12),state())
-        check('reviewer does not save project documentation',not (agent_control(binding,'codex')/'documents-saved').exists())
-        statefile.unlink();set_lead('codex')
-        binding=setup();session,launch,cp,dp,panel=binding
-        # The literal footer is the final selectable line. Merely choosing never exits.
-        tx('send-keys','-t',panel,'Up')
-        check('Up wraps to selectable last dashboard line',wait(lambda:bool(re.match(r'^╰\[ *\d+\]',next((x for x in shot(panel).splitlines() if 'powered by' in x),'')))),shot(panel))
-        tx('send-keys','-t',panel,'Right')
-        check('last line offers the exact Exit MERCURY label',wait(lambda:'Exit MERCURY' in shot(panel)),shot(panel))
-        check('choice alone never starts shutdown',not statefile.exists() and exists(session))
-        tx('send-keys','-t',panel,'Escape')
-        check('Escape cancels exit selection',wait(lambda:'Exit MERCURY' not in shot(panel)) and not statefile.exists())
-        # Request identity errors must refuse before creating runtime state.
-        tx('set-environment','-t','='+session,'MERCURY_LAUNCH_ID','another-launch')
-        p=start(binding)
-        check('stale launch refuses exit',p.returncode!=0 and not statefile.exists() and exists(session),p.stderr)
-        tx('set-environment','-t','='+session,'MERCURY_LAUNCH_ID',launch)
-        tx('send-keys','-t',panel,'Up','Right','y')
-        check('confirmation clears dashboard with shutdown message',wait(lambda:'MERCURY is shutting down' in shot(panel)) and 'REPO ' not in shot(panel),shot(panel))
-        check('saving documents stage is visible',wait(lambda:state().get('phase')=='saving' and 'updating project documents' in shot(panel)),shot(panel))
-        req=state()['request_id']
-        received=wait(lambda:any(req in p.read_text() and 'Do not acknowledge before saving' in p.read_text() for p in inbox('codex')),3)
-        check('lead receives the only documentation checkpoint request',received and state().get('lead')=='codex')
-        check('reviewer receives only a stand-down notice',wait(lambda:any(req in p.read_text() and 'Do not update project documentation' in p.read_text() and 'acknowledge' not in p.read_text() and 'Write ' not in p.read_text() for p in inbox('claude-code')),3))
-        p=coordinator(binding,'send_prompt_to_agent codex "normal workflow during shutdown" "normal" normal - handoff')
-        check('ordinary delivery is deferred while saving',p.returncode==2 and not any('normal workflow during shutdown' in p.read_text() for p in inbox('codex')),p.stderr)
-        p=coordinator(binding,'queue_prompt codex "resume this queued work" - resume-test handoff; flush_agent_queue codex')
-        check('queued work is preserved during saving',p.returncode==0 and 'resume this queued work' in (live/'queued-codex.prompts').read_text(),p.stderr)
-        p=start(binding)
-        check('duplicate confirmation cannot create another shutdown',p.returncode!=0 and state()['request_id']==req,p.stderr)
-        tx('send-keys','-t',panel,'Down','Right')
-        check('arrows during checkpoint saving do not cancel shutdown',state()['phase']=='saving')
-        expires=state()['expires'];p=cmd('begin',req,'codex',extra={'MERCURY_AGENT':'codex','MERCURY_LAUNCH_ID':launch})
-        check('duplicate receipt does not extend the save deadline',p.returncode==0 and state()['expires']==expires,p.stderr)
-        p=cmd('acknowledge',req,'codex',str(home/'missing'),extra={'MERCURY_AGENT':'codex','MERCURY_LAUNCH_ID':launch})
-        check('missing checkpoint cannot be acknowledged',p.returncode!=0 and not state().get('acks',{}),p.stderr)
-        p=acknowledge(binding,'claude-code')
-        check('reviewer cannot acknowledge or unlock shutdown',p.returncode!=0 and not state()['acks'] and state()['phase']=='saving',p.stderr)
-        # A legitimate peer update may briefly hold the transaction lock. The acknowledgement waits.
-        with (live/'shutdown.lock').open('r+') as guard:
-            fcntl.flock(guard,fcntl.LOCK_EX)
-            with concurrent.futures.ThreadPoolExecutor() as pool:
-                future=pool.submit(acknowledge,binding,'codex')
-                time.sleep(.3)
-                fcntl.flock(guard,fcntl.LOCK_UN)
-                p=future.result()
-        check('acknowledgement tolerates brief lock contention',p.returncode==0,p.stderr)
-        check('farewell appears before agents exit',wait(lambda:'bye for now' in shot(panel)) and exists(session),state())
-        check('final MERCURY screen appears before teardown',wait(lambda:shot(panel).strip()=='MERCURY') and exists(session),state())
-        check('lead checkpoint alone permits completed shutdown',wait(lambda:state().get('phase')=='complete',12),state())
-        s=state()
-        check('shutdown messages appear in requested order',s['messages']==['MERCURY is shutting down','updating project documents','bye for now','MERCURY'],s)
-        check('only the selected session closes',not exists(session) and exists('foreign'))
-        check('session and active PID markers are cleared',not (live/'session').exists() and not (live/'mercury-live.pid').exists() and not (live/'instance.md').exists() and 'worker_pid' not in s)
-        check('durable project checkpoint links only the lead note',list(s['acks'])==['codex'] and Path(s['checkpoint']).is_file() and 'notes/codex/' in Path(s['checkpoint']).read_text() and 'notes/claude-code/' not in Path(s['checkpoint']).read_text())
-        # A missing acknowledgement leaves the project alive and lets the Operator return.
-        binding=setup();tx('send-keys','-t',binding[4],'Up','Right','y')
-        assert wait(lambda:state().get('phase')=='saving')
-        check('missing lead acknowledgement pauses shutdown',wait(lambda:state().get('phase')=='failed',16) and exists(binding[0]),state())
-        check('checkpoint failure is visible in the dashboard',wait(lambda:'Shutdown paused' in shot(binding[4])),shot(binding[4]))
-        check('failure does not claim farewell or delete session marker',state()['messages']==['MERCURY is shutting down','updating project documents'] and (live/'session').exists())
-        tx('send-keys','-t',binding[4],'Escape')
-        check('Escape returns from failed shutdown to the dashboard',wait(lambda:'REPO ' in shot(binding[4])),shot(binding[4]))
-        p=coordinator(binding,'flush_agent_queue codex')
-        check('queued work resumes after failed shutdown',p.returncode==0 and not (live/'queued-codex.prompts').read_text().strip() and any('resume this queued work' in p.read_text() for p in inbox('codex')),p.stderr)
-        kill(binding)
-        # Cancellation is real, and a late acknowledgement cannot revive a cancelled request.
-        binding=setup();p=start(binding);assert p.returncode==0,p.stderr
-        assert wait(lambda:state().get('phase')=='saving')
-        req=state()['request_id'];p=cmd('cancel',req)
-        check('cancel keeps session alive',p.returncode==0 and wait(lambda:state().get('phase')=='cancelled') and exists(binding[0]),p.stderr)
-        check('cancel clears the active worker PID marker', 'worker_pid' not in state())
-        p=cmd('begin',req,'codex',extra={'MERCURY_AGENT':'codex','MERCURY_LAUNCH_ID':binding[1]})
-        check('cancelled request refuses a late lead receipt',p.returncode!=0 and state()['phase']=='cancelled',p.stderr)
-        p=acknowledge(binding,'codex',req)
-        check('late acknowledgement is refused',p.returncode!=0 and state()['phase']=='cancelled',p.stderr)
-        p=run(str(src/'bin/mercury-live'),'shutdown-notify',req,'codex',extra={**bound,'MERCURY_LAUNCH_ID':binding[1]})
-        check('cancelled checkpoint cannot be delivered again',p.returncode!=0,p.stderr)
-        kill(binding)
-        # Bad identity at confirmation must never become a process shutdown.
-        binding=setup();record=collab/'project.md';good=record.read_text();record.write_text(good.replace('state: ready','state: bogus'))
-        before=statefile.read_bytes();p=start(binding)
-        check('invalid project refuses exit without state mutation',p.returncode!=0 and statefile.read_bytes()==before and exists(binding[0]),p.stderr)
-        record.write_text(good);kill(binding)
-        # A window linked into another session is not exclusively owned by this dashboard.
-        binding=setup();before=statefile.read_bytes()
-        tx('link-window','-s','='+binding[0]+':0','-t','=foreign:1')
-        p=start(binding)
-        check('shared window refuses shutdown',p.returncode!=0 and statefile.read_bytes()==before and exists(binding[0]) and exists('foreign'),p.stderr)
-        tx('unlink-window','-t','=foreign:1');kill(binding)
-        # A misleading PID record must never cause a signal to an unrelated process.
-        binding=setup();foreign_pid=tx('display-message','-p','-t','=foreign:0.0','#{pane_pid}').strip()
-        (live/'mercury-live.pid').write_text(foreign_pid+'\n')
-        p=start(binding);assert p.returncode==0,p.stderr
-        assert wait(lambda:state().get('phase')=='saving')
-        p=acknowledge(binding,'codex');assert p.returncode==0,p.stderr
-        check('foreign PID record refuses teardown and is preserved',wait(lambda:state().get('phase')=='failed') and exists(binding[0]) and exists('foreign') and (live/'mercury-live.pid').read_text()==foreign_pid+'\n',state())
-        kill(binding)
-        # Unassigned uses Claude for this save only; invalid state never invents a team.
-        binding=setup(mode='auto');set_lead('unassigned');before_team=team('status').stdout;p=start(binding)
-        check('unassigned exit defaults to Claude without changing roles',p.returncode==0 and wait(lambda:state().get('phase')=='complete',12) and state()['lead']=='claude-code' and team('status').stdout==before_team,p.stderr)
-        binding=setup();before=statefile.read_bytes();set_lead('codex');teamfile=collab/'state/team.json';good=teamfile.read_bytes();teamfile.write_text('broken team state')
-        p=start(binding)
-        check('invalid team state refuses exit without changing shutdown state',p.returncode!=0 and statefile.read_bytes()==before and exists(binding[0]),p.stderr)
-        teamfile.write_bytes(good);kill(binding)
-        # A reassignment invalidates the in-flight checkpoint instead of accepting the old lead.
-        binding=setup();p=start(binding);assert p.returncode==0,p.stderr
-        assert wait(lambda:state().get('phase')=='saving');req=state()['request_id']
-        set_lead('claude-code');p=acknowledge(binding,'codex',req)
-        check('old lead acknowledgement is refused after reassignment',p.returncode!=0 and not state()['acks'],p.stderr)
-        check('role change pauses shutdown and leaves the session running',wait(lambda:state().get('phase')=='failed') and exists(binding[0]),state())
-        # A fresh request now follows Claude as lead, with no Codex checkpoint needed.
-        p=start(binding);assert p.returncode==0,p.stderr
-        assert wait(lambda:state().get('phase')=='saving');req=state()['request_id']
-        check('new request follows Claude as lead',state().get('lead')=='claude-code' and wait(lambda:any(req in p.read_text() and 'Do not acknowledge before saving' in p.read_text() for p in inbox('claude-code')),3),state())
-        p=acknowledge(binding,'codex')
-        check('Codex as reviewer cannot acknowledge',p.returncode!=0 and not state()['acks'],p.stderr)
-        p=acknowledge(binding,'claude-code');assert p.returncode==0,p.stderr
-        check('Claude lead alone completes shutdown',wait(lambda:state().get('phase')=='complete',12) and not exists(binding[0]) and list(state()['acks'])==['claude-code'],state())
-        set_lead('codex')
-        # Input safety and truthful delivery status use real terminal agents, not canned acknowledgements.
-        set_lead('claude-code')
-        for mode in ['busy','draft','permission','shell']:
-            binding=setup(mode=mode);p=start(binding);assert p.returncode==0,p.stderr
-            control=agent_control(binding,'claude-code');req=state()['request_id']
-            check(mode+' agent leaves shutdown waiting instead of claiming document saving',wait(lambda:'Waiting for Claude:' in state().get('detail','')) and state()['phase']=='starting' and 'updating project documents' not in state()['messages'] and not (control/'input').exists(),state())
-            p=cmd('begin',req,'codex',extra={'MERCURY_AGENT':'codex','MERCURY_LAUNCH_ID':binding[1]})
-            check(mode+' reviewer cannot begin document saving',p.returncode!=0 and state()['phase']=='starting',p.stderr)
-            if mode=='busy':
-                agent_mode(binding,'claude-code','auto')
-                check('busy lead is invoked once its prompt becomes idle',wait(lambda:state().get('phase')=='complete',12) and (control/'documents-saved').exists(),state())
-            else:
-                p=cmd('cancel',req);assert p.returncode==0,p.stderr
-                check(mode+' cancellation keeps agents alive',exists(binding[0]) and state()['phase']=='cancelled')
-                kill(binding)
-        binding=setup(mode='silent');tx('send-keys','-t',binding[4],'Up','Right','y')
-        control=agent_control(binding,'claude-code')
-        check('submitted request is not a save receipt',wait(lambda:state().get('delivery',{}).get('claude-code',{}).get('submitted_at')) and state()['phase']=='starting' and not (control/'began').exists(),state())
-        check('dashboard shows waiting for lead acceptance',wait(lambda:'Waiting for Claude to accept' in shot(binding[4])),shot(binding[4]))
-        p=acknowledge(binding,'claude-code')
-        check('checkpoint cannot skip the lead receipt',p.returncode!=0 and not state()['acks'],p.stderr)
-        check('missing lead receipt pauses with delivery-specific diagnostic',wait(lambda:state().get('phase')=='failed',16) and 'has not confirmed the save request' in state()['message'] and state()['messages']==['MERCURY is shutting down'] and exists(binding[0]),state())
-        agent_mode(binding,'claude-code','auto');assert wait(lambda:'? for shortcuts' in shot(binding[2]))
-        p=cmd('force',state()['request_id']);assert p.returncode==0,p.stderr
-        check('force retry with an idle updater saves without an unnecessary Esc',wait(lambda:state().get('phase')=='complete',12) and (control/'documents-saved').exists() and not (control/'escapes').exists(),state())
-        kill(binding)
-        binding=setup(mode='busy');p=start(binding);assert p.returncode==0,p.stderr
-        check('undeliverable request reports invocation failure instead of save failure',wait(lambda:state().get('phase')=='failed',16) and 'could not invoke claude-code' in state()['message'] and exists(binding[0]),state())
-        kill(binding)
-        # A failed tmux input operation must propagate; set -e does not protect functions called in an if.
-        binding=setup();p=start(binding);assert p.returncode==0,p.stderr
-        assert wait(lambda:state().get('phase')=='saving')
-        agent_mode(binding,'codex','silent')
-        assert wait(lambda:'gpt-test ready' in shot(binding[3]))
-        p=coordinator(binding,'tmux() { if [ "$1" = send-keys ]; then return 1; else command tmux "$@"; fi; }; if send_prompt_to_agent codex "failure probe" probe failure-probe - shutdown; then exit 0; else exit $?; fi')
-        check('tmux submission failures are not reported as delivery success',p.returncode==1,p.stderr)
-        req=state()['request_id'];p=cmd('cancel',req);assert p.returncode==0,p.stderr;kill(binding)
-        set_lead('codex')
-        # Last session shutdown allows tmux to exit naturally, with no kill-server aimed at neighbors.
-        tx('kill-session','-t','=foreign')
-        binding=setup(with_foreign=False)
+        # Exercise the actual coordinator/supervisor/collector, not just an inert pane.
+        for auditing in ['0','1']:
+            env['MERCURY_AUDIT']=auditing
+            binding=setup(mode='auto');panes=tx('list-panes','-t','='+binding[0],'-F','#{pane_id}').splitlines()
+            cpane=next(x for x in panes if x not in binding[2:])
+            (live/'mercury-live.pid').unlink();(live/'instance.md').unlink()
+            values={**bound,'MERCURY_SESSION':binding[0],'MERCURY_LAUNCH_ID':binding[1],
+                    'MERCURY_CLAUDE_PANE':binding[2],'MERCURY_CODEX_PANE':binding[3],'MERCURY_LIVE_DIR':str(live),
+                    'MERCURY_AUDIT':auditing,'MERCURY_DISCOVERY':'off','MERCURY_AUTO_HANDOFF':'0',
+                    'MERCURY_PEER_LISTENER':'0','MERCURY_PRESENCE_LISTENER':'0','MERCURY_PRESENCE_TRIGGER':'0'}
+            tx('respawn-pane','-k','-t',cpane,shlex.join(['env']+[k+'='+v for k,v in values.items()]+[str(src/'bin/mercury-live'),'run'])+'; '+sleeper)
+            assert wait(lambda:'raw pane text display disabled' in shot(cpane),10),shot(cpane)
+            time.sleep(.2)
+            p=start(binding);assert p.returncode==0,p.stderr
+            check('real coordinator exits with audit '+auditing,wait(lambda:state().get('phase')=='complete',14) and not exists(binding[0]),state())
+            if auditing=='0':check('off launch closed its audit exclusion', '"action":"stop"' in (collab/'state/audit/off.ndjson').read_text())
+            if auditing=='1':
+                records=[json.loads(line) for line in (collab/'state/audit/journal.ndjson').read_text().splitlines()]
+                check('agent stop records survive bounded shutdown', {r['labels'].get('agent_name') for r in records if r['kind']=='resume' and r['labels'].get('outcome')=='stop'}=={'codex','claude-code'})
+            check('no shutdown-launched collector remains', not any(str(collab) in line and 'mercury-audit collect' in line for line in run('ps','-eo','args=').stdout.splitlines()))
+            statefile.unlink()
+        binding=setup(mode='auto')
         tx('respawn-pane','-k','-t',binding[2],shlex.join(['/usr/bin/python3',str(stubborn_script)])+' & '+sleeper)
-        assert wait(stubborn_record.exists)
-        stubborn_pid=int(stubborn_record.read_text())
-        check('shutdown fixture includes a detached stubborn descendant',running(stubborn_pid))
+        assert wait(stubborn_record.exists);stubborn_pid=int(stubborn_record.read_text())
+        check('fixture has detached stubborn worker',running(stubborn_pid))
         p=start(binding);assert p.returncode==0,p.stderr
-        assert wait(lambda:state().get('phase')=='saving')
-        p=acknowledge(binding,'codex');assert p.returncode==0,p.stderr
-        check('last session exits the tmux server',wait(lambda:state().get('phase')=='complete',12) and run('tmux','-S',str(sock),'list-sessions').returncode!=0,state())
-        check('owned stubborn descendants are gone after checkpointed exit',not running(stubborn_pid))
+        check('detached owned worker is removed',wait(lambda:state().get('phase')=='complete',14) and not running(stubborn_pid),state())
+        statefile.unlink()
+        tx('kill-session','-t','=foreign');binding=setup(with_foreign=False,mode='auto')
+        p=start(binding);assert p.returncode==0,p.stderr
+        check('last owned session closes the server naturally',wait(lambda:state().get('phase')=='complete',14) and run('tmux','-S',str(sock),'list-sessions').returncode!=0,state())
+
     finally:
         if stubborn_pid and running(stubborn_pid):os.kill(stubborn_pid,signal.SIGKILL)
         run('tmux','-S',str(sock),'kill-server')

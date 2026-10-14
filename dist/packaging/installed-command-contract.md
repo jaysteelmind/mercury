@@ -1073,44 +1073,44 @@ The same acceptance run checks fresh source homes: mercury-init also copies pack
 so a new/copied home retains its dashboard collector and an immediate refresh validates without drift.
 This repairs an omission reproduced against v2026.9.22.4 as well as the pre-fix source.
 
-Dashboard graceful exit — codex, 2026-09-23, protocol_version: 1:
-The final footer cycles Keep Mercury running / Exit MERCURY with Left/Right; y confirms.
-Only a confirmed exit starts bin/mercury-shutdown with the panel's explicit project/session/pane/launch
-binding. The helper validates the project record and tmux socket, session identity, launch, app and
-pane ownership, rejects shared windows, and serializes lifecycle changes. Public team status supplies
-the lead and team revision; unassigned uses Claude for this save only, while invalid or competing teams refuse exit. A changed team invalidates the request. A detached worker displays
-MERCURY is shutting down -> updating project documents -> bye for now -> MERCURY. Normal coordinator
-delivery, queue flushing, baton reconciliation and phase walking pause while this request is active.
-Exit confirmation explicitly authorizes pane input independently of background handoff preferences.
-Delivery still waits for a ready, empty prompt, preserving drafts and permission dialogs. The starting
-screen shows whether it is waiting for an idle lead or for acceptance. Only the bound current lead
-can run begin to confirm receipt, enter saving, and start a fresh save deadline. Inbox creation or
-sending keys alone cannot claim that documents are being saved. Failed delivery is retried with
-bounded attempts and reports a delivery-specific timeout; cancellation invalidates late receipts. Only the current lead receives a document
-update request and acknowledges its request/launch-bound note; the reviewer receives a stand-down
-notice that forbids documentation updates and needs no reply. Reviewer acknowledgements are refused.
-The worker verifies the lead's saved hash and writes a durable session checkpoint before teardown.
-Missing lead checkpoints time out after 180 seconds; Escape cancels
-before farewell. Failure/cancellation retains the session and queued work can resume.
+Dashboard bounded exit — 2026-10-14, protocol_version: 1:
+The final footer cycles Keep Mercury running / Exit MERCURY; y confirms. Confirmation starts one
+monotonic deadline: 90 seconds by default, configurable by MERCURY_SHUTDOWN_TIMEOUT (8..3600).
+No receipt, retry or role change extends it. Document-only requests share bounded saving but never
+close sessions. Exit supersedes a stalled document update after releasing its paused processes.
 
-Teardown rechecks session ownership under the launch lock, stops only the captured pane process trees
-with matching process identities, and closes that exact session. It never invokes kill-server or an
-updater. The server exits naturally when empty; unrelated sessions/processes and project history remain.
-Only unchanged, verified session/PID/instance/launch-claim records are cleared; kernel locks remain.
-The worker's completed state and checkpoint links are retained as shutdown evidence.
+The helper validates the project, tmux socket/session, launch/app and pane ownership, rejects linked
+windows, and keeps the launch/lifecycle locks. It persists exit intent before contacting agents;
+ordinary deliveries and supervisor restarts remain paused even if saving or the worker fails.
+Both agents receive Escape when visibly interruptible. Unknown drafts/dialogs/shells receive no
+injected input. The reviewer and its tools are paused; only the selected updater may save.
+Team state chooses that updater, but invalid/changed roles cannot prevent a verified owned exit.
 
-Internal commands: mercury-shutdown start COLLAB ID SESSION CLAUDE_PANE CODEX_PANE LIVE_DIR LAUNCH_ID;
-status/active/prompt/deliver/begin/acknowledge/cancel/force operate on the same explicit project binding. Acknowledgement
-requires the current lead's MERCURY_AGENT/MERCURY_LAUNCH_ID, unchanged team revision and its own
-notes/shutdown-REQUEST.md with
-protocol_version, author, request_id and launch_id headers. No product state is changed by navigation.
-MERCURY_SHUTDOWN_TIMEOUT (2..3600 seconds) and MERCURY_SHUTDOWN_MESSAGE_SECONDS (0.1..5, default 1) are
-bounded lifecycle timing overrides. Required gate: tests/mercury-shutdown.test.sh, using disposable HOME,
-private tmux and inert agents, including saving, cancellation, stale identities, process ownership,
-message order, preserved peer sessions and last-session server exit. Lead-only checks cover both role
-assignments, reviewer rejection, unassigned Claude fallback and a changed lead during saving. Terminal agent
-fixtures consume actual submitted wakes, confirm receipt, write a checkpoint and acknowledge it;
-busy prompts, drafts, dialogs, disabled background input and missing receipts are exercised.
+Mercury independently saves state/shutdown/REQUEST/checkpoint.md, project/task/baton/team records and
+visible pane screens (not hidden editor buffers or repository backups). Files and directory entries
+are synced before teardown, with private permissions and linked paths refused. This is an explicit
+recovery save, not audit collection; audit-off exclusions are not replayed into the audit store.
+The updater gets a bounded save-only turn; begin/acknowledge remain request/launch/agent/team-bound.
+A valid checkpoint is retained as an agent-reported update, not independent semantic verification.
+No response, blocked input, changed team or invalid checkpoint leaves documentation refresh pending
+and closes using the recovery document. Recovery/ownership errors fail visibly and keep exit intent
+latched until explicit cancellation. Escape resumes only processes paused by this request.
+
+Final teardown freezes and re-enumerates owned process trees, saves final state, and terminates the
+stopped identities without running TERM handlers that could spawn detached orphans. The earlier
+Escape/save is the graceful phase. Unrelated sessions are preserved; kill-server is never used.
+A synchronous final audit drain uses the remaining budget; unfinished collection is reported pending
+and catches up next launch. Runtime records are cleared only if their exact bytes still match.
+Each request keeps outcome.json; state/shutdown/latest.md points to recovery for next-start orientation.
+
+Internal commands: start/start-documents COLLAB ID SESSION CLAUDE_PANE CODEX_PANE LIVE_DIR LAUNCH_ID;
+status/active/prompt/deliver/begin/acknowledge/cancel/resume use the same explicit project binding.
+Resume restarts an interrupted worker with its existing request/deadline. Force is refused for bounded
+saves. The old MERCURY_SHUTDOWN_MESSAGE_SECONDS delay no longer applies to bounded requests.
+Required gate: tests/mercury-shutdown.test.sh, disposable HOME/private tmux with actual terminal input.
+It covers busy/unresponsive/blocked agents, independent recovery, deadlines, cancellation, failed
+storage, changed roles, stale identities, worker recovery, process scope and documents-only behavior.
+Real model availability, macOS and physical power-loss durability still need platform trials.
 
 Dashboard version and simplified releases — codex, 2026-09-23, protocol_version: 1:
 The footer displays MERCURY plus the release from this executable's physical application install
@@ -1125,51 +1125,36 @@ overrides remain supported for compatibility. Identical bytes are still a no-op.
 continues to use verified commit ancestry and inventory, so the transition to v2.0 needs no downgrade
 flag or updater change. Panel-design, publisher and consumer tests cover these contracts.
 
-Dashboard project document update — codex, 2026-09-23, protocol_version: 1:
-The top identity line is selectable, cycling Keep working / Update project documents with Left/Right;
-y confirms. Narrow panes use Update documents. Unrendered choices cannot apply after a resize.
-The existing checkpoint lifecycle supports start-documents with the same explicit session binding,
-request receipt, acknowledgement, team revision and saved-byte validation. Documents requests share
-shutdown.json and its lock so document saving and exit cannot overlap. Their purpose is documents;
-request IDs begin docs-, own notes are documents-REQUEST.md, checkpoint links live under state/documents.
-Only this project's current lead receives the request. Public unassigned team status defaults to Claude
-for this request, with no authoritative role/baton changes. Invalid state and active competitions refuse.
-Role changes invalidate pending requests even if the new lead is the previous fallback. The prompt
-covers all relevant project documents while respecting file ownership and recording outstanding work.
-No reviewer prompt, farewell, process termination or runtime PID cleanup occurs. Completion shows
-Project documents updated and Escape returns to the dashboard; cancellation/timeout preserve the session.
-Document delivery and saving each default to 600 seconds (bounded MERCURY_SHUTDOWN_TIMEOUT override
-is shared). Ordinary coordinator delivery resumes when the request ends. The shutdown regression gate
-covers both assigned leads and unassigned fallback through real terminal receipt/save/acknowledgement,
-unchanged team state, peer silence, preserved live processes/records, overlapping requests, stale roles,
-invalid project/team state, busy/cancelled delivery and hidden selections after resizing.
+Dashboard bounded project document update — 2026-10-14, protocol_version: 1:
+The top identity line offers Keep working / Update project documents; y confirms, Escape cancels a
+pending selection. Hidden choices after resizing cannot apply. Confirmation interrupts safely
+identifiable busy agents, pauses the reviewer and offers the selected updater a save-only turn.
+Unassigned teams use Claude; single-agent mode uses the active agent. Invalid team/project/session
+bindings and unfinished competitions refuse before delivery. Peer shards and HANDOFF ownership remain.
 
-Numbered dashboard selection — codex, 2026-09-23, protocol_version: 1:
-Every visible physical dashboard line has a consecutive number, including header and footer. Up/Down
-moves one physical line, with a bright selected-number background and softer row background; all text
-remains regular weight. Bracketed numbers preserve selection in NO_COLOR and ASCII terminals. Split
-semantic rows retain separate selection identities and a choice on a second line does not collapse
-that line. Reflow discards a selection and pending choice when its physical line disappears. The
-number gutter is budgeted before fitting/clipping text; ordinary dashboard line count stays compact.
-Tiny fallback lines are numbered and read-only, retaining the running Mercury version. Redirected
-plain output is unchanged. Left/Right/y/Esc and document-update/exit confirmation remain. Panel-design,
-role-control and shutdown gates cover sequential numbers, single-line navigation and colour contrast,
-regular weight, split-line options, resize invalidation and real document/exit invocations.
+The same bounded worker, delivery gate and recovery mechanism as exit are used. Total time defaults to
+90 seconds, including preflight and a cleanup reserve, with MERCURY_DOCUMENTS_TIMEOUT (8..3600) taking
+precedence over the compatible MERCURY_SHUTDOWN_TIMEOUT override. Receipt, repeated confirmation and
+worker resume never add save time. A lead still busy after Escape can become ready anywhere inside
+the original save window; waiting does not hold the lifecycle lock or prevent cancellation. Each
+submitted request is delivered once. Expired receipt and
+acknowledgement refuse. Worker recovery also covers finishing; an already expired recovered worker has
+at most three seconds for cleanup, never another save turn. The panel shows time left and cancellation.
 
-Shutdown force retry — codex, 2026-09-23, protocol_version: 1:
-An active work screen pauses initial delivery and exposes Force shutdown on the operation screen.
-Left/Right selects it; y alone never forces. Hidden/clipped choices clear when the pane shrinks.
-A timeout during delivery/receipt/saving also offers retry; other failures do not. Force revalidates
-project, session, launch, panes, team revision and prompt before replacing the request. It authorizes
-one Esc to the save assignee only when that pane visibly reports active work; an already idle updater
-needs no Esc. Drafts, permission dialogs and shells refuse. Worker validation runs again at use time.
-A new request ID invalidates old wakes, receipts and acknowledgements. A lifecycle lock serializes
-submission, cancellation and forced replacement, including terminal submission through deliver.
-After Esc, delivery waits for the visible current prompt to become idle and empty; historical busy
-output cannot block it. An interruption that does not produce an idle prompt leaves the session open.
-No force action bypasses receipt, saved checkpoint/hash verification or normal owned-session teardown.
-The shutdown gate covers both agent layouts, real Esc delivery, fallback without role assignment,
-timeout retry, stale requests/launch/roles, resize, cancellation and protected input screens.
+Snapshots and exact acknowledged bytes are saved under state/documents/REQUEST, with checkpoint.md,
+outcome.json and state/documents/latest.md. A valid acknowledgement reports Agent reported project
+documents updated; no acknowledgement reports Recovery saved; document refresh pending (incomplete).
+Semantic completeness is not independently verified. The session, agents and runtime PID records remain
+open. Finalization and cancellation resume only processes paused by this request, preserving preexisting
+STOP states. A timed-out or cancelled save receives Escape only on a safely interruptible screen;
+unknown drafts, dialogs and shells receive no injected input. The reviewer receives no document prompt.
+Storage/ownership failures never claim an update. Failed recovery stays gated for explicit cancellation.
+No model-dependent completion is promised when the model cannot run; recovery is retained separately.
+
+Tests: tests/mercury-shutdown.test.sh uses real private tmux/processes and simulated model terminals to
+cover busy-to-save for either lead, recovery for unavailable or blocked models, unchanged ownership,
+no session termination, cancellation, expired APIs, worker recovery, unsafe storage and damaged records.
+Real-model failures, macOS and physical storage failure still need platform trials.
 
 Dashboard release status — codex, 2026-09-23, protocol_version: 1:
 The footer (line 8 in the ordinary full layout) pairs its pinned running release with lowercase ok or
@@ -1217,11 +1202,10 @@ revalidation; the application never interrupts a busy turn merely to change mode
 fixture pins its runtime directory as well as HOME/COLLAB to prevent inherited live-state writes.
 
 Terminal input recovery — codex, 2026-09-23, protocol_version: 1:
-Force shutdown fits a four-line operation pane with its Left/Right and y confirmation instructions.
-Narrower or shorter panes clear the selection and cannot confirm a hidden choice. Background wakes
+Shutdown progress and cancellation fit a four-line operation pane. Background wakes
 and goal-resume input defer while a pane is in a tmux mode; they must not interpret generated text
 as copy-mode commands. Explicit save/exit delivery cancels only copy mode, rechecks normal input,
-and then applies the existing busy/draft/dialog guards. Confirmed force also exits a copy view before
+and then applies the existing busy/draft/dialog guards. Confirmed exit also exits a copy view before
 probing and sending any agent Esc. Ordinary scrolling/selection remains available. A tmux command
 prompt already opened by the user is dismissed with Escape by the user; Mercury does not send
 client-wide keys. Shutdown tests use real private tmux modes, compact panes and actual save receipts.

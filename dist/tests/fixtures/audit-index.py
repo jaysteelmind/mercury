@@ -122,9 +122,12 @@ def make(name, lines):
 def peak(cmd):
     p = subprocess.run(['python3', '-c', 'import resource, subprocess, sys; r = subprocess.run(sys.argv[1:], capture_output=True); print(r.returncode, resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)', *cmd], capture_output=True, text=True, env=env())
     rc, kb = p.stdout.split(); return int(rc), int(kb) * 1024
-small, ss = make('small', 15000); large, ls_ = make('large', 45000)
+# Use enough history to exceed the fixed decompression/record working set. A
+# 45,000-line segment can be smaller than that working set even when memory is
+# bounded; sixfold history still must grow RSS by less than one third of its size.
+small, ss = make('small', 15000); large, ls_ = make('large', 90000)
 rcs, ms = peak(['perl', str(store_pl), 'verify', str(small)]); rcl, ml = peak(['perl', str(store_pl), 'verify', str(large)])
-check('streaming verify: tripling the segment (%d to %d MB) grows memory by less than a third of that (%d to %d MB)' % (ss >> 20, ls_ >> 20, ms >> 20, ml >> 20), rcs == 0 and rcl == 0 and (ml - ms) < (ls_ - ss) / 3 and ml < ls_, (rcs, rcl, ms >> 20, ml >> 20))
+check('streaming verify: increasing the segment sixfold (%d to %d MB) grows memory by less than a third of that (%d to %d MB)' % (ss >> 20, ls_ >> 20, ms >> 20, ml >> 20), rcs == 0 and rcl == 0 and (ml - ms) < (ls_ - ss) / 3 and ml < ls_, (rcs, rcl, ms >> 20, ml >> 20))
 for st in (small, large): subprocess.run(['perl', str(store_pl), 'seal', str(st)], env=env(MERCURY_AUDIT_NOW='2030-01-02T00:00:00.000Z'), check=True)
 rcs, zs = peak(['perl', str(store_pl), 'verify', str(small)]); rcl, zl = peak(['perl', str(store_pl), 'verify', str(large)])
 check('streaming verify: sealed segments (read through a gunzip stream) verify within the same bound (%d to %d MB)' % (zs >> 20, zl >> 20), rcs == 0 and rcl == 0 and list((large / 'events').rglob('*.gz')) and zl < ls_ and (zl - zs) < (ls_ - ss) / 3, (rcs, rcl, zs >> 20, zl >> 20))

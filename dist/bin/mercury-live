@@ -1233,7 +1233,7 @@ shutdown_notify() {
   prompt="$("$LIVE_SELF_DIR/mercury-shutdown" prompt "$COLLAB" "${MERCURY_PROJECT_ID:-}" "$request" "$agent")" || return 1
   target="$(resolve_agent_pane "$agent")"
   # An explicit save/exit action returns the owned pane to its current agent screen.
-  # This cancels tmux's view only; a real agent Esc still requires Force confirmation.
+  # This cancels tmux's view only. Confirmed exit interruption is owned by mercury-shutdown.
   pane_leave_copy_mode "$target" || { printf 'waiting for normal terminal input\n'; return 2; }
   if pane_shutdown_interruptible "$target" "$agent"; then printf 'agent is busy\n'; return 2; fi
   if send_prompt_to_agent "$agent" "$prompt" "shutdown notice" "shutdown:$request" - shutdown; then return 0; else rc=$?; fi
@@ -3245,6 +3245,8 @@ run_supervisor() {
   done
   while true; do
     sleep "$SUPERVISOR_INTERVAL" 2>/dev/null || true
+    # 2026-10-14 — protocol_version: 1: exit intent also stops restarts.
+    shutdown_active && continue
     # (1) DEATH check: restart any loop whose process is gone/zombie.
     for i in "${!SUP_LABELS[@]}"; do
       pid="${SUP_PIDS[$i]}"
@@ -3330,6 +3332,20 @@ audit_off_mark() {   # start|stop while audit is off: a boundary snapshot of thi
   [ -x "$AUDIT_BIN" ] || return 0
   "$AUDIT_BIN" offmark --project "$COLLAB" --action "$1" --launch "${MERCURY_LAUNCH_ID:-}" --inbox "${MERCURY_INBOX_DIR:-}" >/dev/null 2>&1 </dev/null || true
   return 0
+}
+
+# 2026-10-14 — protocol_version: 1: shutdown owns the one final drain and its deadline.
+# Invoked after owned workers stop, never detached. Off-period boundaries remain in force.
+shutdown_drain() {
+  local coordinator_pid="${1:-}"
+  audit_journal "$COLLAB" resume outcome=stop agent_name=claude-code pane="${MERCURY_CLAUDE_PANE:-}"
+  audit_journal "$COLLAB" resume outcome=stop agent_name=codex pane="${MERCURY_CODEX_PANE:-}"
+  audit_journal "$COLLAB" launch outcome=stop project_id="${MERCURY_PROJECT_ID:-}" session="$SESSION" coordinator_pid="$coordinator_pid"
+  audit_off_mark stop
+  if [ "${MERCURY_AUDIT:-1}" != 0 ] && [ -x "$AUDIT_BIN" ] && [[ "$coordinator_pid" =~ ^[0-9]+$ ]]; then
+    "$AUDIT_BIN" unregister --project "$COLLAB" --pid "$coordinator_pid" --launch "${MERCURY_LAUNCH_ID:-}" >/dev/null 2>&1 </dev/null || true
+  fi
+  audit_final_pass
 }
 
 run_feed() {
@@ -3505,6 +3521,7 @@ case "${1:-run}" in
   run) run_feed ;;
   setup) setup_pipes ;;
   status) status ;;
+  shutdown-drain) shift; shutdown_drain "$@" ;;
   shutdown-notify) shift; shutdown_notify "$@" ;;
   shutdown-probe) shift; shutdown_probe "$@" ;;
   plan-ctl) shift; plan_control_cmd "$@" ;;
