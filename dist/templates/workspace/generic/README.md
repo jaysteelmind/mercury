@@ -1,3 +1,4 @@
+<!-- 2026-10-14 — protocol_version: 1: updates never execute development suites. -->
 <!-- 2026-09-24 — protocol_version: 1: returning-project task authorization and receipts -->
 <!-- 2026-09-23 — protocol_version: 1: single-agent operational assignment -->
 <!-- 2026-09-23 — protocol_version: 1: dashboard repository release status -->
@@ -728,13 +729,14 @@ controls where queries are sent; the responder still listens on available IPv4 i
   worker finishes; the printed `update-run-*/output.log` and `status` paths retain output and exit status
   (`0` means success). Unrelated tmux sessions and other installations are preserved. A failed candidate
   check leaves sessions running; a shutdown failure leaves the current version unchanged. Inventory,
-  source classification, installed checks and doctor still run locally before activation. Developer
-  source updates retain the full packaging suite, with named checks, a heartbeat and a stop at the first
-  failure. Terminal updates show concise stages; `--verbose` shows all details. Scripts retain the raw
-  output. Each fetch, verification, comparison and installation has a 180-second deadline, adjustable
-  with `--timeout SECONDS`. Source builds have a separate 7200-second limit
-  (`MERCURY_UPDATE_BUILD_TIMEOUT`) and 900 seconds per check (`MERCURY_PACKAGE_TEST_TIMEOUT`).
-  Timeout cleanup adds up to five seconds. Full failed-check output stays in the update log. A staged
+  source classification, installed checks and doctor still run locally before activation.
+  Updates never run development test suites, including explicit-source and source-role updates.
+  Source updates use `mercury package prepare` to export only product files after coverage, link and
+  leak checks. Run `mercury package build` or `mercury release` explicitly for development tests.
+  Terminal updates show concise stages; `--verbose` shows all details. Scripts retain the raw output.
+  Each fetch, verification, comparison, preparation and installation has a 180-second deadline,
+  adjustable with `--timeout SECONDS`. Timeout cleanup adds up to five seconds. Full diagnostics stay
+  in the update log. A staged
   update is labelled staged; an installation failure reports where `current` actually points.
   Older updaters may still run the full suite once. To bypass that old updater, update the distribution
   clone (`git pull --ff-only origin main` there), then run its `./install.sh --upgrade`.
@@ -793,7 +795,7 @@ controls where queries are sent; the responder still listens on available IPv4 i
 - `mercury package inventory DIR` / `mercury package hash DIR` — the canonical inventory of a tree and
   its `inventory_hash` (mode-aware) plus the legacy `tree_hash`; `package status` treats a differing
   exec bit as CHANGED.
-- `mercury package export|build|classify|status` — packaging, export verification, and drift tooling.
+- `mercury package export|build|prepare|classify|status` — packaging, export verification, and drift tooling.
 - `mercury forensics <status|enroll|enable|disable|tick|remove-help>` — the removable forensic-capture
   module (always-on local capture; uploads once enrolled). See "Forensic capture" below.
 - `bash tests/<suite>.test.sh` — behavior suites (first-contact, handoff, import, plan, plan-control,

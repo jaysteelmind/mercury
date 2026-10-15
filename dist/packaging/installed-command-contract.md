@@ -1,3 +1,4 @@
+<!-- 2026-10-14 — protocol_version: 1: suite-free updates in all modes. -->
 <!-- 2026-09-23 — protocol_version: 1: single-agent operational assignment -->
 <!-- 2026-09-23 — protocol_version: 1: dashboard repository release status -->
 <!-- 2026-09-23 — protocol_version: 1: shutdown fallback and confirmed interruption -->
@@ -156,8 +157,10 @@ install chain (`install.sh --install`) run the candidate's own checks. Channel u
 verified prebuilt export directly; the full package test suite runs at release publication, not again
 on every consumer. The installed packager rechecks the extracted inventory after status and before
 installation. Local source classification, candidate checks and doctor still gate activation. Explicit
-source updates and source-role hosts keep the full package build gates; each smoke step announces its
-name, log path, outcome and elapsed seconds. The marker
+source updates and source-role hosts use `mercury package prepare`, which checks coverage, shipped
+links and private-content exclusions without running development test suites. Every update path is
+suite-free; explicit `mercury package build` and `mercury release` retain the full behavioral gates.
+The marker
 records `inventory_hash`, `release`, `channel_commit`, `state_schema`. A channel commit that does not
 descend from the installed `channel_commit` is refused without `--allow-rewind`.
 
@@ -973,20 +976,22 @@ Redirected/script output stays machine-readable. Deferred applies retain logs to
 labelled staged, never installed. The worker continues if its calling Mercury pane closes.
 
 Verified channel updates use the published export, verify its inventory and run installation checks;
-they do not run the development test battery. Explicit-source and source-role updates still build and
-test the source. Older installed updaters may still rebuild the download. To upgrade such a client
+they do not run the development test battery. Explicit-source and source-role updates prepare a
+filtered export with coverage, link and leak checks and also run no development suites. Older
+installed updaters may still rebuild the download. To upgrade such a client
 once, update its distribution clone and run that clone's `./install.sh --upgrade`; subsequent
 `mercury --update` runs use the verified-release path.
 
-`--timeout SECONDS` sets each fetch, release-verification, comparison and installation deadline
-(default 180 seconds). Source builds have a separate `MERCURY_UPDATE_BUILD_TIMEOUT` deadline
-(default 7200 seconds). Each package gate has a `MERCURY_PACKAGE_TEST_TIMEOUT` deadline (default
-900 seconds). Values must be positive seconds; zero does not disable a deadline. A timeout sends
-TERM to that command's private process group, allows cleanup (five seconds; two for an individual
-package gate), then sends KILL and returns 124. These are per-operation limits, not one overall
-update deadline. Package checks emit `SMOKE_WAIT` heartbeats and stop on the first failure. The
-entire failed check output is printed before temporary updater scratch is removed. Standalone failed
-package builds retain their work directory and print its location.
+`--timeout SECONDS` sets each fetch, release-verification, comparison, preparation and installation
+deadline (default 180 seconds). Values must be positive seconds; zero does not disable a deadline.
+A timeout sends TERM to that command's private process group, allows five seconds for cleanup, then
+sends KILL and returns 124. These are per-operation limits, not one overall update deadline.
+Preparation and installer diagnostics are retained in the durable update log.
+
+Explicit development/release builds retain all package gates, a `MERCURY_PACKAGE_TEST_TIMEOUT`
+deadline (default 900 seconds) per gate, `SMOKE_WAIT` heartbeats and stopping on the first failure.
+Failed builds retain their work directory and full diagnostics. These suites are never part of
+`mercury --update`, including its source modes. `MERCURY_UPDATE_BUILD_TIMEOUT` no longer applies.
 
 An installation error reports the observed current symlink. It does not assume activation failed or
 claim the old version is unchanged; installer transaction recovery remains authoritative. Tests:

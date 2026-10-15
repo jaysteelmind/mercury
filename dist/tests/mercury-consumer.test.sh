@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 2026-10-14 — protocol_version: 1: source updates prepare exports without test suites.
 # 2026-09-18T22:04:42-05:00 — protocol_version: 1: supported launch fixture before retention baseline
 # 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
 # 2026-09-09 — protocol_version: 1
@@ -20,7 +21,7 @@ run() { env -i PATH="$PATH" HOME="$H" TMPDIR="$WORK/tmp" MERCURY_DISABLE_LOCAL_P
 ROOTDIR="$H/.local/share/mercury"; CUR="$ROOTDIR/current"; UBIN="$H/.local/bin"
 next_release="v2.0"
 
-# ---- fixture source (stub launcher whose package verbs delegate to the REAL packager; build = copy) ----
+# ---- fixture source (stub launcher; build/prepare copy, inventory/status use the real packager) ----
 SRC="$WORK/src home"; mkdir -p "$SRC/bin" "$SRC/packaging/frozen-repo" "$SRC/tests" "$SRC/templates/workspace/generic"
 cat > "$SRC/bin/mercury" <<STUB
 #!/usr/bin/env bash
@@ -29,7 +30,7 @@ cat > "$SRC/bin/mercury" <<STUB
 case "\$1" in
   package) shift
     if [ "\${1:-}" = status ] && [ "\${MUTATE_AFTER_STATUS:-}" = 1 ]; then printf 'drift\n' >> "\$(dirname "\$0")/../tests/t.sh"; fi
-    if [ "\${1:-}" = build ]; then shift; out=""; src=""
+    if [ "\${1:-}" = build ] || [ "\${1:-}" = prepare ]; then shift; out=""; src=""
       while [ \$# -gt 0 ]; do case "\$1" in --output) out="\$2"; shift 2;; --source) src="\$2"; shift 2;; *) shift;; esac; done
       mkdir -p "\$out"
       ( cd "\$src" && find . \( -path ./notes -o -path ./packaging/frozen-repo -o -path './.git' \) -prune -o \( -type f -o -type l \) -print ) | sed 's#^\./##' | while IFS= read -r rel; do mkdir -p "\$out/\$(dirname "\$rel")"; cp -pP "\$src/\$rel" "\$out/\$rel"; done
@@ -151,7 +152,7 @@ out="$(cd "$ROOTDIR/dist" && run git push origin refs/mercury/candidate:refs/hea
 SRC2="$WORK/src2"; cp -pR "$SRC" "$SRC2"; printf 'local\n' > "$SRC2/tests/t.sh"
 out="$(run MERCURY_HOME="$H/.mercury-proj" MERCURY_PROJECT="$WORK/stale" "$TEST_SHELL" "$CUR/bin/mercury-update" --dry-run --source "$SRC2" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && echo "$out" | grep -q "^UPDATE source=$SRC2 " && ! echo "$out" | grep -q 'channel=' && ok A2-source-precedes-channel || no A2-precedence "rc=$rc $(echo "$out" | head -2)"
-echo "$out" | grep -q 'COMMAND.*package build' && ! echo "$out" | grep -q 'prebuilt-release' && ok FAST-source-keeps-build-gate || no FAST-source-skipped-gates "$out"
+echo "$out" | grep -q 'COMMAND.*package prepare' && ! echo "$out" | grep -q 'COMMAND.*package build' && ok FAST-source-prepares-without-tests || no FAST-source-ran-build "$out"
 [ "$(retained)" = "$before_ret" ] && ok A2-inherited-bindings-change-nothing || no A2-inherited "digest changed"
 
 # 2026-09-21 — protocol_version: 1: deferral is now explicit; normal shutdown is tested by mercury-update-stop.
@@ -305,16 +306,16 @@ if newhome rev-src; then
   kill $lps 2>/dev/null; wait $lps 2>/dev/null; rm -rf "$NH/.mercury/state/live"
 fi
 
-# ===== Transition R1 (codex.s1.transition-validation.md): a session that becomes live DURING the build or
+# ===== Transition R1 (codex.s1.transition-validation.md): a session that becomes live DURING preparation or
 # DURING the candidate's verification must leave current untouched (staged + pending) — on the source-role
-# path and on the channel path. The gate lives inside the fixture launcher's build or doctor arm (armed by
+# path and on the channel path. The gate lives inside the fixture launcher's prepare or doctor arm (armed by
 # a per-case file so a gated stub baked into a release stays inert elsewhere); the live pid is published
 # only once the gate is reached; the same liveness contract as the SRC cases.
-late_live_case() { # NAME MODE(build|doctor) PATH(source|channel)
+late_live_case() { # NAME MODE(prepare|doctor) PATH(source|channel)
   local name="$1" mode="$2" path="$3"; local G="$WORK/ll-$name.gate" R="$WORK/ll-$name.resume" ARM="$WORK/ll-$name.arm"; rm -f "$G" "$R" "$ARM"
   cp -p "$SRC/bin/mercury" "$WORK/stub.orig"
   local gate="if [ -e '$ARM' ] && [ ! -e '$G' ]; then : > '$G'; end=\$((SECONDS+40)); while [ ! -e '$R' ]; do [ \"\$SECONDS\" -lt \"\$end\" ] || exit 92; sleep 0.05; done; fi; "
-  if [ "$mode" = build ]; then A='      mkdir -p "$out"' B="      $gate"'mkdir -p "$out"' perl -pi -e 's/\Q$ENV{A}\E/$ENV{B}/' "$SRC/bin/mercury"
+  if [ "$mode" = prepare ]; then A='      mkdir -p "$out"' B="      $gate"'mkdir -p "$out"' perl -pi -e 's/\Q$ENV{A}\E/$ENV{B}/' "$SRC/bin/mercury"
   else A='  doctor) shift; exec' B="  doctor) shift; $gate"'exec' perl -pi -e 's/\Q$ENV{A}\E/$ENV{B}/' "$SRC/bin/mercury"; fi
   grep -q "ll-$name.gate" "$SRC/bin/mercury" || no "$name-gate-install" "stub not gated"
   if newhome "$name"; then
@@ -364,7 +365,7 @@ if newhome rev-foreign; then
   [ "$rc" -eq 0 ] && [ "$(readlink "$NR/current")" != "$cur0" ] && ok R1-foreign-then-idle-activates || no R1-foreign-activate "rc=$rc $(echo "$out" | tail -1)"
 fi
 
-late_live_case ll-src-build build source
+late_live_case ll-src-prepare prepare source
 late_live_case ll-src-doctor doctor source
 late_live_case ll-ch-doctor doctor channel
 # a launch in progress (runtime reserved by a live launcher, coordinator not yet started) also defers

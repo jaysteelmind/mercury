@@ -157,7 +157,9 @@ with tempfile.TemporaryDirectory(prefix='mercury-form-') as tmp:
         return proc.returncode, out
 
     proc, fd, slave, before = terminal(['perl', str(helper), 'form'])
-    screen = read_until(proc, fd, b'INJECT')
+    # 2026-10-15 — protocol_version: 1: wait for the footer we assert below;
+    # PTY reads may stop immediately after INJECT, before the Tab instructions.
+    screen = read_until(proc, fd, b'Esc: cancel')
     check('form shows fields and instructions', all(x in screen for x in
           [b'Project name', b'Repository', b'First job', b'Investigation', b'URL', b'Special instructions', b'Lead', b'Reviewer', b'Tab']))
     os.write(fd, b'\x1b')

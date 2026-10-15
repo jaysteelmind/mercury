@@ -1,4 +1,4 @@
-# 2026-10-14 — protocol_version: 1
+# 2026-10-14 — protocol_version: 1: source-update preparation without test suites.
 """Real terminal/log/deadline behavior in disposable update workers."""
 import os, pty, select, signal, shutil, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
@@ -38,8 +38,9 @@ class UpdateProgress(unittest.TestCase):
         self.assertEqual((d/'output.log').stat().st_mode & 0o777,0o600)
         return (d/'output.log').read_text(),(d/'status').read_text().strip()
     def test_terminal_is_concise_and_details_survive(self):
-        rc,out=self.terminal("echo 'UPDATE_PROGRESS phase=download'; echo 'ADDED private-detail'; echo 'INCLUDE many-files'; sleep 2.2; echo 'UPDATE PASS new_target=/tmp/versions/v9.0'")
+        rc,out=self.terminal("echo 'UPDATE_PROGRESS phase=download'; echo 'UPDATE_PROGRESS phase=prepare'; echo 'ADDED private-detail'; echo 'INCLUDE many-files'; sleep 2.2; echo 'UPDATE PASS new_target=/tmp/versions/v9.0'")
         self.assertEqual(rc,0);self.assertIn('Downloading release',out)
+        self.assertIn('Preparing update',out)
         self.assertIn('still working',out);self.assertIn('Update complete',out)
         self.assertNotIn('ADDED private-detail',out);self.assertNotIn('INCLUDE many-files',out)
         log,status=self.records();self.assertIn('ADDED private-detail',log);self.assertEqual(status,'0')
@@ -111,7 +112,7 @@ class UpdaterIntegration(unittest.TestCase):
 set -eu
 case "$2" in
 status) sleep "${STATUS_DELAY:-0}"; echo 'STATUS result=stale';;
-build) while [ $# -gt 0 ]; do if [ "$1" = --output ]; then out="$2";break;fi;shift;done
+prepare) sleep "${PREPARE_DELAY:-0}"; while [ $# -gt 0 ]; do if [ "$1" = --output ]; then out="$2";break;fi;shift;done
  mkdir -p "$out";cp "$FIXTURE_INSTALLER" "$out/install.sh";;
 esac
 ''');launcher.chmod(0o755)
@@ -138,6 +139,12 @@ exit 7
         self.assertNotEqual(p.returncode,0);self.assertEqual((self.root/'current').resolve(),self.root/'versions/incoming',p.stdout+p.stderr)
         self.assertIn('current now points to',p.stdout+p.stderr);self.assertNotIn('current remained',p.stdout+p.stderr)
         self.assertIn('installer failed after activation',self.records()[0])
+    def test_source_preparation_obeys_normal_update_deadline(self):
+        p=self.update('--timeout','1',extra={'PREPARE_DELAY':'30'})
+        self.assertNotEqual(p.returncode,0)
+        self.assertIn('UPDATE_TIMEOUT step=prepare',p.stdout+p.stderr)
+        self.assertEqual((self.root/'current').resolve(),self.old)
+        self.assertNotEqual(self.records()[1],'0')
     def test_source_role_check_obeys_comparison_deadline(self):
         (self.root/'update.conf').write_text(f'role=source\nsource={self.candidate}\n')
         p=subprocess.run(['bash',str(self.candidate/'bin/mercury-update'),'--check','--timeout','1',
@@ -147,5 +154,107 @@ exit 7
         self.assertIn('result=unverifiable',p.stdout)
         self.assertEqual((self.root/'current').resolve(),self.old)
         self.assertFalse(list(self.root.glob('update-run-*')))
+
+class NoSuiteUpdates(unittest.TestCase):
+    """Real launcher, packager and installer; every development suite is a tripwire."""
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory(prefix='mercury-update-no-tests-')
+        self.w=Path(self.tmp.name);self.source=self.w/'source';self.source.mkdir()
+        for directory in ('bin','templates','tests','packaging'):
+            shutil.copytree(SOURCE/directory,self.source/directory)
+        # 2026-10-15 — protocol_version: 1: a publishing home also has local-only
+        # furniture. Released tests do not ship it, so supply non-executed markers.
+        publisher=self.source/'packaging/frozen-repo';publisher.mkdir(exist_ok=True)
+        for name in ('install.sh','pre-push'):
+            marker=publisher/name
+            if not marker.exists():marker.write_text('# publishing-home fixture marker; never executed\n')
+        for name in ('install.sh','.gitignore','PROTOCOL_VERSION'):
+            shutil.copy2(SOURCE/name,self.source/name)
+        for name in ('STARTUP.md','PROTOCOL.md','README.md'):
+            shutil.copy2(SOURCE/'templates/workspace/generic'/name,self.source/name)
+        self.marker=self.w/'suite-executed'
+        for test in (self.source/'tests').glob('*.test.sh'):
+            test.write_text('#!/bin/sh\n# protocol_version: 1; deliberate failing test fixture.\n'
+                            ': > "$SUITE_EXECUTED"\necho DEVELOPMENT_SUITE_RAN\nexit 91\n')
+        self.install=self.w/'installation';self.old=self.install/'versions/old'
+        self.old.mkdir(parents=True);self.current=self.install/'current';self.current.symlink_to(self.old)
+        (self.old/'old-file').write_text('previous version retained\n')
+        (self.source/'notes/operator').mkdir(parents=True)
+        (self.source/'notes/operator/private.md').write_text('project context must stay local\n')
+        self.env=dict(HOME=str(self.w/'home'),PATH='/usr/bin:/bin',TERM='xterm',
+                      MERCURY_TELEMETRY_DISABLE='1',MERCURY_AUDIT='0',MERCURY_FORENSICS='0',
+                      MERCURY_CLAUDE_BIN='/bin/true',MERCURY_CODEX_BIN='/bin/true',
+                      SUITE_EXECUTED=str(self.marker),PYTHONDONTWRITEBYTECODE='1')
+        Path(self.env['HOME']).mkdir()
+    def tearDown(self):self.tmp.cleanup()
+    def package(self,verb,output):
+        return subprocess.run([str(self.source/'bin/mercury-package'),verb,'--source',str(self.source),'--output',str(output)],
+            env=self.env,cwd=self.w,capture_output=True,text=True,timeout=30)
+    def update(self,mode='explicit',*extra):
+        source_args=['--source',str(self.source)] if mode=='explicit' else []
+        if mode=='configured':
+            (self.install/'update.conf').write_text(f'role=source\nsource={self.source}\n')
+        confirmation=[] if '--dry-run' in extra else ['--confirm']
+        return subprocess.run([str(self.source/'bin/mercury'),'--update','--defer',*confirmation,*source_args,
+            '--installed',str(self.current),'--workspace',str(self.source),'--bin-dir',str(self.w/'user-bin'),
+            '--project',str(self.w),'--version','incoming',*extra],env=self.env,cwd=self.w,
+            capture_output=True,text=True,timeout=30)
+    def test_all_source_routes_install_without_executing_suites(self):
+        for mode in ('explicit','configured','automatic'):
+            with self.subTest(mode=mode):
+                if mode!='explicit':
+                    self.tearDown();self.setUp()
+                p=self.update(mode)
+                self.assertEqual(p.returncode,0,(p.stdout+p.stderr)[-6000:])
+                self.assertFalse(self.marker.exists(),'--update executed a development suite')
+                self.assertNotIn('SMOKE_START',p.stdout+p.stderr)
+                self.assertIn('UPDATE_PACKAGE mode=source-export',p.stdout)
+                self.assertEqual(self.current.resolve(),self.install/'versions/incoming')
+                self.assertTrue((self.current/'.mercury-install-root').is_file())
+                self.assertFalse((self.current/'notes').exists())
+                self.assertFalse((self.current/'packaging/frozen-repo').exists())
+                self.assertEqual((self.old/'old-file').read_text(),'previous version retained\n')
+                self.assertEqual((self.source/'notes/operator/private.md').read_text(),'project context must stay local\n')
+                if mode=='automatic':self.assertIn('SOURCE_DEFAULT',p.stdout)
+    def test_dry_run_plans_preparation_without_tests(self):
+        p=self.update('explicit','--dry-run')
+        self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+        self.assertIn('package prepare',p.stdout)
+        self.assertNotIn('package build',p.stdout)
+        self.assertFalse(self.marker.exists());self.assertEqual(self.current.resolve(),self.old)
+    def test_prepare_skips_suites_but_explicit_build_still_runs_them(self):
+        out=self.w/'prepared';p=self.package('prepare',out)
+        self.assertEqual(p.returncode,0,(p.stdout+p.stderr)[-4000:])
+        self.assertIn('PREPARE PASS',p.stdout);self.assertNotIn('SMOKE_START',p.stdout)
+        self.assertFalse(self.marker.exists());self.assertFalse((out/'notes').exists())
+        built=self.w/'built';p=self.package('build',built)
+        self.assertNotEqual(p.returncode,0);self.assertTrue(self.marker.exists(),(p.stdout+p.stderr)[-4000:])
+        self.assertIn('DEVELOPMENT_SUITE_RAN',p.stdout);self.assertFalse(built.exists())
+    def test_prepare_retains_coverage_link_and_leak_refusals(self):
+        for hazard in ('unclassified','external-link','private-content'):
+            with self.subTest(hazard=hazard):
+                if hazard=='unclassified':bad=self.source/'unclassified.txt';bad.write_text('unexpected\n')
+                elif hazard=='external-link':bad=self.source/'bin/escape';bad.symlink_to('/etc/hosts')
+                else:bad=self.source/'templates/private.md';bad.write_text('# Mercury '+ 'wake inbox\n')
+                out=self.w/hazard;p=self.package('prepare',out)
+                self.assertNotEqual(p.returncode,0);self.assertFalse(out.exists());self.assertFalse(self.marker.exists())
+                expected={'unclassified':'COVERAGE FAIL','external-link':'LINK_REJECT','private-content':'LEAK_SCAN FAIL'}[hazard]
+                self.assertIn(expected,p.stdout+p.stderr)
+                bad.unlink()
+    def test_installation_checks_still_refuse_broken_source(self):
+        (self.source/'bin/mercury-live').unlink()
+        p=self.update()
+        self.assertNotEqual(p.returncode,0)
+        self.assertIn('PREPARE PASS',p.stdout)
+        self.assertEqual(self.current.resolve(),self.old)
+        self.assertFalse(self.marker.exists());self.assertFalse((self.install/'versions/incoming').exists())
+    def test_prepare_refuses_an_incomplete_copy(self):
+        shim=Path(self.env['HOME'])/'.local/bin/cp';shim.parent.mkdir(parents=True)
+        shim.write_text('#!/bin/sh\ncase "$*" in *TRANSFER-SHEET.md*) exit 73;;esac\nexec /bin/cp "$@"\n')
+        shim.chmod(0o755)
+        out=self.w/'incomplete';p=self.package('prepare',out)
+        self.assertNotEqual(p.returncode,0,(p.stdout+p.stderr)[-1500:])
+        self.assertFalse(out.exists());self.assertFalse(self.marker.exists())
+        self.assertIn('COPY_FAIL',p.stdout+p.stderr)
 
 unittest.main()

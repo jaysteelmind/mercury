@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 2026-10-14 — protocol_version: 1: prepare install exports without development tests.
 # 2026-09-24 — protocol_version: 1: workflow gate
 # 2026-09-09T19:03:27-05:00 — protocol_version: 1
 # mercury-package - classify and dry-run a generic Mercury package export.
@@ -33,6 +34,7 @@ usage() {
   cat <<'EOF'
 usage: mercury-package export --dry-run [--source DIR] [--manifest FILE] [--keep]
        mercury-package build --output DIR [--source DIR] [--manifest FILE]
+       mercury-package prepare --output DIR [--source DIR] [--manifest FILE]
        mercury-package classify [--source DIR] [--manifest FILE]
        mercury-package status [--source DIR] [--installed DIR] [--manifest FILE] [--diff]
        mercury-package compare --source DIR --reference DIR
@@ -47,6 +49,11 @@ export --dry-run
 build
   Build a verified export into the caller-named output directory. The output must not already contain
   files. The final directory is published only after coverage, leak scan, and generic smoke pass.
+
+prepare
+  Prepare an installation export after coverage, link and leak checks, without running test suites.
+  This does not validate software behavior. Use build or release for development/release validation.
+  The output must be empty or absent and is published only after the export checks pass.
 
 classify
   Print the manifest classification for every source file and fail on unclassified paths.
@@ -443,7 +450,10 @@ run_verified_export() {
   while IFS=$'\t' read -r class path reason; do
     case "$class" in
       ship)
-        copy_rel "$source" "$export_dir" "$path"
+        if ! copy_rel "$source" "$export_dir" "$path"; then
+          printf 'COPY_FAIL path=%s\n' "$path" >&2
+          return 1
+        fi
         printf 'INCLUDE\t%s\t%s\n' "$path" "$reason" | tee -a "$report_file"
         ;;
       local-state|collaboration-history|local-profile)
@@ -457,7 +467,9 @@ run_verified_export() {
 
   if [ "$status" -eq 0 ]; then
     run_leak_scan "$export_dir" "$leak_file" || status=1
-    run_generic_smoke "$export_dir" "$smoke_dir" || status=1
+    if [ "$status" -eq 0 ] && [ "$label" != PREPARE ]; then
+      run_generic_smoke "$export_dir" "$smoke_dir" || status=1
+    fi
   fi
 
   printf 'DRIFT_CONTRACT file=%s\n' "$source/packaging/installed-command-contract.md"
@@ -510,6 +522,7 @@ cmd_export() {
 }
 
 cmd_build() {
+  local label="$1"; shift
   local source="$SOURCE" manifest="$MANIFEST" output=""
   local manifest_explicit=0
   while [ $# -gt 0 ]; do
@@ -524,7 +537,7 @@ cmd_build() {
       *) usage >&2; exit 2 ;;
     esac
   done
-  [ -n "$output" ] || die "build requires --output DIR"
+  [ -n "$output" ] || die "$label requires --output DIR"
   [ "$manifest_explicit" -eq 1 ] || manifest="$source/packaging/manifest.tsv"
   SOURCE="$source"; MANIFEST="$manifest"
   [ -d "$SOURCE" ] || die "source directory missing: $SOURCE"
@@ -545,19 +558,19 @@ cmd_build() {
   MERCURY_PACKAGE_CLEANUP="$work"
   trap 'rm -rf "$MERCURY_PACKAGE_CLEANUP"' EXIT
 
-  run_verified_export "$SOURCE" "$MANIFEST" "$work" "$stage" "$report_file" "$smoke_dir" "$leak_file" "$class_file" "BUILD" || status=1
+  run_verified_export "$SOURCE" "$MANIFEST" "$work" "$stage" "$report_file" "$smoke_dir" "$leak_file" "$class_file" "$label" || status=1
   if [ "$status" -eq 0 ]; then
     if [ -e "$output" ]; then
       rmdir "$output" 2>/dev/null || die "output exists and is not empty: $output"
     fi
     mv "$stage" "$output"
-    printf 'BUILD_DIR %s\n' "$output"
-    printf 'BUILD PASS\n'
+    printf '%s_DIR %s\n' "$label" "$output"
+    printf '%s PASS\n' "$label"
   else
-    # Standalone builds keep their failed gate logs. Updater builds also stream the
-    # full failure into their durable update-run log before clearing their scratch.
+    # Standalone builds/preparations retain diagnostics. Updates retain the same
+    # output in their durable log before clearing their preparation scratch.
     trap - EXIT
-    printf 'BUILD FAIL logs=%s\n' "$work"
+    printf '%s FAIL logs=%s\n' "$label" "$work"
   fi
   return "$status"
 }
@@ -895,7 +908,11 @@ case "${1:-}" in
     ;;
   build)
     shift
-    cmd_build "$@"
+    cmd_build BUILD "$@"
+    ;;
+  prepare)
+    shift
+    cmd_build PREPARE "$@"
     ;;
   classify)
     shift
