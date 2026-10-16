@@ -170,11 +170,12 @@ rs = new_records(n0)
 check('the coordinator instance lock journals taken and released', [(r['kind'], r['labels']['lock_action']) for r in rs] == [('lock', 'taken'), ('lock', 'released')], rs)
 STUBS = ('workflow_delivery_gate() { return 0; }; team_delivery_gate() { return 0; }; shutdown_active() { return 1; }; auto_input_enabled() { return 0; }\n'
          'resolve_agent_pane() { printf "%%1"; }; pane_looks_busy() { return 1; }; reserve_auto_send() { return 0; }; compact_prompts_enabled() { return 1; }\n'
-         'pane_accepts_input() { return 0; }; tmux() { :; }; submit_text_to_agent() { return 0; }\n')
-n0 = len(records(collab)); p = site(STUBS + 'send_prompt_to_agent claude-code "direct body" "fixture" "" 5:5 default; printf "rc=%s kind=%s" "$?" "$LAST_DELIVERY_KIND"', MERCURY_AUTO_INPUT='1')
+         'pane_accepts_input() { return 0; }; tmux() { :; }; submit_claude_wake() { return 0; }\n')
+n0 = len(records(collab)); p = site(STUBS + 'send_prompt_to_agent claude-code "direct body" "fixture" "handoff" 5:5 handoff; printf "rc=%s kind=%s" "$?" "$LAST_DELIVERY_KIND"', MERCURY_AUTO_INPUT='1')
 rs = new_records(n0)
-check('a pane delivery journals one mercury-wake record (delivered) with the delivered text', 'rc=0 kind=pane' in p.stdout and len(rs) == 1 and rs[0]['labels']['outcome'] == 'delivered'
-      and rs[0]['content'] == 'direct body' and rs[0]['labels']['wake_target'] == 'claude-code', (p.stdout, p.stderr, rs))
+check('a pane delivery journals the inbox body and exactly one delivered compact wake', 'rc=0 kind=pane' in p.stdout and len(rs) == 2
+      and [r['labels']['outcome'] for r in rs] == ['inbox-written', 'delivered'] and rs[0]['content'] == 'direct body'
+      and rs[1]['content'].startswith('Mercury wake: read ' + rs[0]['labels']['path']) and rs[1]['labels']['wake_target'] == 'claude-code', (p.stdout, p.stderr, rs))
 n0 = len(records(collab)); p = site('dispatch_log "x"', MERCURY_AUDIT='0')
 check('with MERCURY_AUDIT=0 the write sites journal nothing', not new_records(n0), new_records(n0))
 for r in records(collab): assert canon(r) == canon(json.loads(canon(r)))
@@ -268,7 +269,7 @@ def qsite(c, body, **kw):
 for name, cap, transport, wf, over, want in [
     ('stale handoff', 'handoff', 'handoff', 1, 'queued_handoff_changed() { return 0; };', ('dropped', 'stale-handoff')),
     ('superseded presence', 'presence:fx', 'presence', 1, 'current_actionable_handoff_targets() { return 0; };', ('dropped', 'superseded-by-handoff')),
-    ('workflow suppresses default', 'default', 'default', 0, '', ('dropped', 'workflow-suppressed')),
+    ('routine default suppressed', 'default', 'default', 0, '', ('dropped', 'routine-wake-suppressed')),
     ('recorded in inbox', 'handoff', 'handoff', 1, 'send_prompt_to_agent() { LAST_INBOX_FILE=fx; return 4; };', ('drained', 'recorded-in-inbox')),
     ('assignment suppressed', 'handoff', 'handoff', 1, 'send_prompt_to_agent() { return 5; };', ('dropped', 'assignment-suppressed')),
     ('at cap', 'handoff', 'handoff', 1, 'send_prompt_to_agent() { return 3; };', ('dropped', 'at-cap')),

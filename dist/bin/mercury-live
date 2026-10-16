@@ -709,19 +709,20 @@ pane_leave_copy_mode() {
 
 pane_ready_for_auto_input() {
   local pane="$1" agent="${2:-}" glyph raw_recent recent prompt_record prompt_no prompt_line raw_prompt_line rest active_before_prompt goal_blocked trailing
+  local expected="${4:-}" join='' boundary
   PANE_READY_REASON=input-unavailable
   pane_accepts_input "$pane" || return 1
   local capture_start=-60
   workflow_enabled && capture_start=0
   # Shutdown and explicit assignment notices need the current screen, not historical busy text.
-  case "${3:-}" in shutdown|assignment) capture_start=0 ;; esac
+  case "${3:-}" in shutdown|assignment) capture_start=0 ;; submission) capture_start=0; join=-J ;; esac
   case "$agent" in
     claude-code) glyph="❯" ;;
     codex) glyph="›" ;;
     *) glyph="" ;;
   esac
   [ -n "$glyph" ] || return 1
-  raw_recent="$(tmux capture-pane -p -e -t "$pane" -S "$capture_start" 2>/dev/null \
+  raw_recent="$(tmux capture-pane -p -e ${join:+$join} -t "$pane" -S "$capture_start" 2>/dev/null \
     | tail -n 40 \
     | perl -CS -pe 's/\x{00a0}/ /g; s/[\x00-\x08\x0B\x0C\x0E-\x1A\x1C-\x1F\x7F]//g' || true)"
   recent="$(printf '%s\n' "$raw_recent" \
@@ -729,6 +730,27 @@ pane_ready_for_auto_input() {
     | perl -CS -pe 's/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]//g' || true)"
   PANE_READY_REASON=empty-capture
   [ -n "${recent//[[:space:]]/}" ] || return 1
+  if [ "$agent" = claude-code ] && printf '%s\n' "$recent" | grep -Eq '^[[:space:]]*1 to review · 2 to send · 0 to dismiss[[:space:]]*$'; then
+    PANE_READY_REASON=claude-feedback-draft
+    [ "${5:-}" = dismiss-feedback ] || return 1
+    # Only the optional drafted bug-report footer, below the active input box.
+    # Historical quotes, another dialog or an unknown footer are not authority.
+    recent="$(printf '%s\n' "$recent" | awk '
+      { lines[NR]=$0; s=$0; sub(/^[[:space:]]*/,"",s); if (index(s,"❯")==1) prompt=NR }
+      END {
+        for(i=prompt+1;i<=NR;i++) {
+          s=lines[i]; sub(/^[[:space:]]*/,"",s); sub(/[[:space:]]*$/,"",s)
+          if(lines[i] ~ /^[─━═-]+$/) border=i
+          if(s ~ /^[^[:alnum:]]*Bug report drafted:/ && border>prompt && prompt>0) title=i
+          if(s=="1 to review · 2 to send · 0 to dismiss" && title==i-1) choice=i
+        }
+        if(!choice) exit 1
+        for(i=1;i<=NR;i++) if(i!=title && i!=choice) print lines[i]
+      }
+    ')" || return 1
+  elif [ "${5:-}" = dismiss-feedback ]; then
+    return 1
+  fi
   prompt_record="$(printf '%s\n' "$recent" | awk -v glyph="$glyph" '
     {
       line = $0
@@ -752,9 +774,34 @@ pane_ready_for_auto_input() {
   raw_prompt_line="$(printf '%s\n' "$raw_recent" | sed -n "${prompt_no}p")"
   rest="${prompt_line#"$glyph"}"
   rest="$(printf '%s' "$rest" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+  if [ "${5:-}" = dismiss-feedback ] && [ -z "$rest" ]; then
+    # An empty first line alone does not prove an empty multiline input box.
+    printf '%s\n' "$recent" | sed -n "$((prompt_no+1))p" | grep -Eq '^[─━═-]+$' || return 1
+  fi
   if [ -n "$rest" ] && ! prompt_remainder_is_dim_placeholder "$raw_prompt_line" "$glyph" "$rest"; then
-    PANE_READY_REASON=operator-draft
-    return 1
+    # Only the synchronous Claude sender can permit its exact current wake.
+    # Reconstruct input through its bottom separator: Ink can hard-wrap a long
+    # line as well as the terminal soft wraps joined by -J. Extra input must not
+    # be mistaken for a familiar footer (for example "? for shortcuts").
+    if [ "$agent" != claude-code ] || [ "${3:-}" != submission ] || [ -z "$expected" ]; then
+      PANE_READY_REASON=operator-draft
+      return 1
+    fi
+    boundary="$(printf '%s\n' "$recent" | MERCURY_DRAFT_EXPECTED="$expected" MERCURY_DRAFT_FIRST="$rest" awk -v start="$prompt_no" '
+      BEGIN { expected=ENVIRON["MERCURY_DRAFT_EXPECTED"]; draft=ENVIRON["MERCURY_DRAFT_FIRST"]; if (index(expected,draft)!=1) exit }
+      NR <= start { next }
+      {
+        line=$0; sub(/^[[:space:]]*/,"",line); sub(/[[:space:]]*$/,"",line)
+        if ($0 ~ /^[─━═-]+$/) { if (draft==expected) print NR; exit }
+        if (line=="") next
+        if (index(expected,draft line)==1) draft=draft line
+        else if (index(expected,draft " " line)==1) draft=draft " " line
+        else exit
+      }
+    ')"
+    if [ -z "$boundary" ]; then PANE_READY_REASON=operator-draft; return 1; fi
+    rest="$expected"
+    prompt_no=$((boundary - 1))
   fi
   if [ "$agent" = "codex" ]; then
     active_before_prompt="$(printf '%s\n' "$recent" | awk -v start="$prompt_no" '
@@ -818,8 +865,11 @@ pane_ready_for_auto_input() {
 	      print line
 	    }
 	  ')"
-      PANE_READY_REASON=unrecognized-screen-text
-	  [ -z "$trailing" ]
+  PANE_READY_REASON=unrecognized-screen-text
+  [ -z "$trailing" ] || return 1
+  PANE_READY_REASON=idle
+  if [ -n "$expected" ] && [ "$rest" = "$expected" ]; then PANE_READY_REASON=exact-wake-draft; fi
+  return 0
 }
 
 pane_has_generated_prompt_draft() {
@@ -1090,6 +1140,126 @@ ensure_codex_generated_prompt_submitted() {
   done
 }
 
+# Compact wakes have one exact line. Wait for Claude to render it before Enter,
+# then retry a missed Enter at most twice. Never clear a draft or answer a modal.
+# Leaving the input box is transport evidence only; the workflow still requires
+# its durable receipt before considering a handoff accepted.
+submit_claude_wake() {
+  local pane="$1" text="$2" cap_key="$3" transport="$4" expected_fp="${5:--}" tries=0
+  pane_ready_for_auto_input "$pane" claude-code "$transport" || return 2
+  remember_claude_wake "$pane" "$text" || return 2
+  tmux send-keys -t "$pane" -l "$text" || return 1
+  sleep 0.35
+  while :; do
+    if pane_ready_for_auto_input "$pane" claude-code submission "$text"; then
+      if [ "$PANE_READY_REASON" != exact-wake-draft ]; then
+        if [ "$tries" -gt 0 ]; then forget_claude_wake; return 0; fi
+        return 2
+      fi
+    else
+      # A submitted prompt normally disappears while Claude is working. Any
+      # remaining draft, ambiguous footer, feedback dialog or input mode blocks.
+      if [ "$tries" -gt 0 ] && [ "$PANE_READY_REASON" = no-prompt-glyph ]; then forget_claude_wake; return 0; fi
+      return 2
+    fi
+    [ "$tries" -lt 3 ] || return 2
+    team_delivery_gate "$cap_key" "$transport" || return $?
+    workflow_delivery_gate "$transport" "$cap_key" claude-code "$expected_fp" || return $?
+    if [ "$transport" != shutdown ] && shutdown_active; then return 2; fi
+    # Authorization checks may run subprocesses; inspect again before the key.
+    pane_ready_for_auto_input "$pane" claude-code submission "$text" || return 2
+    [ "$PANE_READY_REASON" = exact-wake-draft ] || return 2
+    pane_accepts_input "$pane" || return 2
+    tmux send-keys -t "$pane" C-m || return 1
+    tries=$((tries + 1))
+    sleep 0.6
+  done
+}
+
+# This record is written before typing under the input mutex. A prefix, inbox
+# file or old transcript alone never grants permission to erase an input box.
+remember_claude_wake() {
+  local pane="$1" prompt="$2" file="$LIVE_DIR/claude-wake-draft.json" tmp
+  [ -n "${MERCURY_LAUNCH_ID:-}" ] && [ ! -L "$file" ] || return 1
+  { [ ! -e "$file" ] || [ -f "$file" ]; } || return 1
+  tmp="$(mktemp "$LIVE_DIR/.claude-wake.XXXXXX")" || return 1
+  if perl -MJSON::PP -e 'print encode_json({version=>1,launch=>$ARGV[0],pane=>$ARGV[1],prompt=>$ARGV[2]})' \
+       "$MERCURY_LAUNCH_ID" "$pane" "$prompt" > "$tmp" && mv -f "$tmp" "$file"; then return 0; fi
+  rm -f "$tmp"
+  return 1
+}
+
+owned_claude_wake() {
+  local pane="$1" file="$LIVE_DIR/claude-wake-draft.json"
+  [ -f "$file" ] && [ ! -L "$file" ] || return 1
+  perl -MJSON::PP -MFcntl=:DEFAULT -e '
+    my($file,$launch,$pane)=@ARGV;
+    sysopen(my $f,$file,O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or exit 1;
+    my @s=stat($f); exit 1 unless -f $f && $s[4]==$< && !($s[2]&0077) && $s[7]<16384;
+    local $/; my $v=eval{decode_json(<$f>)}; exit 1 unless ref($v) eq "HASH";
+    exit 1 unless ($v->{version}//0)==1 && ($v->{launch}//"") eq $launch && ($v->{pane}//"") eq $pane;
+    my $p=$v->{prompt}; exit 1 unless defined($p) && !ref($p) && $p=~/\AMercury wake: read / && $p!~/[\r\n\x00]/;
+    print $p;
+  ' "$file" "${MERCURY_LAUNCH_ID:-}" "$pane" 2>/dev/null
+}
+
+forget_claude_wake() {
+  [ -L "$LIVE_DIR/claude-wake-draft.json" ] || rm -f "$LIVE_DIR/claude-wake-draft.json"
+  return 0
+}
+
+cleanup_claude_wake_locked() {
+  local pane="$1" expected
+  expected="$(owned_claude_wake "$pane")" || return 0
+  if pane_ready_for_auto_input "$pane" claude-code submission "$expected"; then
+    if [ "$PANE_READY_REASON" = exact-wake-draft ]; then
+      # Recheck immediately before the destructive key; never submit the text.
+      pane_ready_for_auto_input "$pane" claude-code submission "$expected" || return 0
+      [ "$PANE_READY_REASON" = exact-wake-draft ] || return 0
+      tmux send-keys -t "$pane" C-e C-u || return 0
+      sleep 0.15
+      if pane_ready_for_auto_input "$pane" claude-code submission; then
+        forget_claude_wake
+        dispatch_log 'wake-draft-cleared agent=claude-code reason=owned-unsent-input'
+      fi
+    else
+      forget_claude_wake
+    fi
+  else
+    # A user edit permanently retires our authority over this text. Dialogs and
+    # copy mode may conceal unchanged input, so retain the record for later.
+    case "$PANE_READY_REASON" in operator-draft|no-prompt-glyph) forget_claude_wake ;; esac
+  fi
+  return 0
+}
+
+cleanup_claude_wake() {
+  [ -f "$LIVE_DIR/claude-wake-draft.json" ] || return 0
+  shutdown_active && return 0
+  QUEUE_LOCK_WAIT_SECONDS=0 acquire_queue_lock input-claude-code || return 0
+  local pane
+  pane="$(resolve_agent_pane claude-code)"
+  [ -z "$pane" ] || cleanup_claude_wake_locked "$pane"
+  release_queue_lock input-claude-code
+  return 0
+}
+
+dismiss_claude_feedback() {
+  local pane="$1" expected="${2:-}" stamp="$LIVE_DIR/claude-feedback-dismissed" last now
+  now="$(date +%s)"; last="$(cat "$stamp" 2>/dev/null || true)"
+  case "$last" in ''|*[!0-9]*) last=0 ;; esac
+  [ $((now-last)) -ge 5 ] || return 1
+  pane_ready_for_auto_input "$pane" claude-code submission "$expected" dismiss-feedback || return 1
+  sleep 0.05
+  pane_ready_for_auto_input "$pane" claude-code submission "$expected" dismiss-feedback || return 1
+  # No Enter, review or send choice. This is the known optional feedback menu.
+  tmux send-keys -t "$pane" -l 0 || return 1
+  printf '%s\n' "$now" > "$stamp"
+  sleep 0.15
+  pane_ready_for_auto_input "$pane" claude-code submission "$expected" || return 1
+  dispatch_log 'feedback-dismissed agent=claude-code reason=authorized-delivery'
+}
+
 ensure_codex_goal_resume_submitted() {
   local pane="$1" tries max
   max="$(codex_submit_retry_count)"
@@ -1286,9 +1456,22 @@ workflow_question() {
     print "$s->{notice}{agent} workflow:$s->{launch}:$s->{revision}:$s->{notice}{kind}";
   '
 }
+
+prompt_transport_allowed() {
+  # Background observations belong in records/status, never in an agent input
+  # box. This policy also applies to legacy launches and explicitly enabled old
+  # auto-input flags. Authorized work and explicit lifecycle controls keep gates.
+  case "$1" in
+    handoff|assignment|shutdown) return 0 ;;
+    workflow) case "$2" in *:recovery) return 5 ;; esac; return 0 ;;
+    *) return 5 ;;
+  esac
+}
+
 workflow_delivery_gate() {
+  prompt_transport_allowed "$1" "$2" || return $?
   workflow_enabled || return 0
-  local transport="$1" key="$2" agent="${3:-}" notice
+  local transport="$1" key="$2" agent="${3:-}" expected_fp="${4:--}" notice
   case "$transport" in
     shutdown) return 0 ;;
     assignment)
@@ -1300,6 +1483,13 @@ workflow_delivery_gate() {
     handoff)
       case "$key" in team:*) workflow_work_allowed || return 2 ;;
         *) workflow_handoff_allowed || return 2
+          [ -z "$agent" ] || [ "$(field_value "$(handoff_file)" to)" = "$agent" ] || return 5
+          is_actionable_status "$(field_value "$(handoff_file)" status)" || return 5
+          if [ "$expected_fp" != - ]; then
+            local changed
+            if queued_handoff_changed "$expected_fp"; then return 5; else changed=$?; fi
+            [ "$changed" -ne 2 ] || return 2
+          fi
           if [ -n "$agent" ] && workflow_command received "$agent" >/dev/null 2>&1; then return 5; fi ;; esac ;;
     *) return 5 ;;
   esac
@@ -1317,29 +1507,18 @@ workflow_tick() {
   local notice agent key stamp last now
   notice="$(workflow_question)" || return 0
   agent="${notice%% *}"; key="${notice#* }"; now="$(date +%s)"
+  prompt_transport_allowed workflow "$key" || return 0
   stamp="$LIVE_DIR/workflow-notice"; last="$(cat "$stamp" 2>/dev/null || true)"
-  if [[ "$key" != *:recovery && "$last" == "$key "* ]] && [ $((now - ${last##* })) -lt 45 ]; then return 0; fi
+  if [[ "$last" == "$key "* ]] && [ $((now - ${last##* })) -lt 45 ]; then return 0; fi
   local instruction
   case "$key" in
     *:ownership)
       instruction="Mercury ownership transfer: the previous owner saved a checkpoint and released claims for your authorized single-agent task. Read mercury workflow status and HANDOFF.md, acknowledge the current request, then continue from that checkpoint. Preserve completed work and other agents' shards.$(workflow_receipt_instruction)" ;;
-    *:recovery)
-      local recovery_file count previous retry
-      recovery_file="$LIVE_DIR/workflow-recovery"; count=0
-      previous="$(cat "$recovery_file" 2>/dev/null || true)"
-      if [[ "$previous" == "$key "* ]]; then
-        count="${previous##* }"; case "$count" in ''|*[!0-9]*) count=3 ;; esac
-      fi
-      [ "$count" -lt 3 ] || return 0
-      retry="${MERCURY_WORKFLOW_RECOVERY_RETRY_SECONDS:-45}"; case "$retry" in ''|*[!0-9]*) retry=45 ;; esac
-      if [[ "$last" == "$key "* ]] && [ $((now - ${last##* })) -lt "$retry" ]; then return 0; fi
-      instruction='Mercury task recovery: your acknowledged task has no recent checkpoint. Read mercury workflow status and HANDOFF.md. If you still own this authorized request, continue from existing work, save a checkpoint, and run mercury workflow progress --expect-request CURRENT_REQUEST_ID --checkpoint RELATIVE_FILE. Return a completed review with mercury workflow return. Preserve file claims and never restart completed work. If blocked, report why; this notice does not transfer ownership or authorize a new task.' ;;
     *:continue) instruction='Mercury authorized continuation: required agents have loaded context. Read mercury workflow status and HANDOFF.md. Run mercury workflow continue; only if it succeeds, continue the saved authorized task from its checkpoint. Preserve other agents locks and unfinished ownership; never restart completed work. Do not log this notice as an Operator prompt.' ;;
     *) instruction='Mercury startup ready: both required agents have loaded context and roles. Run mercury workflow ask. Only if it succeeds, ask the Operator what task is next, or summarize unfinished work and ask whether to finish it. This is startup coordination, not task authorization; never create a PRESENCE marker for this notice. If the request is obsolete, wait silently.' ;;
   esac
   deliver_or_queue_prompt "$agent" 'workflow notice' "$instruction" \
     - "$key" workflow || return 0
-  if [[ "$key" == *:recovery ]]; then printf '%s %s\n' "$key" "$((count+1))" > "$recovery_file"; fi
   printf '%s %s\n' "$key" "$now" > "$stamp"
 }
 team_delivery_gate() {
@@ -1354,11 +1533,24 @@ team_delivery_gate() {
 }
 
 send_prompt_to_agent() {
+  prompt_transport_allowed "${6:-default}" "${4:-}" || return $?
+  if [ "$1" = claude-code ] && [ "${6:-default}" != shutdown ]; then
+    mkdir -p "$LIVE_DIR" || return 2
+    acquire_queue_lock input-claude-code || return 2
+    local result
+    if send_prompt_to_agent_locked "$@"; then result=0; else result=$?; fi
+    release_queue_lock input-claude-code
+    return "$result"
+  fi
+  send_prompt_to_agent_locked "$@"
+}
+
+send_prompt_to_agent_locked() {
   local agent="$1" prompt="$2" label="${3:-auto prompt}" cap_key="${4:-}" expected_fp="${5:--}" transport="${6:-default}"
-  local target delivery_prompt inbox_file active_input
+  local target delivery_prompt inbox_file='' active_input
   LAST_DELIVERY_KIND=""
   LAST_INBOX_FILE=""
-  workflow_delivery_gate "$transport" "$cap_key" "$agent" || return $?
+  workflow_delivery_gate "$transport" "$cap_key" "$agent" "$expected_fp" || return $?
   team_delivery_gate "$cap_key" "$transport" || return $?
   if [ "$transport" != shutdown ] && shutdown_active; then return 2; fi
   active_input=0
@@ -1381,6 +1573,15 @@ send_prompt_to_agent() {
 	  if [ "$active_input" -eq 1 ]; then
 	    target="$(resolve_agent_pane "$agent")"
 	    [ -n "$target" ] || return 1
+      if [ "$agent" = claude-code ] && [ "$transport" != shutdown ]; then
+        case "$transport:$cap_key" in
+          handoff:*|assignment:*|workflow:*:ownership|workflow:*:continue)
+            local owned
+            owned="$(owned_claude_wake "$target" || true)"
+            dismiss_claude_feedback "$target" "$owned" || true ;;
+        esac
+        cleanup_claude_wake_locked "$target"
+      fi
 	    if pane_looks_busy "$target" "$agent" "$transport"; then
 	      if [ "$agent" = "codex" ] && [ "$transport" != shutdown ] && [[ "$cap_key" != team:* ]]; then
 	        maybe_resume_codex_goal "$target" || true
@@ -1404,10 +1605,14 @@ send_prompt_to_agent() {
     delivery_prompt="$(wake_prompt_for_inbox_file "$inbox_file")"
   fi
   team_delivery_gate "$cap_key" "$transport" || return $?
-  workflow_delivery_gate "$transport" "$cap_key" "$agent" || return $?
+  workflow_delivery_gate "$transport" "$cap_key" "$agent" "$expected_fp" || return $?
   pane_accepts_input "$target" || return 2
-  tmux send-keys -t "$target" C-u || return 1
-  submit_text_to_agent "$agent" "$target" "$delivery_prompt" || return $?
+  if [ "$agent" = claude-code ] && [ -n "$inbox_file" ] && [ "$transport" != shutdown ]; then
+    submit_claude_wake "$target" "$delivery_prompt" "$cap_key" "$transport" "$expected_fp" || return $?
+  else
+    tmux send-keys -t "$target" C-u || return 1
+    submit_text_to_agent "$agent" "$target" "$delivery_prompt" || return $?
+  fi
   if [ "$agent" = "codex" ]; then
     sleep "$CODEX_SUBMIT_VERIFY_SECONDS"
     if ! ensure_codex_generated_prompt_submitted "$target"; then
@@ -1572,11 +1777,10 @@ flush_agent_queue() {
       "$(date '+%H:%M:%S')" "$agent"
     return 0
   fi
-  if workflow_enabled; then
-    case "$transport" in
-      presence|presence-trigger|peer|default)
-        drop_first_queue_entry "$file" dropped workflow-suppressed; release_queue_lock "$agent"; return 0 ;;
-    esac
+  if ! prompt_transport_allowed "$transport" "$cap_key"; then
+    drop_first_queue_entry "$file" dropped routine-wake-suppressed
+    release_queue_lock "$agent"
+    return 0
   fi
   if queued_handoff_changed "$expected_fp"; then
     handoff_status=0
@@ -1639,6 +1843,7 @@ watch_agent_queue() {
   local agent="$1" blocked_since=0 now target reason
   while true; do
     sleep "$POLL_SECONDS"
+    if [ "$agent" = claude-code ]; then cleanup_claude_wake; fi
     flush_agent_queue "$agent"
     # Gate-block telemetry: a NON-EMPTY queue whose target pane reads busy for a long stretch is either a
     # genuinely long turn or (the historic failure mode) readiness-gate chrome drift reading an IDLE pane
@@ -3450,11 +3655,8 @@ run_feed() {
   printf '  disable peer listener with MERCURY_PEER_LISTENER=0\n\n'
   printf '  disable presence listener with MERCURY_PRESENCE_LISTENER=0\n'
   printf '  disable pane-trigger fallback with MERCURY_PRESENCE_TRIGGER=0\n\n'
-  printf '  enable visible pane input with MERCURY_AUTO_INPUT=1\n'
-  printf '  disable realtime presence pane wake with MERCURY_PRESENCE_AUTO_INPUT=0\n'
-  printf '  enable coarse trigger pane wake with MERCURY_PRESENCE_TRIGGER_AUTO_INPUT=1\n'
+  printf '  prompt policy: task handoffs and explicit controls only; routine observations stay in records\n'
   printf '  disable realtime handoff pane wake with MERCURY_HANDOFF_AUTO_INPUT=0\n'
-  printf '  enable realtime peer-log pane wake with MERCURY_PEER_AUTO_INPUT=1\n'
   printf '  enable raw pane text display with MERCURY_DISPLAY_PANES=1\n'
   printf '  disable compact wake files with MERCURY_COMPACT_PROMPTS=0\n\n'
   local tail_pid=""

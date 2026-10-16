@@ -45,6 +45,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-workflow-launch-') as td:
         check('both inert agents started',wait(lambda:all((h/a/'env').exists() for a in ['codex','claude-code'])))
         agent_env={a:json.loads((h/a/'env').read_text()) for a in ['codex','claude-code']}
         check('launcher binds lifecycle to both agents',all(e.get('MERCURY_WORKFLOW')=='1' for e in agent_env.values()))
+        check('feedback popups disabled only for Claude',agent_env['claude-code'].get('CLAUDE_CODE_SEND_FEEDBACK')=='0' and agent_env['claude-code'].get('CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY')=='1' and 'CLAUDE_CODE_SEND_FEEDBACK' not in agent_env['codex'])
         check('bootstrap explicitly excludes user task classification',all('not an Operator task' in (h/a/'bootstrap').read_text() for a in agent_env))
         time.sleep(3)
         check('old pending review and queue do not wake during loading',not inputs('codex') and not inputs('claude-code'),[inputs(a) for a in agent_env])
@@ -82,10 +83,16 @@ with tempfile.TemporaryDirectory(prefix='mercury-workflow-launch-') as td:
             (c/'notes'/a/'review.md').write_text('Independent evidence and checkpoint.\n')
         wf('codex','start','managed','--operator-request','Implement and review this task.')
         state=json.loads(wf('codex','status'))
-        (h/'claude-code/mode').write_text('footer');time.sleep(.4)
+        (h/'claude-code/mode').write_text('feedback');time.sleep(.4)
+        (h/'claude-code/ignore-enter').touch()
+        (h/'claude-code/drop-enter').touch()
         result=json.loads(wf('codex','review','--expect-request',state['request_id'],'--artifact','notes/codex/review.md'))
         rid=result['request_id']
+        check('pending review dismisses only the optional feedback dialog',wait(lambda:(h/'claude-code/feedback-dismissed').exists()))
+        check('stranded Mercury draft is removed without submitting it',wait(lambda:(h/'claude-code/cleared-wake').exists(),18))
+        (h/'claude-code/ignore-enter').unlink()
         check('managed review reaches idle Claude with update and context footers',wait(lambda:rid in (h/'claude-code/accepted').read_text()))
+        check('Claude wake survives a lost Enter in the real terminal', (h/'claude-code/dropped-enter').exists() and not (h/'claude-code/drop-enter').exists())
         (h/'claude-code/accept-role').touch()
         old={a:len(inputs(a)) for a in agent_env}
         rev=json.loads(must(str(src/'bin/mercury-team'),'status',extra=binding))['revision']

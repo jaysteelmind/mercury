@@ -1270,7 +1270,7 @@ task/plan ID. `received AGENT` is checked by delivery and reconciliation; task m
 not receipts. Quiet reconciler polling survives missed events and retries at existing bounded backoff.
 Queued copies are checked again before delivery. Queues include launch ID; legacy queues remain
 parked. Workflow notices supersede queued notices and retry at most once per 45 seconds until claimed.
-Observer/peer/presence transports and the prompt listener are suppressed for lifecycle launches;
+Observer/peer/presence/default transports never enter agent prompts, including compatibility launches;
 NBSP-only prompt text is empty even on the compatibility path. The launcher no longer defaults peer
 log auto-input on. Explicit shutdown, document saving and role/mode notices retain their own gates.
 Historical current-task presence summaries are not lifecycle authorization; workflow status is authority.
@@ -1313,14 +1313,52 @@ Status includes `assignment_id`, `delivery`, `blocker` and fresh launch-bound `t
 shared with doctor and the panel. Input diagnostics use the actual readiness parser and never include
 Operator draft text. They expire after 15 seconds or when the matching queue empties. Receipt,
 checkpoint progress, result return and acceptance are separate states. Missing progress is visible after
-120 seconds acknowledged or 1800 seconds working; the coordinator sends at most three recovery notices
-for an unchanged revision, no more often than every 45 seconds, preserving drafts and existing ownership.
+120 seconds acknowledged or 1800 seconds working. Stalled-task status is shown in the panel and records;
+it never generates a recovery prompt. A status timer does not authorize more model work.
 An unchanged checkpoint does not reset progress. Legacy in-progress handoffs without a receipt
-remain observable and can adopt the checkpoint command. Progress or another legitimate state change resets that recovery revision; pause/completion remove its
+remain observable and can adopt the checkpoint command. Progress or another legitimate state change updates that status; pause/completion remove work
 authority. No claim is made that a failed model will complete work; its task remains visibly stalled.
-`MERCURY_ASSIGNMENT_RETRY_SECONDS` and `MERCURY_WORKFLOW_RECOVERY_RETRY_SECONDS` configure retry intervals.
+`MERCURY_ASSIGNMENT_RETRY_SECONDS` configures explicit assignment retries. The former
+`MERCURY_WORKFLOW_RECOVERY_RETRY_SECONDS` setting no longer generates prompts.
 The workflow gate includes failure-seeking command tests and private-terminal tests of real idle footers,
 missed assignment acknowledgements, review return through role changes, and quiet completion.
+
+## Claude feedback dialogs and wake submission
+
+Mercury launches Claude with `CLAUDE_CODE_SEND_FEEDBACK=0` and
+`CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1`, both in its process environment and in the native
+session settings overlay. This disables optional drafted bug reports and quality surveys in
+Mercury sessions. It does not disable manual `/feedback`, change global Claude configuration,
+or apply these overrides to Codex. Existing unrelated settings remain intact. Native managed
+settings keep their precedence; a failed settings merge retains the existing launch behavior
+and environment fallback. Already-running agents need a new launch to receive these settings.
+
+The exact `1 to review · 2 to send · 0 to dismiss` footer is reported as
+`claude-feedback-draft`. For a current authorized handoff, ownership/continuation request or explicit
+role change, Mercury can dismiss this exact optional menu with `0` (never Enter, review or send).
+The bug-report title and controls must be below the current input separator, with otherwise recognized
+chrome, and the input must be empty or match the tracked Mercury wake. History quotes, human drafts
+and unknown dialogs remain untouched. The screen is checked twice and dismissal is rate limited. Ordinary compact Claude
+wakes (handoffs, role notices and workflow prompts) are checked after typing and after Enter. Only the exact wake just typed into that pane,
+with recognized idle chrome and no modal, permits Enter or up to two additional Enter attempts.
+Terminal and application line wraps are reconstructed through the input separator for comparison;
+altered input, extra lines of text and other wake drafts are preserved. The separately bounded
+shutdown/document-save transport keeps its existing submission behavior. Before each Enter, task/role authorization and shutdown state are rechecked.
+An unsuccessful submission stays pending. Mercury records its own wake before typing in a private
+launch-and-pane-bound record. The queue worker, or the next authorized delivery, can remove that exact
+unsent wake with end-of-line/clear-line keys, then verify the input is empty. It never submits a stale
+wake. The producer and cleanup share an input mutex. A user edit retires the cleanup authority;
+an untracked, different-launch/pane or linked record cannot authorize clearing. No text is erased based
+only on a "Mercury wake" prefix, and older untracked drafts need manual handling. Human input and unknown
+dialogs still block delivery. A wake leaving the input box is not a review receipt: workflow
+acknowledgement remains the evidence that the receiving agent accepted the current handoff.
+Only real task/review/result handoffs and explicit lifecycle controls can create prompt input.
+Routine peer logs, presence events and stalled-progress nudges stay in records/status, even when old
+`MERCURY_*_AUTO_INPUT` flags request them. Startup asks the lead once through its receipt-controlled
+notice; granted automatic continuation remains supported. Handoff delivery rechecks recipient,
+actionable status, current fingerprint and receipt before submission. Cleanup runs without an agent
+turn and does not revive an obsolete request. These checks use terminal observations, not an atomic
+agent input API; unknown layouts are deferred.
 
 ## Human-only credit at launch
 
@@ -1337,7 +1375,8 @@ Trusted custom wrappers keep their CLI contract and receive policy through the s
 
 Claude gets `attribution.commit=""`, `attribution.pr=""`, and `attribution.sessionUrl=false` in an
 additional session settings argument. Existing user/project settings keep their native merge behavior.
-An explicit `--settings` JSON object or file is merged only at the attribution keys into a private
+An explicit `--settings` JSON object or file is merged at the attribution keys and the session feedback
+controls below into a private
 mode-0600 `COLLAB/state/credit-settings.<launch-id>.*` file. This keeps settings-file contents out of the
 pane command. Original files are never modified; generated copies stay in local collaboration state.
 If composition fails, Mercury keeps the original settings and the credit instructions and continues.

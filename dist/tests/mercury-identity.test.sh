@@ -165,6 +165,8 @@ marker="MERCURY human-only credit:"
 if kind=="claude":
     s=settings()
     ok=s.get("attribution",{}).get("commit")=="" and s.get("attribution",{}).get("pr")=="" and s.get("attribution",{}).get("sessionUrl") is False
+    ok=ok and s.get("env",{}).get("CLAUDE_CODE_SEND_FEEDBACK")=="0" and s.get("env",{}).get("CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY")=="1"
+    ok=ok and "DISABLE_FEEDBACK_COMMAND" not in s.get("env",{})
     ok=ok and marker in last("--append-system-prompt") and marker in a[-1]
 elif kind=="codex":
     vals=[a[i+1].split("=",1)[1] for i,x in enumerate(a[:-1]) if x in ("-c","--config") and a[i+1].startswith("developer_instructions=")]
@@ -175,6 +177,7 @@ elif kind=="fallback":
 elif kind=="settings":
     s=settings()
     ok=s.get("env",{}).get("CREDIT_FIXTURE")==expected and s.get("permissions",{}).get("allow")==["Read"] and s.get("attribution",{}).get("commit")=="" and s.get("attribution",{}).get("pr")==""
+    ok=ok and s.get("env",{}).get("CLAUDE_CODE_SEND_FEEDBACK")=="0" and s.get("env",{}).get("CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY")=="1"
     p=pathlib.Path(last("--settings"))
     ok=ok and p.is_file() and p.stat().st_mode & 0o777 == 0o600 and expected not in last("--settings")
 elif kind=="append":
@@ -197,7 +200,7 @@ reset_logs; MTEST_CODEX_DEBUG_FAIL=1 run "$MERC" --select 3 >"$WORK/credit-fallb
 [ "$rc" -eq 0 ] && ok credit-render-failure-continues || no credit-render-failure-continues "rc=$rc"
 credit_check render-failure-prompt 2 fallback
 credit_check render-failure-claude 1 claude
-settings=$'{"env":{"CREDIT_FIXTURE":"literal $HOME `command`\\nline café"},"permissions":{"allow":["Read"]},"attribution":{"commit":"AI credit","pr":"AI footer"}}'
+settings=$'{"env":{"CLAUDE_CODE_SEND_FEEDBACK":"1","CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY":"0","CREDIT_FIXTURE":"literal $HOME `command`\\nline café"},"permissions":{"allow":["Read"]},"attribution":{"commit":"AI credit","pr":"AI footer"}}'
 printf '%s\n' "$settings" > "$WORK/rA/credit settings.json"
 for flags in "--settings '$settings'" '--settings "credit settings.json"' '--settings="credit settings.json"'; do
   reset_logs; MERCURY_CLAUDE_FLAGS="$flags --append-system-prompt KEEP" run "$MERC" --select 3 >"$WORK/credit-settings.out" 2>&1; rc=$?
@@ -493,7 +496,8 @@ if [ -f "$DIALOG" ]; then
       printf "ready-control rc=%s sends=%s\n" "$rc" "$(wc -l < "$SENDLOG" | tr -d " ")"
     ' _ "$FUNCS" 2>&1)"
   printf '%s\n' "$gate_out" | grep -q '^ready=1$' && printf '%s\n' "$gate_out" | grep -q '^busy=0$' && ok S2-11-trust-dialog-not-ready-and-busy || no S2-11-trust-dialog-not-ready-and-busy "$(printf '%s' "$gate_out" | head -n 2 | tr '\n' ' ')"
-  [ "$(printf '%s\n' "$gate_out" | grep -c '^dialog transport=.* rc=2 sends=0$')" = 5 ] && ok S2-11-no-transport-types-into-trust-dialog || no S2-11-no-transport-types-into-trust-dialog "$(printf '%s' "$gate_out" | grep '^dialog' | tr '\n' ' ')"
+  { printf '%s\n' "$gate_out" | grep -q '^dialog transport=handoff rc=2 sends=0$' &&
+    [ "$(printf '%s\n' "$gate_out" | grep -Ec '^dialog transport=(presence|presence-trigger|peer|default) rc=5 sends=0$')" = 4 ]; } && ok S2-11-no-transport-types-into-trust-dialog || no S2-11-no-transport-types-into-trust-dialog "$(printf '%s' "$gate_out" | grep '^dialog' | tr '\n' ' ')"
   printf '%s\n' "$gate_out" | grep -q '^ready-control rc=0 sends=2$' && ok S2-11-ready-prompt-control-dispatches || no S2-11-ready-prompt-control-dispatches "$(printf '%s' "$gate_out" | grep 'ready-control')"
 else
   no S2-11-fixture-present "missing $DIALOG"

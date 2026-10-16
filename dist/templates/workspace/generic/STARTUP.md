@@ -393,9 +393,10 @@ uses the new roles. Plan implementer/validator identities remain explicit in the
 never rewrite them or waive phase evidence.
 
 Status, the dashboard and doctor report missing assignment receipts, task mismatches, pending
-publication, conflicting edits and stalled progress. A missing checkpoint after receipt triggers
-at most three recovery notices for that unchanged workflow revision. Resume only the existing
-owned task, preserve user drafts and file claims, and report a blocker if progress is impossible.
+publication, conflicting edits and stalled progress. A missing checkpoint after receipt is a
+visible status condition, not permission to inject another prompt. Only current actionable
+handoffs and explicit lifecycle controls enter agent input. Preserve user drafts and file claims,
+and report a blocker if progress is impossible.
 Do not use blank prompts, repeated status chatter or a second task grant to repair delivery.
 Interrupted publication is recovered from workflow state; conflicting manual HANDOFF edits are
 preserved and must be reconciled rather than overwritten. Direct HANDOFF edits remain a legacy/plan

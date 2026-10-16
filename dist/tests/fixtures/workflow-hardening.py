@@ -66,6 +66,150 @@ class WorkflowHardening(unittest.TestCase):
                 (self.h/'screen').write_text(screen)
                 p=self.shell('pane_accepts_input() { return 0; }; tmux() { cat "$HOME/screen"; }; pane_ready_for_auto_input "%fake" claude-code handoff')
                 self.assertEqual(p.returncode==0,allowed,p.stdout+p.stderr)
+    def test_claude_wake_submit_and_modal_races(self):
+        # Exercise the delivery path, not just a prefix-matching helper. A dropped
+        # Enter must be retried; UI changes must never receive Enter or Ctrl-U.
+        setup = r'''pane_accepts_input() { return 0; }
+workflow_delivery_gate() {
+  if [ "$CASE" = gate-edit ] && [ -s "$HOME/keys" ]; then
+    printf '❯ my newly typed draft\n───\n? for shortcuts\n' > "$HOME/screen"
+  fi
+  return 0
+}
+team_delivery_gate() { return 0; }
+shutdown_active() { return 1; }
+resolve_agent_pane() { echo %fake; }
+audit_journal() { case " $* " in *" outcome=delivered "*) echo delivered >> "$HOME/audit" ;; esac; return 0; }
+tmux() {
+  if [ "$1" = capture-pane ]; then cat "$HOME/screen"; return; fi
+  [ "$1" = send-keys ] || return 1
+  printf '%s\n' "$4" >> "$HOME/keys"
+  if [ "$4" = -l ]; then
+    printf '❯ %s\n───\n? for shortcuts\n' "$5" > "$HOME/screen"
+    case "$CASE" in
+      hardwrap) printf '❯ %s\n  %s\n───\n? for shortcuts\n' "${5:0:90}" "${5:90}" > "$HOME/screen" ;;
+      multiline) printf '❯ %s\n  ? for shortcuts\n───\n? for shortcuts\n' "$5" > "$HOME/screen" ;;
+      modal) printf '✻ Bug report drafted: tool problem\n1 to review · 2 to send · 0 to dismiss\n' >> "$HOME/screen" ;;
+      edited) printf '❯ %s plus my own words\n───\n? for shortcuts\n' "$5" > "$HOME/screen" ;;
+      stale) printf '❯ Mercury wake: read /other.md and follow it only if still applicable.\n───\n? for shortcuts\n' > "$HOME/screen" ;;
+    esac
+  elif [ "$4" = C-m ]; then
+    if [ "$CASE" = postmodal ]; then printf '1 to review · 2 to send · 0 to dismiss\n' >> "$HOME/screen"; fi
+    n=$(cat "$HOME/enters"); n=$((n+1)); echo "$n" > "$HOME/enters"
+    if { [ "$CASE" = dropped ] && [ "$n" -ge 2 ]; } || [ "$CASE" = hardwrap ]; then printf 'Working (1s · esc to interrupt)\n' > "$HOME/screen"; fi
+  fi
+}
+if send_prompt_to_agent claude-code payload test key - workflow; then echo delivered; else echo "blocked:$?"; fi
+'''
+        for case,enters,outcome in [('dropped',2,'delivered'),('stuck',3,'blocked:2'),
+                                    ('modal',0,'blocked:2'),('postmodal',1,'blocked:2'),('edited',0,'blocked:2'),('stale',0,'blocked:2'),('hardwrap',1,'delivered'),('multiline',0,'blocked:2'),('gate-edit',0,'blocked:2')]:
+            with self.subTest(case=case):
+                (self.h/'screen').write_text('❯\n───\n? for shortcuts\n')
+                for f in ['keys','audit']: (self.h/f).write_text('')
+                (self.h/'enters').write_text('0')
+                p=self.shell(setup,extra={'CASE':case})
+                self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+                self.assertEqual(p.stdout.strip(),outcome,p.stderr)
+                self.assertEqual(int((self.h/'enters').read_text()),enters)
+                self.assertNotIn('C-u',(self.h/'keys').read_text())
+                self.assertEqual(bool((self.h/'audit').read_text()),outcome=='delivered')
+                if outcome!='delivered': self.assertIn('❯ ',(self.h/'screen').read_text())
+
+    def test_claude_feedback_is_a_named_blocker(self):
+        (self.h/'screen').write_text('❯\n───\n✻ Bug report drafted: tool problem\n1 to review · 2 to send · 0 to dismiss\n')
+        p=self.shell('pane_accepts_input() { return 0; }; tmux() { cat "$HOME/screen"; }; pane_busy_reason "%fake" claude-code')
+        self.assertEqual(p.stdout.strip(),'claude-feedback-draft')
+
+    def test_routine_wakes_never_reach_input_even_with_legacy_flags(self):
+        for transport in ['presence','presence-trigger','peer','default','unknown']:
+            with self.subTest(transport=transport):
+                p=self.shell('resolve_agent_pane() { echo TOUCHED >&2; echo %fake; }; tmux() { echo TOUCHED >&2; }; '
+                             'if send_prompt_to_agent claude-code NOISE test noise - '+transport+'; then echo SENT; else echo "rc:$?"; fi',
+                             extra={'MERCURY_WORKFLOW':'0','MERCURY_AUTO_INPUT':'1','MERCURY_PRESENCE_AUTO_INPUT':'1',
+                                    'MERCURY_PRESENCE_TRIGGER_AUTO_INPUT':'1','MERCURY_PEER_AUTO_INPUT':'1'})
+                self.assertEqual(p.stdout.strip(),'rc:5');self.assertNotIn('TOUCHED',p.stderr)
+                queue=self.live/'queued-claude-code.prompts';queue.write_text('-\tnoise\t'+transport+'\tNOISE\n')
+                p=self.shell('resolve_agent_pane() { echo TOUCHED >&2; echo %fake; }; flush_agent_queue claude-code',extra={'MERCURY_WORKFLOW':'0'})
+                self.assertEqual(p.returncode,0,p.stderr);self.assertFalse(queue.read_text());self.assertNotIn('TOUCHED',p.stderr)
+        self.assertFalse(list((self.c/'state/inbox').rglob('*.md')))
+
+    def test_owned_claude_draft_cleanup_is_exact_and_scoped(self):
+        wake='Mercury wake: read /test/inbox.md and follow it only if still applicable.'
+        setup=r'''pane_accepts_input() { return 0; }
+resolve_agent_pane() { echo %fake; }
+tmux() {
+  if [ "$1" = capture-pane ]; then cat "$HOME/screen"; return; fi
+  printf '%s\n' "$*" >> "$HOME/keys"
+  if [ "${5:-}" = C-u ]; then printf '❯\n───\n? for shortcuts\n' > "$HOME/screen"; fi
+}
+'''
+        for case in ['owned','edited','foreign-launch','foreign-pane','linked','dialog','untracked','locked']:
+            with self.subTest(case=case):
+                record=self.live/'claude-wake-draft.json';record.unlink(missing_ok=True)
+                self.assertEqual(self.shell('remember_claude_wake %fake "$WAKE"',extra={'WAKE':wake}).returncode,0)
+                screen='❯ '+wake+'\n───\n? for shortcuts\n'
+                if case=='edited': screen=screen.replace(wake,wake+' KEEP MY WORDS')
+                if case=='dialog': screen+='Allow this command? Yes / No\n'
+                if case=='untracked':record.unlink()
+                if case=='linked':
+                    other=self.h/'other';other.write_bytes(record.read_bytes());record.unlink();record.symlink_to(other)
+                if case=='foreign-pane':
+                    d=json.loads(record.read_text());d['pane']='%other';record.write_text(json.dumps(d))
+                lock=self.live/'queued-input-claude-code.lock'
+                if case=='locked':lock.mkdir()
+                (self.h/'screen').write_text(screen);(self.h/'keys').write_text('')
+                env={'MERCURY_QUEUE_LOCK_WAIT_SECONDS':'0'}
+                if case=='foreign-launch':env['MERCURY_LAUNCH_ID']='l-different'
+                p=self.shell(setup+'cleanup_claude_wake; cleanup_claude_wake',extra=env)
+                self.assertEqual(p.returncode,0,p.stderr)
+                keys=(self.h/'keys').read_text()
+                if case=='owned':
+                    self.assertEqual(keys.count('C-u'),1);self.assertNotIn(wake,(self.h/'screen').read_text())
+                else:self.assertFalse(keys);self.assertEqual((self.h/'screen').read_text(),screen)
+                self.assertNotIn('C-m',keys)
+                if case=='locked':lock.rmdir()
+
+    def test_only_exact_claude_feedback_dialog_is_dismissed(self):
+        footer='✻ Bug report drafted: tool issue\n1 to review · 2 to send · 0 to dismiss\n'
+        for case,screen,want in [
+            ('exact','❯\n───\n'+footer,True),
+            ('owned','❯ Mercury wake: read /owned.md\n───\n'+footer,True),
+            ('human','❯ my input\n───\n'+footer,False),
+            ('history',footer+'❯\n───\n? for shortcuts\n',False),
+            ('unknown','❯\n───\nAllow command?\n1 to review · 2 to send · 0 to dismiss\n',False),
+            ('permission','❯\n───\n'+footer+'Allow this command?\n',False)]:
+            with self.subTest(case=case):
+                (self.h/'screen').write_text(screen);(self.h/'keys').write_text('')
+                (self.live/'claude-feedback-dismissed').unlink(missing_ok=True)
+                p=self.shell(r'''pane_accepts_input() { return 0; }
+tmux() {
+ if [ "$1" = capture-pane ]; then cat "$HOME/screen"; return; fi
+ printf '%s\n' "$*" >> "$HOME/keys"
+ if [ "${4:-}" = -l ] && [ "${5:-}" = 0 ]; then sed '/Bug report drafted:/d;/^1 to review/d' "$HOME/screen" > "$HOME/new-screen"; mv "$HOME/new-screen" "$HOME/screen"; fi
+}
+if dismiss_claude_feedback %fake "$OWNED"; then echo dismissed; else echo held; fi
+''',extra={'OWNED':'Mercury wake: read /owned.md' if case=='owned' else ''})
+                self.assertEqual(p.stdout.strip(),'dismissed' if want else 'held',p.stderr)
+                keys=(self.h/'keys').read_text()
+                self.assertEqual(keys.count('-l 0'),int(want));self.assertNotIn('C-m',keys)
+                if not want:self.assertEqual((self.h/'screen').read_text(),screen)
+                if case=='owned':self.assertIn('Mercury wake: read /owned.md',(self.h/'screen').read_text())
+
+    def test_handoff_delivery_rechecks_target_and_fingerprint(self):
+        self.baton()
+        fp=self.shell('current_fingerprint').stdout.strip()
+        body='if workflow_delivery_gate handoff handoff:test "$TARGET" "$FP"; then echo 0; else echo "$?"; fi'
+        self.assertEqual(self.shell(body,extra={'TARGET':'claude-code','FP':fp}).stdout.strip(),'0')
+        self.assertEqual(self.shell(body,extra={'TARGET':'codex','FP':fp}).stdout.strip(),'5')
+        with (self.c/'HANDOFF.md').open('a') as f:f.write('# new handoff bytes\n')
+        self.assertEqual(self.shell(body,extra={'TARGET':'claude-code','FP':fp}).stdout.strip(),'5')
+        fresh=self.shell('current_fingerprint').stdout.strip()
+        self.assertEqual(self.shell(body,extra={'TARGET':'claude-code','FP':fresh}).stdout.strip(),'0')
+        self.good('ack',self.rid(),actor='claude-code')
+        self.assertEqual(self.shell(body,extra={'TARGET':'claude-code','FP':fresh}).stdout.strip(),'5')
+        self.good('pause',actor='codex')
+        self.assertEqual(self.shell(body,extra={'TARGET':'claude-code','FP':fresh}).stdout.strip(),'2')
+
     def test_busy_reason_uses_the_actual_readiness_gate(self):
         (self.h/'screen').write_text('❯\u00a0\n─────────\nA new unknown footer\n')
         p=self.shell('pane_accepts_input() { return 0; }; tmux() { cat "$HOME/screen"; }; pane_busy_reason "%fake" claude-code')
@@ -178,13 +322,13 @@ class WorkflowHardening(unittest.TestCase):
         s=self.good('transfer','--expect-request',old,'--to','claude-code','--checkpoint','notes/codex/checkpoint.md',actor='codex')
         self.assertEqual(s['delivery']['to'],'claude-code');self.assertEqual(s['delivery']['kind'],'transfer')
         self.assertEqual(s['task']['id'],'task-one');self.assertIn('status: ready',(self.c/'HANDOFF.md').read_text())
-    def test_receipt_stall_is_visible_and_recovery_bounded(self):
+    def test_receipt_stall_is_visible_without_recovery_wakes(self):
         s=self.request();rid=s['request_id'];self.good('ack',rid,actor='claude-code')
         # Advance the persisted clock without delaying the test or adding production test hooks.
         path=self.c/'state/workflow.json';state=json.loads(path.read_text());state['delivery']['progress_at']=int(time.time())-7200;path.write_text(json.dumps(state))
         s=self.good('status');self.assertEqual(s['blocker']['code'],'progress-stalled')
         p=self.shell('deliver_or_queue_prompt() { echo RECOVERY; }; workflow_tick; workflow_tick; workflow_tick; workflow_tick',extra={'MERCURY_WORKFLOW_RECOVERY_RETRY_SECONDS':'0'})
-        self.assertEqual(p.stdout.count('RECOVERY'),3)
+        self.assertEqual(p.stdout.count('RECOVERY'),0)
         self.good('progress','--expect-request',rid,'--checkpoint','notes/claude-code/checkpoint.md',actor='claude-code')
         self.assertNotEqual((self.good('status').get('blocker') or {}).get('code'),'progress-stalled')
     def test_unchanged_checkpoint_does_not_fabricate_progress(self):
