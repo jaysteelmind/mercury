@@ -6,7 +6,7 @@ import subprocess
 
 from common import canonical,decode
 from enrollment import lab_config,origin,policy as source_policy
-from local import atomic,locked,open_root,private_dir,read_at,recover_create
+from local import atomic,locked,open_root,prepare_private_dir,read_at,recover_create
 
 
 def read_profile(path):
@@ -46,7 +46,7 @@ def activate(profile_path,config_path,state_path,app,runner=subprocess.run):
     from worker import configuration,read_private
     profile=read_profile(profile_path)
     config_path=Path(config_path);state_path=Path(state_path);app=Path(app).resolve()
-    private_dir(config_path.parent)
+    prepare_private_dir(config_path.parent)
     with locked(config_path.parent/'.cloud-provision.lock'):
         recover_create(config_path)
         config=configuration(config_path) if os.path.lexists(config_path) else None
@@ -70,7 +70,7 @@ def activate(profile_path,config_path,state_path,app,runner=subprocess.run):
             if read_grant(bootstrap_default(config_path))!=profile:
                 raise ValueError('enrollment is pending under another grant; administrator recovery required')
         atomic(lab_path,canonical(profile))
-        private_dir(state_path)
+        prepare_private_dir(state_path)
         environment=dict(os.environ,MERCURY_AUDIT='1',MERCURY_FORENSICS='1',MERCURY_TELEMETRY_DISABLE='0')
         for source in sources:
             kind=source['kind']

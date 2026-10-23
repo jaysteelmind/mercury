@@ -8,34 +8,40 @@ import stat
 import tempfile
 
 
-def check(fd, directory=False, private=True):
+def check(fd, directory=False, private=True, path=None):
     info = os.fstat(fd)
     expected = 0o700 if directory else 0o600
     if (info.st_uid != os.getuid() or (stat.S_IMODE(info.st_mode) != expected if private else info.st_mode & 0o002) or
             (not stat.S_ISDIR(info.st_mode) if directory else not stat.S_ISREG(info.st_mode)) or
             (not directory and info.st_nlink != 1)):
-        raise ValueError('archive path is not a private, owned regular file/directory')
+        location=repr(os.fspath(path)) if path is not None else '<opened archive path>'
+        required=f'mode {expected:04o}' if private else 'no world-write permission'
+        raise ValueError(f'archive path is not a private, owned regular file/directory: {location} '
+                         f'(owner uid {info.st_uid}, mode {stat.S_IMODE(info.st_mode):04o}, links {info.st_nlink}; '
+                         f'expected uid {os.getuid()}, {"directory" if directory else "regular file"}, {required})')
     return info
 
 
 def open_root(path, private=True):
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try: check(fd, True, private)
+    try: check(fd, True, private, path)
     except Exception: os.close(fd); raise
     return fd
 
 
-def open_at(root, path, missing=False, private=True):
+def open_at(root, path, missing=False, private=True, root_path=None):
     parts = path.split('/')
     if any(p in {'', '.', '..'} for p in parts): raise ValueError('unsafe relative path')
     directory = os.dup(root)
     try:
-        for part in parts[:-1]:
+        for index,part in enumerate(parts[:-1]):
             child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
             os.close(directory); directory = child
-            check(directory, True, private)
+            label=Path(root_path).joinpath(*parts[:index+1]) if root_path is not None else '/'.join(parts[:index+1])
+            check(directory, True, private, label)
         fd = os.open(parts[-1], os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory)
-        try: check(fd, private=private)
+        label=Path(root_path)/path if root_path is not None else path
+        try: check(fd, private=private, path=label)
         except Exception: os.close(fd); raise
         return fd
     except FileNotFoundError:
@@ -45,8 +51,8 @@ def open_at(root, path, missing=False, private=True):
         os.close(directory)
 
 
-def read_at(root, path, missing=False, limit=32*1024*1024, private=True):
-    fd = open_at(root, path, missing, private)
+def read_at(root, path, missing=False, limit=32*1024*1024, private=True, root_path=None):
+    fd = open_at(root, path, missing, private, root_path)
     if fd is None: return None
     with os.fdopen(fd, 'rb') as source:
         data = source.read(limit+1)
@@ -64,6 +70,24 @@ def private_dir(path):
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = open_root(path)
     os.close(fd)
+    return path
+
+
+def prepare_private_dir(path):
+    """Tighten an owned setup directory; ordinary readers remain strict."""
+    path=Path(path)
+    path.mkdir(mode=0o700,parents=True,exist_ok=True)
+    fd=os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        info=os.fstat(fd)
+        if info.st_uid!=os.getuid() or not stat.S_ISDIR(info.st_mode):
+            check(fd,True,path=path)
+        if stat.S_IMODE(info.st_mode)!=0o700:os.fchmod(fd,0o700)
+        check(fd,True,path=path)
+        current=path.lstat()
+        if not stat.S_ISDIR(current.st_mode) or (current.st_dev,current.st_ino)!=(info.st_dev,info.st_ino):
+            raise ValueError(f'archive directory changed during setup: {str(path)!r}; retry after restoring the owned directory')
+    finally:os.close(fd)
     return path
 
 
@@ -116,7 +140,7 @@ def recover_create(path):
         try: fd=os.open(path.name,os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW,dir_fd=directory)
         except FileNotFoundError: return
         info=os.fstat(fd)
-        if info.st_nlink==1: check(fd); return
+        if info.st_nlink==1: check(fd,path=path); return
         if (info.st_nlink!=2 or info.st_uid!=os.getuid() or not stat.S_ISREG(info.st_mode) or
                 stat.S_IMODE(info.st_mode)!=0o600):
             raise ValueError('credential publication has unexpected links or permissions')
@@ -127,7 +151,7 @@ def recover_create(path):
                 if (other.st_dev,other.st_ino)!=(info.st_dev,info.st_ino): continue
                 os.unlink(entry.name,dir_fd=directory)
                 os.fsync(directory)
-                check(fd)
+                check(fd,path=path)
                 return
         raise ValueError('credential publication has an unrelated hardlink')
     finally:
@@ -145,7 +169,7 @@ def locked(path):
         # creation. Separate exclusive creation from opening the existing inode.
         try:fd=os.open(path.name,os.O_RDWR|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=directory)
         except FileExistsError:fd=os.open(path.name,os.O_RDWR|os.O_NOFOLLOW,dir_fd=directory)
-        check(fd)
+        check(fd,path=path)
         fcntl.flock(fd,fcntl.LOCK_EX)
         yield
     finally:

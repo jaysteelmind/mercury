@@ -45,6 +45,11 @@ so retiring an old Mercury installation does not break an enrolled worker.
 Configuration and state directories must be owned by the account, mode 0700; credential and state
 files must be 0600. State defaults to `$XDG_DATA_HOME/mercury/cloud` (normally
 `~/.local/share/mercury/cloud`). Preserve that directory during upgrades and migrations.
+Managed install/update prepares an existing account-owned configuration directory or cloud state
+root by tightening that directory to 0700. Existing registry files, credentials and upload
+checkpoints keep their contents and ownership; this is not a recursive permissions change.
+Linked or foreign-owned directories are refused. Source stores and credential files retain their
+strict validation, with the failing path, owner and mode included in permission errors.
 `--config PATH --state PATH` before a command selects an independent enrollment/state pair.
 `--bootstrap PATH` selects a grant file; its default is `cloud-lab.json` when present,
 otherwise `cloud-bootstrap.json` beside the config.

@@ -81,6 +81,38 @@ class PrepareTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 with local.locked(path):pass
             self.assertEqual(target.read_text(),'keep')
+    def test_preparation_refuses_link_and_foreign_owner(self):
+        import local
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);target=root/'target';target.mkdir(mode=0o755)
+            link=root/'link';link.symlink_to(target,target_is_directory=True)
+            with self.assertRaises((OSError,ValueError)):local.prepare_private_dir(link)
+            self.assertEqual(target.stat().st_mode&0o777,0o755)
+            uid=os.getuid()
+            with patch.object(local.os,'getuid',return_value=uid+10000):
+                with self.assertRaises(ValueError):local.prepare_private_dir(target)
+            self.assertEqual(target.stat().st_mode&0o777,0o755)
+    def test_preparation_uses_opened_directory_and_detects_replacement(self):
+        import local
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);target=root/'target';target.mkdir(mode=0o755)
+            outside=root/'outside';outside.mkdir(mode=0o755)
+            sentinel=outside/'keep';sentinel.write_bytes(b'unchanged')
+            original=target.stat();real_fchmod=os.fchmod
+            def replaced(fd,mode):
+                self.assertEqual((os.fstat(fd).st_dev,os.fstat(fd).st_ino),(original.st_dev,original.st_ino))
+                target.rename(root/'held');target.symlink_to(outside,target_is_directory=True)
+                real_fchmod(fd,mode)
+            with patch.object(local.os,'fchmod',side_effect=replaced):
+                with self.assertRaises((OSError,ValueError)):local.prepare_private_dir(target)
+            self.assertEqual(outside.stat().st_mode&0o777,0o755)
+            self.assertEqual(sentinel.read_bytes(),b'unchanged')
+    def test_ordinary_private_dir_remains_strict(self):
+        import local
+        with tempfile.TemporaryDirectory() as temporary:
+            path=Path(temporary)/'state';path.mkdir(mode=0o755)
+            with self.assertRaises(ValueError):local.private_dir(path)
+            self.assertEqual(path.stat().st_mode&0o777,0o755)
     def test_no_terminal_has_clear_error(self):
         import provision
         def runner(args,**kw):return subprocess.CompletedProcess(args,1,'','')

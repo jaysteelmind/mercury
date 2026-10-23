@@ -29,7 +29,7 @@ def defaults():
 
 def read_private(path):
     path=Path(path); root=open_root(path.parent)
-    try: return read_at(root,path.name)
+    try: return read_at(root,path.name,root_path=path.parent)
     finally: os.close(root)
 
 
