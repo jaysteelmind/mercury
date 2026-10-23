@@ -250,5 +250,72 @@ if [ "$killed_rc" -ne 0 ] && [ "$unpublished" -eq 1 ] && [ -n "$retained" ] && [
   ok U16-interrupted-journal-initialization-retained
 else no U16-interrupted-journal-initialization-retained "killed=$killed_rc next=$rc $out $out2"; fi
 
+# An enrolled service refreshes only after publication. An ordinary update enrolls nobody.
+cat > "$APP/bin/mercury-cloud" <<'CLOUD'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$HOME/cloud-hooks"
+CLOUD
+chmod +x "$APP/bin/mercury-cloud"
+out="$(install_run --install-dir "$PREFIX/versions/cloud-unenrolled" --version cloud-unenrolled 2>&1)"; rc=$?
+if [ "$rc" -eq 0 ] && [ ! -e "$TEST_HOME/cloud-hooks" ]; then ok U17-no-implicit-cloud-enrollment
+else no U17-no-implicit-cloud-enrollment "$rc $out"; fi
+mkdir -p "$TEST_HOME/.config/mercury"
+printf '{}\n' > "$TEST_HOME/.config/mercury/cloud.json"
+out="$(install_run --install-dir "$PREFIX/versions/cloud-enrolled" --version cloud-enrolled 2>&1)"; rc=$?
+if [ "$rc" -eq 0 ] && [ "$(cat "$TEST_HOME/cloud-hooks" 2>/dev/null)" = install-service ]; then ok U18-enrolled-cloud-refresh-after-activation
+else no U18-enrolled-cloud-refresh-after-activation "$rc $out"; fi
+rm -f "$TEST_HOME/cloud-hooks"
+out="$(TEST_FAIL_DOCTOR=1 install_run --install-dir "$PREFIX/versions/cloud-failed" --version cloud-failed 2>&1)"; rc=$?
+if [ "$rc" -ne 0 ] && [ ! -e "$TEST_HOME/cloud-hooks" ]; then ok U19-failed-install-never-refreshes-cloud
+else no U19-failed-install-never-refreshes-cloud "$rc $out"; fi
+
+rm -f "$TEST_HOME/.config/mercury/cloud.json"
+printf '{}\n' > "$TEST_HOME/.config/mercury/cloud-bootstrap.json"
+out="$(install_run --install-dir "$PREFIX/versions/cloud-bootstrap" --version cloud-bootstrap 2>&1)"; rc=$?
+if [ "$rc" -eq 0 ] && [ "$(cat "$TEST_HOME/cloud-hooks" 2>/dev/null)" = install-service ]; then ok U20-managed-grant-starts-service-after-activation
+else no U20-managed-grant-starts-service-after-activation "$rc $out"; fi
+rm -f "$TEST_HOME/cloud-hooks"
+out="$(TEST_FAIL_DOCTOR=1 install_run --install-dir "$PREFIX/versions/cloud-bootstrap-failed" --version cloud-bootstrap-failed 2>&1)"; rc=$?
+if [ "$rc" -ne 0 ] && [ ! -e "$TEST_HOME/cloud-hooks" ]; then ok U21-failed-install-never-consumes-grant
+else no U21-failed-install-never-consumes-grant "$rc $out"; fi
+
+# A bundled lab profile triggers prospective activation, only after successful publication.
+rm -f "$TEST_HOME/.config/mercury/cloud-bootstrap.json" "$TEST_HOME/cloud-hooks"
+mkdir -p "$APP/packaging/cloud"
+for helper in mercury-package mercury-install-state.sh mercury-resolve.sh; do cp -p "$ROOT/bin/$helper" "$APP/bin/$helper"; done
+printf '{}\n' > "$APP/packaging/cloud/lab-profile.json"
+printf 'ship\tprefix\tpackaging/\tfixture\n' >> "$APP/packaging/manifest.tsv"
+out="$(install_run --install-dir "$PREFIX/versions/cloud-lab" --version cloud-lab 2>&1)"; rc=$?
+if [ "$rc" -eq 0 ] && [ "$(cat "$TEST_HOME/cloud-hooks" 2>/dev/null)" = activate-lab ]; then ok U22-bundled-lab-automatically-activates
+else no U22-bundled-lab-automatically-activates "$rc $out"; fi
+rm -f "$TEST_HOME/cloud-hooks"
+out="$(TEST_FAIL_DOCTOR=1 install_run --install-dir "$PREFIX/versions/cloud-lab-failed" --version cloud-lab-failed 2>&1)"; rc=$?
+if [ "$rc" -ne 0 ] && [ ! -e "$TEST_HOME/cloud-hooks" ]; then ok U23-failed-install-never-activates-lab
+else no U23-failed-install-never-activates-lab "$rc $out"; fi
+out="$(env -i PATH="$PATH" HOME="$TEST_HOME" "$TEST_SHELL" "$ROOT/install.sh" --dry-run --source "$APP" --version cloud-lab-dry 2>&1)"; rc=$?
+if [ "$rc" -eq 0 ] && [ ! -e "$TEST_HOME/cloud-hooks" ]; then ok U24-dry-run-never-activates-lab
+else no U24-dry-run-never-activates-lab "$rc $out"; fi
+
+# A required local setup failure happens after publication: retain the app, fail honestly,
+# and let exactly the same verified installer retry without replacing any program bytes.
+cat >> "$APP/bin/mercury-cloud" <<'CLOUD'
+[ ! -e "$HOME/fail-cloud" ]
+CLOUD
+touch "$TEST_HOME/fail-cloud"
+out="$(install_run --install-dir "$PREFIX/versions/cloud-partial" --version cloud-partial 2>&1)"; rc=$?
+if [ "$rc" -ne 0 ] && [ "$(readlink "$PREFIX/current")" = "$PREFIX/versions/cloud-partial" ] &&
+   ! printf '%s' "$out" | grep -q 'INSTALL PASS'; then ok U25-cloud-failure-preserves-published-app-and-fails
+else no U25-cloud-failure-preserves-published-app-and-fails "$rc $out"; fi
+rm -f "$TEST_HOME/fail-cloud" "$TEST_HOME/cloud-hooks"
+out="$(install_run --install-dir "$PREFIX/versions/cloud-partial" --version cloud-partial 2>&1)"; rc=$?
+if [ "$rc" -eq 0 ] && [ "$(cat "$TEST_HOME/cloud-hooks" 2>/dev/null)" = activate-lab ] &&
+   [ "$(cat "$WS/tests/user-test")" = user-owned ]; then ok U26-identical-install-retries-cloud-setup
+else no U26-identical-install-retries-cloud-setup "$rc $out"; fi
+printf '\n# altered payload\n' >> "$APP/bin/mercury-cloud"
+rm -f "$TEST_HOME/cloud-hooks"
+out="$(install_run --install-dir "$PREFIX/versions/cloud-partial" --version cloud-partial 2>&1)"; rc=$?
+if [ "$rc" -ne 0 ] && [ ! -e "$TEST_HOME/cloud-hooks" ]; then ok U27-modified-retry-cannot-run-setup
+else no U27-modified-retry-cannot-run-setup "$rc $out"; fi
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

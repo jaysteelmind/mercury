@@ -797,7 +797,7 @@ mercury_runtime_gate() {
 
 usage() {
   cat <<'EOF'
-usage: mercury [--profile generic|trusted] [add-project <name> <repo> | add-project --provisional [label] | add-project --finalize <id> <name> <repo>|import <dossier.md> [--dry-run] [--finalize <id>]|init [DIR] [--dry-run] [--layout v2] [--refresh]|migrate layout (--dry-run|--confirm|--rollback)|migrate status|new [label]|sessions|resume <id> [--full]|plan <command>|doctor [--profile live|generic]|whoami|audit <command>|forensics <command>|package ...|update ...|release ...|--check [--profile live|generic]|--dry-run|--help]
+usage: mercury [--profile generic|trusted] [add-project <name> <repo> | add-project --provisional [label] | add-project --finalize <id> <name> <repo>|import <dossier.md> [--dry-run] [--finalize <id>]|init [DIR] [--dry-run] [--layout v2] [--refresh]|migrate layout (--dry-run|--confirm|--rollback)|migrate status|new [label]|sessions|resume <id> [--full]|plan <command>|doctor [--profile live|generic]|whoami|audit <command>|cloud <command>|forensics <command>|package ...|update ...|release ...|--check [--profile live|generic]|--dry-run|--help]
 
 With no arguments, shows the PROJECT MENU: 0. Register a new project (agent-driven onboarding),
 1. Import a project (agents receive a completed Mercury Transfer Dossier; MERCURY_IMPORT_MODE=1),
@@ -1944,6 +1944,11 @@ case "${1:-}" in
     shift
     warn_unused_launch_profile
     exec_resolved_env "$SOURCE_ROOT/bin/mercury-plan" "$@"
+    ;;
+  cloud)
+    shift
+    warn_unused_launch_profile
+    exec_resolved_env "$SOURCE_ROOT/bin/mercury-cloud" "$@"
     ;;
   audit)
     # 2026-10-03 — protocol_version: 1: the local audit store's switches (status/enable/disable).

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# protocol_version: 1 — enrolled, resumable cloud archive administration.
+set -euo pipefail
+SELF_DIR="$(cd "$(dirname "$(perl -e 'use Cwd "realpath"; print realpath($ARGV[0])' -- "${BASH_SOURCE[0]}")")" && pwd -P)"
+mode=resolve
+for arg in "$@"; do [ "$arg" != activate-lab ] || mode=ensure; done
+runtime="$SELF_DIR/../packaging/cloud/runtime.pl"
+if [ "$mode" = ensure ]; then
+  python="$(perl "$runtime" resolve 2>/dev/null)" || {
+    . "$SELF_DIR/../packaging/cloud/setup-tools.sh"
+    mercury_setup_tools curl
+    python="$(perl "$runtime" ensure)"
+  }
+else python="$(perl "$runtime" resolve)"; fi
+exec "$python" -B "$SELF_DIR/../packaging/cloud/worker.py" "$@"

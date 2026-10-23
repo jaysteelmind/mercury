@@ -38,6 +38,38 @@ out="$(run "$ROOT/bin/mercury-package" compare --source "$WORK/source" --referen
 printf 'Another private edit\n' >> "$WORK/source/locks/README.md"
 out="$(run "$ROOT/bin/mercury-package" compare --source "$WORK/source" --reference "$WORK/migrated" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && ok private-edits-do-not-trigger-update || no private-edits-do-not-trigger-update "$out"
+
+# Discovery keeps a persistent kernel lock in the source home. It is local state,
+# must survive packaging unchanged, and must not make an otherwise valid update unverifiable.
+out="$(run "$ROOT/bin/mercury-package" prepare --source "$WORK/source" --output "$WORK/prepared" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && ok discovery-baseline-installation-prepared || no discovery-baseline-installation-prepared "$out"
+lock="$WORK/source/.discovery.lock"
+printf 'discovery lock sentinel\n' > "$lock"
+lock_inode="$(perl -e 'print((lstat($ARGV[0]))[1])' "$lock")"
+for manifest in packaging/manifest.tsv templates/workspace/generic/packaging/manifest.tsv; do
+  out="$(run "$ROOT/bin/mercury-package" classify --source "$WORK/source" --manifest "$WORK/source/$manifest" 2>&1)"; rc=$?
+  [ "$rc" -eq 0 ] && printf '%s\n' "$out" | awk -F '\t' '$1=="local-state" && $2==".discovery.lock" {found=1} END {exit !found}' \
+    && ok "discovery-lock-local-state-$manifest" || no "discovery-lock-local-state-$manifest" "$out"
+done
+out="$(run "$ROOT/bin/mercury-package" compare --source "$WORK/source" --reference "$WORK/migrated" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -q 'COMPARE result=same' \
+  && ok discovery-lock-does-not-trigger-update || no discovery-lock-does-not-trigger-update "$out"
+out="$(run "$ROOT/bin/mercury-package" prepare --source "$WORK/source" --output "$WORK/prepared-with-lock" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && [ -f "$WORK/prepared-with-lock/bin/mercury" ] && [ ! -e "$WORK/prepared-with-lock/.discovery.lock" ] \
+  && ok discovery-lock-excluded-from-installation || no discovery-lock-excluded-from-installation "$out"
+out="$(run "$ROOT/bin/mercury-package" status --source "$WORK/source" --installed "$WORK/prepared" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -q 'STATUS result=up-to-date' \
+  && ok discovery-lock-does-not-refuse-source-update || no discovery-lock-does-not-refuse-source-update "$out"
+[ "$(cat "$lock")" = 'discovery lock sentinel' ] && [ "$(perl -e 'print((lstat($ARGV[0]))[1])' "$lock")" = "$lock_inode" ] \
+  && ok discovery-lock-content-and-inode-preserved || no discovery-lock-content-and-inode-preserved
+# Only the exact known runtime file is exempt; nearby unknown files still fail closed.
+printf 'unclassified\n' > "$WORK/source/.discovery.lock.extra"
+out="$(run "$ROOT/bin/mercury-package" status --source "$WORK/source" --installed "$WORK/migrated" 2>&1)"; rc=$?
+[ "$rc" -eq 3 ] && printf '%s\n' "$out" | grep -q 'UNCLASSIFIED.*\.discovery.lock.extra' \
+  && ok discovery-lock-lookalike-refused || no discovery-lock-lookalike-refused "$out"
+rm "$WORK/source/.discovery.lock.extra"
+rm "$lock"
+
 printf 'Changed application template\n' >> "$WORK/migrated/templates/workspace/generic/locks/README.md"
 out="$(run "$ROOT/bin/mercury-package" compare --source "$WORK/source" --reference "$WORK/migrated" 2>&1)"; rc=$?
 [ "$rc" -eq 1 ] && printf '%s\n' "$out" | grep -q 'templates/workspace/generic/locks/README.md' \

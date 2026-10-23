@@ -289,6 +289,8 @@ build_managed_scaffold() {
   copy_file "$SOURCE_ROOT/packaging/menu-screen.pl" "$target/packaging/menu-screen.pl" || return 1
   # 2026-10-02 — protocol_version: 1: the audit store's record contract (schema, vocabulary, validator).
   copy_tree "$SOURCE_ROOT/packaging/audit" "$target/packaging/audit" || return 1
+  # The cloud command loads its worker and support modules from the application's packaging tree.
+  copy_tree "$SOURCE_ROOT/packaging/cloud" "$target/packaging/cloud" || return 1
   # Ship the installer: packaging/manifest.tsv classes install.sh as shipped and mercury-update
   # requires it inside the built export, so a workspace without it cannot self-package as an update
   # source (20260709-ship-gate-fixes found this the hard way).

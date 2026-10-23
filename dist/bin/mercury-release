@@ -39,6 +39,7 @@ NOTE=""
 DRY_RUN=0
 CONFIRM=0
 ALLOW_STALE=0
+LAB_PROFILE=""
 WORK=""
 SYNCED=0
 COMMITTED=0
@@ -65,6 +66,7 @@ Options:
   --allow-stale      release a source that is not the installed snapshot (default: refuse — we
                      publish what we dogfood)
   --note TEXT        one line added to the commit message
+  --lab-profile FILE explicitly include a reusable enrollment profile in a PRIVATE lab release
 
 Steps: package build (all gates) -> canonical inventory (RELEASE-MANIFEST.tsv) + PROVENANCE.txt ->
 sync dist/ -> stamp install.sh + git-hooks/pre-push from packaging/frozen-repo/ -> verify the git
@@ -89,6 +91,7 @@ while [ $# -gt 0 ]; do
     --dry-run) DRY_RUN=1; shift ;;
     --confirm) CONFIRM=1; shift ;;
     --allow-stale) ALLOW_STALE=1; shift ;;
+    --lab-profile) [ $# -ge 2 ] || die "--lab-profile requires FILE"; LAB_PROFILE="$2"; shift 2 ;;
     --source) [ $# -ge 2 ] || die "--source requires DIR"; SOURCE="$2"; shift 2 ;;
     --source=*) SOURCE="${1#--source=}"; shift ;;
     --dist) [ $# -ge 2 ] || die "--dist requires DIR"; DIST="$2"; shift 2 ;;
@@ -439,7 +442,9 @@ trap 'exit 143' TERM
 
 # ---- build through the existing gates and describe the payload --------------------------------
 EXPORT="$WORK/export"
-if ! run_source_env "$SOURCE/bin/mercury" package build --source "$SOURCE" --output "$EXPORT"; then
+build_arguments=(package build --source "$SOURCE" --output "$EXPORT")
+[ -z "$LAB_PROFILE" ] || build_arguments+=(--lab-profile "$LAB_PROFILE")
+if ! run_source_env "$SOURCE/bin/mercury" "${build_arguments[@]}"; then
   die "package build failed; nothing released"
 fi
 [ -d "$EXPORT" ] || die "package build produced no export"

@@ -73,6 +73,13 @@ OLD_TARGET=""
 SOURCE_COMMIT=""
 EXPORT_HASH=""
 
+retry_managed_cloud() {
+  [ "$DRY_RUN" -eq 0 ] && [ "$CHECK" -eq 0 ] || return 0
+  [ -f "$CURRENT_LINK/packaging/cloud/lab-profile.json" ] || return 0
+  printf 'UPDATE app=current action=complete-managed-cloud-setup\n'
+  "$CURRENT_LINK/bin/mercury-cloud" activate-lab || die "current Mercury retained; required cloud setup incomplete; rerun mercury --update in a terminal"
+}
+
 usage() {
   cat <<'EOF'
 usage: mercury update --dry-run [options]
@@ -669,6 +676,7 @@ if [ "$CONSUMER" -eq 1 ]; then
   if [ "$inst_hash" = "$CANDIDATE_HASH" ]; then
     write_cache_line up-to-date "$CANDIDATE_RELEASE" "$commit" "$CANDIDATE_HASH"
     [ "$QUIET" -eq 1 ] || printf 'UPDATE_CHECK channel=%s ref=%s commit=%s release=%s inventory_hash=%s installed=%s result=up-to-date writes=cache\n' "$CHANNEL" "$REF" "$commit" "$CANDIDATE_RELEASE" "$CANDIDATE_HASH" "$inst"
+    retry_managed_cloud
     [ "$CHECK" -eq 1 ] || printf 'UPDATE result=up-to-date action=no-op\n'
     exit 0
   fi
@@ -798,6 +806,7 @@ if [ "$STATUS_CODE" -ne 0 ]; then
 fi
 case "$STATUS_OUTPUT" in
   *"STATUS result=up-to-date"*)
+    retry_managed_cloud
     printf 'UPDATE result=up-to-date action=no-op\n'
     exit 0
     ;;

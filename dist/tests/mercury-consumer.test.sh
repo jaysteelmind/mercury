@@ -552,4 +552,31 @@ if [ "${MERCURY_CONSUMER_SKIP_REAL:-0}" != 1 ]; then
   else no C11-real-release1 "$(grep -vE '^(INCLUDE|EXCLUDE|ADDED|LINK_OK)' "$WORK/real-release.log" | tail -4)"; fi
 fi
 
+# Managed private release: real wrapper and channel updater, synthetic cloud hook.
+mkdir -p "$SRC/packaging/cloud"
+printf '{}\n' > "$SRC/packaging/cloud/lab-profile.json"
+cat > "$SRC/bin/mercury-cloud" <<'CLOUD'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$HOME/cloud-hooks"
+[ ! -e "$HOME/fail-cloud" ]
+CLOUD
+chmod +x "$SRC/bin/mercury-cloud"
+if release; then
+  NH="$WORK/managed-home"; NR="$NH/.local/share/mercury"; mkdir -p "$NH/.local/bin"
+  MC="$WORK/managed-clone"; run git clone -q "$REMOTE" "$MC" 2>/dev/null
+  touch "$NH/fail-cloud"
+  out="$(cd "$MC" && runh "$NH" "$TEST_SHELL" ./install.sh --project "$WORK" 2>&1)"; rc=$?
+  [ "$rc" -ne 0 ] && [ -L "$NR/current" ] && ! echo "$out" | grep -q 'INSTALL PASS' && ok CLOUD-wrapper-failure-preserves-app || no CLOUD-wrapper-failure "$rc $(echo "$out" | tail -2)"
+  rm -f "$NH/fail-cloud" "$NH/cloud-hooks"
+  out="$(nupd 2>&1)"; rc=$?
+  [ "$rc" -eq 0 ] && [ "$(cat "$NH/cloud-hooks" 2>/dev/null)" = activate-lab ] && ok CLOUD-current-update-retries-setup || no CLOUD-current-update-retry "$rc $(echo "$out" | tail -3)"
+  rm -f "$NH/cloud-hooks"
+  out="$(nupd --check 2>&1)"; rc=$?
+  [ "$rc" -eq 0 ] && [ ! -e "$NH/cloud-hooks" ] && ok CLOUD-current-check-does-not-activate || no CLOUD-current-check "$rc $out"
+  out="$(nupd --dry-run 2>&1)"; rc=$?
+  [ "$rc" -eq 0 ] && [ ! -e "$NH/cloud-hooks" ] && ok CLOUD-current-dry-run-does-not-activate || no CLOUD-current-dry-run "$rc $out"
+  out="$(cd "$MC" && runh "$NH" "$TEST_SHELL" ./install.sh --project "$WORK" 2>&1)"; rc=$?
+  [ "$rc" -eq 0 ] && [ "$(cat "$NH/cloud-hooks" 2>/dev/null)" = activate-lab ] && ok CLOUD-identical-wrapper-retries-setup || no CLOUD-wrapper-retry "$rc $(echo "$out" | tail -2)"
+else no CLOUD-private-release "$(tail -3 "$WORK/release.log")"; fi
+
 printf '\n== %d passed, %d failed ==\n' "$pass" "$fail"; [ "$fail" -eq 0 ]

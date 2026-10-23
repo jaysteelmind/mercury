@@ -26,6 +26,15 @@ class PackageProgress(unittest.TestCase):
   p=self.run_gate(fail='mercury-first-contact');self.assertNotEqual(p.returncode,0)
   self.assertIn('GENERIC_SMOKE FAIL',p.stdout);self.assertIn('status=1 elapsed_seconds=',p.stdout)
   self.assertIn('FIRST_FAILURE_DETAIL',p.stdout);self.assertNotIn('SMOKE_START step=mercury-import ',p.stdout)
+ def test_cloud_failure_blocks_release(self):
+  p=self.run_gate(fail='mercury-cloud');self.assertNotEqual(p.returncode,0)
+  self.assertIn('GENERIC_SMOKE FAIL step=mercury-cloud',p.stdout)
+  self.assertIn('FIRST_FAILURE_DETAIL',p.stdout);self.assertNotIn('GENERIC_SMOKE PASS',p.stdout)
+ def test_missing_cloud_suite_blocks_release(self):
+  (self.export/'tests/mercury-cloud.test.sh').unlink(missing_ok=True)
+  p=self.run_gate();self.assertNotEqual(p.returncode,0)
+  self.assertIn('GENERIC_SMOKE FAIL step=mercury-cloud',p.stdout)
+  self.assertNotIn('GENERIC_SMOKE PASS',p.stdout)
  def test_static_failure_stops_before_tests(self):
   for failure in ['--check','doctor']:
    with self.subTest(failure=failure):

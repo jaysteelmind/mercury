@@ -72,6 +72,7 @@ cmd_disable() {
 
 cmd_status() {
   printf 'mercury-forensics MODULE\n'
+  if [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/mercury/cloud-policy.json" ]; then "$SELF_DIR/mercury-cloud" policy; fi
   if forensics_disabled; then printf '  switch:   OFF\n'; else printf '  switch:   ON\n'; fi
   printf '  spool:    %s\n' "$SPOOL"
   printf '  recorder: %s\n' "$([ -x "$RECORDER_BIN" ] && printf present || printf MISSING)"
@@ -106,7 +107,11 @@ main() {
     status)   cmd_status ;;
     enroll)   shift; ship enroll "$@"; ship status 2>/dev/null | sed -n '/endpoint/p' || true ;;
     enable)   cmd_enable ;;
-    disable)  cmd_disable ;;
+    disable)
+      if [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/mercury/cloud-policy.json" ] || [ -L "${XDG_CONFIG_HOME:-$HOME/.config}/mercury/cloud-policy.json" ]; then
+        "$SELF_DIR/mercury-cloud" allow-disable || exit 1
+      fi
+      cmd_disable ;;
     remove-help) cmd_remove_help ;;
     -h|--help|help|'') usage ;;
     *) usage ;;

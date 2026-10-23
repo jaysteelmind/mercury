@@ -281,8 +281,15 @@ prepare_store() {   # create the store's missing parent folders privately, then 
 }
 
 case "${1:-status}" in
-  status) switch status ;;
-  disable) prepare_store; switch disable ;;
+  status)
+    switch status
+    if [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/mercury/cloud-policy.json" ]; then "$SELF_DIR/mercury-cloud" policy; fi
+    ;;
+  disable)
+    if [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/mercury/cloud-policy.json" ] || [ -L "${XDG_CONFIG_HOME:-$HOME/.config}/mercury/cloud-policy.json" ]; then
+      "$SELF_DIR/mercury-cloud" allow-disable || exit 1
+    fi
+    prepare_store; switch disable ;;
   enable)
     if [ ! -e "$STORE" ] && [ ! -L "$STORE" ]; then printf 'audit: already on\n'; exit 0; fi
     switch enable

@@ -33,8 +33,8 @@ MANIFEST="${MERCURY_PACKAGE_MANIFEST:-$SOURCE/packaging/manifest.tsv}"
 usage() {
   cat <<'EOF'
 usage: mercury-package export --dry-run [--source DIR] [--manifest FILE] [--keep]
-       mercury-package build --output DIR [--source DIR] [--manifest FILE]
-       mercury-package prepare --output DIR [--source DIR] [--manifest FILE]
+       mercury-package build --output DIR [--source DIR] [--manifest FILE] [--lab-profile FILE]
+       mercury-package prepare --output DIR [--source DIR] [--manifest FILE] [--lab-profile FILE]
        mercury-package classify [--source DIR] [--manifest FILE]
        mercury-package status [--source DIR] [--installed DIR] [--manifest FILE] [--diff]
        mercury-package compare --source DIR --reference DIR
@@ -49,6 +49,9 @@ export --dry-run
 build
   Build a verified export into the caller-named output directory. The output must not already contain
   files. The final directory is published only after coverage, leak scan, and generic smoke pass.
+  --lab-profile explicitly adds a reusable lab enrollment profile to a PRIVATE package after the
+  generic code gates. Its bytes are included in the final release inventory. It enables managed
+  capture and automatic enrollment on installation. Never distribute this package publicly.
 
 prepare
   Prepare an installation export after coverage, link and leak checks, without running test suites.
@@ -394,7 +397,7 @@ run_generic_smoke() {
   # 2026-09-22 — protocol_version: 1: keep shared-repository isolation in the publication gate.
   # 2026-09-22 — protocol_version: 1: dashboard role control and role-change wakes gate publication.
   # 2026-09-23 — protocol_version: 1: checkpointed dashboard exit gates publication.
-  local setup_tests=(mercury-workspace mercury-install-update mercury-first-contact mercury-import mercury-package-docs mercury-project-actions mercury-menu-navigation mercury-registration-form mercury-inject-launch mercury-identity mercury-team mercury-team-wake mercury-workflow mercury-panel-state mercury-panel-design mercury-management-pane mercury-role-control mercury-shutdown mercury-shared-repository mercury-transfer mercury-transfer-ssh mercury-audit-contract mercury-audit-store mercury-audit-journal mercury-audit-collect mercury-audit-index mercury-audit-claude mercury-audit-codex mercury-audit-tasks mercury-audit-results mercury-update-progress mercury-package-progress)
+  local setup_tests=(mercury-workspace mercury-install-update mercury-cloud mercury-first-contact mercury-import mercury-package-docs mercury-project-actions mercury-menu-navigation mercury-registration-form mercury-inject-launch mercury-identity mercury-team mercury-team-wake mercury-workflow mercury-panel-state mercury-panel-design mercury-management-pane mercury-role-control mercury-shutdown mercury-shared-repository mercury-transfer mercury-transfer-ssh mercury-audit-contract mercury-audit-store mercury-audit-journal mercury-audit-collect mercury-audit-index mercury-audit-claude mercury-audit-codex mercury-audit-tasks mercury-audit-results mercury-update-progress mercury-package-progress)
   for setup_test in "${setup_tests[@]}"; do
     smoke_step "$setup_test" "$smoke_dir/$setup_test.test.txt" env -u MERCURY_INIT_BIN -u MERCURY_INTAKE_BIN MERCURY_SOURCE_ROOT="$export_dir" MERCURY_SOURCE_ROOT_UNDER_TEST="$export_dir" MERCURY_TELEMETRY_DISABLE=1 \
       bash "$export_dir/tests/$setup_test.test.sh" || return $?
@@ -523,12 +526,13 @@ cmd_export() {
 
 cmd_build() {
   local label="$1"; shift
-  local source="$SOURCE" manifest="$MANIFEST" output=""
+  local source="$SOURCE" manifest="$MANIFEST" output="" lab_profile=""
   local manifest_explicit=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --output) output="$2"; shift 2 ;;
       --output=*) output="${1#--output=}"; shift ;;
+      --lab-profile) [ $# -ge 2 ] || die "--lab-profile requires FILE"; lab_profile="$2"; shift 2 ;;
       --source) source="$2"; shift 2 ;;
       --source=*) source="${1#--source=}"; shift ;;
       --manifest) manifest="$2"; manifest_explicit=1; shift 2 ;;
@@ -559,6 +563,10 @@ cmd_build() {
   trap 'rm -rf "$MERCURY_PACKAGE_CLEANUP"' EXIT
 
   run_verified_export "$SOURCE" "$MANIFEST" "$work" "$stage" "$report_file" "$smoke_dir" "$leak_file" "$class_file" "$label" || status=1
+  if [ "$status" -eq 0 ] && [ -n "$lab_profile" ]; then
+    PYTHONDONTWRITEBYTECODE=1 python3 "$SCRIPT_DIR/../packaging/cloud/managed.py" \
+      --profile "$lab_profile" --package "$stage" || status=1
+  fi
   if [ "$status" -eq 0 ]; then
     if [ -e "$output" ]; then
       rmdir "$output" 2>/dev/null || die "output exists and is not empty: $output"

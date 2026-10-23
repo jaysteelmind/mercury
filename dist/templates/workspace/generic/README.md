@@ -41,6 +41,15 @@ review handoffs run automatically and missed deliveries retry until the recipien
 Blank prompts and routine log updates do not wake the other agent. Tasks ask before resuming after a
 restart by default; explicit permission to continue a particular task across restarts can be saved.
 
+## Optional cloud archive
+
+An administrator can enroll this machine's existing audit and legacy telemetry stores for
+automatic cloud backup. `mercury cloud status` shows the destination and upload progress;
+`mercury cloud pause` and `mercury cloud resume` control the background worker. Enrolled Linux
+machines keep their worker current when a Mercury update activates. Enrollment, credentials
+and upload checkpoints survive updates. Ordinary updates do not enroll machines. See the
+application's `packaging/cloud/README.md` for setup, data scope and verified restore.
+
 ## Human-only credit
 
 Mercury serves human authors. Both agents receive a human-only credit rule on each launch:

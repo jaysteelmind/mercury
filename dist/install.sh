@@ -9,6 +9,16 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:/us
 
 # S3a: the installer's physical directory (a symlinked entry point resolves to the real bin/ siblings)
 SCRIPT_DIR="$(cd "$(dirname "$(perl -e 'use Cwd "realpath"; print realpath($ARGV[0])' -- "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")")" && pwd -P)"
+# This path is already verified by the released wrapper/updater. Only a real
+# install may prepare missing core tools; help and dry-run never mutate the host.
+setup_install=0 setup_confirm=0 setup_readonly=0
+for setup_arg in "$@"; do
+  case "$setup_arg" in --install) setup_install=1 ;; --confirm) setup_confirm=1 ;; --dry-run|--help|-h) setup_readonly=1 ;; esac
+done
+if [ "$setup_install$setup_confirm$setup_readonly" = 110 ] && ! perl -MJSON::PP -MDigest::SHA -MFile::Temp -MCwd -MFcntl -e 1 >/dev/null 2>&1; then
+  . "$SCRIPT_DIR/packaging/cloud/setup-tools.sh"
+  mercury_setup_tools perl
+fi
 ORIGINAL_ARGS=("$@")
 . "$SCRIPT_DIR/bin/mercury-install-state.sh"
 SOURCE_ROOT="${MERCURY_INSTALL_SOURCE:-$SCRIPT_DIR}"
@@ -48,6 +58,22 @@ STOP_SESSIONS=0  # updater policy; direct/manual installs retain their existing 
 # Comparison identity for install paths: physical when the path exists, textual tail otherwise.
 norm_path() { mercury_physical_path "$1" 2>/dev/null || printf '%s\n' "$1"; }
 link_identity() { printf '%s/%s\n' "$(norm_path "$(dirname "$1")")" "$(basename "$1")"; }
+
+refresh_enrolled_cloud() {
+  # A private managed profile applies only after successful app publication.
+  if [ -f "$INSTALL_DIR/packaging/cloud/lab-profile.json" ]; then
+    printf 'INSTALL managed lab telemetry: activating capture and automatic cloud enrollment\n'
+    mercury_without_lock "$INSTALL_DIR/bin/mercury-cloud" activate-lab ||
+      die "Mercury app installed; required cloud setup incomplete. Rerun this installer or mercury --update to retry; existing app and data retained."
+    return 0
+  fi
+  [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/mercury/cloud.json" ] ||
+    [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/mercury/cloud-bootstrap.json" ] ||
+    [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/mercury/cloud-lab.json" ] || return 0
+  [ -x "$INSTALL_DIR/bin/mercury-cloud" ] || return 0
+  mercury_without_lock "$INSTALL_DIR/bin/mercury-cloud" install-service ||
+    printf 'INSTALL cloud archive service refresh failed; retry mercury cloud install-service\n' >&2
+}
 
 usage() {
   cat <<'EOF'
@@ -377,6 +403,12 @@ run_activate() {
     # its remaining journaled ops) or another activation that published it. Idempotent: consume a pending
     # record naming this target, publish nothing. A record expecting some OTHER current is still refused below.
     if [ -f "$root/pending" ] && [ "$(norm_path "$(sed -n 's/^candidate=//p' "$root/pending" | head -n 1)")" = "$target" ]; then rm -f -- "$root/pending"; fi
+    if [ -f "$target/packaging/cloud/lab-profile.json" ]; then
+      recomputed="$("$SCRIPT_DIR/bin/mercury-package" inventory --skip-marker "$target" | shasum -a 256 | awk '{print $1}')"
+      [ "$recomputed" = "$(marker_field "$target" inventory_hash)" ] || die 'current app integrity check failed; cloud setup not run'
+      INSTALL_DIR="$target"
+      refresh_enrolled_cloud
+    fi
     printf 'ACTIVATE result=no-op target=%s note=already current; recovery completed, nothing published\n' "$target"
     return 0
   fi
@@ -430,6 +462,7 @@ run_activate() {
   trap - EXIT INT TERM
   # A pending record naming this target is consumed; another candidate's record stays for its owner.
   if [ -f "$root/pending" ] && [ "$(norm_path "$(sed -n 's/^candidate=//p' "$root/pending" | head -n 1)")" = "$target" ]; then rm -f -- "$root/pending"; fi
+  refresh_enrolled_cloud
   printf 'ACTIVATE PASS target=%s previous=%s\n' "$target" "$old"
 }
 
@@ -675,6 +708,20 @@ run_install() {
   JOURNAL="$(dirname "$CURRENT_LINK")/.install-transaction"
   mercury_tx_recover "$JOURNAL" || die "previous install has a recovery conflict: $JOURNAL"
   [ "$STAGE_ONLY" -eq 0 ] || pending_conflict_check   # cheap early refusal under the lock; the writer rechecks
+  # A repeated private installer can finish post-publication setup, but must never
+  # replace an active version or execute changed candidate bytes under its name.
+  if [ "$STAGE_ONLY" -eq 0 ] && [ -f "$SOURCE_ROOT/packaging/cloud/lab-profile.json" ] &&
+     [ "$(current_identity)" = "$(norm_path "$INSTALL_DIR")" ] && [ -f "$INSTALL_DIR/$MARKER_FILE" ]; then
+    verify_source
+    local source_hash installed_hash
+    source_hash="$("$SCRIPT_DIR/bin/mercury-package" inventory "$SOURCE_ROOT" | shasum -a 256 | awk '{print $1}')"
+    installed_hash="$("$SCRIPT_DIR/bin/mercury-package" inventory --skip-marker "$INSTALL_DIR" | shasum -a 256 | awk '{print $1}')"
+    [ "$source_hash" = "$installed_hash" ] && [ "$installed_hash" = "$(marker_field "$INSTALL_DIR" inventory_hash)" ] ||
+      die "active version differs from this installer; immutable version preserved"
+    refresh_enrolled_cloud
+    printf 'INSTALL PASS install_dir=%s action=cloud-setup-retried app=unchanged\n' "$INSTALL_DIR"
+    return 0
+  fi
   preflight_targets
   verify_source
   mercury_tx_begin "$JOURNAL"
@@ -714,6 +761,7 @@ run_install() {
   mercury_tx_commit "$JOURNAL"
   trap - EXIT INT TERM
   save_channel_once
+  refresh_enrolled_cloud
   printf 'INSTALL PASS install_dir=%s bin_dir=%s workspace=%s\n' "$INSTALL_DIR" "$BIN_DIR" "$WORKSPACE_DIR"
 }
 

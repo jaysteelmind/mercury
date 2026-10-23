@@ -35,6 +35,28 @@ esac
 case "$declared" in
   *[!0-9a-f]*|'') die "malformed PROVENANCE.txt (no inventory_hash)" ;;
 esac
+# The bundled verifier needs core Perl (including shasum). On minimal Linux,
+# the trusted wrapper itself installs it before executing any payload code.
+if ! perl -MJSON::PP -MDigest::SHA -MFile::Temp -MCwd -MFcntl -e 1 >/dev/null 2>&1 || ! command -v shasum >/dev/null 2>&1; then
+  readonly_request=0
+  for arg in "$@"; do case "$arg" in --dry-run|--help|-h) readonly_request=1 ;; esac; done
+  [ "$readonly_request" -eq 0 ] || die 'Perl unavailable; preview did not install dependencies'
+  [ "$(uname -s)" = Linux ] || die 'required system Perl is unavailable'
+  printf 'Mercury setup: installing Perl for package verification (normal OS administrator authorization).\n' >&2
+  elevate=()
+  if [ "$(id -u)" != 0 ]; then
+    command -v sudo >/dev/null 2>&1 || die 'administrator authorization requires sudo'
+    elevate=(sudo)
+  fi
+  if command -v apt-get >/dev/null 2>&1; then
+    "${elevate[@]}" apt-get update
+    "${elevate[@]}" apt-get install -y perl
+  elif command -v dnf >/dev/null 2>&1; then "${elevate[@]}" dnf install -y perl
+  elif command -v yum >/dev/null 2>&1; then "${elevate[@]}" yum install -y perl
+  elif command -v pacman >/dev/null 2>&1; then "${elevate[@]}" pacman -S --needed --noconfirm perl
+  elif command -v zypper >/dev/null 2>&1; then "${elevate[@]}" zypper --non-interactive install perl
+  else die 'no supported OS package manager found'; fi
+fi
 actual="$(shasum -a 256 "$MAN" | awk '{ print $1 }')"
 [ "$actual" = "$declared" ] || die "integrity: RELEASE-MANIFEST.tsv does not match PROVENANCE inventory_hash"
 if ! "$PKG" inventory "$HERE/dist" 2>/dev/null | cmp -s - "$MAN"; then

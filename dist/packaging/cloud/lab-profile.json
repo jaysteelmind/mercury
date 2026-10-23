@@ -1,0 +1,1 @@
+{"endpoint":"https://ca-mercury-ingest.delightfulrock-ed441bc5.eastus2.azurecontainerapps.io","lab_id":"1ff5fd68ea76c72c9234ee42c2e6707a","managed":true,"schema":"mercury-cloud-lab-v1","sources":[{"kind":"audit"},{"kind":"legacy-telemetry"}],"token":"1ff5fd68ea76c72c9234ee42c2e6707a.57a292ae7ce86e755c810eff66f90751f47522b03e008b802baef88285f3bc38"}

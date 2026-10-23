@@ -1,0 +1,90 @@
+"""Installer-owned service preparation; never changes real OS services."""
+import os
+from pathlib import Path
+import subprocess
+import shlex
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+SOURCE=Path(sys.argv.pop(1)).resolve()
+sys.path.insert(0,str(SOURCE/'packaging/cloud'))
+
+class PrepareTests(unittest.TestCase):
+    def test_minimal_perl_without_core_modules_is_prepared(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);bins=root/'bin';bins.mkdir()
+            scripts={'uname':'printf Linux','id':'printf 0','perl':'exit 1',
+                'apt-get':'if [ "$1" = install ]; then /bin/rm "$FIXTURE_BIN/perl"; /bin/ln -s "$REAL_PERL" "$FIXTURE_BIN/perl"; fi'}
+            for name,body in scripts.items():
+                file=bins/name;file.write_text('#!/bin/sh\n'+body+'\n');file.chmod(0o755)
+            env={'PATH':str(bins),'HOME':str(root),'FIXTURE_BIN':str(bins),'REAL_PERL':shutil.which('perl')}
+            command='. '+shlex.quote(str(SOURCE/'packaging/cloud/setup-tools.sh'))+'; mercury_setup_tools perl'
+            result=subprocess.run(['/bin/bash','-c',command],env=env,capture_output=True,text=True)
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertTrue((bins/'perl').is_symlink(),'minimal perl was mistaken for a complete core installation')
+    def test_linux_prepares_linger_and_waits_for_user_bus(self):
+        import provision
+        calls=[];probes=0
+        def runner(args,**kw):
+            nonlocal probes
+            calls.append(args)
+            out='';rc=0
+            if args[:3]==['loginctl','show-user',str(os.getuid())]:out='no\n' if calls.count(args)==1 else 'yes\n'
+            if args[:3]==['systemctl','--user','show-environment']:
+                probes+=1;rc=1 if probes<3 else 0
+            return subprocess.CompletedProcess(args,rc,out,'')
+        with patch.object(provision,'runtime_directory',return_value='/run/user/test'),patch.object(provision.time,'sleep'):
+            provision.linux(runner)
+        self.assertIn(['loginctl','enable-linger',str(os.getuid())],calls)
+        self.assertGreaterEqual(probes,3)
+        self.assertIn(['systemctl','start','user@'+str(os.getuid())+'.service'],calls)
+    def test_denied_privilege_does_not_report_service_ready(self):
+        import provision
+        def runner(args,**kw):return subprocess.CompletedProcess(args,1,'','')
+        with patch.object(provision,'authorize',side_effect=ValueError('permission denied')):
+            with self.assertRaises(ValueError):provision.linux(runner)
+    def test_existing_linux_setup_is_noninteractive(self):
+        import provision
+        calls=[]
+        def runner(args,**kw):
+            calls.append(args);return subprocess.CompletedProcess(args,0,'yes\n','')
+        with patch.object(provision,'runtime_directory',return_value='/run/user/test'):
+            provision.linux(runner)
+        self.assertFalse(any('sudo' in a[0] or 'enable-linger' in a or 'start' in a for a in calls))
+    def test_mac_setup_allows_normal_authorization(self):
+        import provision
+        calls=[]
+        def runner(args,**kw):
+            calls.append(args);return subprocess.CompletedProcess(args,1 if '-n' in args else 0,'','')
+        with tempfile.TemporaryFile() as tty,patch.object(provision,'terminal',return_value=tty):
+            provision.authorize(runner)
+        self.assertEqual(calls,[['/usr/bin/sudo','-n','true'],['/usr/bin/sudo','-v']])
+    def test_first_lock_creation_handles_macos_create_or_open_race(self):
+        import local
+        real_open=os.open
+        def mac_open(path,flags,*args,**kwargs):
+            if kwargs.get('dir_fd') is not None and flags&os.O_CREAT and not flags&os.O_EXCL:
+                raise FileNotFoundError(2,'concurrent macOS create-or-open race')
+            return real_open(path,flags,*args,**kwargs)
+        with tempfile.TemporaryDirectory() as temporary,patch.object(local.os,'open',side_effect=mac_open):
+            path=Path(temporary)/'worker.lock'
+            with local.locked(path):self.assertTrue(path.exists())
+            before=path.stat().st_ino
+            with local.locked(path):self.assertEqual(path.stat().st_ino,before)
+    def test_lock_refuses_symlink_and_preserves_target(self):
+        import local
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);target=root/'target';target.write_text('keep')
+            path=root/'worker.lock';path.symlink_to(target)
+            with self.assertRaises(OSError):
+                with local.locked(path):pass
+            self.assertEqual(target.read_text(),'keep')
+    def test_no_terminal_has_clear_error(self):
+        import provision
+        def runner(args,**kw):return subprocess.CompletedProcess(args,1,'','')
+        with patch.object(provision,'terminal',side_effect=OSError):
+            with self.assertRaisesRegex(ValueError,'administrator'):provision.authorize(runner)
+
+if __name__=='__main__':unittest.main()
