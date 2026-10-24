@@ -149,7 +149,8 @@ if ($mode eq 'run') {
     open(my $status,'<',"$dir/status") or fail("worker interrupted; inspect $dir/output.log");
     my $rc=<$status>; chomp $rc;
     if ($human) {
-        print $rc ? "Update failed during $phase\n" : ($outcome || 'Update operation finished')."\n";
+        print $rc==20 ? "Mercury app is installed; cloud setup needs administrator authorization\n" :
+            $rc ? "Update failed during $phase\n" : ($outcome || 'Update operation finished')."\n";
         print "$error\n" if $rc && length($error);
         print "Details: $dir/output.log\n";
     }

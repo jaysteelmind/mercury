@@ -6,6 +6,10 @@ import subprocess
 import time
 
 
+class AuthorizationRequired(ValueError):
+    """Setup can continue in a foreground process with a controlling terminal."""
+
+
 def terminal():
     return open('/dev/tty','r+b',buffering=0)
 
@@ -14,10 +18,13 @@ def authorize(runner=subprocess.run):
     if runner(['/usr/bin/sudo','-n','true'],capture_output=True,timeout=10).returncode==0:return
     print('Mercury cloud setup needs administrator authorization to install the account background service.',flush=True)
     try:
-        with terminal() as tty:
-            result=runner(['/usr/bin/sudo','-v'],stdin=tty,stdout=tty,stderr=tty,timeout=60)
-    except (OSError,subprocess.SubprocessError):
-        raise ValueError('administrator authorization unavailable; rerun the installer in a terminal to finish cloud setup') from None
+        tty=terminal()
+    except OSError:
+        raise AuthorizationRequired('cloud setup pending: administrator authorization needs a foreground terminal; run mercury cloud complete-setup') from None
+    with tty:
+        try:result=runner(['/usr/bin/sudo','-v'],stdin=tty,stdout=tty,stderr=tty,timeout=60)
+        except (OSError,subprocess.SubprocessError):
+            raise ValueError('administrator authorization interrupted; cloud setup incomplete') from None
     if result.returncode:raise ValueError('administrator authorization denied; cloud setup incomplete')
 
 

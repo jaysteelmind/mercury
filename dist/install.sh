@@ -47,6 +47,7 @@ CHANNEL=""
 CHANNEL_REF="main"
 STAGE_ONLY=0
 ACTIVATE=""
+COMPLETE_CLOUD=0
 EXPECTED_CURRENT=""
 PENDING_HASH=""
 ALLOW_DOWNGRADE=0
@@ -63,8 +64,13 @@ refresh_enrolled_cloud() {
   # A private managed profile applies only after successful app publication.
   if [ -f "$INSTALL_DIR/packaging/cloud/lab-profile.json" ]; then
     printf 'INSTALL managed lab telemetry: activating capture and automatic cloud enrollment\n'
-    mercury_without_lock "$INSTALL_DIR/bin/mercury-cloud" activate-lab ||
-      die "Mercury app installed; required cloud setup incomplete. Rerun this installer or mercury --update to retry; existing app and data retained."
+    local rc=0
+    mercury_without_lock "$INSTALL_DIR/bin/mercury-cloud" activate-lab || rc=$?
+    if [ "$rc" -eq 20 ]; then
+      printf 'INSTALL app=installed cloud=authorization-pending next=mercury cloud complete-setup\n'
+      return 20
+    fi
+    [ "$rc" -eq 0 ] || die "Mercury app installed; required cloud setup incomplete. Rerun this installer to retry; existing app and data retained."
     return 0
   fi
   [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/mercury/cloud.json" ] ||
@@ -102,6 +108,8 @@ Options:
   --activate DIR         publish an already-installed version directory (deferred activation, rollback):
                          verified with THIS installer's packager before its code runs, checks before the
                          current commit, previous target journaled with it
+  --complete-cloud DIR   complete pending cloud authorization for the verified CURRENT app only;
+                         never activates another version or stops sessions
   --expected-current P   with --activate: refuse unless current resolves to P (pending record binding)
   --pending-hash H       with --activate: refuse unless the recomputed inventory equals H
   --allow-downgrade      with --activate: allow a lower state_schema than the current one
@@ -398,16 +406,21 @@ run_activate() {
   mercury_tx_recover "$JOURNAL" || die "previous install has a recovery conflict: $JOURNAL"
   old="$(readlink "$CURRENT_LINK" 2>/dev/null || printf 'none')"
   old_phys="$(current_identity)"
+  if [ "$COMPLETE_CLOUD" -eq 1 ] && [ "$old_phys" != "$target" ]; then
+    die 'cloud completion refused: current app changed; rerun mercury update'
+  fi
   if [ "$old_phys" = "$target" ]; then
     # This SAME candidate is already current: either our own interrupted activation (recovery above finished
     # its remaining journaled ops) or another activation that published it. Idempotent: consume a pending
     # record naming this target, publish nothing. A record expecting some OTHER current is still refused below.
-    if [ -f "$root/pending" ] && [ "$(norm_path "$(sed -n 's/^candidate=//p' "$root/pending" | head -n 1)")" = "$target" ]; then rm -f -- "$root/pending"; fi
-    if [ -f "$target/packaging/cloud/lab-profile.json" ]; then
+    if [ "$COMPLETE_CLOUD" -eq 0 ] && [ -f "$root/pending" ] && [ "$(norm_path "$(sed -n 's/^candidate=//p' "$root/pending" | head -n 1)")" = "$target" ]; then rm -f -- "$root/pending"; fi
+    if [ "$COMPLETE_CLOUD" -eq 1 ] || [ -f "$target/packaging/cloud/lab-profile.json" ]; then
       recomputed="$("$SCRIPT_DIR/bin/mercury-package" inventory --skip-marker "$target" | shasum -a 256 | awk '{print $1}')"
       [ "$recomputed" = "$(marker_field "$target" inventory_hash)" ] || die 'current app integrity check failed; cloud setup not run'
       INSTALL_DIR="$target"
-      refresh_enrolled_cloud
+      if [ "$COMPLETE_CLOUD" -eq 1 ]; then
+        mercury_without_lock "$target/bin/mercury-cloud" complete-setup
+      else refresh_enrolled_cloud; fi
     fi
     printf 'ACTIVATE result=no-op target=%s note=already current; recovery completed, nothing published\n' "$target"
     return 0
@@ -863,6 +876,7 @@ while [ $# -gt 0 ]; do
     --defer-if-live) DEFER_IF_LIVE=1; shift ;;
     --stop-sessions) STOP_SESSIONS=1; shift ;;
     --activate) [ $# -ge 2 ] || die "--activate requires DIR"; ACTIVATE="$2"; INSTALL=1; CONFIRM=1; shift 2 ;;
+    --complete-cloud) [ $# -ge 2 ] || die "--complete-cloud requires DIR"; ACTIVATE="$2"; COMPLETE_CLOUD=1; INSTALL=1; CONFIRM=1; shift 2 ;;
     --expected-current) [ $# -ge 2 ] || die "--expected-current requires a path"; EXPECTED_CURRENT="$2"; shift 2 ;;
     --pending-hash) [ $# -ge 2 ] || die "--pending-hash requires a hash"; PENDING_HASH="$2"; shift 2 ;;
     --allow-downgrade) ALLOW_DOWNGRADE=1; shift ;;

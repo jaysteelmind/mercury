@@ -77,7 +77,24 @@ retry_managed_cloud() {
   [ "$DRY_RUN" -eq 0 ] && [ "$CHECK" -eq 0 ] || return 0
   [ -f "$CURRENT_LINK/packaging/cloud/lab-profile.json" ] || return 0
   printf 'UPDATE app=current action=complete-managed-cloud-setup\n'
-  "$CURRENT_LINK/bin/mercury-cloud" activate-lab || die "current Mercury retained; required cloud setup incomplete; rerun mercury --update in a terminal"
+  local rc=0
+  "$CURRENT_LINK/bin/mercury-cloud" activate-lab || rc=$?
+  [ "$rc" -ne 20 ] || return 20
+  [ "$rc" -eq 0 ] || die "current Mercury retained; cloud setup incomplete; inspect mercury cloud status"
+}
+
+# Only the original caller has the controlling terminal. Never route this through
+# the detached step runner or its output log; sudo owns password I/O directly.
+complete_cloud_foreground() {
+  local target rc=0
+  target="$(canonical_dir "$CURRENT_LINK")" || die 'cloud completion cannot resolve the current app'
+  printf 'Mercury app is installed. Completing pending cloud setup...\n'
+  MERCURY_INSTALL_PROFILE="$PROFILE" scrub "$target/install.sh" --complete-cloud "$target" \
+    --current-link "$CURRENT_LINK" --bin-dir "$BIN_DIR" --workspace "$WORKSPACE_DIR" --project "$PROJECT_DIR" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf 'Mercury app remains installed; cloud setup is incomplete. Run mercury cloud complete-setup in a foreground terminal.\n' >&2
+  else printf 'Mercury update and cloud service setup complete.\n'; fi
+  return "$rc"
 }
 
 usage() {
@@ -439,7 +456,10 @@ if [ "$verbs" -eq 0 ] && [ "$DRY_RUN" -eq 0 ] && [ -d "$INSTALL_ROOT" ] &&
    { [ "$SOURCE_EXPLICIT" -eq 0 ] || [ "$CONFIRM" -eq 1 ]; } && [ "${MERCURY_UPDATE_WORKER_PID:-}" != "$$" ]; then
   # The worker detaches before taking locks or allocating preparation scratch. Killing the invoking pane
   # cannot interrupt this update or its cleanup; status/output are durable under the installation.
-  exec perl "$SCRIPT_DIR/mercury-update-session" run "$INSTALL_ROOT" "$BASH" "$SCRIPT_PATH" ${ORIGINAL_ARGS[@]+"${ORIGINAL_ARGS[@]}"}
+  update_rc=0
+  perl "$SCRIPT_DIR/mercury-update-session" run "$INSTALL_ROOT" "$BASH" "$SCRIPT_PATH" ${ORIGINAL_ARGS[@]+"${ORIGINAL_ARGS[@]}"} || update_rc=$?
+  if [ "$update_rc" -eq 20 ]; then complete_cloud_foreground; exit $?; fi
+  exit "$update_rc"
 fi
 if [ "$DISCARD_PENDING" -eq 1 ]; then
   if [ "$DRY_RUN" -eq 1 ]; then
@@ -464,10 +484,21 @@ activate_dir() { # target expected_current pending_hash logresult [extra install
   OLD_TARGET="$(readlink "$CURRENT_LINK" 2>/dev/null || printf none)"; INSTALL_DIR="$target"; SOURCE="$target"; SOURCE_COMMIT="$(marker_of "$target" channel_commit)"
   local noop=0; [ "$OLD_TARGET" != "$target" ] || noop=1   # already current: the installer only completes recovery
   update_stage activate
-  if ! MERCURY_INSTALL_PROFILE="$PROFILE" scrub perl "$SCRIPT_DIR/mercury-update-session" step "$OP_TIMEOUT" activate "$INSTALLED_SCRIPT" "${args[@]}" "$@"; then
+  local activate_rc=0
+  MERCURY_INSTALL_PROFILE="$PROFILE" scrub perl "$SCRIPT_DIR/mercury-update-session" step "$OP_TIMEOUT" activate "$INSTALLED_SCRIPT" "${args[@]}" "$@" || activate_rc=$?
+  if [ "$activate_rc" -ne 0 ] && [ "$activate_rc" -ne 20 ]; then
     local failure; failure="$(installation_failure "$logresult failed")"
     append_update_log "failed" "$failure"
     die "$failure"
+  fi
+  if [ "$activate_rc" -eq 20 ]; then
+    [ "$(phys_or "$CURRENT_LINK")" = "$(phys_or "$target")" ] || die 'cloud authorization requested before expected app activation'
+    # A normal update must still check the channel after consuming a staged
+    # candidate. Its eventual install/current-app retry returns pending setup to
+    # the outer caller; only an explicit activation completes here immediately.
+    if [ "${MERCURY_UPDATE_WORKER_PID:-}" != "$$" ]; then
+      complete_cloud_foreground || return $?
+    fi
   fi
   if [ "$(readlink "$CURRENT_LINK" 2>/dev/null || printf none)" != "$target" ]; then
     # the installer deferred (a session became live before publication): the intent is pending
@@ -861,13 +892,16 @@ else
 fi
 EXPORT_HASH="$(tree_hash "$EXPORT_DIR")"
 update_stage install
-if ! MERCURY_INSTALL_PROFILE="$PROFILE" scrub perl "$SCRIPT_DIR/mercury-update-session" step "$OP_TIMEOUT" install "$EXPORT_DIR/install.sh" --install --confirm --source "$EXPORT_DIR" \
+INSTALL_RC=0
+MERCURY_INSTALL_PROFILE="$PROFILE" scrub perl "$SCRIPT_DIR/mercury-update-session" step "$OP_TIMEOUT" install "$EXPORT_DIR/install.sh" --install --confirm --source "$EXPORT_DIR" \
   --install-dir "$INSTALL_DIR" --current-link "$CURRENT_LINK" --bin-dir "$BIN_DIR" \
-  --workspace "$WORKSPACE_DIR" --project "$PROJECT_DIR" --version "$VERSION" ${EXTRA_INSTALL_ARGS[@]+"${EXTRA_INSTALL_ARGS[@]}"}; then
+  --workspace "$WORKSPACE_DIR" --project "$PROJECT_DIR" --version "$VERSION" ${EXTRA_INSTALL_ARGS[@]+"${EXTRA_INSTALL_ARGS[@]}"} || INSTALL_RC=$?
+if [ "$INSTALL_RC" -ne 0 ] && [ "$INSTALL_RC" -ne 20 ]; then
   fail_update "$(installation_failure 'install failed')"
 fi
 
 if [ "$(readlink "$CURRENT_LINK")" != "$INSTALL_DIR" ]; then
+  [ "$INSTALL_RC" -ne 20 ] || fail_update 'cloud authorization requested before expected app activation'
   # Not published: the installer must have recorded this very version as pending (a session was live at
   # its activation decision); anything else is a failed update.
   if [ -f "$PENDING" ] && [ "$(phys_or "$(sed -n 's/^candidate=//p' "$PENDING" | head -n 1)")" = "$(phys_or "$INSTALL_DIR")" ]; then
@@ -880,9 +914,14 @@ if [ "$(readlink "$CURRENT_LINK")" != "$INSTALL_DIR" ]; then
   fi
   fail_update "current link did not point at new install after install"
 fi
-append_update_log "success" ""
+if [ "$INSTALL_RC" -eq 20 ]; then append_update_log "cloud-pending" "administrator authorization required"
+else append_update_log "success" ""; fi
 [ "$CONSUMER" -eq 0 ] || write_cache_line up-to-date "$CANDIDATE_RELEASE" "$CANDIDATE_COMMIT" "$CANDIDATE_HASH"
 [ -z "$PREPARE_WORK" ] || rm -rf -- "$PREPARE_WORK"
 trap - EXIT INT TERM
 [ -z "$WORK" ] || rm -rf -- "$WORK"
+if [ "$INSTALL_RC" -eq 20 ]; then
+  printf 'UPDATE app=installed cloud=authorization-pending new_target=%s next=mercury cloud complete-setup\n' "$INSTALL_DIR"
+  exit 20
+fi
 printf 'UPDATE PASS old_target=%s new_target=%s export_hash=%s log=%s\n' "$OLD_TARGET" "$INSTALL_DIR" "$EXPORT_HASH" "$UPDATE_LOG"

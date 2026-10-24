@@ -3,6 +3,7 @@
 import fcntl, json, os, shlex, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 src=Path(sys.argv[1]).resolve(); helper=src/'bin/mercury-update-session'; passed=0
+tmux=shutil.which('tmux');assert tmux,'tmux is required for the private-session test'
 def check(name,yes,detail=''):
     global passed
     assert yes,name+': '+str(detail)[-2500:]
@@ -15,7 +16,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-stop-') as tmp:
     (root/'current').symlink_to(app)
     other=h/'other/versions/old';(other/'bin').mkdir(parents=True)
     (other/'.mercury-install-root').write_text(f'current_link: {h}/other/current\n')
-    env=dict(HOME=str(h),PATH='/usr/bin:/bin',SHELL='/bin/bash',TERM='xterm',TMUX_TMPDIR=str(w),TMUX=f'{sock},0,0',MERCURY_TELEMETRY_DISABLE='1')
+    env=dict(HOME=str(h),PATH=str(Path(tmux).parent)+':/usr/bin:/bin',SHELL='/bin/bash',TERM='xterm',TMUX_TMPDIR=str(w),TMUX=f'{sock},0,0',MERCURY_TELEMETRY_DISABLE='1')
     def tm(*args,ok=True):
         p=subprocess.run(['tmux','-S',str(sock),*args],env=env,text=True,capture_output=True)
         if ok: assert p.returncode==0,p.stderr
@@ -27,6 +28,15 @@ with tempfile.TemporaryDirectory(prefix='mercury-stop-') as tmp:
             tm('set-environment','-t','='+name,'MERCURY_COLLAB',str(home/'projects'/name))
         return int(tm('list-panes','-t','='+name,'-F','#{pane_pid}').stdout.strip())
     def run(*args):return subprocess.run(['perl',str(helper),*args],env=env,cwd=app,text=True,capture_output=True,timeout=30)
+    def wait_server_exit(pid):
+        # kill-server replies before its socket cleanup/process exit. Starting a
+        # replacement on that socket immediately can race the old server.
+        deadline=time.monotonic()+5
+        while time.monotonic()<deadline:
+            p=subprocess.run(['ps','-o','stat=','-p',str(pid)],env=env,capture_output=True,text=True)
+            if not p.stdout.strip() or p.stdout.lstrip().startswith('Z'):return
+            time.sleep(.05)
+        raise AssertionError('private tmux server did not finish shutting down')
     unrelated=subprocess.Popen(['sleep','120'],env=env)
     orphan=None; pending_co=None
     try:
@@ -75,10 +85,13 @@ with tempfile.TemporaryDirectory(prefix='mercury-stop-') as tmp:
         p=subprocess.run(['perl',str(helper),'stop',str(root/'current'),str(home)],env=bare_env,capture_output=True,text=True)
         check('shutdown inspection works without TERM',p.returncode==0,p.stdout+p.stderr)
         # Sole-session server shutdown leaves a stale socket on some tmux versions.
-        tm('kill-server')
+        server_pid=int(tm('display-message','-p','#{pid}').stdout.strip())
+        tm('kill-server');wait_server_exit(server_pid)
         session('sole-owned',app)
+        server_pid=int(tm('display-message','-p','#{pid}').stdout.strip())
         p=run('stop',str(root/'current'),str(home))
         check('last owned server stops successfully',p.returncode==0,p.stdout+p.stderr)
+        wait_server_exit(server_pid)
         import socket
         stale=socket.socket(socket.AF_UNIX);stale.bind(str(w/'stale.sock'));stale.close()
         stale_env={**env,'TMUX':f'{w}/stale.sock,0,0'}

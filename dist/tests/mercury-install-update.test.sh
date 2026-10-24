@@ -317,5 +317,38 @@ out="$(install_run --install-dir "$PREFIX/versions/cloud-partial" --version clou
 if [ "$rc" -ne 0 ] && [ ! -e "$TEST_HOME/cloud-hooks" ]; then ok U27-modified-retry-cannot-run-setup
 else no U27-modified-retry-cannot-run-setup "$rc $out"; fi
 
+# Authorization is a separate, recoverable outcome after app commitment.
+cat >> "$APP/bin/mercury-cloud" <<'CLOUD'
+[ ! -e "$HOME/auth-needed" ] || exit 20
+CLOUD
+touch "$TEST_HOME/auth-needed"
+out="$(install_run --install-dir "$PREFIX/versions/cloud-auth" --version cloud-auth 2>&1)"; rc=$?
+if [ "$rc" -eq 20 ] && [ "$(readlink "$PREFIX/current")" = "$PREFIX/versions/cloud-auth" ] &&
+   printf '%s' "$out" | grep -q 'cloud=authorization-pending'; then ok U28-authorization-pending-is-distinct-and-retains-app
+else no U28-authorization-pending-is-distinct-and-retains-app "$rc $out"; fi
+rm -f "$TEST_HOME/cloud-hooks"
+out="$(install_run --complete-cloud "$PREFIX/versions/cloud-auth" 2>&1)"; rc=$?
+if [ "$rc" -eq 20 ] && [ "$(cat "$TEST_HOME/cloud-hooks" 2>/dev/null)" = complete-setup ]; then ok U29-completion-keeps-unavailable-authorization-pending
+else no U29-completion-keeps-unavailable-authorization-pending "$rc $out"; fi
+rm -f "$TEST_HOME/auth-needed" "$TEST_HOME/cloud-hooks"
+out="$(install_run --complete-cloud "$PREFIX/versions/cloud-auth" 2>&1)"; rc=$?
+if [ "$rc" -eq 0 ] && [ "$(cat "$TEST_HOME/cloud-hooks" 2>/dev/null)" = complete-setup ] &&
+   [ "$(cat "$WS/tests/user-test")" = user-owned ]; then ok U30-completion-reuses-verified-current-app
+else no U30-completion-reuses-verified-current-app "$rc $out"; fi
+rm -f "$TEST_HOME/cloud-hooks"
+out="$(install_run --complete-cloud "$PREFIX/versions/cloud-lab" 2>&1)"; rc=$?
+if [ "$rc" -ne 0 ] && [ ! -e "$TEST_HOME/cloud-hooks" ] &&
+   [ "$(readlink "$PREFIX/current")" = "$PREFIX/versions/cloud-auth" ]; then ok U31-completion-never-activates-another-version
+else no U31-completion-never-activates-another-version "$rc $out"; fi
+printf '\n# changed installed bytes\n' >> "$PREFIX/versions/cloud-auth/bin/mercury-cloud"
+out="$(install_run --complete-cloud "$PREFIX/versions/cloud-auth" 2>&1)"; rc=$?
+if [ "$rc" -ne 0 ] && [ ! -e "$TEST_HOME/cloud-hooks" ] &&
+   printf '%s' "$out" | grep -q 'integrity check failed'; then ok U32-completion-revalidates-current-inventory
+else no U32-completion-revalidates-current-inventory "$rc $out"; fi
+out="$(install_run --stage-only --install-dir "$PREFIX/versions/cloud-staged" --version cloud-staged 2>&1)"; rc=$?
+if [ "$rc" -eq 0 ] && [ ! -e "$TEST_HOME/cloud-hooks" ] &&
+   [ "$(readlink "$PREFIX/current")" = "$PREFIX/versions/cloud-auth" ]; then ok U33-staging-never-starts-cloud-authorization
+else no U33-staging-never-starts-cloud-authorization "$rc $out"; fi
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

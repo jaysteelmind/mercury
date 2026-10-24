@@ -1,5 +1,7 @@
 """Installer-owned service preparation; never changes real OS services."""
 import os
+import io
+import json
 from pathlib import Path
 import subprocess
 import shlex
@@ -8,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from contextlib import redirect_stdout
 SOURCE=Path(sys.argv.pop(1)).resolve()
 sys.path.insert(0,str(SOURCE/'packaging/cloud'))
 
@@ -118,5 +121,76 @@ class PrepareTests(unittest.TestCase):
         def runner(args,**kw):return subprocess.CompletedProcess(args,1,'','')
         with patch.object(provision,'terminal',side_effect=OSError):
             with self.assertRaisesRegex(ValueError,'administrator'):provision.authorize(runner)
+
+class SetupRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory(prefix='mercury-setup-recovery-')
+        self.root=Path(self.tmp.name);self.config=self.root/'cloud.json'
+        self.config.write_bytes(b'credential sentinel');self.config.chmod(0o600)
+        self.state=self.root/'state';self.state.mkdir(mode=0o700)
+        self.profile=self.root/'lab.json'
+        self.profile.write_text(json.dumps({'schema':'mercury-cloud-lab-v1','managed':True,
+            'endpoint':'https://example.invalid','sources':[{'kind':'audit'}],
+            'lab_id':'a'*32,'token':'a'*32+'.'+'b'*64}));self.profile.chmod(0o600)
+        (self.state/'state.json').write_bytes(b'{"checkpoint":"preserved"}')
+        (self.state/'state.json').chmod(0o600)
+    def tearDown(self):self.tmp.cleanup()
+    def invoke(self,command,install):
+        import worker,managed,background
+        args=['worker','--config',str(self.config),'--state',str(self.state),'--profile',str(self.profile),command]
+        output=io.StringIO()
+        with patch.object(sys,'argv',args),patch.object(managed,'activate',return_value={'status':'managed'}) as activate, \
+             patch.object(background,'install',side_effect=install), \
+             patch.object(worker,'configuration',return_value={'endpoint':'https://example.invalid','device_id':'test'}), \
+             patch.object(managed,'policy',return_value=None),redirect_stdout(output):
+            worker.main()
+        return output.getvalue(),activate.call_count
+    def unavailable(self,*args,**kwargs):
+        import provision
+        def runner(args,**kwargs):return subprocess.CompletedProcess(args,1)
+        with patch.object(provision,'terminal',side_effect=OSError(6,'no controlling terminal')):
+            provision.authorize(runner)
+    def test_missing_terminal_is_durable_and_status_reports_setup_pending(self):
+        with self.assertRaises(ValueError):self.invoke('activate-lab',self.unavailable)
+        pending=self.state/'setup.json'
+        self.assertTrue(pending.exists(),'authorization failure must retain a setup request')
+        value=json.loads(pending.read_text())
+        self.assertEqual(value['status'],'authorization-required')
+        self.assertEqual(value['app'],str(SOURCE))
+        self.assertEqual(pending.stat().st_mode&0o777,0o600)
+        status,_=self.invoke('status',lambda *a,**k:self.fail('status installed a service'))
+        self.assertEqual(json.loads(status)['setup']['status'],'authorization-required')
+        self.assertEqual(self.config.read_bytes(),b'credential sentinel')
+        self.assertEqual((self.state/'state.json').read_bytes(),b'{"checkpoint":"preserved"}')
+    def test_foreground_completion_clears_only_setup_request(self):
+        with self.assertRaises(ValueError):self.invoke('activate-lab',self.unavailable)
+        output,count=self.invoke('complete-setup',lambda *a,**k:None)
+        self.assertEqual(count,1)
+        self.assertFalse((self.state/'setup.json').exists())
+        self.assertEqual(self.config.read_bytes(),b'credential sentinel')
+        self.assertEqual((self.state/'state.json').read_bytes(),b'{"checkpoint":"preserved"}')
+    def test_completion_refuses_request_from_another_app_before_activation(self):
+        from local import atomic
+        with self.assertRaises(ValueError):self.invoke('activate-lab',self.unavailable)
+        value=json.loads((self.state/'setup.json').read_text());value['app']='/different/app'
+        atomic(self.state/'setup.json',json.dumps(value).encode())
+        with self.assertRaisesRegex(ValueError,'another app'):self.invoke('complete-setup',lambda *a,**k:None)
+        self.assertTrue((self.state/'setup.json').exists())
+    def test_completion_refuses_changed_profile(self):
+        with self.assertRaises(ValueError):self.invoke('activate-lab',self.unavailable)
+        value=json.loads(self.profile.read_text());value['endpoint']='https://changed.invalid'
+        self.profile.write_text(json.dumps(value))
+        with self.assertRaisesRegex(ValueError,'profile changed'):
+            self.invoke('complete-setup',lambda *a,**k:self.fail('changed profile activated'))
+    def test_denied_completion_preserves_pending_request(self):
+        with self.assertRaises(ValueError):self.invoke('activate-lab',self.unavailable)
+        before=(self.state/'setup.json').read_bytes()
+        with self.assertRaisesRegex(ValueError,'denied'):
+            self.invoke('complete-setup',lambda *a,**k:(_ for _ in ()).throw(ValueError('administrator authorization denied')))
+        self.assertEqual((self.state/'setup.json').read_bytes(),before)
+    def test_missing_pending_request_is_a_noop(self):
+        output,count=self.invoke('complete-setup',lambda *a,**k:self.fail('unexpected install'))
+        self.assertEqual(count,0)
+        self.assertIn('no pending',output.lower())
 
 if __name__=='__main__':unittest.main()

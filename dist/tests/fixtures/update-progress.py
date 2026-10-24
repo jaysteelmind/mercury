@@ -155,6 +155,130 @@ exit 7
         self.assertEqual((self.root/'current').resolve(),self.old)
         self.assertFalse(list(self.root.glob('update-run-*')))
 
+class CloudAuthorization(unittest.TestCase):
+    """Real updater + nested setsid wrappers, real /dev/tty, no real sudo."""
+    def setUp(self):
+        UpdaterIntegration.setUp(self)
+        self.auth=self.w/'authorize.py'
+        self.auth.write_text('''import json,os,subprocess,sys
+sys.path.insert(0,sys.argv[1])
+import provision
+def runner(args,**kwargs):
+    if args==['/usr/bin/sudo','-n','true']:
+        return subprocess.CompletedProcess(args,0 if os.environ.get('AUTH_READY')=='1' else 1)
+    assert args==['/usr/bin/sudo','-v'], args
+    assert os.isatty(kwargs['stdin'].fileno())
+    print('FOREGROUND_AUTH_PROMPT',flush=True)
+    return subprocess.CompletedProcess(args,1 if os.environ.get('AUTH_DENY')=='1' else 0)
+try:
+    provision.authorize(runner)
+except ValueError as exc:
+    print(str(exc),flush=True)
+    sys.exit(20 if type(exc).__name__=='AuthorizationRequired' else 1)
+print('CLOUD_SETUP_READY',flush=True)
+''')
+        self.installer.write_text('''#!/bin/bash
+set -eu
+complete=0;activate=0
+while [ $# -gt 0 ]; do
+ case "$1" in
+ --current-link) cur="$2";shift 2;;
+ --install-dir) target="$2";shift 2;;
+ --activate) activate=1;target="$2";shift 2;;
+ --complete-cloud) complete=1;target="$2";shift 2;;
+ *) shift;;esac
+done
+if [ "$complete" = 0 ]; then
+ mkdir -p "$target";cp "$FIXTURE_INSTALLER" "$target/install.sh";chmod +x "$target/install.sh"
+ ln -sfn "$target" "$cur"
+ [ "$activate" = 0 ] || rm -f "$(dirname "$cur")/pending"
+fi
+exec "$AUTH_PYTHON" "$AUTH_SCRIPT" "$AUTH_MODULES"
+''')
+        self.env.update(AUTH_PYTHON=sys.executable,AUTH_SCRIPT=str(self.auth),
+                        AUTH_MODULES=str(SOURCE/'packaging/cloud'),PYTHONDONTWRITEBYTECODE='1')
+    tearDown=UpdateProgress.tearDown
+    records=UpdateProgress.records
+    update=UpdaterIntegration.update
+    def interactive_update(self,extra=None,flags=(),defer=True):
+        argv=['bash',str(self.candidate/'bin/mercury-update'),'--source',str(self.candidate),
+              '--confirm',*(['--defer'] if defer else []),'--installed',str(self.root/'current'),'--workspace',str(self.home),
+              '--bin-dir',str(self.w/'bins'),'--project',str(self.w),'--version','incoming',*flags]
+        pid,fd=pty.fork()
+        if pid==0:
+            os.chdir(self.w);os.execve('/bin/bash',argv,{**self.env,**(extra or {})})
+        data=bytearray();deadline=time.monotonic()+20
+        try:
+            while time.monotonic()<deadline:
+                if select.select([fd],[],[],.1)[0]:
+                    try:chunk=os.read(fd,65536)
+                    except OSError:break
+                    if not chunk:break
+                    data.extend(chunk)
+            else:os.kill(pid,signal.SIGTERM);self.fail('interactive update timed out')
+        finally:os.close(fd)
+        _,status=os.waitpid(pid,0)
+        return os.waitstatus_to_exitcode(status),data.decode(errors='replace')
+    def test_authorization_runs_in_foreground_after_nested_worker(self):
+        rc,out=self.interactive_update()
+        self.assertEqual(rc,0,out)
+        self.assertEqual(out.count('FOREGROUND_AUTH_PROMPT'),1,out)
+        self.assertIn('CLOUD_SETUP_READY',out)
+        log,status=self.records()
+        self.assertEqual(status,'20',log)
+        self.assertNotIn('FOREGROUND_AUTH_PROMPT',log,'authorization must not run through logged worker')
+    def test_no_terminal_leaves_updated_app_and_explicit_setup_pending(self):
+        p=self.update('--version','incoming')
+        self.assertEqual(p.returncode,20,p.stdout+p.stderr)
+        self.assertEqual((self.root/'current').resolve(),self.root/'versions/incoming')
+        self.assertIn('cloud setup',p.stdout.lower()+p.stderr.lower())
+        self.assertNotIn('FOREGROUND_AUTH_PROMPT',p.stdout+p.stderr)
+    def test_denied_foreground_authorization_is_not_success(self):
+        rc,out=self.interactive_update({'AUTH_DENY':'1'})
+        self.assertNotEqual(rc,0,out)
+        self.assertIn('FOREGROUND_AUTH_PROMPT',out)
+        self.assertNotIn('CLOUD_SETUP_READY',out)
+        self.assertEqual((self.root/'current').resolve(),self.root/'versions/incoming')
+    def test_existing_noninteractive_authorization_needs_no_foreground_prompt(self):
+        rc,out=self.interactive_update({'AUTH_READY':'1'})
+        self.assertEqual(rc,0,out)
+        self.assertNotIn('FOREGROUND_AUTH_PROMPT',out)
+        self.assertEqual(self.records()[1],'0')
+    def test_already_current_update_retries_in_foreground(self):
+        rc,out=self.interactive_update({'AUTH_READY':'1'});self.assertEqual(rc,0,out)
+        target=self.root/'versions/incoming';(target/'bin').mkdir()
+        (target/'packaging/cloud').mkdir(parents=True);(target/'packaging/cloud/lab-profile.json').write_text('{}')
+        command=target/'bin/mercury-cloud'
+        command.write_text('#!/bin/sh\nexec "$AUTH_PYTHON" "$AUTH_SCRIPT" "$AUTH_MODULES"\n');command.chmod(0o755)
+        launcher=self.candidate/'bin/mercury'
+        launcher.write_text(launcher.read_text().replace('STATUS result=stale','STATUS result=up-to-date'))
+        rc,out=self.interactive_update()
+        self.assertEqual(rc,0,out);self.assertEqual(out.count('FOREGROUND_AUTH_PROMPT'),1,out)
+        self.assertEqual((self.root/'current').resolve(),target)
+    def test_staged_activation_authorizes_outside_step(self):
+        target=self.root/'versions/incoming';target.mkdir()
+        (self.root/'pending').write_text('candidate='+str(target)+'\nexpected_current='+str(self.old)+'\ninventory_hash=fixture\n')
+        rc,out=self.interactive_update(flags=['--activate-pending','--activate-now'])
+        self.assertEqual(rc,0,out);self.assertEqual(out.count('FOREGROUND_AUTH_PROMPT'),1,out)
+        self.assertFalse(list(self.root.glob('update-run-*')),'activation should only use step detachment')
+    def test_rollback_authorizes_outside_step(self):
+        target=self.root/'versions/incoming';target.mkdir()
+        rc,out=self.interactive_update(flags=['--rollback','--to',str(target),'--activate-now'])
+        self.assertEqual(rc,0,out);self.assertEqual(out.count('FOREGROUND_AUTH_PROMPT'),1,out)
+        self.assertEqual((self.root/'current').resolve(),target)
+    def test_normal_update_continues_checking_latest_after_pending_activation(self):
+        target=self.root/'versions/incoming';(target/'bin').mkdir(parents=True)
+        (target/'packaging/cloud').mkdir(parents=True);(target/'packaging/cloud/lab-profile.json').write_text('{}')
+        command=target/'bin/mercury-cloud'
+        command.write_text('#!/bin/sh\nexec "$AUTH_PYTHON" "$AUTH_SCRIPT" "$AUTH_MODULES"\n');command.chmod(0o755)
+        (self.root/'pending').write_text('candidate='+str(target)+'\nexpected_current='+str(self.old)+'\ninventory_hash=fixture\n')
+        launcher=self.candidate/'bin/mercury'
+        launcher.write_text(launcher.read_text().replace("echo 'STATUS result=stale'", "touch \"$HOME/latest-checked\"; echo 'STATUS result=up-to-date'"))
+        rc,out=self.interactive_update(defer=False)
+        self.assertEqual(rc,0,out)
+        self.assertTrue((self.w/'latest-checked').exists(),'authorization continuation skipped the rest of the update')
+        self.assertEqual(out.count('FOREGROUND_AUTH_PROMPT'),1,out)
+
 class NoSuiteUpdates(unittest.TestCase):
     """Real launcher, packager and installer; every development suite is a tripwire."""
     def setUp(self):

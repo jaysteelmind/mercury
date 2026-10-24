@@ -19,6 +19,7 @@ import urllib.request
 from common import BatchCapacityError, MANIFEST_BYTES, canonical, decode, digest, receipt, store_id, validate_manifest
 from exporter import Pack, SourceBusyError, export_audit, export_legacy
 from local import atomic, check, exists_at, open_root, private_dir, read_at
+from provision import AuthorizationRequired
 
 
 def defaults():
@@ -265,23 +266,49 @@ def main():
     parser.add_argument('--state',type=Path,default=state_default)
     parser.add_argument('--bootstrap',type=Path)
     parser.add_argument('--profile',type=Path)
-    parser.add_argument('command',choices=['once','run','status','pause','resume','install-service','activate-lab','allow-disable','policy'])
+    parser.add_argument('command',choices=['once','run','status','pause','resume','install-service','activate-lab','complete-setup','allow-disable','policy'])
     args=parser.parse_args()
     from fleet import bootstrap_default, read_grant, step
     args.bootstrap=args.bootstrap or bootstrap_default(args.config)
-    from managed import activate,allow_disable,policy
+    from managed import activate,allow_disable,policy,read_profile
+    app=Path(__file__).resolve().parents[2]
+    setup_path=args.state/'setup.json'
+    setup=decode(read_private(setup_path)) if os.path.lexists(setup_path) else None
+    if setup is not None and (not isinstance(setup,dict) or set(setup)!={'schema','status','app','command','profile','profile_hash'} or
+            setup.get('schema')!='mercury-cloud-setup-v1' or setup.get('status')!='authorization-required' or
+            setup.get('command')!='activate-lab' or not isinstance(setup.get('app'),str) or
+            not Path(setup['app']).is_absolute() or not isinstance(setup.get('profile'),str) or
+            not Path(setup['profile']).is_absolute() or not isinstance(setup.get('profile_hash'),str) or
+            not re.fullmatch('[a-f0-9]{64}',setup['profile_hash'])):
+        raise ValueError('invalid pending cloud setup record')
+    if args.command=='complete-setup':
+        if setup is None:
+            print('Cloud setup: no pending authorization request.');return
+        if setup['app']!=str(app):
+            raise ValueError('pending cloud setup belongs to another app version; rerun mercury update to revalidate')
+        args.profile=Path(setup['profile'])
+        if digest(canonical(read_profile(args.profile)))!=setup['profile_hash']:
+            raise ValueError('pending cloud setup profile changed; rerun mercury update to revalidate')
+        args.command=setup['command']
     if args.command=='allow-disable':allow_disable(args.config);return
     if args.command=='policy':
         value=policy(args.config)
         if value:print(json.dumps(value,indent=2))
         return
     if args.command=='activate-lab':
-        app=Path(__file__).resolve().parents[2]
-        profile=args.profile or app/'packaging/cloud/lab-profile.json'
+        profile=(args.profile or app/'packaging/cloud/lab-profile.json').absolute()
+        profile_hash=digest(canonical(read_profile(profile)))
         result=activate(profile,args.config,args.state,app)
         print(json.dumps(result,indent=2))
         from background import install
-        install(args.config,args.state,prepare=True)
+        try:install(args.config,args.state,prepare=True)
+        except AuthorizationRequired:
+            atomic(setup_path,canonical({'schema':'mercury-cloud-setup-v1','status':'authorization-required',
+                'app':str(app),'command':'activate-lab','profile':str(profile),'profile_hash':profile_hash}))
+            raise
+        if os.path.lexists(setup_path):
+            read_private(setup_path)
+            setup_path.unlink()
         # The supervisor owns the first attempt and all retries. Do not run a second
         # exporter or wait for historical backlog; report only observed enrollment.
         deadline=time.monotonic()+5
@@ -293,16 +320,21 @@ def main():
         return
     if args.command=='status':
         if not args.config.exists():
-            if not args.bootstrap.exists(): print('Cloud archive: not enrolled'); return
+            if not args.bootstrap.exists():
+                if setup is not None:print(json.dumps({'status':'setup-pending','setup':setup},indent=2))
+                else:print('Cloud archive: not enrolled')
+                return
             grant=read_grant(args.bootstrap)
             value={'status':'enrollment-pending','endpoint':grant['endpoint'],'device_id':grant.get('device_id'),
                    'paused':(args.state/'PAUSED').exists()}
             value['policy']=policy(args.config)
+            if setup is not None:value.update(status='setup-pending',setup=setup)
             if (args.state/'provision.json').exists(): value['provisioning']=decode(read_private(args.state/'provision.json'))
             print(json.dumps(value,indent=2)); return
         config=configuration(args.config)
         value={'endpoint':config['endpoint'],'device_id':config['device_id'],'paused':(args.state/'PAUSED').exists()}
         value['policy']=policy(args.config)
+        if setup is not None:value.update(status='setup-pending',setup=setup)
         if (args.state/'state.json').exists(): value['worker']=decode(read_private(args.state/'state.json'))
         if (args.state/'provision.json').exists(): value['provisioning']=decode(read_private(args.state/'provision.json'))
         print(json.dumps(value,indent=2)); return
@@ -328,6 +360,9 @@ def main():
 
 if __name__=='__main__':
     try: main()
+    except AuthorizationRequired as exc:
+        print('mercury cloud: '+str(exc),file=sys.stderr)
+        sys.exit(20)
     except (OSError,ValueError,KeyError) as exc:
         print('mercury cloud: '+(str(exc) if isinstance(exc,ValueError) else type(exc).__name__),file=sys.stderr)
         sys.exit(1)

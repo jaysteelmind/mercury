@@ -16,6 +16,16 @@ For a private managed release containing a lab profile, run the normal `./instal
 or `mercury --update`. That flow prepares cloud dependencies and account supervision,
 activates the declared capture policy, and starts enrollment/upload. No separate
 provisioning script or Azure login is needed. See “Reusable lab enrollment” below.
+Administrator authorization, when required, is shown in the foreground terminal after
+the application update. An unavailable or declined authorization leaves cloud setup
+incomplete and preserves the installed app and project data. `mercury cloud status`
+reports `setup-pending` separately from network enrollment retries.
+
+When upgrading from v4.5 or an older updater, that older process cannot show the new
+foreground continuation. It may install the new release and still report an install
+failure when administrator authorization is required. After confirming the log says
+the new app was installed, run `mercury cloud complete-setup` directly in a terminal.
+This is a one-time migration step; subsequent updates use the foreground continuation.
 The following manual service commands remain available for ordinary grant enrollment.
 
 Run `mercury cloud install-service` after enrollment. On Linux with a systemd user manager,
@@ -343,9 +353,15 @@ files are replaced.
 Linux setup enables account lingering and starts/waits for the systemd user manager.
 macOS setup installs the account LaunchDaemon. Existing authorization is used first;
 an interactive installer can request the normal administrator password when needed.
-No sudoers change or OS permission bypass is made. A detached update without existing
-OS authorization can report incomplete setup; rerunning the same released installer
-in a terminal permits authorization. Unsupported init systems, denied OS permission
+No sudoers change or OS permission bypass is made. The detached updater first tries
+the existing noninteractive authorization. If a terminal prompt is required, it saves
+an app/profile-bound `setup.json` in the account cloud state directory and exits with
+the distinguished status20. The foreground updater revalidates the installed app under
+the installation lock and completes setup with its controlling terminal. Password input
+goes directly through the normal OS prompt, never through the worker log or Mercury IPC.
+An unattended update retains the pending request; `mercury cloud complete-setup` can
+finish it later. A changed app or profile must be revalidated with `mercury update`.
+Unsupported init systems, denied OS permission
 and failed runtime downloads fail local setup clearly. Internet access alone cannot
 grant administrator rights.
 
