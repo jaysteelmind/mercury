@@ -23,8 +23,8 @@ from local import atomic, check, exists_at, open_root, private_dir, read_at
 
 def defaults():
     home=Path.home()
-    return (Path(os.environ.get('XDG_CONFIG_HOME',home/'.config'))/'mercury/cloud.json',
-            Path(os.environ.get('XDG_DATA_HOME',home/'.local/share'))/'mercury/cloud')
+    return (Path(os.environ.get('XDG_CONFIG_HOME') or home/'.config')/'mercury/cloud.json',
+            Path(os.environ.get('XDG_DATA_HOME') or home/'.local/share')/'mercury/cloud')
 
 
 def read_private(path):

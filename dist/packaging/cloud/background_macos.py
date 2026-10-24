@@ -31,10 +31,27 @@ def read_existing(path,expected):
     try:
         value=plistlib.loads(raw);args=value['ProgramArguments'];wanted=expected['ProgramArguments']
         old=Path(args[1]);new=Path(wanted[1])
-        if (not isinstance(args,list) or len(args)!=len(wanted) or old.name!='worker.py' or
+        if (not isinstance(args,list) or len(args)!=len(wanted) or
+                not isinstance(args[0],str) or not Path(args[0]).is_absolute() or
+                any(ord(c)<32 for c in args[0]) or old.name!='worker.py' or
                 old.parent.parent!=new.parent.parent or not re.fullmatch('[a-f0-9]{64}',old.parent.name)):
             raise ValueError('foreign launchd definition')
-        value=dict(value,ProgramArguments=[args[0],wanted[1],*args[2:]])
+        # An owned definition may reference an interpreter removed by an OS/package
+        # upgrade, or a one-time grant superseded by this account's lab policy.
+        normalized=list(args);normalized[:2]=wanted[:2]
+        grants={str(Path(wanted[3]).with_name(name)) for name in ['cloud-bootstrap.json','cloud-lab.json']}
+        if args[7] in grants and wanted[7] in grants:normalized[7]=wanted[7]
+        environment=dict(value['EnvironmentVariables'])
+        desired=expected['EnvironmentVariables']
+        for name in ['XDG_DATA_HOME','MERCURY_AUDIT_STORE','MERCURY_TELEMETRY_DIR']:
+            if name in environment:
+                entry=environment[name]
+                if (not isinstance(entry,str) or any(ord(c)<32 for c in entry) or
+                        (entry and not Path(entry).is_absolute())):
+                    raise ValueError('foreign launchd definition')
+            environment.pop(name,None)
+            if name in desired:environment[name]=desired[name]
+        value=dict(value,ProgramArguments=normalized,EnvironmentVariables=environment)
         if value!=expected:raise ValueError('foreign launchd definition')
     except (ValueError,TypeError,KeyError,IndexError,plistlib.InvalidFileException):
         raise ValueError('foreign launchd definition') from None

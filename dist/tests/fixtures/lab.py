@@ -152,6 +152,41 @@ class ManagedTests(LabCase):
         self.grant();result=self.activate()
         self.assertEqual(result['status'],'managed');self.assertFalse(self.config.exists())
         self.assertTrue(self.config.with_name('cloud-lab.json').exists())
+    def test_custom_legacy_path_is_used_by_capture_and_enrollment(self):
+        self.grant();custom=self.home/'capture with spaces'
+        with patch.dict(os.environ,MERCURY_TELEMETRY_DIR=str(custom)):
+            result=self.activate()
+            self.assertEqual(next(s['path'] for s in result['sources'] if s['kind']=='legacy-telemetry'),str(custom))
+            self.step()
+        config=json.loads(self.config.read_bytes())
+        self.assertEqual(next(s['path'] for s in config['fleet_sources'] if s['kind']=='legacy-telemetry'),str(custom))
+    def test_empty_path_settings_use_home_defaults(self):
+        from fleet import resolve_sources
+        from worker import defaults
+        with patch.dict(os.environ,XDG_CONFIG_HOME='',XDG_DATA_HOME='',MERCURY_AUDIT_STORE='',MERCURY_TELEMETRY_DIR=''):
+            self.assertEqual(defaults(),(self.home/'.config/mercury/cloud.json',self.home/'.local/share/mercury/cloud'))
+            self.assertEqual(resolve_sources(self.sources),[{'kind':'audit','path':str(self.home/'.local/share/mercury/audit')},
+                {'kind':'legacy-telemetry','path':str(self.home/'.local/share/mercury/telemetry')}])
+    def test_existing_enrollment_keeps_capture_paths_when_environment_changes(self):
+        self.grant();self.step();before=self.config.read_bytes()
+        original=json.loads(before)['fleet_sources']
+        with patch.dict(os.environ,MERCURY_AUDIT_STORE=str(self.home/'other audit'),
+                        MERCURY_TELEMETRY_DIR=str(self.home/'other telemetry')):
+            self.assertEqual(self.activate()['sources'],original)
+            self.assertEqual(self.step()['status'],'enrolled')
+        self.assertEqual(self.config.read_bytes(),before)
+    def test_invalid_capture_path_does_not_claim_a_remote_identity(self):
+        self.grant()
+        with patch.dict(os.environ,MERCURY_TELEMETRY_DIR='relative/path'):
+            self.assertEqual(self.step()['status'],'retrying')
+        self.assertEqual(self.registry.rows,{})
+        self.assertFalse(self.config.exists())
+    def test_relative_capture_override_fails_before_creating_policy(self):
+        self.grant()
+        with patch.dict(os.environ,MERCURY_TELEMETRY_DIR='relative/capture'):
+            with self.assertRaises(ValueError):self.activate()
+        self.assertEqual(self.calls,[])
+        self.assertFalse(self.config.with_name('cloud-policy.json').exists())
     def test_existing_registry_directory_is_prepared_without_changing_registry(self):
         self.grant()
         registry=self.config.parent/'projects.tsv';registry.write_bytes(b'keep existing projects\n')

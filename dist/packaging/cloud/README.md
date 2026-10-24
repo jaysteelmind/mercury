@@ -50,6 +50,13 @@ root by tightening that directory to 0700. Existing registry files, credentials 
 checkpoints keep their contents and ownership; this is not a recursive permissions change.
 Linked or foreign-owned directories are refused. Source stores and credential files retain their
 strict validation, with the failing path, owner and mode included in permission errors.
+Empty XDG path settings use the normal home-directory defaults. Initial enrollment honors
+`MERCURY_AUDIT_STORE` and `MERCURY_TELEMETRY_DIR`, including paths with spaces; both supervisors
+preserve those overrides for detached enrollment. Enrolled source paths remain fixed across
+later environment changes. Invalid relative capture paths are rejected before a network claim.
+An owned macOS service can be refreshed after Python changes or the account moves from a
+one-time bootstrap to its lab profile. Its account, config/state paths and service protections
+must still match; unrelated definitions are refused.
 `--config PATH --state PATH` before a command selects an independent enrollment/state pair.
 `--bootstrap PATH` selects a grant file; its default is `cloud-lab.json` when present,
 otherwise `cloud-bootstrap.json` beside the config.

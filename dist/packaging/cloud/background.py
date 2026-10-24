@@ -41,7 +41,7 @@ def install(config_path,state_path,runner=subprocess.run,bootstrap_path=None,pre
         '--config',config_path,'--state',state_path,'--bootstrap',bootstrap_path,'run']))
     if sys.platform=='darwin':
         from background_macos import activate
-        environment={name:os.environ[name] for name in ['XDG_DATA_HOME','MERCURY_AUDIT_STORE'] if name in os.environ}
+        environment={name:os.environ[name] for name in ['XDG_DATA_HOME','MERCURY_AUDIT_STORE','MERCURY_TELEMETRY_DIR'] if name in os.environ}
         activate(arguments,state_path,environment,runner,prepare=prepare)
         print('Mercury cloud daemon installed for this account; enrollment retries automatically. Check mercury cloud status.')
         return release
@@ -50,7 +50,7 @@ def install(config_path,state_path,runner=subprocess.run,bootstrap_path=None,pre
         linux(runner)
     command=' '.join(map(quoted,arguments))
     source_environment=[quoted(name+'='+os.environ[name],expand=False)
-                        for name in ['XDG_DATA_HOME','MERCURY_AUDIT_STORE'] if name in os.environ]
+                        for name in ['XDG_DATA_HOME','MERCURY_AUDIT_STORE','MERCURY_TELEMETRY_DIR'] if name in os.environ]
     unit='\n'.join(['[Unit]','Description=Mercury enrolled cloud archive worker',
         'After=network-online.target','StartLimitIntervalSec=0','','[Service]',
         'Type=simple','ExecStart='+command,'Restart=on-failure','RestartSec=30',

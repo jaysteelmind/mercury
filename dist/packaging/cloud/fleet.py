@@ -29,9 +29,10 @@ def paused(state_path):
 def resolve_sources(sources):
     policy(sources)
     home=Path.home()
-    defaults={'audit':Path(os.environ.get('MERCURY_AUDIT_STORE',home/'.local/share/mercury/audit')),
-              'legacy-telemetry':Path(os.environ.get('XDG_DATA_HOME',home/'.local/share'))/'mercury/telemetry'}
-    return [dict(source,path=source.get('path',str(defaults[source['kind']]))) for source in sources]
+    data=Path(os.environ.get('XDG_DATA_HOME') or home/'.local/share')
+    defaults={'audit':Path(os.environ.get('MERCURY_AUDIT_STORE') or home/'.local/share/mercury/audit'),
+              'legacy-telemetry':Path(os.environ.get('MERCURY_TELEMETRY_DIR') or data/'mercury/telemetry')}
+    return policy([dict(source,path=source.get('path') or str(defaults[source['kind']])) for source in sources])
 
 
 def discover(sources):
@@ -81,6 +82,7 @@ def step(config_path,state_path,bootstrap_path=None,send=None,now=None,force=Fal
         send=send or transport
         try:
             if config is None:
+                sources=resolve_sources(grant['sources'])
                 is_lab=grant['schema']=='mercury-cloud-lab-v1'
                 pending_path=config_path.with_name(config_path.name+'.pending')
                 recover_create(pending_path)
@@ -108,7 +110,7 @@ def step(config_path,state_path,bootstrap_path=None,send=None,now=None,force=Fal
                 if decode(response)!=expected: raise ValueError('invalid enrollment receipt')
                 config={'schema':'mercury-cloud-config-v1','endpoint':grant['endpoint'],
                         'device_id':device,'token':pending['token'],'stores':[],
-                        'fleet_sources':resolve_sources(grant['sources'])}
+                        'fleet_sources':sources}
                 create(config_path,canonical(config))
                 pending_path.unlink()
             if paused(state_path): return {'status':'paused'}

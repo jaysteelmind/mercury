@@ -102,6 +102,11 @@ class MacTests(unittest.TestCase):
             self.assertIsNone(background.install(self.config,self.state,runner=lambda *a,**k:calls.append(a)))
         self.assertEqual(calls,[]);self.assertFalse(self.state.exists())
 
+    def test_daemon_preserves_custom_capture_path(self):
+        custom=str(self.root/'capture with spaces')
+        with patch.dict(os.environ,MERCURY_TELEMETRY_DIR=custom):self.install()
+        self.assertEqual(plistlib.loads(self.system['bytes'])['EnvironmentVariables'].get('MERCURY_TELEMETRY_DIR'),custom)
+
     def test_invalid_grant_never_touches_service(self):
         background=importlib.import_module('background');atomic(self.bootstrap,b'{}');calls=[]
         with patch.object(background.sys,'platform','darwin'),self.assertRaises(ValueError):
@@ -164,6 +169,39 @@ class MacTests(unittest.TestCase):
             self.assertEqual(m.read_existing(path,expected),self.system['bytes'])
             for key,value in [('UserName','root'),('Label','foreign'),('KeepAlive',False)]:
                 bad=dict(expected,**{key:value});atomic(path,plistlib.dumps(bad));path.chmod(0o644)
+                with self.subTest(key=key),self.assertRaises(ValueError):m.read_existing(path,expected)
+
+    def test_owned_daemon_allows_interpreter_and_worker_upgrade(self):
+        m=self.module();self.install();expected=plistlib.loads(self.system['bytes'])
+        parent=private_dir(self.root/'daemons');path=parent/'worker.plist'
+        old=copy.deepcopy(expected)
+        old['ProgramArguments'][0]='/previous/runtime/python3.9'
+        old['ProgramArguments'][1]=str(self.state/'worker/releases'/('f'*64)/'worker.py')
+        expected['ProgramArguments'][7]=str(self.config.with_name('cloud-lab.json'))
+        expected['EnvironmentVariables']['MERCURY_TELEMETRY_DIR']=str(self.root/'new capture path')
+        raw=plistlib.dumps(old);atomic(path,raw);path.chmod(0o644)
+        real_stat=Path.stat;real_fstat=os.fstat
+        def owned(info):
+            values=list(info);values[4]=0;return os.stat_result(values)
+        def parent_stat(p,**kw):
+            info=real_stat(p,**kw);return owned(info) if p==parent else info
+        def file_stat(fd):
+            info=real_fstat(fd);return owned(info) if info.st_ino==real_stat(path).st_ino else info
+        with patch.object(Path,'stat',new=parent_stat),patch.object(os,'fstat',new=file_stat):
+            self.assertEqual(m.read_existing(path,expected),raw)
+            for value in ['relative/python3','/python\n3']:
+                bad=copy.deepcopy(old);bad['ProgramArguments'][0]=value
+                atomic(path,plistlib.dumps(bad));path.chmod(0o644)
+                with self.subTest(value=value),self.assertRaises(ValueError):m.read_existing(path,expected)
+            for index,value in [(3,str(self.root/'foreign/cloud.json')),(5,str(self.root/'foreign-state')),
+                                (7,str(self.root/'foreign/cloud-bootstrap.json'))]:
+                bad=copy.deepcopy(old);bad['ProgramArguments'][index]=value
+                atomic(path,plistlib.dumps(bad));path.chmod(0o644)
+                with self.subTest(index=index),self.assertRaises(ValueError):m.read_existing(path,expected)
+            for key,value in [('HOME','/different/home'),('PYTHONPATH','/foreign/modules'),
+                              ('MERCURY_TELEMETRY_DIR','relative/path')]:
+                bad=copy.deepcopy(old);bad['EnvironmentVariables'][key]=value
+                atomic(path,plistlib.dumps(bad));path.chmod(0o644)
                 with self.subTest(key=key),self.assertRaises(ValueError):m.read_existing(path,expected)
 
 

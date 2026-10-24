@@ -42,7 +42,7 @@ my $metadata=dirname(abs_path(__FILE__)).'/runtime-pins.json';
 open my $pins,'<',$metadata or fail('runtime pins missing');
 my $assets=decode_json(do {local $/;<$pins>});close $pins;
 my $asset=$assets->{$key};
-my $base=$ENV{XDG_DATA_HOME}//"$ENV{HOME}/.local/share";
+my $base=length($ENV{XDG_DATA_HOME}//'') ? $ENV{XDG_DATA_HOME} : "$ENV{HOME}/.local/share";
 $base =~ m{\A/} or fail('XDG_DATA_HOME must be absolute');
 my $cache="$base/mercury/runtime";
 my $target=$asset ? "$cache/$asset->{sha256}" : '';

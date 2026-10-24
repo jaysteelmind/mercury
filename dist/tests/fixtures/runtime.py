@@ -41,6 +41,11 @@ class RuntimeTests(unittest.TestCase):
         runtime=Path(first.stdout.strip());self.assertTrue(runtime.is_file())
         self.downloader.unlink();second=self.run_runtime('resolve')
         self.assertEqual(second.returncode,0,second.stderr);self.assertEqual(first.stdout,second.stdout)
+    def test_empty_xdg_data_home_uses_standard_directory(self):
+        self.env['XDG_DATA_HOME']=''
+        result=self.run_runtime()
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertTrue(Path(result.stdout.strip()).is_relative_to(self.home/'.local/share/mercury/runtime'))
     def test_wrong_hash_never_publishes(self):
         self.archive.write_bytes(b'corrupt')
         result=self.run_runtime();self.assertNotEqual(result.returncode,0)
