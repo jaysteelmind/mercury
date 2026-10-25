@@ -7,6 +7,7 @@ import subprocess
 from common import canonical,decode
 from enrollment import lab_config,origin,policy as source_policy
 from local import atomic,locked,open_root,prepare_private_dir,read_at,recover_create
+from cloud_control import unpause
 
 
 def read_profile(path):
@@ -85,13 +86,7 @@ def activate(profile_path,config_path,state_path,app,runner=subprocess.run):
             # The legacy command historically returns success even on a filesystem error.
             if os.path.lexists(Path(source['path'])/'DISABLED') or os.path.lexists(Path(source['path'])/'ENABLING'):
                 raise ValueError('lab source enable incomplete for '+kind+'; administrator recovery required')
-        paused=state_path/'PAUSED'
-        if os.path.lexists(paused):
-            read_private(paused)  # Refuse foreign, linked, or unsafe state.
-            paused.unlink()
-            directory=open_root(state_path)
-            try:os.fsync(directory)
-            finally:os.close(directory)
+        unpause(state_path) # Temporary pauses may clear; local-only always survives activation.
         value={'schema':'mercury-cloud-policy-v1','managed':True,'lab_id':profile['lab_id'],
                'endpoint':profile['endpoint'],'sources':sources}
         atomic(config_path.with_name('cloud-policy.json'),canonical(value))

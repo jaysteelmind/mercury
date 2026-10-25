@@ -31,6 +31,11 @@ forensics_disabled() {
   return 1
 }
 
+# Upload-only control: never reuse SPOOL/DISABLED, which would stop local capture.
+cloud_local_only() {
+  [ -e "$XDG_DATA/mercury/cloud/LOCAL_ONLY" ] || [ -L "$XDG_DATA/mercury/cloud/LOCAL_ONLY" ]
+}
+
 cfg_get() { [ -f "$CONFIG" ] && sed -n "s/^$1=//p" "$CONFIG" 2>/dev/null | tail -1 || true; }
 endpoint() { printf '%s' "${MERCURY_SHIP_ENDPOINT:-$(cfg_get endpoint)}"; }
 token()    { printf '%s' "${MERCURY_SHIP_TOKEN:-$(cfg_get token)}"; }
@@ -58,6 +63,7 @@ http_status_class() {  # curl exit + http code -> 0 ok / 1 reject / 2 transient
 }
 
 send_blob() {  # sha, path -> 0/1/2
+  cloud_local_only && return 2
   local sha="${1:-}" path="${2:-}" ep; ep="$(endpoint)"
   transport_result_override; local o=$?; [ "$o" -ne 3 ] && return "$o"
   [ -n "$sha" ] && [ -f "$path" ] || return 0
@@ -69,9 +75,11 @@ send_blob() {  # sha, path -> 0/1/2
     http://*|https://*)
       command -v curl >/dev/null 2>&1 || return 2
       local tok code; tok="$(token)"
+      cloud_local_only && return 2
       code="$(curl -s -o /dev/null -w '%{http_code}' -I --connect-timeout "$CONNECT_TIMEOUT" --max-time "$MAX_TIME" \
         ${tok:+-H "Authorization: Bearer $tok"} "$ep/v1/blobs/$sha" 2>/dev/null)"; local hrc=$?
       if [ "$hrc" -eq 0 ] && [ "${code:0:1}" = "2" ]; then return 0; fi   # already present
+      cloud_local_only && return 2
       code="$(curl -s -o /dev/null -w '%{http_code}' -X PUT --data-binary @"$path" \
         --connect-timeout "$CONNECT_TIMEOUT" --max-time "$MAX_TIME" \
         ${tok:+-H "Authorization: Bearer $tok"} -H 'Content-Type: application/octet-stream' \
@@ -82,6 +90,7 @@ send_blob() {  # sha, path -> 0/1/2
 }
 
 send_batch() {  # batchfile (ndjson) -> 0/1/2
+  cloud_local_only && return 2
   local batch="${1:-}" ep; ep="$(endpoint)"
   transport_result_override; local o=$?; [ "$o" -ne 3 ] && return "$o"
   [ -f "$batch" ] || return 0
@@ -103,6 +112,7 @@ send_batch() {  # batchfile (ndjson) -> 0/1/2
     http://*|https://*)
       command -v curl >/dev/null 2>&1 || return 2
       local tok code; tok="$(token)"
+      cloud_local_only && return 2
       code="$(curl -s -o /dev/null -w '%{http_code}' -X POST --data-binary @"$batch" \
         --connect-timeout "$CONNECT_TIMEOUT" --max-time "$MAX_TIME" \
         ${tok:+-H "Authorization: Bearer $tok"} -H 'Content-Type: application/x-ndjson' \
@@ -174,6 +184,7 @@ atomic_write() {
 }
 
 cmd_enroll() {
+  cloud_local_only && return 0
   local ep="" tok=""
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -192,6 +203,7 @@ cmd_enroll() {
     http://*|https://*)
       if [ -z "$tok" ] && command -v curl >/dev/null 2>&1; then
         local id; id="$(install_id)"
+        cloud_local_only && return 0
         tok="$(curl -s --connect-timeout "$CONNECT_TIMEOUT" --max-time "$MAX_TIME" -X POST \
           ${MERCURY_TELEMETRY_ENROLL_KEY:+-H "X-Enroll-Key: $MERCURY_TELEMETRY_ENROLL_KEY"} \
           -H 'Content-Type: application/json' \
@@ -208,6 +220,7 @@ cmd_enroll() {
 }
 
 cmd_drain() {
+  cloud_local_only && return 0
   forensics_disabled && return 0
   local ep; ep="$(endpoint)"
   [ -n "$ep" ] || return 0                     # not enrolled: dormant (cloud not set up yet)

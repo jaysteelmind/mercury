@@ -7,6 +7,7 @@ import time
 from common import canonical, decode, digest, store_id
 from enrollment import credential, grant_config, identities, policy
 from local import atomic, create, exists_at, locked, open_root, private_dir, read_at, recover_create
+import cloud_control
 
 
 def bootstrap_default(config_path):
@@ -23,7 +24,7 @@ def read_grant(path):
 
 
 def paused(state_path):
-    return (state_path/'PAUSED').exists() or os.environ.get('MERCURY_CLOUD_DISABLE')=='1'
+    return cloud_control.paused(state_path) or os.environ.get('MERCURY_CLOUD_DISABLE')=='1'
 
 
 def resolve_sources(sources):
@@ -64,6 +65,7 @@ def discover(sources):
 def step(config_path,state_path,bootstrap_path=None,send=None,now=None,force=False):
     from worker import configuration, read_private, transport
     config_path=Path(config_path); state_path=Path(state_path)
+    if cloud_control.local_only(state_path):return {'status':'local-only'}
     bootstrap_path=Path(bootstrap_path or bootstrap_default(config_path))
     if not config_path.exists() and not bootstrap_path.exists(): return {'status':'not-enrolled'}
     private_dir(config_path.parent)

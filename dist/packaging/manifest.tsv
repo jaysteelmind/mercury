@@ -38,6 +38,7 @@ local-state	prefix	sessions/	archived local sessions (S3b namespace)
 local-state	exact	.mercury-home	v2 home layout marker; never exported
 local-state	exact	.mercury-home.lock	registration lock of a v2 home (kernel-guarded, never unlinked); never exported
 local-state	exact	.discovery.lock	persistent discovery responder lock for this home; never exported
+local-state	exact	.claude/scheduled_tasks.lock	local scheduled-task coordination lock; never exported
 local-state	prefix	.migrate/	layout migration journal (S3c); never exported
 collaboration-history	prefix	log/	live agent handoff logs
 collaboration-history	prefix	memory/	local durable collaboration memory

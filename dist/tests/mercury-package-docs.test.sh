@@ -70,6 +70,40 @@ out="$(run "$ROOT/bin/mercury-package" status --source "$WORK/source" --installe
 rm "$WORK/source/.discovery.lock.extra"
 rm "$lock"
 
+# The agent scheduler also keeps a local lock inside the source home. Exclude only
+# this known file, preserve its inode, and retain refusal of nearby unknown state.
+mkdir -p "$WORK/source/.claude"
+scheduler_lock="$WORK/source/.claude/scheduled_tasks.lock"
+printf 'private scheduler lock sentinel\n' > "$scheduler_lock"
+scheduler_inode="$(perl -e 'print((lstat($ARGV[0]))[1])' "$scheduler_lock")"
+for manifest in packaging/manifest.tsv templates/workspace/generic/packaging/manifest.tsv; do
+  out="$(run "$ROOT/bin/mercury-package" classify --source "$WORK/source" --manifest "$WORK/source/$manifest" 2>&1)"; rc=$?
+  [ "$rc" -eq 0 ] && printf '%s\n' "$out" | awk -F '\t' '$1=="local-state" && $2==".claude/scheduled_tasks.lock" {found=1} END {exit !found}' \
+    && ok "scheduler-lock-local-state-$manifest" || no "scheduler-lock-local-state-$manifest" "$out"
+done
+out="$(run "$ROOT/bin/mercury-package" compare --source "$WORK/source" --reference "$WORK/migrated" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -q 'COMPARE result=same' \
+  && ok scheduler-lock-does-not-trigger-update || no scheduler-lock-does-not-trigger-update "$out"
+out="$(run "$ROOT/bin/mercury-package" prepare --source "$WORK/source" --output "$WORK/prepared-with-scheduler" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && [ -f "$WORK/prepared-with-scheduler/bin/mercury" ] && [ ! -e "$WORK/prepared-with-scheduler/.claude" ] \
+  && ok scheduler-lock-excluded-from-installation || no scheduler-lock-excluded-from-installation "$out"
+out="$(run "$ROOT/bin/mercury-package" status --source "$WORK/source" --installed "$WORK/prepared" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -q 'STATUS result=up-to-date' \
+  && ok scheduler-lock-does-not-refuse-source-update || no scheduler-lock-does-not-refuse-source-update "$out"
+[ "$(cat "$scheduler_lock")" = 'private scheduler lock sentinel' ] && [ "$(perl -e 'print((lstat($ARGV[0]))[1])' "$scheduler_lock")" = "$scheduler_inode" ] \
+  && ok scheduler-lock-content-and-inode-preserved || no scheduler-lock-content-and-inode-preserved
+for nearby in scheduled_tasks.lock.extra settings.json; do
+  printf 'unclassified private state\n' > "$WORK/source/.claude/$nearby"
+  out="$(run "$ROOT/bin/mercury-package" status --source "$WORK/source" --installed "$WORK/prepared" 2>&1)"; rc=$?
+  [ "$rc" -eq 3 ] && printf '%s\n' "$out" | grep -Fq "UNCLASSIFIED" && printf '%s\n' "$out" | grep -Fq ".claude/$nearby" \
+    && ok "scheduler-nearby-file-refused-$nearby" || no "scheduler-nearby-file-refused-$nearby" "$out"
+  out="$(run "$ROOT/bin/mercury-package" classify --source "$WORK/source" --manifest "$WORK/source/templates/workspace/generic/packaging/manifest.tsv" 2>&1)"; rc=$?
+  [ "$rc" -ne 0 ] && printf '%s\n' "$out" | awk -F '\t' -v p=".claude/$nearby" '$1=="UNCLASSIFIED" && $2==p {found=1} END {exit !found}' \
+    && ok "scheduler-template-nearby-file-refused-$nearby" || no "scheduler-template-nearby-file-refused-$nearby" "$out"
+  rm "$WORK/source/.claude/$nearby"
+done
+rm "$scheduler_lock"
+
 printf 'Changed application template\n' >> "$WORK/migrated/templates/workspace/generic/locks/README.md"
 out="$(run "$ROOT/bin/mercury-package" compare --source "$WORK/source" --reference "$WORK/migrated" 2>&1)"; rc=$?
 [ "$rc" -eq 1 ] && printf '%s\n' "$out" | grep -q 'templates/workspace/generic/locks/README.md' \

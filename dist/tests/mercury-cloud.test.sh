@@ -8,3 +8,4 @@ PYTHONDONTWRITEBYTECODE=1 python3 "$TEST_DIR/fixtures/delivery.py" "$TEST_DIR/..
 PYTHONDONTWRITEBYTECODE=1 python3 "$TEST_DIR/fixtures/macos.py" "$TEST_DIR/.."
 PYTHONDONTWRITEBYTECODE=1 python3 "$TEST_DIR/fixtures/turnkey.py" "$TEST_DIR/.."
 PYTHONDONTWRITEBYTECODE=1 python3 "$TEST_DIR/fixtures/runtime.py" "$TEST_DIR/.."
+PYTHONDONTWRITEBYTECODE=1 python3 "$TEST_DIR/fixtures/cloud-control.py" "$TEST_DIR/.."

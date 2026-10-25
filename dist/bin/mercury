@@ -1860,6 +1860,12 @@ while [ $# -gt 0 ]; do
 done
 
 case "${1:-}" in
+  --cloud)
+    shift
+    [ $# -eq 0 ] || die_usage "--cloud accepts no arguments"
+    warn_unused_launch_profile
+    exec_resolved_env "$SOURCE_ROOT/bin/mercury-cloud" enable
+    ;;
   --help|-h)
     usage
     exit 0

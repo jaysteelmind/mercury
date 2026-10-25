@@ -3,7 +3,7 @@
 set -euo pipefail
 SELF_DIR="$(cd "$(dirname "$(perl -e 'use Cwd "realpath"; print realpath($ARGV[0])' -- "${BASH_SOURCE[0]}")")" && pwd -P)"
 mode=resolve
-for arg in "$@"; do case "$arg" in activate-lab|complete-setup) mode=ensure ;; esac; done
+for arg in "$@"; do case "$arg" in activate-lab|complete-setup|enable) mode=ensure ;; esac; done
 runtime="$SELF_DIR/../packaging/cloud/runtime.pl"
 if [ "$mode" = ensure ]; then
   python="$(perl "$runtime" resolve 2>/dev/null)" || {

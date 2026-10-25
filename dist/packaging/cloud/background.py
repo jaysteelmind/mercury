@@ -27,7 +27,7 @@ def install(config_path,state_path,runner=subprocess.run,bootstrap_path=None,pre
     else: read_grant(bootstrap_path)
     state_path=private_dir(Path(state_path).absolute())
     source=Path(__file__).resolve().parent
-    names=['common.py','local.py','exporter.py','worker.py','background.py','background_macos.py','enrollment.py','fleet.py','managed.py','provision.py']
+    names=['common.py','local.py','cloud_control.py','exporter.py','worker.py','background.py','background_macos.py','enrollment.py','fleet.py','managed.py','provision.py']
     contents={name:(source/name).read_bytes() for name in names}
     version=digest(b''.join(name.encode()+b'\0'+contents[name] for name in names))
     release=private_dir(state_path/'worker/releases'/version)

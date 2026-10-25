@@ -7,6 +7,17 @@ that authorization is present. A generic package contains no fleet credential an
 collection on. The destination, enrollment and progress are visible through
 `mercury cloud status`; ordinary enrollments support persistent pause/resume. Managed lab
 policy locks ordinary disable/pause commands, with administrator recovery described below.
+The account's local-only control overrides cloud uploading while leaving collection active:
+select the dashboard CHECKS row (normally row 6) and press lowercase `d`. Only its dot
+turns red. This choice survives restarts and install/update; `mercury cloud status` reports
+`local-only`. `mercury --cloud` explicitly enables uploads again after successful service
+preparation. Failed preparation leaves uploads off. Ordinary `resume`, `complete-setup`
+and install/update do not undo this choice. No records, credentials or upload checkpoints
+are removed; re-enabling continues the retained backlog. Requests already in flight when
+disabled may finish, but subsequent enrollment and upload requests are stopped.
+The choice is account-wide in the cloud state directory (`LOCAL_ONLY`, with `PAUSED` for
+compatibility with an older running worker); preserve these files with the rest of that state.
+It applies to this account's default state pair, not independently configured `--state` workers.
 The archive can contain full conversations, project paths and raw captured output. Give archive
 read access only to the administrators authorized to access those records.
 

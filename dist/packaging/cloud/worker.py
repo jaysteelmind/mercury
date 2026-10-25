@@ -20,6 +20,7 @@ from common import BatchCapacityError, MANIFEST_BYTES, canonical, decode, digest
 from exporter import Pack, SourceBusyError, export_audit, export_legacy
 from local import atomic, check, exists_at, open_root, private_dir, read_at
 from provision import AuthorizationRequired
+import cloud_control
 
 
 def defaults():
@@ -130,14 +131,14 @@ def upload_pending(config,source,pending,send,state_path):
         sha=chunk['sha256']
         try:
             source_allowed(source)
-            if (state_path/'PAUSED').exists(): raise ValueError('archive paused')
+            if cloud_control.paused(state_path): raise ValueError('archive paused')
             code,_=send(config,'HEAD',base+'/objects/'+sha)
             if code==404:
                 content=read_private(pending/'objects'/sha)
                 if len(content)!=chunk['size'] or digest(content)!=sha: raise ValueError('pending object is damaged')
                 if not budget.reserve(len(content),stop) or stop.is_set(): return
                 source_allowed(source)
-                if (state_path/'PAUSED').exists(): raise ValueError('archive paused')
+                if cloud_control.paused(state_path): raise ValueError('archive paused')
                 code,response=send(config,'PUT',base+'/objects/'+sha,content)
                 if code not in {200,201}: raise ValueError('archive object request failed: HTTP '+str(code))
                 if decode(response)!={'sha256':sha,'size':len(content)}: raise ValueError('invalid object receipt')
@@ -152,7 +153,7 @@ def upload_pending(config,source,pending,send,state_path):
     # Account for the final slot too, so even a single-chunk batch observes the rate cap.
     budget.reserve(0,stop)
     source_allowed(source)
-    if (state_path/'PAUSED').exists(): raise ValueError('archive paused')
+    if cloud_control.paused(state_path): raise ValueError('archive paused')
     code,response=send(config,'PUT',base+'/batches/'+batch,data)
     if code not in {200,201}: raise ValueError('archive batch request failed: HTTP '+str(code))
     expected=receipt(config['device_id'],source['kind'],source['store_id'],batch,manifest)
@@ -191,6 +192,7 @@ def stage_pending(config,source,entry,pending):
 
 
 def run_once(config_path,state_path,send=None,force=False):
+    if cloud_control.local_only(state_path):return {'status':'local-only'}
     config=configuration(config_path)
     state_path=private_dir(state_path)
     lock=os.open(state_path/'.lock',os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
@@ -205,7 +207,7 @@ def run_once(config_path,state_path,send=None,force=False):
             if state.get('schema')!='mercury-cloud-state-v1' or state.get('binding')!=binding:
                 raise ValueError('cloud identity/destination changed; use a separate state directory for a new destination')
         else: state={'schema':'mercury-cloud-state-v1','binding':binding,'stores':{}}
-        if (state_path/'PAUSED').exists():
+        if cloud_control.paused(state_path):
             state['status']='paused'; atomic(state_path/'state.json',canonical(state)); return state
         private_dir(state_path/'pending')
         # A killed exporter can leave incomplete staging, never an acknowledged checkpoint.
@@ -266,13 +268,37 @@ def main():
     parser.add_argument('--state',type=Path,default=state_default)
     parser.add_argument('--bootstrap',type=Path)
     parser.add_argument('--profile',type=Path)
-    parser.add_argument('command',choices=['once','run','status','pause','resume','install-service','activate-lab','complete-setup','allow-disable','policy'])
+    parser.add_argument('command',choices=['once','run','status','pause','resume','install-service','activate-lab','complete-setup','allow-disable','policy','local-only','enable'])
     args=parser.parse_args()
+    if args.command=='local-only':
+        cloud_control.disable(args.state);return
+    # Off is useful even with no enrollment, damaged credentials or stale setup.
+    if cloud_control.local_only(args.state) and args.command=='status':
+        print(json.dumps({'status':'local-only','local_only':True,'paused':True},indent=2));return
     from fleet import bootstrap_default, read_grant, step
     args.bootstrap=args.bootstrap or bootstrap_default(args.config)
     from managed import activate,allow_disable,policy,read_profile
     app=Path(__file__).resolve().parents[2]
     setup_path=args.state/'setup.json'
+    if args.command=='enable':
+        generation=cloud_control.disable(args.state,existing=True)
+        profile=args.profile or app/'packaging/cloud/lab-profile.json'
+        if not profile.exists():profile=args.config.with_name('cloud-lab.json')
+        if profile.exists():activate(profile,args.config,args.state,app)
+        elif not args.config.exists() and not args.bootstrap.exists():
+            raise ValueError('cloud enrollment is not configured; install a lab profile before mercury --cloud')
+        from background import install
+        # Preparation starts the new worker while the durable markers still gate it.
+        # A failed setup or a newer disable must leave the account local-only.
+        bootstrap=bootstrap_default(args.config) if profile.exists() else args.bootstrap
+        if install(args.config,args.state,bootstrap_path=bootstrap,prepare=True) is None:
+            raise ValueError('cloud service was not prepared; local-only retained')
+        if os.path.lexists(setup_path):
+            read_private(setup_path);setup_path.unlink()
+        cloud_control.enable_after(args.state,generation)
+        print('Cloud uploads enabled; background enrollment and transfer will resume.');return
+    if cloud_control.local_only(args.state) and args.command in {'install-service','complete-setup'}:
+        print('Cloud uploads are local-only; use mercury --cloud to enable.');return
     setup=decode(read_private(setup_path)) if os.path.lexists(setup_path) else None
     if setup is not None and (not isinstance(setup,dict) or set(setup)!={'schema','status','app','command','profile','profile_hash'} or
             setup.get('schema')!='mercury-cloud-setup-v1' or setup.get('status')!='authorization-required' or
@@ -300,6 +326,8 @@ def main():
         profile_hash=digest(canonical(read_profile(profile)))
         result=activate(profile,args.config,args.state,app)
         print(json.dumps(result,indent=2))
+        if cloud_control.local_only(args.state):
+            print('Local capture active; cloud uploads remain local-only.');return
         from background import install
         try:install(args.config,args.state,prepare=True)
         except AuthorizationRequired:
@@ -345,16 +373,14 @@ def main():
         if args.command=='pause':allow_disable(args.config)
         private_dir(args.state)
         if args.command=='pause': atomic(args.state/'PAUSED',b'paused\n')
-        else:
-            try: (args.state/'PAUSED').unlink()
-            except FileNotFoundError: pass
+        else:cloud_control.unpause(args.state,explicit=True)
         print('Cloud archive '+('paused' if args.command=='pause' else 'resumed')); return
     while True:
         result=step(args.config,args.state,args.bootstrap)
-        if args.config.exists() and result.get('status') not in {'paused','not-enrolled'}:
+        if args.config.exists() and result.get('status') not in {'paused','local-only','not-enrolled'}:
             result=run_once(args.config,args.state)
         if args.command=='once': print(json.dumps(result,indent=2)); return
-        config=configuration(args.config) if args.config.exists() else {}
+        config=configuration(args.config) if args.config.exists() and not cloud_control.local_only(args.state) else {}
         time.sleep(5 if result.get('status') in {'working','source-busy'} else config.get('poll_seconds',60))
 
 

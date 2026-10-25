@@ -99,6 +99,11 @@ sub draw {
  if($total>$max && $max>0){$out.=($unicode?'…':'~');$remaining--}return ($out,$remaining);
 }
 sub row_kind {my $id=$_[0]//'';$id =~ s/:\d+$//;return $id}
+sub cloud_local_only {
+ my $data=$ENV{XDG_DATA_HOME}||(($ENV{HOME}//'').'/.local/share');
+ my $marker="$data/mercury/cloud/LOCAL_ONLY";
+ return -e $marker || -l $marker;
+}
 # 2026-09-23 — protocol_version: 1: release status stays bound to the running snapshot.
 sub update_label {
  my($s,$stale)=@_;return ('','muted') unless $version =~ /^v[0-9]+(?:\.[0-9]+){1,3}$/;
@@ -170,7 +175,7 @@ sub render {
   my $index=$1;my($l,$r)=$unicode?('◀ ',' ▶'):('< ',' >');
   $team[$index]=[piece($limit>=36?'ROLES ':'','muted'),piece($l,'cyan'),piece($ui->{pending},'white'),piece($r,'cyan')];
  }
- my $evidence=sub{my($label,$v)=@_;return [piece("$dot ",$tone->($v->{tone})),piece("$label ",'muted'),piece($v->{label},$tone->($v->{tone}))]};
+ my $evidence=sub{my($label,$v)=@_;return [piece("$dot ",$label eq 'CHECKS' && cloud_local_only()?'red':$tone->($v->{tone})),piece("$label ",'muted'),piece($v->{label},$tone->($v->{tone}))]};
  my @evidence_parts=($evidence->('CHECKS',$checks),$evidence->('REVIEW',$review));
  my @evidence=$paired->(@evidence_parts);
  my (@body,@ids);if($height>=7){push @body,\@repo_parts;push @ids,'repo'}
@@ -213,7 +218,8 @@ sub render {
 }
 my $json=JSON::PP->new->utf8->canonical;my $state;my ($last_draw,$last_received)=('',0);
 # Row navigation. Up/Down select a row, Left/Right step through that row's options, y applies, Esc leaves.
-# Nothing changes without y. A row control is {begin, options, text, apply}; begin captures the
+# Option changes require y; d on CHECKS directly selects persistent local-only capture.
+# A row control is {begin, options, text, apply}; begin captures the
 # current value (and any revision) when the Operator first steps, so apply can refuse stale changes.
 my ($sel,$pending,$ctl,$touched,$notice)=(undef,undef,{},0,undef);
 my $operation;my $last_exit_watch=0;my($force_selected,$force_visible,$force_error)=(0,0,'');
@@ -318,6 +324,11 @@ sub handle_keys {
   }
   if($inbuf =~ s/^\e//){escape_action();next}
   my $k=substr($inbuf,0,1,'');
+  if($k eq 'd' && !$operation && ($sel//'') eq 'evidence:0' && visible()){
+   my($rc,$out)=run_control('mercury-cloud','local-only');
+   say_notice('CHANGE REFUSED','red',first_line($out)) if $rc!=0;
+   # The dot reads the durable marker on every frame, without changing collector evidence.
+  }
   if($k eq 'y' || $k eq 'Y'){
    if(!$operation){apply()}
    else {
