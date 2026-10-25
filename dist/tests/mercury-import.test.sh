@@ -305,7 +305,7 @@ DOC_STARTUP="$ROOT/templates/workspace/generic/STARTUP.md"
 DOC_README="$ROOT/templates/workspace/generic/README.md"
 [ -f "$ROOT/STARTUP.md" ] && DOC_STARTUP="$ROOT/STARTUP.md"
 [ -f "$ROOT/README.md" ] && DOC_README="$ROOT/README.md"
-sec="$(awk '/[Ii]mport/{f=1} f' "$DOC_STARTUP" 2>/dev/null | head -60)"
+sec="$(awk '/^## Project import([[:space:]]|$)/ { f=1; next } f && /^## / { exit } f { print }' "$DOC_STARTUP" 2>/dev/null)"
 grep -qi 'project import' "$DOC_STARTUP" \
   && echo "$sec" | grep -qi 'template' \
   && echo "$sec" | grep -qi 'mercury import' \

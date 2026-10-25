@@ -43,7 +43,8 @@ with tempfile.TemporaryDirectory(prefix='mercury-form-') as tmp:
     request = dict(project_name='Café test', repo_dir=str(repo), first_job='Inspect first.\nDo not deploy.',
                    investigation_dir=str(docs), reference_url='https://example.org/docs?q=a&b=2',
                    special_instructions='Preserve original files.\nNever upload private documents.',
-                   lead='codex', reviewer='claude-code')
+                   lead='codex', reviewer='claude-code', cybersecurity='no',
+                   cybersecurity_name='', cybersecurity_intent='')
 
     def call(*args, data=None, extra=None):
         return subprocess.run(args, input=data, text=True, capture_output=True,
@@ -118,11 +119,11 @@ with tempfile.TemporaryDirectory(prefix='mercury-form-') as tmp:
     p = validate({**request, 'investigation_dir': str(fifo)})
     check('investigation mentions are retained without opening special files', p.returncode == 0 and json.loads(p.stdout)['investigation_dir'] == str(fifo))
 
-    def terminal(argv):
+    def terminal(argv, capture_json=False):
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 28, 100, 0, 0))
         before = termios.tcgetattr(slave)
-        proc = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave, env=env, cwd=h)
+        proc = subprocess.Popen(argv, stdin=slave, stdout=subprocess.PIPE if capture_json else slave, stderr=slave, env=env, cwd=h)
         return proc, master, slave, before
 
     def read_until(proc, fd, needle, seconds=12):
@@ -171,6 +172,22 @@ with tempfile.TemporaryDirectory(prefix='mercury-form-') as tmp:
     rc, _ = finish(proc, fd, slave, before)
     check('termination restores terminal and cancels', rc == 130)
 
+    # Yes details are required in the terminal, and switching back to No drops hidden drafts.
+    proc, fd, slave, before = terminal(['perl', str(helper), 'form'], capture_json=True)
+    read_until(proc, fd, b'INJECT')
+    os.write(fd, b'Example\trepo\tDocument app\t\t\t\t ')
+    read_until(proc, fd, b'Cybersecurity project: Yes')
+    os.write(fd, b'\tExample company\t\t\t\r')
+    read_until(proc, fd, b'cybersecurity_intent is required')
+    os.write(fd, b'\x1b[Z\x1b[ZReview our app')
+    os.write(fd, b'\x1b[Z\x1b[Z ')
+    read_until(proc, fd, b'Cybersecurity project: No')
+    os.write(fd, b'\t\t\r')
+    rc, _ = finish(proc, fd, slave, before)
+    submitted = json.loads(proc.stdout.read()); proc.stdout.close()
+    check('Yes-to-No submission discards hidden drafts', rc == 0 and submitted['cybersecurity'] == 'no'
+          and submitted['cybersecurity_name'] == '' and submitted['cybersecurity_intent'] == '', submitted)
+
     # Launch through the real menu with a recording tmux stand-in; no live agents.
     shim = h/'shim'
     shim.mkdir()
@@ -199,14 +216,16 @@ if sys.argv[1] == '-V': print('tmux 3.4')
     os.write(fd, b'0\r')
     read_until(proc, fd, b'INJECT')
     # Empty INJECT validates instead of launching; Shift-Tab returns to name.
-    os.write(fd, b'\t'*7 + b'\r')
+    os.write(fd, b'\t'*8 + b'\r')
     read_until(proc, fd, b'required')
-    os.write(fd, b'\x1b[Z'*7)
+    os.write(fd, b'\x1b[Z'*8)
     def paste(s):
         os.write(fd, b'\x1b[200~' + s.encode() + b'\x1b[201~')
     for key in ['project_name','repo_dir','first_job','investigation_dir','reference_url','special_instructions']:
         paste(request[key])
         os.write(fd, b'\t')
+    read_until(proc, fd, b'Cybersecurity project: No')
+    os.write(fd, b'\t')  # Keep the explicit No choice, then move to roles.
     os.write(fd, b' ')  # Claude default -> Codex lead, Claude reviewer
     os.write(fd, b'\t\r')
     rc, out = finish(proc, fd, slave, before)
@@ -221,13 +240,17 @@ if sys.argv[1] == '-V': print('tmux 3.4')
     cmds = [x[-1].splitlines()[1] for x in calls if x[0] == 'respawn-pane']
     panes = {}
     for cmd in cmds:
-        argv = shlex.split(cmd)
+        try:
+            argv = shlex.split(cmd)
+        except ValueError as error:
+            raise AssertionError("launch command parsing failed: " + repr(cmd)) from error
         if not any(x.startswith('MERCURY_AGENT=') for x in argv): continue
         bindings = dict(x.split('=',1) for x in argv if x.startswith('MERCURY_') and '=' in x)
         panes[bindings['MERCURY_AGENT']] = (bindings, argv[-1])
     check('lead and reviewer have matched prompts', 'registration lead' in panes['codex'][1] and
           'reviewer' in panes['claude-code'][1] and 'Do not register' in panes['claude-code'][1])
     check('lead instructed to interpret all context without blocking registration', 'Interpret all fields' in panes['codex'][1] and 'Do not delay registration' in panes['codex'][1])
+    check('both agents receive explicit non-cybersecurity context', all('not cybersecurity-related' in pane[1] for pane in panes.values()))
     check('raw form text never becomes shell commands', not (h/'SHOULD_NOT_EXIST').exists() and
           all(request['special_instructions'] not in cmd for cmd in cmds))
     def finalize(agent, name='Café test', path=str(repo)):
@@ -242,12 +265,15 @@ if sys.argv[1] == '-V': print('tmux 3.4')
     check('lead finalizes same record with all durable context', p.returncode == 0 and 'state: ready' in brief and
           all(request[k] in brief for k in ['project_name','repo_dir','first_job','investigation_dir','reference_url','special_instructions']) and
           'Lead: codex' in brief and 'Reviewer: claude-code' in brief and 'hard rules' in brief, p.stderr+brief)
+    check('No declaration persists in durable brief', '## Project Purpose' in brief and 'not cybersecurity-related' in brief)
     check('request survives finalization for evidence', json.loads(saved.read_text()) == request)
     p = finalize('codex')
     check('second finalization refuses', p.returncode != 0)
     # Exercise the opposite real launch routing with a minimal form and Claude as lead.
     minimal = dict(project_name='Second project', repo_dir=str(h/'new repository'), first_job='Write a plan.',
-                   investigation_dir='~/sparkqwen38.md', reference_url='', special_instructions='', lead='claude-code', reviewer='codex')
+                   investigation_dir='~/sparkqwen38.md', reference_url='', special_instructions='', lead='claude-code', reviewer='codex',
+                   cybersecurity='yes', cybersecurity_name="Example company ' $(touch SHOULD_NOT_EXIST)",
+                   cybersecurity_intent='Review and patch our own application.')
     (h/'tmux.jsonl').unlink()
     baseline = sorted(x.name for x in projects.iterdir())
     proc, fd, slave, before = terminal(['bash', str(src/'bin/mercury')])
@@ -258,6 +284,11 @@ if sys.argv[1] == '-V': print('tmux 3.4')
         paste('create a new folder ~/new repository' if key == 'repo_dir' else
               '~/sparkqwen38.md' if key == 'investigation_dir' else minimal[key])
         os.write(fd, b'\t')
+    os.write(fd, b' ')  # Yes reveals the two required purpose fields.
+    read_until(proc, fd, b'Cybersecurity project: Yes')
+    os.write(fd, b'\t')
+    paste(minimal['cybersecurity_name']); os.write(fd, b'\t')
+    paste(minimal['cybersecurity_intent']); os.write(fd, b'\t')
     os.write(fd, b'\t\r')
     rc, out = finish(proc, fd, slave, before)
     check('form launches with creation wording and investigation document', rc == 0, out)
@@ -271,24 +302,28 @@ if sys.argv[1] == '-V': print('tmux 3.4')
         bindings = dict(x.split('=',1) for x in argv if x.startswith('MERCURY_') and '=' in x)
         if 'MERCURY_AGENT' in bindings: panes[bindings['MERCURY_AGENT']] = (bindings, argv[-1])
     check('Claude lead and Codex reviewer prompts swapped', 'registration lead' in panes['claude-code'][1] and 'Do not register' in panes['codex'][1])
+    check('both agents receive cybersecurity purpose literally', all(minimal['cybersecurity_intent'] in pane[1] and 'Example company' in pane[1] and 'not authorization' in pane[1] for pane in panes.values()))
+    check('purpose text is never executed', not (h/'SHOULD_NOT_EXIST').exists())
     p = call('bash', str(src/'bin/mercury'), 'add-project', minimal['project_name'], minimal['repo_dir'], extra=panes['claude-code'][0])
     check('missing repository still requires lead to create it', p.returncode != 0 and not Path(minimal['repo_dir']).exists())
     Path(minimal['repo_dir']).mkdir()
     p = call('bash', str(src/'bin/mercury'), 'add-project', minimal['project_name'], minimal['repo_dir'], extra=panes['claude-code'][0])
     brief2 = (second/'project.md').read_text()
     check('Claude finalizes minimal form without invented rules', p.returncode == 0 and 'Lead: claude-code' in brief2 and 'Reviewer: codex' in brief2 and 'Write a plan.' in brief2 and '## Special Instructions' not in brief2, p.stderr)
+    check('Yes details persist in durable brief', '## Project Purpose' in brief2 and json.dumps(minimal['cybersecurity_name']) in brief2 and minimal['cybersecurity_intent'] in brief2)
     check('investigation document text persisted verbatim and file preserved', '~/sparkqwen38.md' in brief2 and 'Investigation Material' in brief2 and document.read_text() == '# Spark investigation\nPreserve this document.\n')
     # Competition is a third selection, with registration clerical work separate from team roles.
     (h/'tmux.jsonl').unlink()
     baseline = sorted(x.name for x in projects.iterdir())
     competition_repo = h/'competition repo'
     competition = {**minimal, 'project_name':'Competition project', 'repo_dir':'Choose a suitable folder for the competition project',
-                   'lead':'competition', 'reviewer':'unassigned'}
+                   'lead':'competition', 'reviewer':'unassigned', 'cybersecurity':'no',
+                   'cybersecurity_name':'', 'cybersecurity_intent':''}
     proc, fd, slave, before = terminal(['bash', str(src/'bin/mercury')])
     read_until(proc, fd, b'Number ['); os.write(fd,b'0\r'); read_until(proc,fd,b'INJECT')
     for key in ['project_name','repo_dir','first_job','investigation_dir','reference_url','special_instructions']:
         paste(competition[key]); os.write(fd,b'\t')
-    os.write(fd,b'  ')
+    os.write(fd,b'\t  ')
     read_until(proc,fd,b'Competition: both roles unassigned')
     os.write(fd,b'\t\r')
     rc,out=finish(proc,fd,slave,before)
@@ -302,6 +337,7 @@ if sys.argv[1] == '-V': print('tmux 3.4')
         argv=shlex.split(x[-1].splitlines()[1]); bindings=dict(x.split('=',1) for x in argv if x.startswith('MERCURY_') and '=' in x)
         if 'MERCURY_AGENT' in bindings: panes[bindings['MERCURY_AGENT']]=(bindings,argv[-1])
     check('both prompts require competition without assigning lead',all('Neither agent is lead or reviewer' in p[1] and 'mercury team guide' in p[1] for p in panes.values()))
+    check('Competition passes purpose to both agents', all('not cybersecurity-related' in p[1] for p in panes.values()))
     check('only bootstrap registrar creates repository', 'bootstrap registrar' in panes['claude-code'][1] and 'Do not register' in panes['codex'][1])
     competition_repo.mkdir()
     p=call('bash',str(src/'bin/mercury'),'add-project',competition['project_name'],str(competition_repo),extra=panes['codex'][0])
@@ -313,4 +349,7 @@ if sys.argv[1] == '-V': print('tmux 3.4')
     p = call('bash', str(src/'bin/mercury'), '--select', '4')
     commands = (h/'tmux.jsonl').read_text()
     check('returning launch reads saved brief rather than replaying registration', p.returncode == 0 and str(second/'project.md') in commands and 'registration lead' not in commands, p.stderr)
+    returning_calls = [json.loads(line) for line in commands.splitlines()]
+    returning_prompts = [call[-1].replace('\\ ', ' ') for call in returning_calls if call[0] == 'respawn-pane' and 'MERCURY_AGENT=' in call[-1]]
+    check('returning agents read current purpose rather than stale registration', len(returning_prompts) == 2 and all('Project Purpose' in prompt and 'later Operator clarifications' in prompt and minimal['cybersecurity_intent'] not in prompt for prompt in returning_prompts))
 print(f'{passed} passed, 0 failed')

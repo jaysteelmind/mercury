@@ -118,4 +118,5 @@ for d in locks tasks; do
     && ok "fresh-project-gets-$d-template" || no "fresh-project-gets-$d-template"
 done
 printf '%s passed, %s failed\n' "$pass" "$fail"
-[ "$fail" -eq 0 ]
+[ "$fail" -eq 0 ] || exit 1
+exec python3 "$ROOT/tests/fixtures/package-classification.py" "$ROOT"

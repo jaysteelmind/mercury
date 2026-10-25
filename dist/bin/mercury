@@ -2164,6 +2164,16 @@ if [ -n "$REGISTRATION_LEAD" ]; then
   fi
 fi
 
+# Initial purpose is a validated Operator declaration. Returning sessions read the current brief,
+# so later clarifications supersede the original registration rather than being silently undone.
+if [ -n "$REGISTRATION_LEAD" ]; then
+  PURPOSE_CONTEXT="$(perl "$SOURCE_ROOT/bin/mercury-register-form" context "$COLLAB/state/registration.json")" || exit 2
+else
+  PURPOSE_CONTEXT="Project Purpose: read the declaration and later Operator clarifications in $COLLAB/project.md. A missing declaration is unspecified; do not infer that the project is or is not cybersecurity-related. Apply the context to the actual requested work, not as authorization or provider approval."
+fi
+P_CLAUDE="$P_CLAUDE $PURPOSE_CONTEXT"
+P_CODEX="$P_CODEX $PURPOSE_CONTEXT"
+
 # Project context exported into BOTH agent processes (not just named in the prompt), so the agents can read
 # the active selection from their environment. First contact carries a permanent provisional record binding.
 # MERCURY_APP names the tree this session runs (for `mercury whoami`); MERCURY_LAUNCH_ID is passed

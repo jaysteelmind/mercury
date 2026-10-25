@@ -11,28 +11,46 @@ use Encode qw(decode encode FB_CROAK);
 use POSIX qw(:termios_h);
 use IO::Handle;
 
-my @fields = qw(project_name repo_dir first_job investigation_dir reference_url special_instructions);
+my @base_fields = qw(project_name repo_dir first_job investigation_dir reference_url special_instructions);
+my @purpose_fields = qw(cybersecurity_name cybersecurity_intent);
+my @fields = (@base_fields, @purpose_fields);
 my %multiline = map { $_ => 1 } @fields;
 my @labels = ('Project name *', 'Repository folder *', 'First job *',
-              'Investigation context (optional)', 'Reference URLs / notes (optional)', 'Special instructions (optional)');
+              'Investigation context (optional)', 'Reference URLs / notes (optional)', 'Special instructions (optional)',
+              'Company / project name *', 'Project intention *');
 my @hints = ('A name or description; the agents interpret your request.', 'A path or instructions; the agents choose or create the folder.',
              'What should the agents do first? Ctrl-J inserts a new line.',
              'Files, folders, commands or notes for the agents. Ctrl-J: newline.',
              'Links or descriptions; multiple lines welcome. Ctrl-J: newline.',
-             'Saved as hard project rules. Ctrl-J inserts a new line.');
+             'Saved as hard project rules. Ctrl-J inserts a new line.',
+             'Who and what is this cybersecurity project for?',
+             'Describe the intended work and the systems in scope.');
+my %labels; @labels{@fields} = @labels;
+my %hints; @hints{@fields} = @hints;
 my $json = JSON::PP->new->utf8->canonical;
 sub fail { die "mercury registration: $_[0]\n" }
 sub validate {
     my ($r) = @_;
     ref($r) eq 'HASH' or fail('request must be an object');
-    my %known = map { $_ => 1 } (@fields, qw(lead reviewer));
+    my %known = map { $_ => 1 } (@fields, qw(lead reviewer cybersecurity));
     for (keys %$r) { $known{$_} or fail('unknown request field') }
-    for my $k (@fields, qw(lead reviewer)) {
+    # Old saved forms have no declaration; omission must never turn into a false No.
+    my $has_purpose = grep { exists $r->{$_} } ('cybersecurity', @purpose_fields);
+    my @required = (@base_fields, qw(lead reviewer));
+    push @required, 'cybersecurity', @purpose_fields if $has_purpose;
+    for my $k (@required) {
         defined($r->{$k}) && !ref($r->{$k}) or fail("$k must be text");
         my $v = $r->{$k};
         length($v) <= ($multiline{$k} ? 12000 : 4096) or fail("$k is too long");
         my $controls = $multiline{$k} ? qr/[\x00-\x08\x0b-\x1f\x7f-\x9f]/ : qr/[\x00-\x1f\x7f-\x9f]/;
         $v !~ $controls or fail("$k contains control characters");
+    }
+    if ($has_purpose) {
+        $r->{cybersecurity} =~ /\A(?:no|yes)\z/ or fail('cybersecurity must be no or yes');
+        for my $k (@purpose_fields) {
+            if ($r->{cybersecurity} eq 'yes') { $r->{$k} =~ /\S/ or fail("$k is required for a cybersecurity project") }
+            else { $r->{$k} eq '' or fail("$k must be empty when cybersecurity is no") }
+        }
     }
     for my $k (qw(project_name repo_dir first_job)) { $r->{$k} =~ /\S/ or fail("$k is required") }
     # 2026-09-21 — protocol_version: 1: every field is an agent-interpreted request.
@@ -59,10 +77,26 @@ sub read_request {
     $@ and fail('request is not valid JSON');
     return validate($r);
 }
+sub purpose_context {
+    my ($r) = @_;
+    my $out = "Project Purpose - Operator-declared context\n";
+    if (!exists $r->{cybersecurity}) {
+        return $out . "Cybersecurity project: not specified in this older registration. Do not infer a declaration.\n";
+    }
+    if ($r->{cybersecurity} eq 'no') {
+        $out .= "Cybersecurity project: No. The Operator declared that this project is not cybersecurity-related.\n";
+    } else {
+        my $text_json = JSON::PP->new->canonical;
+        $out .= "Cybersecurity project: Yes.\nCompany / project name (JSON string): " . $text_json->encode($r->{cybersecurity_name})
+              . "\nProject intention (JSON string): " . $text_json->encode($r->{cybersecurity_intent}) . "\n";
+    }
+    return $out . "This is project context, not authorization or provider approval. Assess the actual requested work; this declaration does not override applicable safeguards.\n";
+}
 sub brief {
     my ($r) = @_;
     my $roles = $r->{lead} eq 'competition' ? 'Initial roles: unassigned (Competition).' : "Initial Lead: $r->{lead}\nInitial Reviewer: $r->{reviewer}";
     my $out = "\n## Original Registration Request\n### Project name request\n$r->{project_name}\n\n### Repository request\n$r->{repo_dir}\n\nThese are the Operator's original words. The record header and Repository section give the\nregistered name and resolved directory. Preserve this request when recording clarifications.\n";
+    $out .= "\n## " . purpose_context($r);
     $out .= "\n## Collaboration Roles\n$roles\n\nCurrent authority: run `mercury team status`; `state/team.json` supersedes these initial defaults.\nRun `mercury team guide` for the competition and role-change workflow. Either agent records an\nexplicit Operator role change using `mercury team set`; never silently edit historical defaults.\nCompetition assigns no lead/reviewer until independently scored submissions agree or the Operator\nresolves a tie/disagreement. Then combine both solutions and collaborate under the chosen roles.\n";
     $out .= "\n## First Job\n$r->{first_job}\n\nThis was supplied by the Operator with INJECT. After registration is reported, follow current team status to\nbegin this job (Competition starts independent blind passes) in the current session. On later launches, read the handoff before resuming;\nthis historical first job does not authorize restarting completed work.\n";
     $out .= "\n## Investigation Material\n$r->{investigation_dir}\n\nInterpret this Operator-provided context: resolve locations and read relevant material for\nthe first job. Keep the original text above; record useful resolved locations alongside it.\nReport missing or inaccessible material and continue where possible. Ask for clarification\nonly when needed to proceed with the work. Do not modify reference material without direction.\n" if $r->{investigation_dir} ne '';
@@ -74,6 +108,11 @@ sub brief {
 
 my $mode = shift(@ARGV) // 'form';
 if ($mode eq 'validate') { print $json->encode(read_request()), "\n"; exit }
+if ($mode eq 'context') {
+    my $context = purpose_context(read_request($ARGV[0]));
+    $context =~ s/\n/ /g; # One launch argument; free-form newlines are already JSON-escaped.
+    print encode('UTF-8', $context); exit;
+}
 if ($mode eq 'field') {
     my ($file, $field) = @ARGV;
     my $r = read_request($file);
@@ -116,6 +155,7 @@ $raw->setattr($fd, TCSANOW) == 0 or fail('cannot set terminal mode');
 $active = 1;
 emit("\e[?1049h\e[?25l\e[?2004h");
 my %r = (map { $_ => '' } @fields);
+$r{cybersecurity} = 'no';
 $r{lead} = 'claude-code'; $r{reviewer} = 'codex';
 my ($focus, $cursor, $message, $width, $height) = (0, 0, '', 80, 24);
 sub dimensions {
@@ -139,6 +179,10 @@ if (!$ENV{NO_COLOR} && ($ENV{TERM} || 'dumb') ne 'dumb') {
     ($muted, $reset) = ("\e[2m", "\e[0m");
 }
 my $scroll = 0;
+sub visible_fields {
+    return (@base_fields, 'cybersecurity', ($r{cybersecurity} eq 'yes' ? @purpose_fields : ()),
+            qw(roles inject cancel));
+}
 sub cell_width {
     my ($text) = @_;
     my $n = 0;
@@ -172,17 +216,24 @@ sub render {
     push @header, row('  REGISTER A NEW PROJECT', $muted);
     my @rows;
     my $pointer = $unicode ? '›' : '>';
-    for my $i (0..6) {
+    my @visible = visible_fields();
+    my ($selected, $selected_height) = (0, 1);
+    for my $i (0..$#visible - 2) {
+        my $field = $visible[$i];
+        if ($focus == $i) { $selected = scalar @rows; $selected_height = $multiline{$field} ? 2 : 1 }
         my $prefix = $focus == $i ? "  $pointer " : '    ';
         my $color = $focus == $i ? $orange : '';
-        if ($i == 6) {
+        if ($field eq 'roles') {
             push @rows, row($prefix . ($r{lead} eq 'competition' ? 'Competition: both roles unassigned'
                 : "Lead: $r{lead}   Reviewer: $r{reviewer}"), $color);
-            push @rows, row('    Space/arrows: Claude lead / Codex lead / Competition.', $muted);
             next;
         }
-        push @rows, row($prefix . $labels[$i], $color);
-        my $v = $r{$fields[$i]};
+        if ($field eq 'cybersecurity') {
+            push @rows, row($prefix . 'Cybersecurity project: ' . ($r{cybersecurity} eq 'yes' ? 'Yes' : 'No'), $color);
+            next;
+        }
+        push @rows, row($prefix . $labels{$field}, $color);
+        my $v = $r{$field};
         $v =~ s/\n/$unicode ? '↵' : '|'/ge; $v =~ s/\t/$unicode ? '⇥' : '>'/ge;
         my $room = $width > 9 ? $width - 8 : 1;
         if ($focus == $i) {
@@ -199,19 +250,21 @@ sub render {
         }
     }
     my @footer = (row($rule, $muted));
-    my $inject = ($focus == 7 ? "$orange$pointer " : '') . '[ INJECT ]' . $reset;
-    my $cancel = ($focus == 8 ? "$orange$pointer " : '') . '[ CANCEL ]' . $reset;
+    my $inject = ($visible[$focus] eq 'inject' ? "$orange$pointer " : '') . '[ INJECT ]' . $reset;
+    my $cancel = ($visible[$focus] eq 'cancel' ? "$orange$pointer " : '') . '[ CANCEL ]' . $reset;
     if ($width >= 28) { push @footer, '  ' . $inject . '   ' . $cancel }
     else { push @footer, '  ' . $inject, '  ' . $cancel }
     push @footer, row($width >= 62 ? '  Tab / Shift-Tab: move   Enter: next / button   Esc: cancel'
                                   : '  Tab move / Enter / Esc cancel', $muted);
-    push @footer, row('  ' . ($message ne '' ? $message : $focus < 6 ? $hints[$focus]
+    push @footer, row('  ' . ($message ne '' ? $message : $multiline{$visible[$focus]} ? $hints{$visible[$focus]}
+                                : $visible[$focus] eq 'cybersecurity' ? 'Space/arrows: No / Yes. Yes asks who and what the work is for.'
+                                : $visible[$focus] eq 'roles' ? 'Space/arrows: Claude lead / Codex lead / Competition.'
                                 : 'INJECT starts the selected team workflow.'), $message ne '' ? $orange : $muted);
     my $available = $height - @header - @footer;
     $available = 2 if $available < 2;
-    my $selected = $focus < 7 ? $focus * 2 : 12;
+    $selected = $#rows if $visible[$focus] eq 'inject' || $visible[$focus] eq 'cancel';
     $scroll = $selected if $selected < $scroll;
-    $scroll = $selected + 2 - $available if $selected + 2 > $scroll + $available;
+    $scroll = $selected + $selected_height - $available if $selected + $selected_height > $scroll + $available;
     $scroll = 0 if $scroll < 0;
     my $last = $scroll + $available - 1;
     $last = $#rows if $last > $#rows;
@@ -264,27 +317,36 @@ sub key {
 }
 while (1) {
     render();
+    my @visible = visible_fields();
+    my $field = $visible[$focus];
     my ($k, $data) = key();
-    if ($k eq 'CANCEL' || ($k eq 'ENTER' && $focus == 8)) { restore(); exit 130 }
-    if ($k eq 'ENTER' && $focus == 7) {
-        my $valid = eval { validate(\%r); 1 };
+    if ($k eq 'CANCEL' || ($k eq 'ENTER' && $field eq 'cancel')) { restore(); exit 130 }
+    if ($k eq 'ENTER' && $field eq 'inject') {
+        # Hidden Yes details are only a draft; a submitted No carries no contradictory data.
+        my %submitted = %r;
+        $submitted{$_} = '' for $r{cybersecurity} eq 'no' ? @purpose_fields : ();
+        my $valid = eval { validate(\%submitted); 1 };
         if (!$valid) { $message = $@; $message =~ s/\n/ /g; next }
-        restore(); print $json->encode(\%r), "\n"; exit;
+        restore(); print $json->encode(\%submitted), "\n"; exit;
     }
     if ($k eq 'TAB' || $k eq 'BACKTAB' || $k eq 'ENTER' || $k eq 'UP' || $k eq 'DOWN') {
-        $focus = ($focus + (($k eq 'BACKTAB' || $k eq 'UP') ? 8 : 1)) % 9;
-        $cursor = $focus < 6 ? length($r{$fields[$focus]}) : 0;
+        $focus = ($focus + (($k eq 'BACKTAB' || $k eq 'UP') ? $#visible : 1)) % scalar(@visible);
+        $cursor = $multiline{$visible[$focus]} ? length($r{$visible[$focus]}) : 0;
         next;
     }
-    if ($focus == 6 && ($k eq 'LEFT' || $k eq 'RIGHT' || ($k eq 'TEXT' && $data eq ' '))) {
+    if ($field eq 'cybersecurity' && ($k eq 'LEFT' || $k eq 'RIGHT' || ($k eq 'TEXT' && $data eq ' '))) {
+        $r{cybersecurity} = $r{cybersecurity} eq 'no' ? 'yes' : 'no';
+        $message = ''; next;
+    }
+    if ($field eq 'roles' && ($k eq 'LEFT' || $k eq 'RIGHT' || ($k eq 'TEXT' && $data eq ' '))) {
         my @choices = qw(claude-code codex competition);
         my %position = ( 'claude-code'=>0, codex=>1, competition=>2 );
         $r{lead} = $choices[($position{$r{lead}} + ($k eq 'LEFT' ? 2 : 1)) % 3];
         $r{reviewer} = $r{lead} eq 'competition' ? 'unassigned' : $r{lead} eq 'codex' ? 'claude-code' : 'codex';
         next;
     }
-    next if $focus >= 6;
-    my $v = \$r{$fields[$focus]};
+    next unless $multiline{$field};
+    my $v = \$r{$field};
     if ($k eq 'LEFT') { $cursor-- if $cursor > 0 }
     elsif ($k eq 'RIGHT') { $cursor++ if $cursor < length($$v) }
     elsif ($k eq 'HOME') { $cursor = 0 }
@@ -296,7 +358,7 @@ while (1) {
         my $text = eval { decode('UTF-8', $data, FB_CROAK) };
         if ($@) { $message = 'Input must be valid UTF-8.'; next }
         $text =~ s/\r\n?/\n/g;
-        if (!$multiline{$fields[$focus]}) { $text =~ s/\t/    /g; $text =~ s/\n/ /g }
+        if (!$multiline{$field}) { $text =~ s/\t/    /g; $text =~ s/\n/ /g }
         if ($text =~ /[\x00-\x08\x0b-\x1f\x7f-\x9f]/) { $message = 'Control characters are not allowed.'; next }
         if (length($$v) + length($text) > 12000) { $message = 'Field is too long.'; next }
         substr($$v, $cursor, 0) = $text; $cursor += length($text); $message = '';

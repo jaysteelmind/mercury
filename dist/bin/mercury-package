@@ -125,33 +125,35 @@ rel_files() {
 # a path shown in a line-oriented report or classification row: control bytes rendered as '?'
 report_path() { printf '%s' "$1" | LC_ALL=C tr '[:cntrl:]' '?'; }
 
+# Match using write_classification's local rule snapshot and conservative component cache.
+# All globs remain candidates; exact/prefix rules retain their original order and Bash semantics.
 classify_path() {
-  local path="$1" class match pattern reason
-  while IFS=$'\t' read -r class match pattern reason; do
-    case "${class:-}" in
-      ''|\#*) continue ;;
+  local path="$1" component="${1%%/*}" i pattern match
+  if [ "$component" != "$candidate_component" ]; then
+    candidate_component="$component"; candidate_rules=""
+    for ((i=0; i<rule_count; i++)); do
+      pattern="${rule_patterns[$i]}"; match="${rule_matches[$i]}"
+      case "$match" in
+        exact) [ "${pattern%%/*}" = "$component" ] || continue ;;
+        prefix)
+          case "$pattern" in
+            */*) [ "${pattern%%/*}" = "$component" ] || continue ;;
+            *) case "$component" in "$pattern"*) ;; *) continue ;; esac ;;
+          esac ;;
+      esac
+      candidate_rules="$candidate_rules $i"
+    done
+  fi
+  for i in $candidate_rules; do
+    pattern="${rule_patterns[$i]}"
+    case "${rule_matches[$i]}" in
+      exact) [ "$path" = "$pattern" ] || continue ;;
+      prefix) case "$path" in "$pattern"*) ;; *) continue ;; esac ;;
+      glob) case "$path" in $pattern) ;; *) continue ;; esac ;;
     esac
-    case "$class" in
-      ship|local-state|collaboration-history|local-profile) ;;
-      *) die "invalid manifest class '$class' for pattern '$pattern'" ;;
-    esac
-    case "$match" in
-      exact)
-        [ "$path" = "$pattern" ] || continue
-        ;;
-      prefix)
-        case "$path" in "$pattern"*) ;; *) continue ;; esac
-        ;;
-      glob)
-        case "$path" in $pattern) ;; *) continue ;; esac
-        ;;
-      *)
-        die "invalid manifest match '$match' for pattern '$pattern'"
-        ;;
-    esac
-    printf '%s\t%s\n' "$class" "${reason:-classified}"
+    classified_class="${rule_classes[$i]}"; classified_reason="${rule_reasons[$i]}"
     return 0
-  done < "$MANIFEST"
+  done
   return 1
 }
 
@@ -206,17 +208,34 @@ validate_ship_links() {
 
 write_classification() {
   local source="$1" out="$2" skip_install_marker="${3:-0}"
-  local path info class reason unclassified=0 total=0 enumeration_status=1
-  : > "$out"
+  local path class match pattern reason unclassified=0 total=0 enumeration_status=1
+  local rule_count=0 candidate_component="" candidate_rules="" classified_class="" classified_reason=""
+  local -a rule_classes=() rule_matches=() rule_patterns=() rule_reasons=()
+  # Read the policy once; malformed rules cannot be hidden behind a successful earlier match.
+  while IFS=$'\t' read -r class match pattern reason; do
+    case "${class:-}" in
+      ''|\#*) continue ;;
+      ship|local-state|collaboration-history|local-profile) ;;
+      *) printf "mercury-package: invalid manifest class '%s'\n" "$class" >&2; return 1 ;;
+    esac
+    case "$match" in
+      exact|prefix|glob) ;;
+      *) printf "mercury-package: invalid manifest match '%s'\n" "$match" >&2; return 1 ;;
+    esac
+    rule_classes[$rule_count]="$class"; rule_matches[$rule_count]="$match"
+    rule_patterns[$rule_count]="$pattern"; rule_reasons[$rule_count]="${reason:-classified}"
+    rule_count=$((rule_count + 1))
+  done < "$MANIFEST" || return 1
+  : > "$out" || return 1
   while IFS= read -r -d '' path; do
     # An empty name cannot be a filesystem path: it delimits the producer's exit status.
     if [ -z "$path" ]; then IFS= read -r -d '' enumeration_status || enumeration_status=1; break; fi
     # Installed reference metadata is outside the payload; source classification never waives it.
     [ "$skip_install_marker" -eq 1 ] && [ "$path" = .mercury-install-root ] && continue
     total=$((total + 1))
-    if info="$(classify_path "$path")"; then
-      class="${info%%$'\t'*}"
-      reason="${info#*$'\t'}"
+    if classify_path "$path"; then
+      class="$classified_class"
+      reason="$classified_reason"
       case "$path" in
         *[[:cntrl:]]*)
           # only local/history content may carry such a name; a SHIP path with a control byte is refused (the inventory policy)
@@ -450,6 +469,8 @@ run_verified_export() {
   fi
   : > "$report_file"
   [ "$status" -eq 0 ] || return "$status"
+  # One report process for the stream, including retained history. With pipefail,
+  # a copy failure in the loop or an unwritable report still refuses publication.
   while IFS=$'\t' read -r class path reason; do
     case "$class" in
       ship)
@@ -457,16 +478,16 @@ run_verified_export() {
           printf 'COPY_FAIL path=%s\n' "$path" >&2
           return 1
         fi
-        printf 'INCLUDE\t%s\t%s\n' "$path" "$reason" | tee -a "$report_file"
+        printf 'INCLUDE\t%s\t%s\n' "$path" "$reason"
         ;;
       local-state|collaboration-history|local-profile)
-        printf 'EXCLUDE\t%s\t%s\t%s\n' "$class" "$path" "$reason" | tee -a "$report_file"
+        printf 'EXCLUDE\t%s\t%s\t%s\n' "$class" "$path" "$reason"
         ;;
       unclassified)
-        printf 'UNCLASSIFIED\t%s\t%s\n' "$path" "$reason" | tee -a "$report_file"
+        printf 'UNCLASSIFIED\t%s\t%s\n' "$path" "$reason"
         ;;
     esac
-  done < "$class_file"
+  done < "$class_file" | tee "$report_file" || return 1
 
   if [ "$status" -eq 0 ]; then
     run_leak_scan "$export_dir" "$leak_file" || status=1

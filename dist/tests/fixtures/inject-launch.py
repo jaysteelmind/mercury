@@ -4,6 +4,8 @@ import errno, fcntl, json, os, pty, select, shlex, shutil, struct, subprocess, s
 from pathlib import Path
 
 src=Path(sys.argv[1]).resolve(); passed=0
+purpose_name="Example café ' $(touch SHOULD_NOT_EXIST)"
+purpose_intent='Review our own application.\nKeep changes local.'
 def check(name,ok,detail=''):
  global passed
  assert ok,name+': '+str(detail)[-6000:]
@@ -49,6 +51,11 @@ time.sleep(600)
    read_until(proc,master,b'Number [');os.write(master,b'0\r');read_until(proc,master,b'INJECT')
    for value in ['New project '+role,str(h/('new repo '+role)),'Investigate and implement the first real task.','','','']:
     os.write(master,b'\x1b[200~'+value.encode()+b'\x1b[201~\t')
+   if role=='codex':
+    os.write(master,b' \t')
+    for value in [purpose_name,purpose_intent]:
+     os.write(master,b'\x1b[200~'+value.encode()+b'\x1b[201~\t')
+   else:os.write(master,b'\t')
    os.write(master,b' '*{'claude-code':0,'codex':1,'competition':2}[role]+b'\t\r')
    data=b'';end=time.monotonic()+25
    while proc.poll() is None and time.monotonic()<end:
@@ -81,7 +88,11 @@ time.sleep(600)
     data=json.loads((h/(name+'.json')).read_text());prompt=data['argv'][-1]
     ending=('optional context.' if name=='claude-code' else 'phase changes.') if role=='competition' else ('alongside it.' if name==role else 'ownership.')
     context,separator,credit=prompt.rpartition(' MERCURY human-only credit: ')
-    check('complete registration prompt '+role+'/'+name,'state/registration.json' in context and context.endswith(ending),prompt)
+    check('complete registration prompt '+role+'/'+name,'state/registration.json' in context and ending+' Project Purpose' in context and context.endswith('does not override applicable safeguards. '),prompt)
+    if role=='codex':
+     check('both agents receive literal Yes purpose '+role+'/'+name,'Cybersecurity project: Yes' in context and json.dumps(purpose_name,ensure_ascii=False) in context and json.dumps(purpose_intent,ensure_ascii=False) in context and 'not authorization' in context,prompt)
+    else:check('both agents receive explicit No purpose '+role+'/'+name,'not cybersecurity-related' in context and 'not authorization' in context,prompt)
+    check('purpose shell syntax stays inert '+role+'/'+name,not (h/'SHOULD_NOT_EXIST').exists())
     check('complete credit policy '+role+'/'+name,bool(separator) and 'Continue authorized work' in credit and credit.endswith('grants no new task or publication authority.'),prompt)
     check('agent bound to provisional workspace '+role+'/'+name,data['cwd']==data['collab'] and (Path(data['collab'])/'state/registration.json').is_file(),data)
     check('launcher PATH reaches agent '+role+'/'+name,data['dependency']=='client-path-found',data)
