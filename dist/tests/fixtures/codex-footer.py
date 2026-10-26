@@ -1,0 +1,187 @@
+"""Codex 0.164.0 footer regression, based on the Operator's reported screen.
+
+The fixture retains the reported visible text with a generic project path/title.
+SGR dim styling for the placeholder is modeled on tmux capture-pane -e; this is
+a reconstruction, not an original byte-for-byte capture from the affected Mac.
+Only tmux I/O and task authorization are stubbed; readiness, goal recovery,
+inbox creation, queue retry and submission run the production shell functions.
+"""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(sys.argv.pop(1)).resolve()
+SHELL = os.environ.get('MERCURY_TEST_SHELL', '/bin/bash')
+FIXTURE = (ROOT / 'tests/fixtures/codex-footer-0.164.0.ansi').read_text()
+MODEL = 'us.openai.gpt-6-astra'
+WARNING = '⚠ 2 warnings · f2 to view'
+
+
+class CodexFooter(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='mercury-codex-footer-')
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+        self.collab = self.home / '.mercury/projects/test'
+        (self.collab / 'state/live').mkdir(parents=True)
+        self.functions = self.home / 'functions'
+        self.functions.write_text((ROOT / 'bin/mercury-live').read_text().split('case "${1:-run}"')[0])
+        self.env = dict(HOME=str(self.home), PATH='/usr/bin:/bin', LANG='C.UTF-8',
+                        MERCURY_HOME=str(self.home / '.mercury'), MERCURY_COLLAB=str(self.collab),
+                        MERCURY_PROJECT_ID='test', MERCURY_SESSION='fixture',
+                        MERCURY_WORKFLOW='0', MERCURY_AUDIT='0', MERCURY_FORENSICS='0',
+                        MERCURY_TELEMETRY_DISABLE='1', MERCURY_DISABLE_LOCAL_PROFILE='1')
+
+    def run_shell(self, screen, body, workflow='0'):
+        (self.home / 'screen').write_text(screen)
+        setup = r'''
+. "$1"
+tmux() {
+  case "$1" in
+    display-message) printf '0\n' ;;
+    capture-pane) cat "$HOME/screen" ;;
+    send-keys) printf '%s\n' "$*" >> "$HOME/keys" ;;
+    *) return 1 ;;
+  esac
+}
+'''
+        p = subprocess.run([SHELL, '-c', setup + body, 'fixture', str(self.functions)],
+                           env={**self.env, 'MERCURY_WORKFLOW': workflow},
+                           capture_output=True, text=True, timeout=20)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        return p.stdout.strip()
+
+    def gate(self, screen, expected, reason='idle', resume=False, workflow='0', agent='codex'):
+        result = self.run_shell(screen, '''
+if pane_ready_for_auto_input %fixture ''' + agent + ''' handoff; then ready=yes; else ready=no; fi
+printf '%s:%s\n' "$ready" "$PANE_READY_REASON"
+if pane_codex_goal_blocked_resume_ready %fixture; then echo resume=yes; else echo resume=no; fi
+''', workflow)
+        self.assertEqual(result, f'{"yes" if expected else "no"}:{reason}\nresume={"yes" if resume else "no"}')
+
+    def test_each_reported_footer_and_legacy_layout(self):
+        for model in ['gpt-6-astra', MODEL, 'provider_1.us-west.gpt-6-astra']:
+            for warning in ['', WARNING, '⚠️ 1 warning · f2 to view', ':warning: 2 warnings · f2 to view']:
+                for workflow in ['0', '1']:
+                    with self.subTest(model=model, warning=warning, workflow=workflow):
+                        self.gate(FIXTURE.replace(MODEL, model).replace(WARNING, warning), True, workflow=workflow)
+
+    def test_goal_blocked_detected_and_recoverable(self):
+        for model in ['gpt-6-astra', MODEL]:
+            for warning in ['', WARNING]:
+                with self.subTest(model=model, warning=warning):
+                    screen = FIXTURE.replace(MODEL, model).replace(WARNING, warning)
+                    screen = screen.replace('default ·', 'default · Goal blocked (/goal resume) ·')
+                    self.gate(screen, False, 'goal-blocked', resume=True)
+
+    def test_drafts_dialogs_and_busy_states_stay_blocked(self):
+        cases = [
+            (FIXTURE.replace('\x1b[2mAsk Codex to do anything\x1b[0m', 'my unsent draft'), 'operator-draft'),
+            (FIXTURE.replace('Ask Codex to do anything\x1b[0m', 'Ask Codex to do anything\x1b[0m plus my draft'), 'operator-draft'),
+            (FIXTURE.replace('\x1b[2mAsk Codex to do anything\x1b[0m', '')
+             .replace('\n\n  ' + MODEL, '\n  another line of my draft\n\n  ' + MODEL), 'unrecognized-screen-text'),
+            (FIXTURE + '\nApprove this command? [y/N]\n', 'unrecognized-screen-text'),
+            (FIXTURE.replace(WARNING, 'Approve this command? [y/N]'), 'unrecognized-screen-text'),
+            (FIXTURE.replace(WARNING, WARNING + ' unknown action'), 'unrecognized-screen-text'),
+            (FIXTURE.replace(MODEL, 'not-gpt-model'), 'unrecognized-screen-text'),
+            (FIXTURE.replace(MODEL, 'provider/.gpt-6-astra'), 'unrecognized-screen-text'),
+            ('Working (3s · esc to interrupt)\n' + FIXTURE, 'agent-working'),
+            (FIXTURE + '\nWorking (3s · esc to interrupt)\n', 'unrecognized-screen-text'),
+            (FIXTURE.replace('›', '>'), 'no-prompt-glyph'),
+            (FIXTURE.replace('›', ''), 'no-prompt-glyph'),
+            ('›\n? for shortcuts  ' + WARNING + '\n', 'unrecognized-screen-text'),
+            ('›\n? for shortcuts  ' + WARNING + '\n' + MODEL + ' default · /repo\n', 'unrecognized-screen-text'),
+        ]
+        for screen, reason in cases:
+            with self.subTest(screen=screen):
+                self.gate(screen, False, reason)
+                blocked = screen.replace('default ·', 'default · Goal blocked (/goal resume) ·')
+                self.assertEqual(self.run_shell(blocked, 'if pane_codex_goal_blocked_resume_ready %fixture; then echo yes; else echo no; fi'), 'no')
+        # The expansion is Codex-specific; Claude's arbitrary status remains blocked.
+        self.gate('❯\n───\n? for shortcuts  ' + WARNING + '\n', False,
+                  'unrecognized-screen-text', agent='claude-code')
+        self.gate('❯\n? for shortcuts\n', True, agent='claude-code')
+        self.gate(FIXTURE.replace('›', '❯'), False, 'unrecognized-screen-text', agent='claude-code')
+        trust = (ROOT / 'tests/fixtures/codex-trust-dialog-0.153.4.ansi').read_text()
+        self.gate(trust.rstrip() + '\n', False, 'operator-draft')
+
+    def test_footer_near_bottom_survives_capture_tail(self):
+        # Scrollback volume and NBSP indentation must not hide the current prompt.
+        self.gate(('historical output\n' * 100) + FIXTURE.replace('› ', '\u00a0›\u00a0'), True)
+        # A prompt more than 40 rows above the bottom is outside the bounded view.
+        # Keep this conservative refusal; it is not evidence of the reported Mac history.
+        self.gate(FIXTURE + ('\n' * 45), False, 'empty-capture')
+
+    def test_explicit_shutdown_recognizes_work_but_preserves_drafts(self):
+        busy = 'Working (3s · esc to interrupt)\n' + FIXTURE
+        for screen, allowed in [
+            (busy, True),
+            (FIXTURE, False),
+            (busy.replace('\x1b[2mAsk Codex to do anything\x1b[0m', 'keep my draft'), False),
+            (busy + '\nUnknown approval dialog\n', False),
+        ]:
+            with self.subTest(screen=screen):
+                result = self.run_shell(screen, 'if pane_shutdown_interruptible %fixture codex; then echo yes; else echo no; fi')
+                self.assertEqual(result, 'yes' if allowed else 'no')
+
+    def test_queued_handoff_delivers_after_unknown_dialog_clears(self):
+        (self.home / 'idle').write_text(FIXTURE)
+        body = r'''
+workflow_delivery_gate() { return 0; }
+team_delivery_gate() { return 0; }
+shutdown_active() { return 1; }
+resolve_agent_pane() { printf '%%fixture\n'; }
+HANDOFF_AUTO_INPUT=1
+CODEX_SUBMIT_SETTLE_SECONDS=0
+CODEX_SUBMIT_VERIFY_SECONDS=0
+deliver_or_queue_prompt codex 'fixture review' 'Read the authorized handoff.' - fixture handoff >/dev/null
+test -s "$(queue_file codex)"
+test ! -e "$HOME/keys"
+cp "$HOME/idle" "$HOME/screen"
+flush_agent_queue codex >/dev/null
+test ! -s "$(queue_file codex)"
+grep -q 'Mercury wake:' "$HOME/keys"
+grep -q 'C-m' "$HOME/keys"
+echo delivered
+'''
+        self.assertEqual(self.run_shell(FIXTURE + '\nUnknown approval dialog\n', body), 'delivered')
+
+    def test_goal_recovery_submits_resume_before_retrying_handoff(self):
+        (self.home / 'idle').write_text(FIXTURE)
+        body = r'''
+workflow_delivery_gate() { return 0; }
+team_delivery_gate() { return 0; }
+shutdown_active() { return 1; }
+resolve_agent_pane() { printf '%%fixture\n'; }
+tmux() {
+  case "$1" in
+    display-message) printf '0\n' ;;
+    capture-pane) cat "$HOME/screen" ;;
+    send-keys)
+      printf '%s\n' "$*" >> "$HOME/keys"
+      if [ "$4" = -l ]; then printf '%s\n' "$5" > "$HOME/typed"; fi
+      if [ "$4" = C-m ] && [ "$(cat "$HOME/typed")" = '/goal resume' ]; then cp "$HOME/idle" "$HOME/screen"; fi ;;
+    *) return 1 ;;
+  esac
+}
+HANDOFF_AUTO_INPUT=1
+CODEX_SUBMIT_SETTLE_SECONDS=0
+CODEX_SUBMIT_VERIFY_SECONDS=0
+deliver_or_queue_prompt codex 'fixture review' 'Read the authorized handoff.' - fixture handoff >/dev/null
+test -s "$(queue_file codex)"
+grep -q '/goal resume' "$HOME/keys"
+if grep -q 'Mercury wake:' "$HOME/keys"; then exit 1; fi
+flush_agent_queue codex >/dev/null
+test ! -s "$(queue_file codex)"
+grep -q 'Mercury wake:' "$HOME/keys"
+echo resumed-and-delivered
+'''
+        screen = FIXTURE.replace('default ·', 'default · Goal blocked (/goal resume) ·')
+        self.assertEqual(self.run_shell(screen, body), 'resumed-and-delivered')
+
+
+if __name__ == '__main__':
+    unittest.main()

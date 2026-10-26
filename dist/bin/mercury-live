@@ -831,7 +831,7 @@ pane_ready_for_auto_input() {
         line = $0
         sub(/^[[:space:]]*/, "", line)
         sub(/[[:space:]]*$/, "", line)
-        if (line ~ /^gpt-[^[:space:]]+[[:space:]]/ && line ~ /Goal blocked[[:space:]]*\(\/goal resume\)/) {
+        if (line ~ /^([A-Za-z0-9_-]+\.)*gpt-[^[:space:]]+[[:space:]]/ && line ~ /Goal blocked[[:space:]]*\(\/goal resume\)/) {
           print line
           exit
         }
@@ -842,29 +842,35 @@ pane_ready_for_auto_input() {
       return 1
     fi
   fi
-  trailing="$(printf '%s\n' "$recent" | awk -v start="$prompt_no" '
+  trailing="$(printf '%s\n' "$recent" | awk -v start="$prompt_no" -v agent="$agent" '
     NR <= start { next }
     {
       line = $0
       sub(/^[[:space:]]*/, "", line)
       sub(/[[:space:]]*$/, "", line)
       if (line == "") { next }
-      if (line ~ /^gpt-[^[:space:]]+[[:space:]]/) { next }
-	      if (line ~ /esc to interrupt|still thinking|tab to queue message|queue message|Working|Thinking|Whisking|Tinkering|Transfiguring|Ruminating|Manifesting|Enchanting|Osmosing|Crunching|Wandering/) {
-	        print line
-	        next
-	      }
-	      if (line ~ /^[─━═-]+$/) { chrome=1; next }
-	      if (line ~ /^⏵/) { next }
-          if (line ~ /^\? for shortcuts$/) { next }
-	      if (line ~ /bypass permissions/) { next }
-          # Known idle footers only below the input separator. Unknown dialogs and
-          # real drafts stay blocked; never clear input to make delivery fit.
-          if (chrome && line ~ /^✔ Update installed · Restart to update$/) { next }
-          if (chrome && line ~ /^new task\? \/clear to save [0-9.]+[kKmM]? tokens$/) { next }
-	      print line
-	    }
-	  ')"
+      if (line ~ /^gpt-[^[:space:]]+[[:space:]]/ ||
+          (agent == "codex" && line ~ /^([A-Za-z0-9_-]+\.)*gpt-[^[:space:]]+[[:space:]]/)) {
+        codex_footer=(agent == "codex"); next
+      }
+      if (line ~ /esc to interrupt|still thinking|tab to queue message|queue message|Working|Thinking|Whisking|Tinkering|Transfiguring|Ruminating|Manifesting|Enchanting|Osmosing|Crunching|Wandering/) {
+        print line
+        next
+      }
+      if (line ~ /^[─━═-]+$/) { chrome=1; next }
+      if (line ~ /^⏵/) { next }
+      if (line ~ /^\? for shortcuts$/) { next }
+      # Codex 0.164 has no input separator. Require its model footer first,
+      # then only the known warning hint, never arbitrary trailing text.
+      if (codex_footer && line ~ /^\? for shortcuts[[:space:]]+(⚠(️)?|:warning:)[[:space:]]+[0-9]+[[:space:]]+warnings?[[:space:]]+·[[:space:]]+f2 to view$/) { next }
+      if (line ~ /bypass permissions/) { next }
+      # Known idle footers only below the input separator. Unknown dialogs and
+      # real drafts stay blocked; never clear input to make delivery fit.
+      if (chrome && line ~ /^✔ Update installed · Restart to update$/) { next }
+      if (chrome && line ~ /^new task\? \/clear to save [0-9.]+[kKmM]? tokens$/) { next }
+      print line
+    }
+  ')"
   PANE_READY_REASON=unrecognized-screen-text
   [ -z "$trailing" ] || return 1
   PANE_READY_REASON=idle
@@ -990,7 +996,7 @@ pane_codex_goal_blocked_resume_ready() {
       line = $0
       sub(/^[[:space:]]*/, "", line)
       sub(/[[:space:]]*$/, "", line)
-      if (line ~ /^gpt-[^[:space:]]+[[:space:]]/ && line ~ /Goal blocked[[:space:]]*\(\/goal resume\)/) {
+      if (line ~ /^([A-Za-z0-9_-]+\.)*gpt-[^[:space:]]+[[:space:]]/ && line ~ /Goal blocked[[:space:]]*\(\/goal resume\)/) {
         print line
         exit
       }
@@ -1004,14 +1010,15 @@ pane_codex_goal_blocked_resume_ready() {
       sub(/^[[:space:]]*/, "", line)
       sub(/[[:space:]]*$/, "", line)
       if (line == "") { next }
-      if (line ~ /^gpt-[^[:space:]]+[[:space:]]/) { next }
+      if (line ~ /^([A-Za-z0-9_-]+\.)*gpt-[^[:space:]]+[[:space:]]/) { codex_footer=1; next }
       if (line ~ /esc to interrupt|still thinking|tab to queue message|queue message|Working|Thinking|Whisking|Tinkering|Transfiguring|Ruminating|Manifesting|Enchanting|Osmosing|Crunching|Wandering/) {
         print line
         next
       }
       if (line ~ /^[─━═-]+$/) { next }
       if (line ~ /^⏵/) { next }
-          if (line ~ /^\? for shortcuts$/) { next }
+      if (line ~ /^\? for shortcuts$/) { next }
+      if (codex_footer && line ~ /^\? for shortcuts[[:space:]]+(⚠(️)?|:warning:)[[:space:]]+[0-9]+[[:space:]]+warnings?[[:space:]]+·[[:space:]]+f2 to view$/) { next }
       if (line ~ /bypass permissions/) { next }
       print line
     }
@@ -1374,6 +1381,7 @@ pane_shutdown_interruptible() {
       my $line=$lines[$i];
       next if $line eq "" || (defined($prompt) && $i==$prompt);
       next if $line =~ /^(?:gpt-\S+\s|\? for shortcuts|⏵|[─━═\-]+$)/;
+      next if $glyph eq "›" && $line =~ /^(?:[A-Za-z0-9_-]+\.)*gpt-\S+\s/;
       exit 1;
     }
     exit 0;

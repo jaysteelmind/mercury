@@ -135,3 +135,6 @@ test ! -e "$HOME/read-baton"
 printf '{"revision":12,"phase":"formed","work_mode":"dual","active_agent":"unassigned","mode_revision":12}\n' > "$HOME/status.json"
 team_delivery_gate old handoff
 echo 'PASS dual delivery resumes and solo leaves baton reconciliation parked'
+
+# Codex footer compatibility and input safety, including queued delivery.
+python3 "$ROOT/tests/fixtures/codex-footer.py" "$ROOT"
