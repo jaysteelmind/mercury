@@ -10,7 +10,11 @@ policy locks ordinary disable/pause commands, with administrator recovery descri
 The account's local-only control overrides cloud uploading while leaving collection active:
 select the dashboard CHECKS row (normally row 6) and press lowercase `d`. Only its dot
 turns red. This choice survives restarts and install/update; `mercury cloud status` reports
-`local-only`. `mercury --cloud` explicitly enables uploads again after successful service
+`local-only`. Select CHECKS again and press `y` to re-enable uploads; the dot returns to
+its normal checks color only after successful service preparation. Other rows and an
+already enabled CHECKS row do not trigger cloud setup. A failed or timed-out attempt leaves
+uploads disabled and displays an error; use `mercury --cloud` in a terminal if setup needs
+more time or OS authorization. `mercury --cloud` explicitly enables uploads again after successful service
 preparation. Failed preparation leaves uploads off. Ordinary `resume`, `complete-setup`
 and install/update do not undo this choice. No records, credentials or upload checkpoints
 are removed; re-enabling continues the retained backlog. Requests already in flight when

@@ -218,7 +218,7 @@ sub render {
 }
 my $json=JSON::PP->new->utf8->canonical;my $state;my ($last_draw,$last_received)=('',0);
 # Row navigation. Up/Down select a row, Left/Right step through that row's options, y applies, Esc leaves.
-# Option changes require y; d on CHECKS directly selects persistent local-only capture.
+# On CHECKS, d selects persistent local-only capture and y re-enables uploads.
 # A row control is {begin, options, text, apply}; begin captures the
 # current value (and any revision) when the Operator first steps, so apply can refuse stale changes.
 my ($sel,$pending,$ctl,$touched,$notice)=(undef,undef,{},0,undef);
@@ -330,7 +330,13 @@ sub handle_keys {
    # The dot reads the durable marker on every frame, without changing collector evidence.
   }
   if($k eq 'y' || $k eq 'Y'){
-   if(!$operation){apply()}
+   if(!$operation){
+    if(($sel//'') eq 'evidence:0' && visible() && cloud_local_only()){
+     my($rc,$out)=run_control('mercury-cloud','enable');$notice=undef;
+     say_notice('CHANGE REFUSED','red',first_line($out).'; retry mercury --cloud in a terminal') if $rc!=0;
+     # Enable clears the durable marker only after preparation; rendering observes it directly.
+    }else{apply()}
+   }
    else {
     # Re-read state and geometry before confirming: a hidden or stale force choice cannot apply.
     dimensions();operation_lines();
