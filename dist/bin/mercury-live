@@ -825,13 +825,14 @@ pane_ready_for_auto_input() {
       PANE_READY_REASON=agent-working
       return 1
     fi
+    # Model display casing varies by account; status text stays case-sensitive.
     goal_blocked="$(printf '%s\n' "$recent" | awk -v start="$prompt_no" '
       NR <= start { next }
       {
         line = $0
         sub(/^[[:space:]]*/, "", line)
         sub(/[[:space:]]*$/, "", line)
-        if (line ~ /^([A-Za-z0-9_-]+\.)*gpt-[^[:space:]]+[[:space:]]/ && line ~ /Goal blocked[[:space:]]*\(\/goal resume\)/) {
+        if (line ~ /^([A-Za-z0-9_-]+\.)*[gG][pP][tT]-[^[:space:]]+[[:space:]]/ && line ~ /Goal blocked[[:space:]]*\(\/goal resume\)/) {
           print line
           exit
         }
@@ -850,7 +851,7 @@ pane_ready_for_auto_input() {
       sub(/[[:space:]]*$/, "", line)
       if (line == "") { next }
       if (line ~ /^gpt-[^[:space:]]+[[:space:]]/ ||
-          (agent == "codex" && line ~ /^([A-Za-z0-9_-]+\.)*gpt-[^[:space:]]+[[:space:]]/)) {
+          (agent == "codex" && line ~ /^([A-Za-z0-9_-]+\.)*[gG][pP][tT]-[^[:space:]]+[[:space:]]/)) {
         codex_footer=(agent == "codex"); next
       }
       if (line ~ /esc to interrupt|still thinking|tab to queue message|queue message|Working|Thinking|Whisking|Tinkering|Transfiguring|Ruminating|Manifesting|Enchanting|Osmosing|Crunching|Wandering/) {
@@ -996,7 +997,7 @@ pane_codex_goal_blocked_resume_ready() {
       line = $0
       sub(/^[[:space:]]*/, "", line)
       sub(/[[:space:]]*$/, "", line)
-      if (line ~ /^([A-Za-z0-9_-]+\.)*gpt-[^[:space:]]+[[:space:]]/ && line ~ /Goal blocked[[:space:]]*\(\/goal resume\)/) {
+      if (line ~ /^([A-Za-z0-9_-]+\.)*[gG][pP][tT]-[^[:space:]]+[[:space:]]/ && line ~ /Goal blocked[[:space:]]*\(\/goal resume\)/) {
         print line
         exit
       }
@@ -1010,7 +1011,7 @@ pane_codex_goal_blocked_resume_ready() {
       sub(/^[[:space:]]*/, "", line)
       sub(/[[:space:]]*$/, "", line)
       if (line == "") { next }
-      if (line ~ /^([A-Za-z0-9_-]+\.)*gpt-[^[:space:]]+[[:space:]]/) { codex_footer=1; next }
+      if (line ~ /^([A-Za-z0-9_-]+\.)*[gG][pP][tT]-[^[:space:]]+[[:space:]]/) { codex_footer=1; next }
       if (line ~ /esc to interrupt|still thinking|tab to queue message|queue message|Working|Thinking|Whisking|Tinkering|Transfiguring|Ruminating|Manifesting|Enchanting|Osmosing|Crunching|Wandering/) {
         print line
         next
@@ -1381,7 +1382,7 @@ pane_shutdown_interruptible() {
       my $line=$lines[$i];
       next if $line eq "" || (defined($prompt) && $i==$prompt);
       next if $line =~ /^(?:gpt-\S+\s|\? for shortcuts|⏵|[─━═\-]+$)/;
-      next if $glyph eq "›" && $line =~ /^(?:[A-Za-z0-9_-]+\.)*gpt-\S+\s/;
+      next if $glyph eq "›" && $line =~ /^(?:[A-Za-z0-9_-]+\.)*[gG][pP][tT]-\S+\s/;
       exit 1;
     }
     exit 0;

@@ -104,9 +104,9 @@ mkdir -p "$WORK/repoA" "$WORK/repoB" "$WORK/repoC"
 
 # TM1: menu renders "1. Import a project" between registration (0) and Mercury (2).
 menu="$(run --dry-run 2>&1 >/dev/null)"
-echo "$menu" | grep -q '0\. Register a new project' \
-  && echo "$menu" | grep -q '1\. Import a project' \
-  && echo "$menu" | grep -q '2\. Mercury' \
+grep -q '0\. Register a new project' <<<"$menu" \
+  && grep -q '1\. Import a project' <<<"$menu" \
+  && grep -q '2\. Mercury' <<<"$menu" \
   && ok TM1-menu-renders-numeric-import || no TM1-menu-renders-numeric-import "$menu"
 zero="$(echo "$menu" | grep -n '0\. Register a new project' | cut -d: -f1 | head -1)"
 imp="$(echo "$menu" | grep -n '1\. Import a project' | cut -d: -f1 | head -1)"
@@ -116,19 +116,19 @@ merc="$(echo "$menu" | grep -n '2\. Mercury' | cut -d: -f1 | head -1)"
 
 # TM2: dry-run default is UNCHANGED — empty registry defaults to first contact, never import mode.
 out="$(run --dry-run 2>/dev/null)"
-echo "$out" | grep -q '^first_contact=1$' && echo "$out" | grep -q '^import_mode=0$' \
+grep -q '^first_contact=1$' <<<"$out" && grep -q '^import_mode=0$' <<<"$out" \
   && ok TM2-default-never-import || no TM2-default-never-import "$out"
 
 # TM3: MERCURY_PROJECT_SELECT=1 resolves to import mode (dry-run reports it; nothing written).
 before_reg="$(snap_reg)"
 out="$(MERCURY_PROJECT_SELECT=1 run --dry-run 2>/dev/null)"
-echo "$out" | grep -q '^import_mode=1$' && echo "$out" | grep -q '^first_contact=0$' \
+grep -q '^import_mode=1$' <<<"$out" && grep -q '^first_contact=0$' <<<"$out" \
   && ok TM3-select-1-import-mode || no TM3-select-1-import-mode "$out"
 [ "$(snap_reg)" = "$before_reg" ] && ok TM3-no-writes || no TM3-no-writes "$(snap_reg)"
 
 # TM4: the argv selector selects import identically.
 out="$(run --select 1 --dry-run 2>/dev/null)"
-echo "$out" | grep -q '^import_mode=1$' && ok TM4-argv-select-1-import-mode || no TM4-argv-select-1-import-mode "$out"
+grep -q '^import_mode=1$' <<<"$out" && ok TM4-argv-select-1-import-mode || no TM4-argv-select-1-import-mode "$out"
 
 # TM5: near-miss tokens are still refused by the numeric validation (no silent fallthrough).
 for tok in 0a 0.a 0b 1a 0.b a0 00a; do
@@ -141,11 +141,11 @@ done
 # TM6: one registered project: 2 = Mercury self, 3 = the project, default = 3; 4 is out of range.
 run add-project "Alpha" "$WORK/repoA" >/dev/null 2>&1
 out="$(MERCURY_PROJECT_SELECT=3 run --dry-run 2>/dev/null)"
-echo "$out" | grep -q '^project_name=Alpha$' && ok TM6-select-3-first-project || no TM6-select-3-first-project "$out"
+grep -q '^project_name=Alpha$' <<<"$out" && ok TM6-select-3-first-project || no TM6-select-3-first-project "$out"
 out="$(MERCURY_PROJECT_SELECT=2 run --dry-run 2>/dev/null)"
-echo "$out" | grep -q '^mercury_self=1$' && ok TM6-select-2-mercury-self || no TM6-select-2-mercury-self "$out"
+grep -q '^mercury_self=1$' <<<"$out" && ok TM6-select-2-mercury-self || no TM6-select-2-mercury-self "$out"
 out="$(run --dry-run 2>/dev/null)"
-echo "$out" | grep -q '^project_name=Alpha$' && echo "$out" | grep -q '^import_mode=0$' \
+grep -q '^project_name=Alpha$' <<<"$out" && grep -q '^import_mode=0$' <<<"$out" \
   && ok TM6-default-still-first-project || no TM6-default-still-first-project "$out"
 MERCURY_PROJECT_SELECT=4 run --dry-run >/dev/null 2>&1
 rc=$?
@@ -161,8 +161,8 @@ mkdossier "Beta" "$WORK/repoB" "$CB" "$DOSS"
 before_reg="$(snap_reg)"; before_briefs="$(snap_briefs)"
 out="$(run import --dry-run "$DOSS" 2>&1)"
 rc=$?
-[ "$rc" = "0" ] && echo "$out" | grep -qi 'dry-run' && echo "$out" | grep -q 'Beta' \
-  && echo "$out" | grep -q "$WORK/repoB" && echo "$out" | grep -q "$CB" \
+[ "$rc" = "0" ] && grep -qi 'dry-run' <<<"$out" && grep -q 'Beta' <<<"$out" \
+  && grep -q "$WORK/repoB" <<<"$out" && grep -q "$CB" <<<"$out" \
   && ok TI1-dry-run-prints-plan || no TI1-dry-run-prints-plan "rc=$rc $out"
 [ "$(snap_reg)" = "$before_reg" ] && [ "$(snap_briefs)" = "$before_briefs" ] && [ ! -e "$CB" ] \
   && ok TI1-dry-run-zero-writes || no TI1-dry-run-zero-writes "reg=$(snap_reg) briefs=$(snap_briefs)"
@@ -261,11 +261,11 @@ mkdossier "Gamma" "$WORK/repoC" "$WORK/cGamma" "$DOSS2"
 note="$(runb "$BOUND" import "$DOSS2" 2>&1)"
 rc=$?
 [ "$rc" = "0" ] \
-  && echo "$note" | grep -qi 'continue the project work NOW in this session' \
-  && echo "$note" | grep -q "$WORK/repoC" \
-  && echo "$note" | grep -qi 'future mercury launches' \
+  && grep -qi 'continue the project work NOW in this session' <<<"$note" \
+  && grep -q "$WORK/repoC" <<<"$note" \
+  && grep -qi 'future mercury launches' <<<"$note" \
   && ok TI7-bound-note-continuity-first || no TI7-bound-note-continuity-first "rc=$rc $note"
-echo "$note" | grep -qiE 'restart|relaunch|start mercury again' \
+grep -qiE 'restart|relaunch|start mercury again' <<<"$note" \
   && no TI7-no-restart-tokens "$note" || ok TI7-no-restart-tokens
 
 # TI8: usage errors — no dossier argument, or a missing file, refuse without writes.
@@ -307,10 +307,10 @@ DOC_README="$ROOT/templates/workspace/generic/README.md"
 [ -f "$ROOT/README.md" ] && DOC_README="$ROOT/README.md"
 sec="$(awk '/^## Project import([[:space:]]|$)/ { f=1; next } f && /^## / { exit } f { print }' "$DOC_STARTUP" 2>/dev/null)"
 grep -qi 'project import' "$DOC_STARTUP" \
-  && echo "$sec" | grep -qi 'template' \
-  && echo "$sec" | grep -qi 'mercury import' \
-  && echo "$sec" | grep -qi -- '--dry-run' \
-  && echo "$sec" | grep -qi 'wait' \
+  && grep -qi 'template' <<<"$sec" \
+  && grep -qi 'mercury import' <<<"$sec" \
+  && grep -qi -- <<<"$sec" '--dry-run' \
+  && grep -qi 'wait' <<<"$sec" \
   && ok TD2-startup-import-section || no TD2-startup-import-section "$sec"
 
 # TD3: template pairs stay byte-identical when the source-local root docs are present (live tree);
@@ -341,7 +341,7 @@ MERCURY_HOME="$INITWORK" MERCURY_COLLAB="$INITWORK" "$ROOT/bin/mercury-init" --r
 [ -x "$INITWORK/bin/mercury-intake" ] \
   && ok TD5-refresh-keeps-intake || no TD5-refresh-keeps-intake "$(ls "$INITWORK/bin" 2>/dev/null | tr '\n' ' ')"
 use="$(run --help 2>&1)"
-echo "$use" | grep -q 'import' && echo "$use" | grep -qF '1. Import a project' \
+grep -q 'import' <<<"$use" && grep -qF '1. Import a project' <<<"$use" \
   && ok TD4-usage-documents-import || no TD4-usage-documents-import "$use"
 
 printf '\n%d passed, %d failed, %d skipped\n' "$pass" "$fail" "$skipn"

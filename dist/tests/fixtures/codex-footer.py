@@ -17,6 +17,9 @@ ROOT = Path(sys.argv.pop(1)).resolve()
 SHELL = os.environ.get('MERCURY_TEST_SHELL', '/bin/bash')
 FIXTURE = (ROOT / 'tests/fixtures/codex-footer-0.164.0.ansi').read_text()
 MODEL = 'us.openai.gpt-6-astra'
+MODELS = ['gpt-6-astra', MODEL, 'provider_1.us-west.gpt-6-astra',
+          'GPT-6-Astra', 'GpT-6-Astra', 'OpenAI.GPT-6-Astra',
+          'Provider_1.US-West.GpT-6-Astra']
 WARNING = '⚠ 2 warnings · f2 to view'
 
 
@@ -63,14 +66,14 @@ if pane_codex_goal_blocked_resume_ready %fixture; then echo resume=yes; else ech
         self.assertEqual(result, f'{"yes" if expected else "no"}:{reason}\nresume={"yes" if resume else "no"}')
 
     def test_each_reported_footer_and_legacy_layout(self):
-        for model in ['gpt-6-astra', MODEL, 'provider_1.us-west.gpt-6-astra']:
+        for model in MODELS:
             for warning in ['', WARNING, '⚠️ 1 warning · f2 to view', ':warning: 2 warnings · f2 to view']:
                 for workflow in ['0', '1']:
                     with self.subTest(model=model, warning=warning, workflow=workflow):
                         self.gate(FIXTURE.replace(MODEL, model).replace(WARNING, warning), True, workflow=workflow)
 
     def test_goal_blocked_detected_and_recoverable(self):
-        for model in ['gpt-6-astra', MODEL]:
+        for model in MODELS:
             for warning in ['', WARNING]:
                 with self.subTest(model=model, warning=warning):
                     screen = FIXTURE.replace(MODEL, model).replace(WARNING, warning)
@@ -95,11 +98,13 @@ if pane_codex_goal_blocked_resume_ready %fixture; then echo resume=yes; else ech
             ('›\n? for shortcuts  ' + WARNING + '\n', 'unrecognized-screen-text'),
             ('›\n? for shortcuts  ' + WARNING + '\n' + MODEL + ' default · /repo\n', 'unrecognized-screen-text'),
         ]
-        for screen, reason in cases:
-            with self.subTest(screen=screen):
-                self.gate(screen, False, reason)
-                blocked = screen.replace('default ·', 'default · Goal blocked (/goal resume) ·')
-                self.assertEqual(self.run_shell(blocked, 'if pane_codex_goal_blocked_resume_ready %fixture; then echo yes; else echo no; fi'), 'no')
+        for model in [MODEL, 'GPT-6-Astra', 'OpenAI.GpT-6-Astra']:
+            for screen, reason in cases:
+                screen = screen.replace(MODEL, model)
+                with self.subTest(model=model, screen=screen):
+                    self.gate(screen, False, reason)
+                    blocked = screen.replace('default ·', 'default · Goal blocked (/goal resume) ·')
+                    self.assertEqual(self.run_shell(blocked, 'if pane_codex_goal_blocked_resume_ready %fixture; then echo yes; else echo no; fi'), 'no')
         # The expansion is Codex-specific; Claude's arbitrary status remains blocked.
         self.gate('❯\n───\n? for shortcuts  ' + WARNING + '\n', False,
                   'unrecognized-screen-text', agent='claude-code')
@@ -107,6 +112,20 @@ if pane_codex_goal_blocked_resume_ready %fixture; then echo resume=yes; else ech
         self.gate(FIXTURE.replace('›', '❯'), False, 'unrecognized-screen-text', agent='claude-code')
         trust = (ROOT / 'tests/fixtures/codex-trust-dialog-0.153.4.ansi').read_text()
         self.gate(trust.rstrip() + '\n', False, 'operator-draft')
+
+    def test_casefold_is_limited_to_codex_model_names(self):
+        for model in MODELS:
+            with self.subTest(model=model):
+                screen = FIXTURE.replace(MODEL, model)
+                self.gate(screen.replace('warnings', 'WARNINGS'), False, 'unrecognized-screen-text')
+                # Only the exact goal status authorizes recovery; do not fold it.
+                self.gate(screen.replace('default ·', 'default · goal blocked (/goal resume) ·'), True)
+                claude = screen.replace('›', '❯').replace(WARNING, '')
+                allowed = model == 'gpt-6-astra'
+                self.gate(claude, allowed, 'idle' if allowed else 'unrecognized-screen-text', agent='claude-code')
+        for model in ['OpenAI..GPT-6-Astra', '.GPT-6-Astra', 'OpenAI/GPT-6-Astra']:
+            with self.subTest(invalid_model=model):
+                self.gate(FIXTURE.replace(MODEL, model), False, 'unrecognized-screen-text')
 
     def test_footer_near_bottom_survives_capture_tail(self):
         # Scrollback volume and NBSP indentation must not hide the current prompt.
@@ -117,18 +136,21 @@ if pane_codex_goal_blocked_resume_ready %fixture; then echo resume=yes; else ech
 
     def test_explicit_shutdown_recognizes_work_but_preserves_drafts(self):
         busy = 'Working (3s · esc to interrupt)\n' + FIXTURE
-        for screen, allowed in [
+        cases = [
             (busy, True),
             (FIXTURE, False),
             (busy.replace('\x1b[2mAsk Codex to do anything\x1b[0m', 'keep my draft'), False),
             (busy + '\nUnknown approval dialog\n', False),
-        ]:
-            with self.subTest(screen=screen):
-                result = self.run_shell(screen, 'if pane_shutdown_interruptible %fixture codex; then echo yes; else echo no; fi')
-                self.assertEqual(result, 'yes' if allowed else 'no')
+        ]
+        for model in MODELS:
+            for screen, allowed in cases:
+                with self.subTest(model=model, screen=screen):
+                    result = self.run_shell(screen.replace(MODEL, model), 'if pane_shutdown_interruptible %fixture codex; then echo yes; else echo no; fi')
+                    self.assertEqual(result, 'yes' if allowed else 'no')
 
     def test_queued_handoff_delivers_after_unknown_dialog_clears(self):
-        (self.home / 'idle').write_text(FIXTURE)
+        screen = FIXTURE.replace(MODEL, 'GPT-6-Astra')
+        (self.home / 'idle').write_text(screen)
         body = r'''
 workflow_delivery_gate() { return 0; }
 team_delivery_gate() { return 0; }
@@ -147,10 +169,11 @@ grep -q 'Mercury wake:' "$HOME/keys"
 grep -q 'C-m' "$HOME/keys"
 echo delivered
 '''
-        self.assertEqual(self.run_shell(FIXTURE + '\nUnknown approval dialog\n', body), 'delivered')
+        self.assertEqual(self.run_shell(screen + '\nUnknown approval dialog\n', body), 'delivered')
 
     def test_goal_recovery_submits_resume_before_retrying_handoff(self):
-        (self.home / 'idle').write_text(FIXTURE)
+        idle = FIXTURE.replace(MODEL, 'OpenAI.GpT-6-Astra')
+        (self.home / 'idle').write_text(idle)
         body = r'''
 workflow_delivery_gate() { return 0; }
 team_delivery_gate() { return 0; }
@@ -179,7 +202,7 @@ test ! -s "$(queue_file codex)"
 grep -q 'Mercury wake:' "$HOME/keys"
 echo resumed-and-delivered
 '''
-        screen = FIXTURE.replace('default ·', 'default · Goal blocked (/goal resume) ·')
+        screen = idle.replace('default ·', 'default · Goal blocked (/goal resume) ·')
         self.assertEqual(self.run_shell(screen, body), 'resumed-and-delivered')
 
 

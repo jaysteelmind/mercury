@@ -97,12 +97,12 @@ writeplan testplan 2; reset_plan; printf 'testplan\n' > "$MERCURY_COLLAB/state/a
 tick  # bootstrap + dispatch phase1 impl
 [ "$(pstatus)" = "started" ] && ok "hp-bootstrap-started" || bad "hp-bootstrap-started ($(pstatus))"
 { [ "$(pstate 1)" = "impl-dispatched" ] && [ "$(hfield to)" = "claude-code" ] && [ "$(hfield status)" = "ready" ] && [ "$(hfield phase_id)" = "1" ] && [ "$(hfield phase_generation)" = "1" ]; } && ok "hp-phase1-impl-dispatched" || bad "hp-phase1-impl-dispatched (state=$(pstate 1) to=$(hfield to))"
-echo "$(events)" | grep -q "plan-started" && ok "hp-event-plan-started" || bad "hp-event-plan-started"
+grep -q "plan-started" <<<"$(events)" && ok "hp-event-plan-started" || bad "hp-event-plan-started"
 
 agent_txn claude-code coordinator needs-validation testplan 1 1; mark claude-code "testplan:1:1"
 tick  # accept impl -> dispatch validation
 { [ "$(pstate 1)" = "awaiting-validation" ] && [ "$(pgen 1)" = "2" ] && [ "$(hfield to)" = "codex" ] && [ "$(hfield phase_generation)" = "2" ]; } && ok "hp-accept-impl-dispatch-validation" || bad "hp-accept-impl (state=$(pstate 1) gen=$(pgen 1) to=$(hfield to))"
-echo "$(events)" | grep -q "phase-transition-accepted" && ok "hp-event-accepted" || bad "hp-event-accepted"
+grep -q "phase-transition-accepted" <<<"$(events)" && ok "hp-event-accepted" || bad "hp-event-accepted"
 
 agent_txn codex coordinator done testplan 1 2; mark codex "testplan:1:2"
 tick  # accept validation done -> advance to phase 2
@@ -114,7 +114,7 @@ tick
 agent_txn codex coordinator done testplan 2 2; mark codex "testplan:2:2"
 tick  # last phase done -> plan complete
 [ "$(pstatus)" = "complete" ] && ok "hp-plan-complete" || bad "hp-plan-complete ($(pstatus))"
-echo "$(events)" | grep -q "plan-complete" && ok "hp-event-plan-complete" || bad "hp-event-plan-complete"
+grep -q "plan-complete" <<<"$(events)" && ok "hp-event-plan-complete" || bad "hp-event-plan-complete"
 
 # ===== C1: stale generation done does NOT advance =====
 writeplan testplan 2; reset_plan; tick  # phase1 impl-dispatched gen1
@@ -122,21 +122,21 @@ agent_txn claude-code coordinator needs-validation testplan 1 1; mark claude-cod
 # validator sends done with STALE gen=1 (should be 2)
 agent_txn codex coordinator done testplan 1 1; mark codex "testplan:1:1"; tick
 { [ "$(pstate 1)" = "awaiting-validation" ] && [ "$(pactive)" = "1" ]; } && ok "C1-stale-gen-no-advance" || bad "C1-stale-gen (state=$(pstate 1))"
-echo "$(events)" | grep -q "reason=stale-generation" && ok "C1-event-stale-generation" || bad "C1-event-stale-generation"
+grep -q "reason=stale-generation" <<<"$(events)" && ok "C1-event-stale-generation" || bad "C1-event-stale-generation"
 
 # ===== C2: needs-validation WITHOUT pickup marker does NOT advance =====
 writeplan testplan 2; reset_plan; tick
 agent_txn claude-code coordinator needs-validation testplan 1 1  # NO mark
 tick
 [ "$(pstate 1)" = "impl-dispatched" ] && ok "C2-no-pickup-no-advance" || bad "C2-no-pickup (state=$(pstate 1))"
-echo "$(events)" | grep -q "reason=no-pickup" && ok "C2-event-no-pickup" || bad "C2-event-no-pickup"
+grep -q "reason=no-pickup" <<<"$(events)" && ok "C2-event-no-pickup" || bad "C2-event-no-pickup"
 
 # ===== C3: wrong actor (validator sends the impl transition) does NOT advance =====
 writeplan testplan 2; reset_plan; tick  # phase1 impl-dispatched expecting claude-code
 agent_txn codex coordinator needs-validation testplan 1 1; mark codex "testplan:1:1"  # wrong from
 tick
 [ "$(pstate 1)" = "impl-dispatched" ] && ok "C3-wrong-actor-no-advance" || bad "C3-wrong-actor (state=$(pstate 1))"
-echo "$(events)" | grep -q "reason=wrong-actor" && ok "C3-event-wrong-actor" || bad "C3-event-wrong-actor"
+grep -q "reason=wrong-actor" <<<"$(events)" && ok "C3-event-wrong-actor" || bad "C3-event-wrong-actor"
 
 # ===== C4: same task_id, transition for the WRONG phase does not confuse =====
 writeplan testplan 2; reset_plan; tick
@@ -156,7 +156,7 @@ for i in 1 2 3; do
 done
 # max=2: rounds 1,2 loop; round 3 exceeds -> operator-review
 { [ "$(pstatus)" = "operator-review" ] && [ "$(pstate 1)" = "operator-review" ] && [ "$(hfield status)" = "blocked" ] && [ "$(hfield to)" = "Operator" ]; } && ok "C5-revision-exhausted-operator-review" || bad "C5-operator-review (status=$(pstatus) rounds=$(prounds 1) hstatus=$(hfield status))"
-echo "$(events)" | grep -q "operator-review" && ok "C5-event-operator-review" || bad "C5-event-operator-review"
+grep -q "operator-review" <<<"$(events)" && ok "C5-event-operator-review" || bad "C5-event-operator-review"
 
 # ===== C6: a redelivered (stale-gen) needs-revision does NOT increment rounds =====
 writeplan testplan 3; reset_plan; tick
@@ -233,7 +233,7 @@ grep -Fq "artifact (must exist before \`done\` is honored): $MERCURY_COLLAB/revi
 agent_txn claude-code coordinator needs-validation artplan 1 1; mark claude-code "artplan:1:1"; tick  # -> awaiting-validation gen2
 agent_txn codex coordinator done artplan 1 2; mark codex "artplan:1:2"; tick  # done, but artifact ABSENT
 { [ "$(astate 1)" = "awaiting-validation" ] && [ "$(astatus)" != "complete" ]; } && ok "B1-done-without-artifact-does-not-advance" || bad "B1-blocked (state=$(astate 1) status=$(astatus))"
-echo "$(aevents)" | grep -q "reason=missing-artifact" && ok "B1-event-missing-artifact" || bad "B1-event-missing-artifact"
+grep -q "reason=missing-artifact" <<<"$(aevents)" && ok "B1-event-missing-artifact" || bad "B1-event-missing-artifact"
 # create the declared artifact; the SAME done (still in HANDOFF, un-accepted) is now honored -> complete.
 mkdir -p "$MERCURY_COLLAB/reviews"; printf 'verdict: accepted\n' > "$MERCURY_COLLAB/reviews/artplan-p1.md"
 tick

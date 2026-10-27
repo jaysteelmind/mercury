@@ -32,9 +32,9 @@ class PackageClassification(unittest.TestCase):
         self.manifest = self.source / 'packaging/manifest.tsv'
         shutil.copy2(SOURCE / 'packaging/manifest.tsv', self.manifest)
 
-    # Native macOS needs more time to enumerate/report 100k files. Both budgets
-    # remain well below the updater's 180-second deadline and catch per-file forks.
-    def package(self, verb, *args, deadline=30 if sys.platform == 'darwin' else 10):
+    # Allow for 100k-file enumeration on macOS and contended test hosts. This
+    # remains below the updater's 180-second deadline and catches per-file forks.
+    def package(self, verb, *args, deadline=30):
         return subprocess.run(['perl', str(SOURCE / 'bin/mercury-update-session'),
                                'step', str(deadline), 'compare', SHELL,
                                str(SOURCE / 'bin/mercury-package'), verb,

@@ -20,8 +20,9 @@ with tempfile.TemporaryDirectory(prefix='mercury-inject-') as temp:
  tmux=shutil.which('tmux');assert tmux
  script('tmux','#!/bin/sh\nif [ "$1" = respawn-pane ] && [ "${TEST_FAIL_RESPAWN:-0}" = 1 ]; then exit 1; fi\nexec '+shlex.quote(tmux)+' -S '+shlex.quote(str(sock))+' -f '+shlex.quote(str(config))+' "$@"\n')
  agent=script('agent','''#!/usr/bin/env python3
-import json,os,subprocess,sys,time
+import json,os,signal,subprocess,sys,time
 from pathlib import Path
+signal.signal(signal.SIGINT,signal.SIG_DFL)
 p=Path(os.environ['HOME'])/(os.environ['MERCURY_AGENT']+'.json')
 p.write_text(json.dumps(dict(argv=sys.argv[1:],cwd=os.getcwd(),collab=os.environ['MERCURY_COLLAB'],path=os.environ['PATH'],dependency=subprocess.check_output(['launch-only-dep'],text=True).strip())))
 print('AGENT STARTED '+os.environ['MERCURY_AGENT'],flush=True)
@@ -33,6 +34,15 @@ time.sleep(600)
  def run(*args):return subprocess.run(args,env=env,cwd=h,capture_output=True,text=True,timeout=20)
  def tx(*args):
   p=run(str(tools/'tmux'),*args);assert p.returncode==0,p.stderr;return p.stdout
+ def stop_server():
+  pid=tx('display-message','-p','#{pid}').strip()
+  tx('kill-server')
+  end=time.monotonic()+20
+  while time.monotonic()<end:
+   state=run('ps','-p',pid,'-o','stat=')
+   if state.returncode!=0 or state.stdout.strip().startswith('Z'):return
+   time.sleep(.05)
+  raise AssertionError('private tmux server did not exit')
  def read_until(proc,fd,needle):
   data=b'';end=time.monotonic()+20
   while time.monotonic()<end:
@@ -97,16 +107,15 @@ time.sleep(600)
     check('agent bound to provisional workspace '+role+'/'+name,data['cwd']==data['collab'] and (Path(data['collab'])/'state/registration.json').is_file(),data)
     check('launcher PATH reaches agent '+role+'/'+name,data['dependency']=='client-path-found',data)
    check('unrelated tmux session and server PATH preserved '+role,run(str(tools/'tmux'),'has-session','-t','=unrelated').returncode==0 and tx('show-environment','-g','PATH').strip()=='PATH=/usr/bin:/bin')
-   if role=='codex':
-    pane=next(line.split()[0] for line in panes.splitlines() if line.endswith(' codex'))
-    tx('send-keys','-t',pane,'C-c')
-    end=time.monotonic()+8
-    while time.monotonic()<end:
-     current=tx('display-message','-p','-t',pane,'#{pane_current_command}')
-     if current.strip()=='bash':break
-     time.sleep(.1)
-    check('agent exit returns to an interactive shell',current.strip()=='bash',current)
-   tx('kill-server')
+   pane=next(line.split()[0] for line in panes.splitlines() if line.endswith(' codex'))
+   tx('send-keys','-t',pane,'C-c')
+   end=time.monotonic()+8
+   while time.monotonic()<end:
+    current=tx('display-message','-p','-t',pane,'#{pane_current_command}')
+    if current.strip()==Path(shell).name:break
+    time.sleep(.1)
+   check('signal-terminated agent returns to an interactive shell '+role,current.strip()==Path(shell).name,current)
+   stop_server()
   tx('new-session','-d','-s','unrelated','sleep 600')
   p=subprocess.run([str(src/'bin/mercury'),'--select','2','--session','inject-failed'],env={**env,'TEST_FAIL_RESPAWN':'1'},capture_output=True,text=True,timeout=20)
   check('failed process start reports failure',p.returncode!=0,p.stdout+p.stderr)

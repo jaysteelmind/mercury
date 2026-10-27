@@ -62,30 +62,30 @@ snap_records() { (cd "$HOME/.mercury/projects" && find . -type f -exec cksum {} 
 # T1: empty registry -> first-contact, not pwd-default, no row written.
 : > "$REG"
 out="$(MERCURY_PROJECTS_FILE="$REG" run --dry-run 2>/dev/null)"
-echo "$out" | grep -q '^first_contact=1$' && ! echo "$out" | grep -q 'project=<pwd-default>' \
+grep -q '^first_contact=1$' <<<"$out" && ! grep -q 'project=<pwd-default>' <<<"$out" \
   && ok T1-empty-registry-first-contact || no T1-empty-registry-first-contact "$out"
 [ "$(grep -cv '^#' "$REG" 2>/dev/null | tr -d ' ')" = "0" ] && ok T1-no-row-written || no T1-no-row-written "$(cat "$REG")"
 
 # T2: no registry file at all -> first-contact.
 out="$(MERCURY_PROJECTS_FILE="$REG.none" run --dry-run 2>/dev/null)"
-echo "$out" | grep -q '^first_contact=1$' && ok T2-no-registry-first-contact || no T2-no-registry-first-contact "$out"
+grep -q '^first_contact=1$' <<<"$out" && ok T2-no-registry-first-contact || no T2-no-registry-first-contact "$out"
 
 # T15: empty registry -> the menu STILL renders (option 0 + first-run guidance banner) on stderr, and dry-run
 # resolves to first-contact via the empty-registry default (0) WITHOUT blocking on input, writing no row.
 menu="$(MERCURY_PROJECTS_FILE="$REG" run --dry-run 2>&1 >/dev/null)"
 out="$(MERCURY_PROJECTS_FILE="$REG" run --dry-run 2>/dev/null)"
-echo "$menu" | grep -q '0. Register a new project' \
-  && echo "$menu" | grep -q '2. Mercury' \
-  && echo "$menu" | grep -q 'no projects are registered yet' \
-  && echo "$menu" | grep -q 'mercury add-project' \
-  && echo "$out" | grep -q '^first_contact=1$' \
+grep -q '0. Register a new project' <<<"$menu" \
+  && grep -q '2. Mercury' <<<"$menu" \
+  && grep -q 'no projects are registered yet' <<<"$menu" \
+  && grep -q 'mercury add-project' <<<"$menu" \
+  && grep -q '^first_contact=1$' <<<"$out" \
   && ok T15-empty-registry-shows-menu-and-banner || no T15-empty-registry-shows-menu-and-banner "$menu || $out"
 [ "$(grep -cv '^#' "$REG" 2>/dev/null | tr -d ' ')" = "0" ] && ok T15-no-row-written || no T15-no-row-written "$(cat "$REG")"
 
 # T16: no registry file at all -> same menu + guidance banner (first-run legibility on a truly fresh install).
 menu="$(MERCURY_PROJECTS_FILE="$REG.none" run --dry-run 2>&1 >/dev/null)"
-echo "$menu" | grep -q '0. Register a new project' && echo "$menu" | grep -q '2. Mercury' \
-  && echo "$menu" | grep -q 'no projects are registered yet' \
+grep -q '0. Register a new project' <<<"$menu" && grep -q '2. Mercury' <<<"$menu" \
+  && grep -q 'no projects are registered yet' <<<"$menu" \
   && ok T16-no-registry-shows-menu-and-banner || no T16-no-registry-shows-menu-and-banner "$menu"
 
 # T17: empty registry + an explicit out-of-range selection (no registered project exists yet, so 3 is the
@@ -112,13 +112,13 @@ MERCURY_HOME="$SELF_HOME/collab" MERCURY_COLLAB="$SELF_HOME/collab" "$LEGACY_INI
 MERCURY_HOME="$SELF_HOME/.mercury" MERCURY_COLLAB="$SELF_HOME/.mercury" "$ROOT/bin/mercury-init" --layout v2 >/dev/null 2>&1
 out="$(HOME="$SELF_HOME" MERCURY_PROJECTS_FILE="$REG" MERCURY_PROJECT_SELECT=2 run --dry-run 2>/dev/null)"
 self_dir="$(printf '%s\n' "$out" | sed -n 's/^claude_dir=//p')"
-echo "$out" | grep -q '^project=Mercury$' \
-  && echo "$out" | grep -q '^first_contact=0$' \
-  && echo "$out" | grep -q '^mercury_self=1$' \
-  && echo "$out" | grep -q '^project_name=Mercury$' \
-  && echo "$out" | grep -q '^session=mercury-mercury$' \
-  && echo "$out" | grep -q "^claude_dir=$self_dir$" \
-  && echo "$out" | grep -q "^codex_dir=$self_dir$" \
+grep -q '^project=Mercury$' <<<"$out" \
+  && grep -q '^first_contact=0$' <<<"$out" \
+  && grep -q '^mercury_self=1$' <<<"$out" \
+  && grep -q '^project_name=Mercury$' <<<"$out" \
+  && grep -q '^session=mercury-mercury$' <<<"$out" \
+  && grep -q "^claude_dir=$self_dir$" <<<"$out" \
+  && grep -q "^codex_dir=$self_dir$" <<<"$out" \
   && ok T18-select-2-mercury-self-mode || no T18-select-2-mercury-self-mode "$out"
 [ -n "$self_dir" ] && [ -x "$self_dir/bin/mercury" ] && [ -d "$self_dir/templates" ] && [ -d "$self_dir/tests" ] \
   && [ -x "$self_dir/install.sh" ] \
@@ -146,42 +146,42 @@ run project set beta repo "$WORK/rB" >/dev/null 2>&1; rc=$?
 
 # T3: menu lists "0. Register a new project", the static "2. Mercury", then registered projects from 3.
 menu="$(MERCURY_PROJECTS_FILE="$REG" MERCURY_PROJECT_SELECT=3 run --dry-run 2>&1 >/dev/null)"
-echo "$menu" | grep -q '0. Register a new project' && echo "$menu" | grep -q '2. Mercury' \
-  && echo "$menu" | grep -q '3. Alpha' && echo "$menu" | grep -q '4. Beta' \
+grep -q '0. Register a new project' <<<"$menu" && grep -q '2. Mercury' <<<"$menu" \
+  && grep -q '3. Alpha' <<<"$menu" && grep -q '4. Beta' <<<"$menu" \
   && ok T3-menu-has-zero-mercury-and-projects || no T3-menu-has-zero-mercury-and-projects "$menu"
 
 # T4: selection 0 -> first-contact, registry unchanged.
 before="$(cat "$REG")"
 out="$(MERCURY_PROJECTS_FILE="$REG" MERCURY_PROJECT_SELECT=0 run --dry-run 2>/dev/null)"
-echo "$out" | grep -q '^first_contact=1$' && [ "$(cat "$REG")" = "$before" ] && ok T4-select-0-first-contact || no T4-select-0-first-contact "$out"
+grep -q '^first_contact=1$' <<<"$out" && [ "$(cat "$REG")" = "$before" ] && ok T4-select-0-first-contact || no T4-select-0-first-contact "$out"
 
 # T6: selecting a project (first registered = menu number 3) sets project name + brief path in dry-run output.
 out="$(MERCURY_PROJECTS_FILE="$REG" MERCURY_PROJECT_SELECT=3 run --dry-run 2>/dev/null)"
-echo "$out" | grep -q '^project_name=Alpha$' && echo "$out" | grep -q "^project_brief=$CA/project.md$" && echo "$out" | grep -q '^first_contact=0$' \
+grep -q '^project_name=Alpha$' <<<"$out" && grep -q "^project_brief=$CA/project.md$" <<<"$out" && grep -q '^first_contact=0$' <<<"$out" \
   && ok T6-select-sets-project-brief || no T6-select-sets-project-brief "$out"
 
 # T9: canonical source still routes `update` after the menu merge (regression guard).
 STUB="$WORK/stub-update"; printf '#!/usr/bin/env bash\necho UPDATE_ROUTED "$@"\n' > "$STUB"; chmod +x "$STUB"
 out="$(MERCURY_UPDATE_BIN="$STUB" run update --dry-run 2>&1)"
-echo "$out" | grep -q '^UPDATE_ROUTED --dry-run$' && ok T9-update-routes || no T9-update-routes "$out"
+grep -q '^UPDATE_ROUTED --dry-run$' <<<"$out" && ok T9-update-routes || no T9-update-routes "$out"
 run --help >/dev/null 2>&1 && ok T9b-help-ok || no T9b-help-ok "help failed"
 
 # T11: legacy 3-column registry row still loads (backward compatibility; no brief).
 LEG="$WORK/legacy.tsv"; printf '# h\nGamma\t%s\t%s\n' "$CA" "$WORK/rA" > "$LEG"
 out="$(MERCURY_PROJECTS_FILE="$LEG" MERCURY_PROJECT_SELECT=3 run --dry-run 2>/dev/null)"
-echo "$out" | grep -q '^project_name=Alpha$' && ! echo "$out" | grep -q '^project_name=Gamma$' && ok T11-legacy-3col-never-selects || no T11-legacy-3col-never-selects "$out"
+grep -q '^project_name=Alpha$' <<<"$out" && ! grep -q '^project_name=Gamma$' <<<"$out" && ok T11-legacy-3col-never-selects || no T11-legacy-3col-never-selects "$out"
 
 # T-explicit (S1): an inherited MERCURY_PROJECT no longer selects a launch — the menu renders with a notice
 # and the dry-run takes the menu default; `--select` / MERCURY_PROJECT_SELECT are the explicit selectors.
 out="$(env -u MERCURY_COLLAB -u MERCURY_HOME -u MERCURY_REPO MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" MERCURY_INIT_BIN="$ROOT/bin/mercury-init" MERCURY_LIVE_BIN="$ROOT/bin/mercury-live" MERCURY_PROJECTS_FILE="$REG" MERCURY_PROJECT="$WORK/rA" "$MERC" --dry-run 2>"$WORK/texp.err")"
-echo "$out" | grep -q '^first_contact=0$' && ! echo "$out" | grep -q '^project=<pwd-default>$' && grep -q 'Mercury projects:' "$WORK/texp.err" && grep -qi 'ignored' "$WORK/texp.err" && ok T-explicit-inherited-binding-shows-menu || no T-explicit-inherited-binding-shows-menu "$out $(grep -i 'ignored' "$WORK/texp.err" | head -1)"
+grep -q '^first_contact=0$' <<<"$out" && ! grep -q '^project=<pwd-default>$' <<<"$out" && grep -q 'Mercury projects:' "$WORK/texp.err" && grep -qi 'ignored' "$WORK/texp.err" && ok T-explicit-inherited-binding-shows-menu || no T-explicit-inherited-binding-shows-menu "$out $(grep -i 'ignored' "$WORK/texp.err" | head -1)"
 
 # T12: a valid display name that starts with # must not be written as an unselectable comment row.
 HASH_HOME="$WORK/hash-home"; mkdir -p "$HASH_HOME" "$WORK/rHash"
 env -u MERCURY_HOME -u MERCURY_COLLAB HOME="$HASH_HOME" "$ROOT/bin/mercury-init" --layout v2 >/dev/null 2>&1
 HOME="$HASH_HOME" run add-project '#1 App' "$WORK/rHash" >/dev/null 2>&1
 out="$(HOME="$HASH_HOME" MERCURY_PROJECT_SELECT=3 run --dry-run 2>/dev/null)"
-echo "$out" | grep -q '^project_name=#1 App$' && echo "$out" | grep -q '^first_contact=0$' \
+grep -q '^project_name=#1 App$' <<<"$out" && grep -q '^first_contact=0$' <<<"$out" \
   && ok T12-hash-prefixed-name-selectable || no T12-hash-prefixed-name-selectable "$out"
 
 # T13: CRLF-edited registries should parse without carrying carriage returns into paths.
@@ -190,7 +190,7 @@ printf 'CRLF\t%s\t%s\t%s\r\n' "$CA" "$WORK/rA" "$CA/project.md" > "$CRLF_REG"
 out="$(MERCURY_PROJECTS_FILE="$CRLF_REG" MERCURY_PROJECT_SELECT=3 MERCURY_LIVE_BIN="$TRUE" MERCURY_CLAUDE_BIN="$TRUE" MERCURY_CODEX_BIN="$TRUE" run --dry-run 2>/dev/null)"
 case "$out" in
   *$'\r'*) no T13-crlf-registry-cannot-override-record "$out" ;;
-  *) echo "$out" | grep -q "^project_brief=$CA/project.md$" && ok T13-crlf-registry-cannot-override-record || no T13-crlf-registry-cannot-override-record "$out" ;;
+  *) grep -q "^project_brief=$CA/project.md$" <<<"$out" && ok T13-crlf-registry-cannot-override-record || no T13-crlf-registry-cannot-override-record "$out" ;;
 esac
 
 # T14: the real selected-project launch must pass the selected project context into both agent processes,
@@ -384,7 +384,7 @@ else
   # first-contact, exit 0, and no unbound-variable abort anywhere on stderr.
   T21ERR="$WORK/t21a.err"
   out="$(HOME="$SELF_HOME" MERCURY_PROJECTS_FILE="$WORK/t21-none.tsv" run_oldbash --dry-run 2>"$T21ERR")"; rc=$?
-  if [ "$rc" = "0" ] && echo "$out" | grep -q '^first_contact=1$' \
+  if [ "$rc" = "0" ] && grep -q '^first_contact=1$' <<<"$out" \
     && grep -q '0. Register a new project' "$T21ERR" && grep -q '2. Mercury' "$T21ERR" \
     && ! grep -q 'unbound variable' "$T21ERR"; then
     ok T21a-oldbash-empty-registry-menu
@@ -394,7 +394,7 @@ else
   # T21b: registered projects still render from 3 and select normally under old bash.
   T21ERRB="$WORK/t21b.err"
   out="$(MERCURY_PROJECTS_FILE="$REG" MERCURY_PROJECT_SELECT=3 run_oldbash --dry-run 2>"$T21ERRB")"; rc=$?
-  if [ "$rc" = "0" ] && echo "$out" | grep -q '^project_name=Alpha$' \
+  if [ "$rc" = "0" ] && grep -q '^project_name=Alpha$' <<<"$out" \
     && grep -q '3. Alpha' "$T21ERRB" && grep -q '4. Beta' "$T21ERRB" \
     && ! grep -q 'unbound variable' "$T21ERRB"; then
     ok T21b-oldbash-registered-menu-selects
@@ -403,7 +403,7 @@ else
   fi
   # T21c: the static self-mode selection (2) works under old bash too.
   out="$(HOME="$SELF_HOME" MERCURY_PROJECTS_FILE="$WORK/t21-none.tsv" MERCURY_PROJECT_SELECT=2 run_oldbash --dry-run 2>/dev/null)"; rc=$?
-  if [ "$rc" = "0" ] && echo "$out" | grep -q '^mercury_self=1$' && echo "$out" | grep -q '^project_name=Mercury$'; then
+  if [ "$rc" = "0" ] && grep -q '^mercury_self=1$' <<<"$out" && grep -q '^project_name=Mercury$' <<<"$out"; then
     ok T21c-oldbash-self-mode-selects
   else
     no T21c-oldbash-self-mode-selects "rc=$rc out=$out"
@@ -490,24 +490,24 @@ printf 'MLSymlinkNested\t%s\t%s\t-\n' "$WORK/selflink-nested/projects/sym" "$WOR
 dout="$(env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME \
   MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$INSTALLROOT" \
   MERCURY_HOME="$ROOT" MERCURY_PROJECTS_FILE="$BAD_REG" "$ROOT/bin/mercury-doctor" --profile generic 2>&1)"
-echo "$dout" | grep -q 'WARN registry.collab-binding' && echo "$dout" | grep -q 'MLBad' \
-  && ! echo "$dout" | grep -q 'Good.*collab-binding\|collab-binding.*Good' \
+grep -q 'WARN registry.collab-binding' <<<"$dout" && grep -q 'MLBad' <<<"$dout" \
+  && ! grep -q 'Good.*collab-binding\|collab-binding.*Good' <<<"$dout" \
   && ok T22e-doctor-warns-on-bad-row || no T22e-doctor-warns-on-bad-row "$(echo "$dout" | grep -i 'registry' || echo "$dout" | tail -3)"
 # T22i: the same doctor pass also flags the NESTED row (containment, not just equality).
-echo "$dout" | grep -q 'MLNested' \
+grep -q 'MLNested' <<<"$dout" \
   && ok T22i-doctor-warns-on-nested-row || no T22i-doctor-warns-on-nested-row "$(echo "$dout" | grep -i 'registry' || echo "$dout" | tail -3)"
-echo "$dout" | grep -q 'MLContainer' \
+grep -q 'MLContainer' <<<"$dout" \
   && ok T22i-doctor-warns-on-containing-row || no T22i-doctor-warns-on-containing-row "$(echo "$dout" | grep -i 'registry' || echo "$dout" | tail -3)"
-echo "$dout" | grep -q 'MLSymlinkNested' \
+grep -q 'MLSymlinkNested' <<<"$dout" \
   && ok T22i-doctor-warns-on-symlink-nested-row || no T22i-doctor-warns-on-symlink-nested-row "$(echo "$dout" | grep -i 'registry' || echo "$dout" | tail -3)"
 GOOD_REG="$WORK/projects-good.tsv"
 printf 'Good\t%s\t%s\t-\n' "$HOME/.mercury-good" "$WORK/rA" > "$GOOD_REG"
 dout="$(env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME \
   MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$INSTALLROOT" \
   MERCURY_HOME="$ROOT" MERCURY_PROJECTS_FILE="$GOOD_REG" "$ROOT/bin/mercury-doctor" --profile generic 2>&1)"
-echo "$dout" | grep -q 'PASS registry.collab-binding' \
+grep -q 'PASS registry.collab-binding' <<<"$dout" \
   && ok T22e-doctor-passes-clean-registry || no T22e-doctor-passes-clean-registry "$(echo "$dout" | grep -i 'registry' || echo "$dout" | tail -3)"
-echo "$dout" | grep -q '^PASS generic.verify' \
+grep -q '^PASS generic.verify' <<<"$dout" \
   && ok T22e-doctor-generic-verify-passes-under-bare-install-root || no T22e-doctor-generic-verify-passes-under-bare-install-root "$(echo "$dout" | grep 'generic.verify' || echo "$dout" | tail -3)"
 
 
@@ -527,15 +527,15 @@ REG30="$WORK/projects-30.tsv"
 printf 'Empty\t%s\t%s\t-\nMissing\t%s\t%s\t-\n' "$WORK/cEmpty" "$WORK/rH" "$WORK/cMissing" "$WORK/rM" > "$REG30"
 # T30a: a registered collab WITHOUT bin/ dry-runs with the live coordinator under the launcher's own tree.
 out="$(MERCURY_PROJECTS_FILE="$REG30" MERCURY_PROJECT_SELECT=3 run_app --dry-run 2>&1)"; rc=$?
-[ "$rc" = "0" ] && echo "$out" | grep -q "^live=$ROOT/bin/mercury-live$" \
-  && echo "$out" | grep -q "^collab=$CA$" && echo "$out" | grep -q "^app=$ROOT$" \
+[ "$rc" = "0" ] && grep -q "^live=$ROOT/bin/mercury-live$" <<<"$out" \
+  && grep -q "^collab=$CA$" <<<"$out" && grep -q "^app=$ROOT$" <<<"$out" \
   && ok T30a-binless-collab-runs-live-from-app-tree || no T30a-binless-collab-runs-live-from-app-tree "rc=$rc $out"
 [ ! -e "$CA/bin" ] && ok T30a-collab-still-has-no-bin || no T30a-collab-still-has-no-bin "$(ls "$CA")"
 # T30b: `mercury doctor` bound to that bin-less collab finds its sibling verifier and PASSes generic.verify.
 dout="$(env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_MEMORY_BIN -u MERCURY_VERIFY_BIN -u MERCURY_SOURCE_ROOT \
   MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_HOME="$HOME/.mercury" MERCURY_COLLAB="$CA" \
   MERCURY_PROJECTS_FILE="$REG30" "$ROOT/bin/mercury-doctor" --profile generic 2>&1)"
-echo "$dout" | grep -q '^PASS generic.verify' \
+grep -q '^PASS generic.verify' <<<"$dout" \
   && ok T30b-doctor-binless-collab-verify-passes || no T30b-doctor-binless-collab-verify-passes "$(echo "$dout" | grep 'generic.verify' || echo "$dout" | tail -3)"
 # T30b2: the verifier checks the tree it physically lives in even when MERCURY_SOURCE_ROOT names a bare
 # install root (the T22 fixture shape) — doctor and verifier must agree on one notion of "own tree".
@@ -543,7 +543,7 @@ mkdir -p "$WORK/bareroot"; : > "$WORK/bareroot/.mercury-install-root"
 dout="$(env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_MEMORY_BIN -u MERCURY_VERIFY_BIN \
   MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$WORK/bareroot" MERCURY_HOME="$HOME/.mercury" MERCURY_COLLAB="$CA" \
   MERCURY_PROJECTS_FILE="$REG30" "$ROOT/bin/mercury-doctor" --profile generic 2>&1)"
-echo "$dout" | grep -q '^PASS generic.verify' \
+grep -q '^PASS generic.verify' <<<"$dout" \
   && ok T30b2-verify-checks-own-tree-not-source-root-hint || no T30b2-verify-checks-own-tree-not-source-root-hint "$(echo "$dout" | grep 'generic.verify' || echo "$dout" | tail -3)"
 # T30c: whoami is fail-closed outside an agent pane and prints the binding inside one. The gate is the
 # launcher-only MERCURY_AGENT marker: MERCURY_HOME alone (an Operator export, a profile, a tmux window
@@ -551,25 +551,26 @@ echo "$dout" | grep -q '^PASS generic.verify' \
 # 2026-09-18 — protocol_version: 1: preserve source paths with spaces in shipped smoke.
 WHO=(env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME -u MERCURY_AGENT -u MERCURY_APP -u MERCURY_SELF -u MERCURY_FIRST_CONTACT -u MERCURY_IMPORT_MODE -u MERCURY_PROJECT_BRIEF -u MERCURY_PROJECT_NAME -u MERCURY_LAUNCH_ID MERCURY_DISABLE_LOCAL_PROFILE=1 "MERCURY_SOURCE_ROOT=$ROOT")
 werr="$("${WHO[@]}" "$MERC" whoami 2>&1 >/dev/null)"; wrc=$?
-[ "$wrc" = "2" ] && echo "$werr" | grep -qi 'no project bound' \
+[ "$wrc" = "2" ] && grep -qi 'no project bound' <<<"$werr" \
   && ok T30c-whoami-unbound-exits-2 || no T30c-whoami-unbound-exits-2 "rc=$wrc $werr"
 werr="$("${WHO[@]}" MERCURY_HOME="$HOME/.mercury" MERCURY_COLLAB="$CA" "$MERC" whoami 2>&1 >/dev/null)"; wrc=$?
 [ "$wrc" = "2" ] && ok T30c-whoami-home-without-agent-marker-exits-2 || no T30c-whoami-home-without-agent-marker-exits-2 "rc=$wrc $werr"
 wout="$("${WHO[@]}" MERCURY_AGENT=claude-code MERCURY_HOME="$HOME/.mercury" MERCURY_COLLAB="$CA" MERCURY_APP="$ROOT" MERCURY_LAUNCH_ID=l-test \
   MERCURY_PROJECT="$WORK/rA" MERCURY_REPO="$WORK/rA" MERCURY_PROJECT_NAME=Alpha "$MERC" whoami 2>&1)"; wrc=$?
-[ "$wrc" = "0" ] && echo "$wout" | grep -q '^agent=claude-code$' && echo "$wout" | grep -q "^collab=$CA$" \
-  && echo "$wout" | grep -q "^repo=$WORK/rA$" && echo "$wout" | grep -q '^project_name=Alpha$' \
-  && echo "$wout" | grep -q "^app=$ROOT$" && echo "$wout" | grep -q '^app_version=' \
-  && echo "$wout" | grep -q "^startup=$CA/STARTUP.md$" && echo "$wout" | grep -q '^launch_id=l-test$' \
-  && echo "$wout" | grep -q '^mode=project$' && echo "$wout" | grep -q '^source=launcher$' \
+[ "$wrc" = "0" ] && grep -q '^agent=claude-code$' <<<"$wout" && grep -q "^collab=$CA$" <<<"$wout" \
+  && grep -q "^repo=$WORK/rA$" <<<"$wout" && grep -q '^project_name=Alpha$' <<<"$wout" \
+  && grep -q "^app=$ROOT$" <<<"$wout" && grep -q '^app_version=' <<<"$wout" \
+  && grep -q "^startup=$CA/STARTUP.md$" <<<"$wout" && grep -q '^launch_id=l-test$' <<<"$wout" \
+  && grep -q '^mode=project$' <<<"$wout" && grep -q '^source=launcher$' <<<"$wout" \
   && ok T30c-whoami-bound-prints-binding || no T30c-whoami-bound-prints-binding "rc=$wrc $wout"
+# Use here-strings in assertions: grep -q can close an echo pipe early under pipefail.
 # T30c2: whoami never derives the repo from cwd (first contact has none), reports the mode, and resolves
 # docs the collab lacks from the session's app tree.
 wout="$(cd "$WORK/rA" && "${WHO[@]}" MERCURY_AGENT=codex MERCURY_HOME="$HOME/.mercury" MERCURY_COLLAB="$CP" MERCURY_PROJECT_ID=pending MERCURY_APP="$ROOT" \
   MERCURY_FIRST_CONTACT=1 "$MERC" whoami 2>&1)"
-echo "$wout" | grep -q '^repo=$' && echo "$wout" | grep -q '^mode=first-contact$' \
-  && echo "$wout" | grep -q "^startup=$ROOT/templates/workspace/generic/STARTUP.md$" \
-  && echo "$wout" | grep -q "^protocol=$ROOT/templates/workspace/generic/PROTOCOL.md$" \
+grep -q '^repo=$' <<<"$wout" && grep -q '^mode=first-contact$' <<<"$wout" \
+  && grep -q "^startup=$ROOT/templates/workspace/generic/STARTUP.md$" <<<"$wout" \
+  && grep -q "^protocol=$ROOT/templates/workspace/generic/PROTOCOL.md$" <<<"$wout" \
   && ok T30c2-whoami-no-cwd-repo-inference || no T30c2-whoami-no-cwd-repo-inference "$wout"
 # T30c3: whoami takes no arguments (a stray --help must not print a binding) and refuses a relative collab.
 "${WHO[@]}" MERCURY_AGENT=codex MERCURY_HOME="$CA" "$MERC" whoami --help >/dev/null 2>&1; [ $? = 2 ] \
@@ -579,17 +580,17 @@ echo "$wout" | grep -q '^repo=$' && echo "$wout" | grep -q '^mode=first-contact$
 # T30d: a state-only collab (no STARTUP.md, has PROTOCOL.md) is pointed at the app's copy; a collab WITH
 # STARTUP.md keeps its own; an EMPTY directory and a MISSING directory are still refused (pre-S0 parity).
 out="$(MERCURY_PROJECTS_FILE="$REG30" MERCURY_PROJECT_SELECT=4 run_app --dry-run 2>&1)"; rc=$?
-[ "$rc" = "0" ] && echo "$out" | grep -q "^startup=$ROOT/templates/workspace/generic/STARTUP.md$" \
+[ "$rc" = "0" ] && grep -q "^startup=$ROOT/templates/workspace/generic/STARTUP.md$" <<<"$out" \
   && ok T30d-startup-falls-back-to-app-copy || no T30d-startup-falls-back-to-app-copy "rc=$rc $out"
 [ ! -e "$CS/STARTUP.md" ] && ok T30d-dry-run-writes-no-startup || no T30d-dry-run-writes-no-startup "$(ls "$CS")"
 out="$(MERCURY_PROJECTS_FILE="$REG30" MERCURY_PROJECT_SELECT=3 run_app --dry-run 2>&1)"
-echo "$out" | grep -q "^startup=$CA/STARTUP.md$" \
+grep -q "^startup=$CA/STARTUP.md$" <<<"$out" \
   && ok T30d-collab-startup-kept-when-present || no T30d-collab-startup-kept-when-present "$out"
 out="$(MERCURY_PROJECTS_FILE="$REG30" MERCURY_PROJECT_SELECT=5 run_app --dry-run 2>&1)"; rc=$?
-[ "$rc" != "0" ] && echo "$out" | grep -q 'not selectable\|out of range' \
+[ "$rc" != "0" ] && grep -q 'not selectable\|out of range' <<<"$out" \
   && ok T30d-empty-dir-still-refused || no T30d-empty-dir-still-refused "rc=$rc $out"
 out="$(MERCURY_PROJECTS_FILE="$REG30" MERCURY_PROJECT_SELECT=6 run_app --dry-run 2>&1)"; rc=$?
-[ "$rc" != "0" ] && echo "$out" | grep -q 'not selectable\|out of range' \
+[ "$rc" != "0" ] && grep -q 'not selectable\|out of range' <<<"$out" \
   && ok T30d-missing-dir-still-refused || no T30d-missing-dir-still-refused "rc=$rc $out"
 [ -z "$(ls -A "$WORK/cEmpty")" ] && [ ! -e "$WORK/cMissing" ] \
   && ok T30d-refusals-write-nothing || no T30d-refusals-write-nothing "$(ls -A "$WORK/cEmpty" 2>&1; ls "$WORK/cMissing" 2>&1)"
@@ -606,7 +607,7 @@ for spec in "doctor|mercury-doctor" "--check|mercury-verify" "sessions|mercury-s
   # shellcheck disable=SC2086
   aout="$(env -u MERCURY_PROJECT -u MERCURY_REPO MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$FAKEAPP" \
     MERCURY_HOME="$HOME/.mercury" MERCURY_COLLAB="$CA" "$MERC" $cmd 2>&1)"
-  echo "$aout" | grep -q "^ARM_ROUTED $want" || { arms_ok=0; arms_out="$arms_out [$cmd -> $(echo "$aout" | head -1)]"; }
+  grep -q "^ARM_ROUTED $want" <<<"$aout" || { arms_ok=0; arms_out="$arms_out [$cmd -> $(echo "$aout" | head -1)]"; }
 done
 [ "$arms_ok" = "1" ] && [ ! -e "$CA/bin" ] && ok T30e-subcommand-arms-route-to-app-tree || no T30e-subcommand-arms-route-to-app-tree "$arms_out"
 # T30f: mercurynew uses its sibling launcher; archive/reset is retired, session tool not required.
@@ -615,7 +616,7 @@ printf '#!/usr/bin/env bash\nprintf "LAUNCH_STUB %%s\\n" "$*"\n' > "$SIB/mercury
 NEW_HOME="$WORK/new-home"; mkdir -p "$NEW_HOME"
 env -u MERCURY_HOME -u MERCURY_COLLAB HOME="$NEW_HOME" MERCURY_SOURCE_ROOT="$ROOT" "$ROOT/bin/mercury-init" --layout v2 >/dev/null 2>&1
 nout="$(env -u MERCURY_SESSION_BIN -u MERCURY_BIN HOME="$NEW_HOME" MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_HOME="$HOME/.mercury" MERCURY_COLLAB="$CA" "$SIB/mercurynew" 2>&1)"
-echo "$nout" | grep -q '^LAUNCH_STUB --select 0' \
+grep -q '^LAUNCH_STUB --select 0' <<<"$nout" \
   && ok T30f-mercurynew-uses-sibling-launcher || no T30f-mercurynew-uses-sibling-launcher "$nout"
 
 printf '\n== %d passed, %d failed ==\n' "$pass" "$fail"

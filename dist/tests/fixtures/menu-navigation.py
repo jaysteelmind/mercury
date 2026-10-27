@@ -11,7 +11,7 @@ def check(name,ok,detail=''):
 check('navigation helper exists',helper.exists())
 with tempfile.TemporaryDirectory(prefix='mercury-nav-') as tmp:
  env=dict(HOME=tmp,PATH='/usr/bin:/bin',LANG='C.UTF-8',TERM='xterm-256color',COLORTERM='truecolor')
- def exercise(keys,default=3,names=('tailcat','video','server-manage'),invalid=(),size=(24,80),extra=None,resize=None,terminate=False):
+ def exercise(keys,default=3,names=('tailcat','video','server-manage'),invalid=(),size=(24,80),extra=None,resize=None,terminate=False,terminate_signal=signal.SIGTERM,trigger=b'Number ['):
   m,s=pty.openpty();fcntl.ioctl(s,termios.TIOCSWINSZ,struct.pack('HHHH',*size,0,0));saved=termios.tcgetattr(s)
   p=subprocess.Popen(['perl',str(helper),'select',str(default),str(len(names)),*names,*invalid],stdin=s,stderr=s,stdout=subprocess.PIPE,env={**env,**(extra or {})});data=b'';sent=False;end=time.monotonic()+8
   try:
@@ -21,9 +21,9 @@ with tempfile.TemporaryDirectory(prefix='mercury-nav-') as tmp:
      except OSError as e:
       if e.errno==errno.EIO:break
       raise
-    if b'Number [' in data and not sent:
+    if trigger in data and not sent:
      if resize:fcntl.ioctl(s,termios.TIOCSWINSZ,struct.pack('HHHH',*resize,0,0));p.send_signal(signal.SIGWINCH);time.sleep(.05)
-     if terminate:p.terminate()
+     if terminate:p.send_signal(terminate_signal)
      else:os.write(m,keys)
      sent=True
     if p.poll() is not None:break
@@ -58,6 +58,11 @@ with tempfile.TemporaryDirectory(prefix='mercury-nav-') as tmp:
  check('NO_COLOR removes SGR',not re.search(r'\x1b\[[0-9;]*m',raw),raw)
  choose('invalid records cannot be selected',b'\x1b[F\r',5,invalid=('broken: invalid record',))
  raw=choose('bracketed numeric paste requires Enter',b'\x1b[200~12\n\x1b[201~\r',12,names=tuple('project-'+str(i) for i in range(15)))
+ # Signals may interrupt encoded rendering before the input prompt is complete.
+ for signame in ['SIGINT','SIGTERM','SIGHUP','SIGQUIT']:
+  for attempt in range(3):
+   rc,out,raw,restored=exercise(b'',terminate=True,terminate_signal=getattr(signal,signame),trigger=b'YOUR PROJECTS',names=tuple('project-'+str(i) for i in range(300)),size=(320,80))
+   check(signame+' during rendering '+str(attempt),rc==130 and out=='' and restored and '\x1b[?1049l' in raw,str((rc,out,restored))+raw)
  for name,keys,opts in [('Escape',b'\x1b',{}),('Ctrl+C',b'\x03',{}),('TERM',b'',{'terminate':True}),('Ctrl+C during paste',b'\x1b[200~12\x03',{})]:
   rc,out,raw,restored=exercise(keys,**opts);check(name+' cancels and restores terminal',rc==130 and out=='' and restored and '\x1b[?1049l' in raw,raw)
  check('hints describe arrow and numeric controls','Enter select' in raw and 'Number [' in raw,raw)

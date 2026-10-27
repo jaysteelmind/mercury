@@ -2212,7 +2212,9 @@ submit_pane_command() {
   [ -x "$pane_shell" ] || pane_shell=/bin/sh
   # Use the launching shell's executable search path (including nvm/user binaries).
   # When the program exits, retain the usual interactive shell in that same pane.
-  if ! tmux respawn-pane -k -t "$pane" "export PATH=$(quote "$PATH")
+  # Catch INT in the wrapper so an interrupted child cannot terminate it before
+  # the fallback exec. A caught trap resets for the child; Ctrl+C still reaches it.
+  if ! tmux respawn-pane -k -t "$pane" "export PATH=$(quote "$PATH"); trap : INT
 $command
 exec $(quote "$pane_shell") -l"; then
     # ERR is not inherited inside shell functions. Clean up explicitly on failure.

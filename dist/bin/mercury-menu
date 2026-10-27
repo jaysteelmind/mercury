@@ -30,7 +30,18 @@ my $raw=POSIX::Termios->new; $raw->getattr($fd);
 my ($active,$screen)=(0,0);
 sub restore {
  if ($active) { $saved->setattr($fd,TCSANOW); $active=0; }
- if ($screen) { print STDERR "\e[?2004l\e[?25h\e[?1049l"; $screen=0; }
+ if ($screen) {
+  # A signal can interrupt PerlIO's encoded render write. Bypass that active
+  # buffer so END cleanup still reaches the terminal.
+  my $bytes="\e[?2004l\e[?25h\e[?1049l";
+  while (length $bytes) {
+   my $n=POSIX::write(fileno(STDERR),$bytes,length $bytes);
+   next if !defined($n) && $!{EINTR};
+   last unless defined($n) && $n>0;
+   substr($bytes,0,$n,'');
+  }
+  $screen=0;
+ }
 }
 END { restore(); }
 for my $sig (qw(INT TERM HUP QUIT)) { $SIG{$sig}=sub { exit 130 }; }
