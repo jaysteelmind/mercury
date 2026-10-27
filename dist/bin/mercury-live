@@ -707,6 +707,14 @@ pane_leave_copy_mode() {
   pane_accepts_input "$pane"
 }
 
+# One anchored grammar for Codex hint chrome in readiness, goal recovery and
+# shutdown. The agents-only form is Codex's compact layout. Callers must first
+# see a Codex model footer below the prompt; this is not a draft allow-list.
+# POSIX character classes and [?] work unchanged in both awk and Perl.
+codex_footer_hint_pattern() {
+  printf '%s' '^(← for agents([[:space:]]+·[[:space:]]+[?] for shortcuts)?|[?] for shortcuts)([[:space:]]+(⚠(️)?|:warning:)[[:space:]]+[0-9]+[[:space:]]+warnings?[[:space:]]+·[[:space:]]+f2 to view)?$'
+}
+
 pane_ready_for_auto_input() {
   local pane="$1" agent="${2:-}" glyph raw_recent recent prompt_record prompt_no prompt_line raw_prompt_line rest active_before_prompt goal_blocked trailing
   local expected="${4:-}" join='' boundary
@@ -826,13 +834,15 @@ pane_ready_for_auto_input() {
       return 1
     fi
     # Model display casing varies by account; status text stays case-sensitive.
+    # Codex 0.164 names the blocked state "Goal stalled"; paused and limited
+    # goals must not qualify for automatic recovery.
     goal_blocked="$(printf '%s\n' "$recent" | awk -v start="$prompt_no" '
       NR <= start { next }
       {
         line = $0
         sub(/^[[:space:]]*/, "", line)
         sub(/[[:space:]]*$/, "", line)
-        if (line ~ /^([A-Za-z0-9_-]+\.)*[gG][pP][tT]-[^[:space:]]+[[:space:]]/ && line ~ /Goal blocked[[:space:]]*\(\/goal resume\)/) {
+        if (line ~ /^([A-Za-z0-9_-]+\.)*[gG][pP][tT]-[^[:space:]]+[[:space:]]/ && line ~ /Goal (blocked|stalled)[[:space:]]*\(\/goal resume\)/) {
           print line
           exit
         }
@@ -843,7 +853,7 @@ pane_ready_for_auto_input() {
       return 1
     fi
   fi
-  trailing="$(printf '%s\n' "$recent" | awk -v start="$prompt_no" -v agent="$agent" '
+  trailing="$(printf '%s\n' "$recent" | awk -v start="$prompt_no" -v agent="$agent" -v codex_hint="$(codex_footer_hint_pattern)" '
     NR <= start { next }
     {
       line = $0
@@ -862,8 +872,8 @@ pane_ready_for_auto_input() {
       if (line ~ /^⏵/) { next }
       if (line ~ /^\? for shortcuts$/) { next }
       # Codex 0.164 has no input separator. Require its model footer first,
-      # then only the known warning hint, never arbitrary trailing text.
-      if (codex_footer && line ~ /^\? for shortcuts[[:space:]]+(⚠(️)?|:warning:)[[:space:]]+[0-9]+[[:space:]]+warnings?[[:space:]]+·[[:space:]]+f2 to view$/) { next }
+      # then only known hint chrome, never arbitrary trailing text.
+      if (codex_footer && line ~ codex_hint) { next }
       if (line ~ /bypass permissions/) { next }
       # Known idle footers only below the input separator. Unknown dialogs and
       # real drafts stay blocked; never clear input to make delivery fit.
@@ -997,14 +1007,14 @@ pane_codex_goal_blocked_resume_ready() {
       line = $0
       sub(/^[[:space:]]*/, "", line)
       sub(/[[:space:]]*$/, "", line)
-      if (line ~ /^([A-Za-z0-9_-]+\.)*[gG][pP][tT]-[^[:space:]]+[[:space:]]/ && line ~ /Goal blocked[[:space:]]*\(\/goal resume\)/) {
+      if (line ~ /^([A-Za-z0-9_-]+\.)*[gG][pP][tT]-[^[:space:]]+[[:space:]]/ && line ~ /Goal (blocked|stalled)[[:space:]]*\(\/goal resume\)/) {
         print line
         exit
       }
     }
   ')"
   [ -n "$goal_blocked" ] || return 1
-  trailing="$(printf '%s\n' "$recent" | awk -v start="$prompt_no" '
+  trailing="$(printf '%s\n' "$recent" | awk -v start="$prompt_no" -v codex_hint="$(codex_footer_hint_pattern)" '
     NR <= start { next }
     {
       line = $0
@@ -1019,7 +1029,7 @@ pane_codex_goal_blocked_resume_ready() {
       if (line ~ /^[─━═-]+$/) { next }
       if (line ~ /^⏵/) { next }
       if (line ~ /^\? for shortcuts$/) { next }
-      if (codex_footer && line ~ /^\? for shortcuts[[:space:]]+(⚠(️)?|:warning:)[[:space:]]+[0-9]+[[:space:]]+warnings?[[:space:]]+·[[:space:]]+f2 to view$/) { next }
+      if (codex_footer && line ~ codex_hint) { next }
       if (line ~ /bypass permissions/) { next }
       print line
     }
@@ -1359,7 +1369,8 @@ pane_shutdown_interruptible() {
   pane_accepts_input "$pane" || return 1
   case "$agent" in claude-code) glyph='❯' ;; codex) glyph='›' ;; *) return 1 ;; esac
   tmux capture-pane -p -e -t "$pane" 2>/dev/null | perl -CS -Mutf8 -MEncode=decode -e '
-    my $glyph=decode("UTF-8",shift); my @raw=<STDIN>; my @lines=@raw;
+    my $glyph=decode("UTF-8",shift); my $codex_hint=decode("UTF-8",shift);
+    my @raw=<STDIN>; my @lines=@raw;
     for (@lines) { s/\e\[[0-9;?]*[ -\/]*[@-~]//g; s/\s+$//; s/^\s+//; }
     pop @lines while @lines && $lines[-1] eq "";
     my $active;
@@ -1378,15 +1389,22 @@ pane_shutdown_interruptible() {
         my $ch=substr($rest,0,1,""); exit 1 if $ch !~ /\s/ && !$dim;
       }
     }
+    my $codex_footer=0;
     for my $i ($active+1..$#lines) {
       my $line=$lines[$i];
       next if $line eq "" || (defined($prompt) && $i==$prompt);
-      next if $line =~ /^(?:gpt-\S+\s|\? for shortcuts|⏵|[─━═\-]+$)/;
-      next if $glyph eq "›" && $line =~ /^(?:[A-Za-z0-9_-]+\.)*[gG][pP][tT]-\S+\s/;
+      if ($glyph eq "›" && $line =~ /^(?:[A-Za-z0-9_-]+\.)*[gG][pP][tT]-\S+\s/) {
+        $codex_footer=1 if defined($prompt) && $i>$prompt;
+        next;
+      }
+      next if $line =~ /^(?:gpt-\S+\s|⏵|[─━═\-]+$)/;
+      next if $line eq "? for shortcuts";
+      next if $glyph eq "❯" && $line =~ /^\? for shortcuts/;
+      next if $codex_footer && $line =~ /$codex_hint/;
       exit 1;
     }
     exit 0;
-  ' "$glyph"
+  ' "$glyph" "$(codex_footer_hint_pattern)"
 }
 
 shutdown_probe() {
