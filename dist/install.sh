@@ -70,7 +70,7 @@ refresh_enrolled_cloud() {
       printf 'INSTALL app=installed cloud=authorization-pending next=mercury cloud complete-setup\n'
       return 20
     fi
-    [ "$rc" -eq 0 ] || die "Mercury app installed; required cloud setup incomplete. Rerun this installer to retry; existing app and data retained."
+    [ "$rc" -eq 0 ] || die "Mercury app installed; required cloud setup incomplete. Resolve the diagnostic above, then rerun this installer (or ./install.sh --upgrade for a layout upgrade). The app is active; any requested layout upgrade still needs to finish. Existing project data retained."
     return 0
   fi
   [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/mercury/cloud.json" ] ||
@@ -291,6 +291,51 @@ verify_source() {
   rm -f "$class_file" "$non_ship_file"
 }
 
+# Git inventories retain executable intent, not the checkout's full permission
+# bits. Apply that same 644/755 contract to our private copy, including directories
+# and the install marker. Never follow links or change a shared inode's mode.
+normalize_install_modes() {
+  perl -MFile::Find -MFcntl=:mode,O_RDONLY,O_NOFOLLOW,O_NONBLOCK -e '
+    use strict; use warnings;
+    my $root=shift; my @entries;
+    -d $root && !-l $root or die "install.sh: invalid permission repair root: $root\n";
+    local $SIG{__WARN__}=sub { die @_ };
+    find({no_chdir=>1,wanted=>sub {
+      my $path=$File::Find::name; my @s=lstat($path);
+      @s or die "install.sh: cannot inspect permissions: $path\n";
+      return if S_ISLNK($s[2]);
+      (S_ISDIR($s[2]) || S_ISREG($s[2])) && $s[4]==$> &&
+        (!S_ISREG($s[2]) || $s[3]==1)
+        or die "install.sh: permission repair requires owned directories and regular files without hard links: $path\n";
+      my $mode=S_ISDIR($s[2]) || -x $path ? 0755 : 0644;
+      push @entries,[$path,\@s,$mode];
+    }},$root);
+    my $changed=0;
+    for my $entry (@entries) {
+      my ($path,$before,$mode)=@$entry;
+      next if ($before->[2]&07777)==$mode;
+      sysopen(my $f,$path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK)
+        or die "install.sh: cannot open permission repair target: $path: $!\n";
+      my @s=stat($f);
+      @s && $s[0]==$before->[0] && $s[1]==$before->[1] && $s[2]==$before->[2] &&
+        $s[3]==$before->[3] && $s[4]==$>
+        or die "install.sh: permission repair target changed: $path\n";
+      chmod($mode,$f)==1 or die "install.sh: cannot set release permissions: $path: $!\n";
+      $changed++;
+    }
+    print "INSTALL permissions=canonical repaired=$changed\n";
+  ' "$1"
+}
+
+# Only a previously verified, identical installed tree may be repaired in place.
+# Recheck content after removing write bits and before executing cloud setup.
+normalize_verified_install() {
+  local target="$1" expected="$2" actual
+  normalize_install_modes "$target" || die "cannot restore release permissions: $target"
+  actual="$("$SCRIPT_DIR/bin/mercury-package" inventory --skip-marker "$target" | shasum -a 256 | awk '{print $1}')"
+  [ "$actual" = "$expected" ] || die "installed app changed during permission repair; cloud setup not run: $target"
+}
+
 prepare_install_dir() {
   local stage
   mkdir -p "$(dirname "$INSTALL_DIR")"
@@ -310,6 +355,7 @@ prepare_install_dir() {
   printf 'protocol_version: 1\nversion: %s\nsource: %s\ninventory_hash: %s\nrelease: %s\nchannel_commit: %s\nstate_schema: %s\ninstalled_utc: %s\ncurrent_link: %s\nbin_dir: %s\nworkspace: %s\n' \
     "$(basename "$INSTALL_DIR")" "$SOURCE_ROOT" "$inv_hash" "$RELEASE" "$CHANNEL_COMMIT" "$STATE_SCHEMA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     "$(link_identity "$CURRENT_LINK")" "$(norm_path "$BIN_DIR")" "$(norm_path "$WORKSPACE_DIR")" > "$stage/$MARKER_FILE"
+  normalize_install_modes "$stage" || die "cannot apply release permissions to staged app"
   install_dir_is_replaceable
   mercury_tx_publish "$JOURNAL" "$stage" "$INSTALL_DIR"
 }
@@ -417,6 +463,7 @@ run_activate() {
     if [ "$COMPLETE_CLOUD" -eq 1 ] || [ -f "$target/packaging/cloud/lab-profile.json" ]; then
       recomputed="$("$SCRIPT_DIR/bin/mercury-package" inventory --skip-marker "$target" | shasum -a 256 | awk '{print $1}')"
       [ "$recomputed" = "$(marker_field "$target" inventory_hash)" ] || die 'current app integrity check failed; cloud setup not run'
+      normalize_verified_install "$target" "$recomputed"
       INSTALL_DIR="$target"
       if [ "$COMPLETE_CLOUD" -eq 1 ]; then
         mercury_without_lock "$target/bin/mercury-cloud" complete-setup
@@ -447,6 +494,7 @@ run_activate() {
   [ "$legacy" -eq 0 ] || printf 'activate.legacy=1 target=%s note=no inventory in its marker; activated as managed history only\n' "$target"
   # Required checks BEFORE the current commit (the target's own tooling, after verification).
   INSTALL_DIR="$target"
+  [ "$legacy" -eq 1 ] || normalize_verified_install "$target" "$recomputed"
   post_install_verify
   if [ "$STOP_SESSIONS" -eq 1 ]; then
     mercury_without_lock perl "$SCRIPT_DIR/bin/mercury-update-session" stop "$CURRENT_LINK" "$WORKSPACE_DIR" || die 'session shutdown failed; current version preserved'
@@ -731,6 +779,7 @@ run_install() {
     installed_hash="$("$SCRIPT_DIR/bin/mercury-package" inventory --skip-marker "$INSTALL_DIR" | shasum -a 256 | awk '{print $1}')"
     [ "$source_hash" = "$installed_hash" ] && [ "$installed_hash" = "$(marker_field "$INSTALL_DIR" inventory_hash)" ] ||
       die "active version differs from this installer; immutable version preserved"
+    normalize_verified_install "$INSTALL_DIR" "$installed_hash"
     refresh_enrolled_cloud
     printf 'INSTALL PASS install_dir=%s action=cloud-setup-retried app=unchanged\n' "$INSTALL_DIR"
     return 0

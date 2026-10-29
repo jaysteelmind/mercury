@@ -16,7 +16,9 @@ def read_profile(path):
         info=os.fstat(source.fileno())
         if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_uid not in {0,os.getuid()} or
                 stat.S_IMODE(info.st_mode)&0o022):
-            raise ValueError('lab profile must be an owned regular file without group/other write permission')
+            raise ValueError('lab profile must be an owned regular file without group/other write permission: '
+                             +str(path)+' (mode '+format(stat.S_IMODE(info.st_mode),'04o')
+                             +'); use the verified Mercury installer to restore release permissions before retrying cloud setup')
         data=source.read(16385)
     if len(data)>16384:raise ValueError('lab profile exceeds limit')
     return lab_config(decode(data))

@@ -111,9 +111,11 @@ OLD=""; [ ! -L "$CURRENT" ] || OLD="$(cd "$CURRENT" && pwd -P)"
 printf '%s\n' "$OLD" > "$RECOVERY/old-current.txt"
 printf '%s\n' "$PLAN" > "$RECOVERY/migration-plan.txt"
 {
-  printf 'Mercury upgrade recovery — codex — protocol_version: 1\nHome: %s\nPrevious application: %s\n\n' "$ROOT" "${OLD:-none}"
+  printf 'Mercury upgrade recovery — protocol_version: 1\nHome: %s\nPrevious application: %s\n\n' "$ROOT" "${OLD:-none}"
   printf 'Keep this directory, the home .migrate journals and all .migrated-* originals.\nClose all Mercury sessions before recovery. Read phase before choosing an action.\n'
   printf '\nprepared/installed: layout has not started in this attempt; resolve the failing check and rerun.\nmigrating: inspect the layout journal; roll back only an interrupted layout before retrying.\nmigrated/references/referenced/complete: layout is committed; do not roll it back just because a later check failed.\n'
+  printf '\nRequired cloud setup can fail after the app becomes current but before layout migration.\nInspect install.log or cloud-setup.log; an active new app alone does not mean the upgrade completed.\nFor a group-writable packaging/cloud/lab-profile.json, use a verified release with permission repair.\nIts installer restores canonical 644/755 permissions after checking the installed bytes; do not weaken the profile check.\nRerunning this upgrade retries required cloud setup even when the app already matches, before moving project data:\n'
+  printf '%q ' "$BASH" "$SCRIPT_DIR/mercury-upgrade" ${ORIGINAL_ARGS[@]+"${ORIGINAL_ARGS[@]}"}; printf '\n'
   printf 'For a doctor failure, resolve the doctor diagnostic and rerun the upgrade.\nFor interrupted reference repair, recover only that repair first:\n'
   printf '%q ' "${CHILD_ENV[@]}" "$APP/bin/mercury-migrate" references --rollback; printf '\n'
   if ! printf '%s\n' "$PLAN" | grep -q '^NOTHING to migrate'; then
@@ -142,6 +144,9 @@ run() {
 phase prepared
 if [ -x "$CURRENT/bin/mercury" ] && child "$SCRIPT_DIR/mercury-package" compare --source "$APP" --reference "$CURRENT" > "$RECOVERY/compare.log" 2>&1; then
   printf 'Application already matches; installation skipped.\n'
+  if [ -f "$APP/packaging/cloud/lab-profile.json" ]; then
+    run cloud-setup "${INSTALL[@]}" --install --confirm --activate "$(cd "$CURRENT" && pwd -P)"
+  fi
 else
   run install "${INSTALL[@]}" --install --confirm
 fi

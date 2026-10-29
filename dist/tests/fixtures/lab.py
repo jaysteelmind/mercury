@@ -326,4 +326,26 @@ class PackageTests(LabCase):
         self.bootstrap.chmod(0o600);self.bootstrap.write_bytes(b'x'*16385)
         with self.assertRaises(ValueError):read_profile(self.bootstrap)
 
+    def test_group_writable_profile_error_names_file_mode_and_recovery(self):
+        self.grant()
+        from managed import read_profile
+        self.bootstrap.chmod(0o664)
+        before=self.bootstrap.read_bytes()
+        with self.assertRaises(ValueError) as caught:read_profile(self.bootstrap)
+        message=str(caught.exception)
+        self.assertIn(str(self.bootstrap),message)
+        self.assertIn('0664',message)
+        self.assertIn('installer',message)
+        self.assertNotIn(json.loads(before)['token'],message)
+        self.assertEqual(self.bootstrap.read_bytes(),before)
+        self.assertEqual(self.bootstrap.stat().st_mode&0o777,0o664)
+
+    def test_profile_accepts_private_and_release_modes(self):
+        self.grant()
+        from managed import read_profile
+        expected=json.loads(self.bootstrap.read_bytes())
+        for mode in (0o600,0o644):
+            self.bootstrap.chmod(mode)
+            self.assertEqual(read_profile(self.bootstrap),expected)
+
 if __name__=='__main__':unittest.main()

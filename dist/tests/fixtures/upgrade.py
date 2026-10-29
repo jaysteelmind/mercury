@@ -75,6 +75,10 @@ echo 'SUMMARY doctor pass=1 warn=0 fail=0'
 set -eu
 src=$(cd "$(dirname "$0")" && pwd)
 case " $* " in *' --dry-run '*) printf 'INSTALL_ARGS %s\\n' "$*"; echo 'INSTALL_DRY_RUN PASS'; exit;; esac
+case " $* " in *' --activate '*)
+ echo cloud-setup >> "$HOME/calls"
+ [ "$(cat "$HOME/fixture-mode" 2>/dev/null || true)" != cloud-fail ] || exit 78
+ exit 0;; esac
 echo install >> "$HOME/calls"
 mode=$(cat "$HOME/fixture-mode" 2>/dev/null || true)
 [ "$mode" != install-fail ] || exit 75
@@ -144,5 +148,18 @@ echo 'INSTALL PASS'
     check('reference-failure-not-success',rc!=0 and 'UPGRADE COMPLETE' not in out and 'references --rollback' in out,out)
     write(mode,'doctor-fail',0o600);rc,out=run();check('doctor-failure-not-success',rc!=0 and 'UPGRADE COMPLETE' not in out,out)
     check('doctor-failure-does-not-direct-layout-rollback',rc!=0 and 'layout is committed' in out and 'resolve the doctor' in out,out)
+    # An earlier attempt may have published the exact app and failed required
+    # lab setup. Equal program bytes do not prove that setup completed.
+    write(app/'packaging/cloud/lab-profile.json','{}\n',0o644)
+    write(mode,'cloud-fail',0o600);(home/'calls').unlink()
+    before=snap(root);rc,out=run()
+    check('matching-private-app-retries-cloud-before-state-work',rc!=0 and snap(root)==before and
+          (home/'calls').read_text().splitlines()==['cloud-setup'] and 'UPGRADE COMPLETE' not in out,out)
+    recovery=list(prefix.glob('upgrade-*/RECOVERY.txt'))
+    check('recovery-explains-post-publication-cloud-failure',any('lab-profile.json' in p.read_text() and
+          'permissions' in p.read_text() and 'cloud' in p.read_text() for p in recovery))
+    mode.unlink();(home/'calls').unlink();before=snap(root);rc,out=run()
+    check('matching-private-app-continues-after-cloud-recovery',rc==0 and snap(root)==before and
+          (home/'calls').read_text().splitlines()==['cloud-setup','references','doctor'],out)
 print(f'{passed} passed, {failed} failed')
 sys.exit(bool(failed))

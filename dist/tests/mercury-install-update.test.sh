@@ -350,5 +350,122 @@ if [ "$rc" -eq 0 ] && [ ! -e "$TEST_HOME/cloud-hooks" ] &&
    [ "$(readlink "$PREFIX/current")" = "$PREFIX/versions/cloud-auth" ]; then ok U33-staging-never-starts-cloud-authorization
 else no U33-staging-never-starts-cloud-authorization "$rc $out"; fi
 
+# A Git checkout made under umask 002 has 664 data and 775 programs. Exercise
+# the real profile reader after the real installer, with a synthetic credential.
+for module in managed common enrollment local cloud_control; do
+  cp "$ROOT/packaging/cloud/$module.py" "$APP/packaging/cloud/$module.py"
+done
+python3 - "$APP/packaging/cloud/lab-profile.json" <<'PY'
+import json,sys
+from pathlib import Path
+Path(sys.argv[1]).write_text(json.dumps({'schema':'mercury-cloud-lab-v1',
+    'lab_id':'a'*32,'token':'a'*32+'.'+'b'*64,'endpoint':'https://fixture.invalid',
+    'sources':[{'kind':'audit'},{'kind':'legacy-telemetry'}],'managed':True})+'\n')
+PY
+cat > "$APP/bin/mercury-cloud" <<'CLOUD'
+#!/usr/bin/env bash
+set -eu
+app="$(cd "$(dirname "$0")/.." && pwd)"
+PYTHONDONTWRITEBYTECODE=1 python3 - "$app/packaging/cloud" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0,sys.argv[1])
+from managed import read_profile
+read_profile(Path(sys.argv[1])/'lab-profile.json')
+PY
+printf '%s\n' "$*" >> "$HOME/cloud-hooks"
+CLOUD
+chmod 775 "$APP/bin/mercury-cloud"
+ln -s lab-profile.json "$APP/packaging/cloud/profile-alias"
+group_writable_tree() {
+  python3 - "$1" <<'PY'
+from pathlib import Path
+import sys
+root=Path(sys.argv[1])
+for p in [root,*root.rglob('*')]:
+    if not p.is_symlink():p.chmod(0o775 if p.is_dir() or p.stat().st_mode&0o100 else 0o664)
+PY
+}
+tree_snapshot() {
+  python3 - "$1" <<'PY'
+from pathlib import Path
+import hashlib,json,sys
+root=Path(sys.argv[1]);out={}
+for p in [root,*root.rglob('*')]:
+    out[str(p.relative_to(root))]=[p.lstat().st_mode,
+        str(p.readlink()) if p.is_symlink() else hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else 'directory']
+print(json.dumps(out,sort_keys=True))
+PY
+}
+canonical_tree() {
+  python3 - "$1" <<'PY'
+from pathlib import Path
+import stat,sys
+root=Path(sys.argv[1]);bad=[]
+for p in [root,*root.rglob('*')]:
+    if p.is_symlink():continue
+    mode=stat.S_IMODE(p.stat().st_mode)
+    if mode!=(0o755 if p.is_dir() or mode&0o100 else 0o644):bad.append(str(p.relative_to(root)))
+if bad:print('noncanonical permissions: '+', '.join(bad))
+sys.exit(bool(bad))
+PY
+}
+group_writable_tree "$APP"
+chmod 660 "$WS/tests/user-test"
+source_before="$(tree_snapshot "$APP")"
+rm -f "$TEST_HOME/cloud-hooks"
+out="$(umask 002; install_run --install-dir "$PREFIX/versions/permissions" --version permissions 2>&1)"; rc=$?
+if [ "$rc" -eq 0 ] && [ "$(cat "$TEST_HOME/cloud-hooks" 2>/dev/null)" = activate-lab ]; then
+  ok U34-umask002-real-lab-profile-accepted
+else no U34-umask002-real-lab-profile-accepted "$rc $out"; fi
+if canonical_tree "$PREFIX/versions/permissions"; then ok U35-installed-files-and-directories-canonical
+else no U35-installed-files-and-directories-canonical; fi
+if [ "$(tree_snapshot "$APP")" = "$source_before" ] &&
+   [ "$(cat "$WS/tests/user-test")" = user-owned ] &&
+   [ "$(perl -e 'printf "%o", (stat($ARGV[0]))[2]&07777' "$WS/tests/user-test")" = 660 ]; then
+  ok U36-normalization-preserves-checkout-and-user-data
+else no U36-normalization-preserves-checkout-and-user-data; fi
+
+# Already-published versions from older installers retain the same canonical
+# inventory despite bad write bits. A verified retry must repair modes, not bytes.
+for operation in retry activate complete; do
+  group_writable_tree "$PREFIX/versions/permissions"
+  rm -f "$TEST_HOME/cloud-hooks"
+  case "$operation" in
+    retry) out="$(install_run --install-dir "$PREFIX/versions/permissions" --version permissions 2>&1)"; rc=$? ;;
+    activate) out="$(install_run --activate "$PREFIX/versions/permissions" 2>&1)"; rc=$? ;;
+    complete) out="$(install_run --complete-cloud "$PREFIX/versions/permissions" 2>&1)"; rc=$? ;;
+  esac
+  if [ "$rc" -eq 0 ] && [ -s "$TEST_HOME/cloud-hooks" ] && canonical_tree "$PREFIX/versions/permissions" &&
+     [ "$(readlink "$PREFIX/current")" = "$PREFIX/versions/permissions" ]; then
+    ok "U37-$operation-repairs-verified-current-permissions"
+  else no "U37-$operation-repairs-verified-current-permissions" "$rc $out"; fi
+done
+
+# An edited profile or an external hardlink must never be blessed by chmod.
+profile="$PREFIX/versions/permissions/packaging/cloud/lab-profile.json"
+printf '\n' >> "$profile"; chmod 664 "$profile"
+rm -f "$TEST_HOME/cloud-hooks"
+out="$(install_run --install-dir "$PREFIX/versions/permissions" --version permissions 2>&1)"; rc=$?
+if [ "$rc" -ne 0 ] && [ ! -e "$TEST_HOME/cloud-hooks" ] &&
+   [ "$(perl -e 'printf "%o", (stat($ARGV[0]))[2]&07777' "$profile")" = 664 ]; then
+  ok U38-changed-bytes-refused-before-mode-repair
+else no U38-changed-bytes-refused-before-mode-repair "$rc $out"; fi
+cp "$APP/packaging/cloud/lab-profile.json" "$profile"; chmod 664 "$profile"
+ln "$profile" "$WORK/external-profile"
+out="$(install_run --install-dir "$PREFIX/versions/permissions" --version permissions 2>&1)"; rc=$?
+if [ "$rc" -ne 0 ] && [ ! -e "$TEST_HOME/cloud-hooks" ] &&
+   [ "$(perl -e 'printf "%o", (stat($ARGV[0]))[2]&07777' "$WORK/external-profile")" = 664 ]; then
+  ok U39-hardlinked-profile-refused-without-changing-external-file
+else no U39-hardlinked-profile-refused-without-changing-external-file "$rc $out"; fi
+rm -f "$WORK/external-profile"
+before="$(tree_snapshot "$PREFIX/versions/permissions")"
+out="$(env -i PATH="$PATH" HOME="$TEST_HOME" "$TEST_SHELL" "$ROOT/install.sh" --dry-run --source "$APP" \
+  --install-dir "$PREFIX/versions/permissions" --version permissions --current-link "$PREFIX/current" \
+  --bin-dir "$USER_BIN" --workspace "$WS" --project "$WORK" 2>&1)"; rc=$?
+if [ "$rc" -eq 0 ] && [ "$(tree_snapshot "$PREFIX/versions/permissions")" = "$before" ]; then
+  ok U40-dry-run-never-repairs-permissions
+else no U40-dry-run-never-repairs-permissions "$rc $out"; fi
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
