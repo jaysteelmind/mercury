@@ -63,7 +63,8 @@ exit 0
 SHIM
 chmod +x "$H/.local/bin/tmux"
 # jaiharness stub: the launcher never runs the CLI itself (the pane does, under the tmux shim, which never
-# executes it); any call is logged with its argv, one element per line, and its cwd.
+# executes it) - except `host stop` for the project's own jai home; any call is logged with its argv, one element
+# per line, and its cwd.
 mkdir -p "$WORK/stubs"; JAIHARNESS_STUB="$WORK/stubs/jaiharness"
 cat > "$JAIHARNESS_STUB" <<'STUB'
 #!/usr/bin/env bash
@@ -106,7 +107,8 @@ j = rd(j_nul); c = rd(c_nul)
 bins = [i for i, x in enumerate(j) if x.endswith("/jaiharness") and "=" not in x]
 if not bins: fail("no jaiharness launcher in pane argv")
 tail = j[bins[-1]+1:]
-if tail != flags + ["--cwd", dirp]: fail("pane-argv-tail=%r want=%r" % (tail, flags + ["--cwd", dirp]))
+# a project jai home not yet adopted adds `--adopt-home`, always before Mercury's trailing `--cwd DIR`
+if tail not in (flags + ["--cwd", dirp], flags + ["--adopt-home", "--cwd", dirp]): fail("pane-argv-tail=%r want=%r" % (tail, flags + ["--cwd", dirp]))
 if not os.path.isfile(pf): fail("missing launch prompt %s" % pf)
 mode = stat.S_IMODE(os.stat(pf).st_mode)
 if mode != 0o600: fail("mode=%o" % mode)
@@ -277,7 +279,7 @@ for sel in 2 3 0 1; do
 done
 unset MERCURY_PROJECT_LABEL
 reset_logs; run "$MERC" --select 3 >/dev/null 2>&1
-[ ! -s "$CXLOG" ] && [ -s "$TSK" ] && ok S2-1-launcher-never-runs-jaiharness-itself || no S2-1-launcher-never-runs-jaiharness-itself "$(head -n 3 "$CXLOG")"
+! grep '^JAIHARNESS ' "$CXLOG" | grep -vqx 'JAIHARNESS host stop' && [ -s "$TSK" ] && ok S2-1-launcher-never-runs-jaiharness-itself || no S2-1-launcher-never-runs-jaiharness-itself "$(head -n 3 "$CXLOG")"
 reset_logs; MERCURY_IDENTITY_LINE='STALE inherited line' run "$MERC" --select 3 >/dev/null 2>&1
 rep="$(dry 3)"; want="$(expected_line "$rep" "$(launch_id_of)")"
 { [ "$(pane_argv 1 | last_word_after --append-system-prompt)" = "$want" ] && ! grep -q 'STALE inherited' "$TSK" && ! grep -q '^MERCURY_IDENTITY_LINE$' "$TENV"; } \

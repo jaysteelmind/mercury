@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# 2026-10-30 — protocol_version: 1
+# The jaiharness pane gets a per-project jai home (<collab>/state/jaiharness-home). jai serves every TUI of one home
+# from ONE long-lived host, and model shell tools inherit that HOST's environment, not the pane's: a host started by
+# another launch (or by a test) would run every `mercury` command under a stale binding (wrong agent, app, launch).
+# A Mercury-owned home per project, whose host this launch stops while holding the project's runtime claim, makes the
+# host start from this pane with this launch's binding. The Operator's model settings are linked in from the base
+# home ($JAI_HOME, else ~/.jai); a project-local settings file is never replaced. Hermetic: temp HOME, real v2 home,
+# tmux shim, stub jaiharness that logs `host stop` with the JAI_HOME it saw.
+set -uo pipefail
+unset MERCURY_PROJECT MERCURY_REPO MERCURY_COLLAB MERCURY_HOME MERCURY_SOURCE_ROOT MERCURY_LIVE_DIR MERCURY_SESSION MERCURY_LAUNCH_ID MERCURY_IDENTITY_LINE MERCURY_PROJECTS_FILE MERCURY_PROJECT_ID MERCURY_FIRST_CONTACT MERCURY_IMPORT_MODE MERCURY_AGENT MERCURY_APP MERCURY_NEW_PROJECT MERCURY_PROJECT_LABEL MERCURY_SELF JAI_HOME
+ROOT="${MERCURY_SOURCE_ROOT_UNDER_TEST:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)}"
+TEST_SHELL="${MERCURY_TEST_OLDBASH:-bash}"
+case "$TEST_SHELL" in */*) TEST_SHELL="$(cd "$(dirname "$TEST_SHELL")" && pwd)/$(basename "$TEST_SHELL")" ;; esac
+WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
+pass=0 fail=0
+ok() { printf 'PASS %s\n' "$1"; pass=$((pass+1)); }
+no() { printf 'FAIL %s\n  %s\n' "$1" "${2:-}"; fail=$((fail+1)); }
+MERC="$ROOT/bin/mercury"; INIT="$ROOT/bin/mercury-init"
+H="$WORK/home"; mkdir -p "$H" "$WORK/tmp" "$WORK/rA" "$WORK/rB"
+HR="$H/.mercury"; P="$HR/projects"
+SHIM="$WORK/shim"; mkdir -p "$SHIM"
+cat > "$SHIM/tmux" <<'SHIM'
+#!/usr/bin/env bash
+printf '%s\n' "${1:-}" >> "${MTEST_TMUX_CALLS:-/dev/null}"
+if [ "${1:-}" = respawn-pane ]; then
+  set -- send-keys -t "$4" -l "$(printf '%s\n' "$5" | sed -n '2p')"
+fi
+case "${1:-}" in
+  has-session) exit 1 ;;
+  new-session) echo '%0' ;;
+  split-window) echo '%1' ;;
+  send-keys) if [ "${4:-}" = -l ]; then printf '%s\n' "$5" >> "${MTEST_SK:-/dev/null}"; fi ;;
+  show-environment) exit 1 ;;
+  -V) echo 'tmux 3.4' ;;
+esac
+exit 0
+SHIM
+chmod +x "$SHIM/tmux"
+JAI="$WORK/jaiharness"
+cat > "$JAI" <<'JAI'
+#!/usr/bin/env bash
+printf 'jaiharness %s JAI_HOME=%s\n' "$*" "${JAI_HOME:-}" >> "${MTEST_TMUX_CALLS:-/dev/null}"
+[ "${1:-} ${2:-}" = 'host stop' ] && exit "${MTEST_JAI_STOP_RC:-0}"
+exit 0
+JAI
+chmod +x "$JAI"
+base() {
+  env -u MERCURY_HOME -u MERCURY_COLLAB -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_SOURCE_ROOT -u MERCURY_PROJECTS_FILE -u TMUX -u MERCURY_SESSION -u MERCURY_LIVE_DIR -u MERCURY_LAUNCH_ID \
+    HOME="$H" USER=tester TMPDIR="$WORK/tmp" PATH="$SHIM:$PATH" MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1 \
+    MERCURY_CLAUDE_BIN=/bin/true MERCURY_JAIHARNESS_BIN="$JAI" MERCURY_LIVE_BIN=/bin/true MERCURY_ATTACH=0 MERCURY_LAUNCH_CLAIM_WAIT_SECONDS=0 \
+    MERCURY_PROJECTS_FILE="$WORK/no-registry.tsv" "$@"; }
+LENV=()
+launch() { # TAG launcher-args... (extra env in LENV) -> rc; evidence in $WORK/TAG.{calls,sk,out}
+  local tag="$1"; shift
+  : > "$WORK/$tag.calls"; : > "$WORK/$tag.sk"
+  base env MTEST_TMUX_CALLS="$WORK/$tag.calls" MTEST_SK="$WORK/$tag.sk" ${LENV[@]+"${LENV[@]}"} "$TEST_SHELL" "$MERC" "$@" > "$WORK/$tag.out" 2>&1
+}
+argv_of() { local cmd="$1"; cmd="${cmd#*&& env }"; eval "set -- $cmd"; printf '%s\n' "$@"; }
+pane_argv() { argv_of "$(sed -n "${2}p" "$WORK/$1.sk")"; }   # TAG N (1 = claude, 2 = jaiharness)
+pane_env() { pane_argv "$1" "$2" | awk -v k="$3=" 'index($0,k)==1{print substr($0,length(k)+1); exit}'; }
+mkrecord() { # DIR ID NAME REPO
+  mkdir -p "$1"; printf 'protocol_version: 1\nrecord: project\nproject_id: %s\nproject_name: %s\nstate: ready\nrepo_dir: %s\ncreated: 2026-10-01T00:00:00Z\ncreated_by: add-project\nfinalized: 2026-10-01T00:00:00Z\n\n# Project Brief: %s\n' "$2" "$3" "$4" "$3" > "$1/project.md"; }
+mode_of() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
+
+base "$TEST_SHELL" "$INIT" "$HR" --layout v2 > "$WORK/init.out" 2>&1 || { echo "FATAL: cannot create the v2 fixture: $(tail -n 2 "$WORK/init.out")"; exit 1; }
+mkrecord "$P/alpha" alpha Alpha "$WORK/rA"
+mkrecord "$P/beta" beta Beta "$WORK/rB"
+mkdir -p "$H/.jai"; printf 'agent-default-model:\n  model: base\n' > "$H/.jai/settings.yaml"
+JH="$P/alpha/state/jaiharness-home"
+
+# ---- J1: the jaiharness pane runs with the project's own jai home; claude's pane does not get one ----
+launch j1 --select 3; rc=$?
+[ "$rc" -eq 0 ] && [ "$(pane_env j1 2 JAI_HOME)" = "$JH" ] && [ -z "$(pane_env j1 1 JAI_HOME)" ] \
+  && ok J1-jaiharness-pane-uses-project-jai-home || no J1-jaiharness-pane-uses-project-jai-home "rc=$rc jai=[$(pane_env j1 2 JAI_HOME)] $(tail -n 2 "$WORK/j1.out" | tr '\n' ' ' | cut -c1-200)"
+[ -d "$JH" ] && [ "$(mode_of "$JH")" = 700 ] && ok J1-home-is-private || no J1-home-is-private "mode=$(mode_of "$JH" 2>/dev/null)"
+[ -L "$JH/settings.yaml" ] && [ "$(readlink "$JH/settings.yaml")" = "$H/.jai/settings.yaml" ] \
+  && ok J1-settings-linked-from-base-home || no J1-settings-linked-from-base-home "$(ls -la "$JH" 2>&1 | tr '\n' ' ' | cut -c1-200)"
+
+# ---- J2: a fresh home has no recorded host, so the launcher never runs the CLI; a recorded host is stopped (with
+# the project home, never the shared one) before the session exists ----
+! grep -q '^jaiharness' "$WORK/j1.calls" && ok J2-fresh-home-runs-no-cli || no J2-fresh-home-runs-no-cli "$(grep jaiharness "$WORK/j1.calls" | tr '\n' ' ')"
+printf '{"protocol":1}' > "$JH/.host.json"
+launch j2 --select 3; rc=$?
+stop_line="$(grep -n "^jaiharness host stop JAI_HOME=$JH\$" "$WORK/j2.calls" | head -n 1 | cut -d: -f1)"
+ns_line="$(grep -n '^new-session' "$WORK/j2.calls" | head -n 1 | cut -d: -f1)"
+[ "$rc" -eq 0 ] && [ -n "$stop_line" ] && [ -n "$ns_line" ] && [ "$stop_line" -lt "$ns_line" ] \
+  && ok J2-project-host-stopped-before-session || no J2-project-host-stopped-before-session "rc=$rc stop=$stop_line ns=$ns_line $(grep jaiharness "$WORK/j2.calls" | tr '\n' ' ' | cut -c1-200)"
+[ "$(grep -c '^jaiharness' "$WORK/j2.calls")" = 1 ] && ok J2-only-host-stop-is-run || no J2-only-host-stop-is-run "$(grep jaiharness "$WORK/j2.calls" | tr '\n' ' ')"
+rm -f "$JH/.host.json"
+
+# ---- J3: a home jai has not adopted yet is adopted by this launch; an adopted one is not re-adopted ----
+pane_argv j1 2 | grep -qx -- --adopt-home && [ "$(pane_argv j1 2 | tail -n 2 | head -n 1)" = --cwd ] && ok J3-new-home-adopted || no J3-new-home-adopted "$(pane_argv j1 2 | tail -n 4 | tr '\n' ' ')"
+printf '{"protocol":1}' > "$JH/.host-adoption.json"
+launch j3 --select 3; rc=$?
+[ "$rc" -eq 0 ] && ! pane_argv j3 2 | grep -qx -- --adopt-home && [ "$(pane_env j3 2 JAI_HOME)" = "$JH" ] \
+  && ok J3-adopted-home-not-readopted || no J3-adopted-home-not-readopted "rc=$rc $(pane_argv j3 2 | tail -n 4 | tr '\n' ' ')"
+
+# ---- J4: the Operator's JAI_HOME is the base for settings, never the pane's home ----
+mkdir -p "$WORK/opjai"; printf 'agent-default-model:\n  model: op\n' > "$WORK/opjai/settings.yaml"
+JHB="$P/beta/state/jaiharness-home"
+LENV=("JAI_HOME=$WORK/opjai"); launch j4 --select 4; rc=$?; LENV=()
+[ "$rc" -eq 0 ] && [ "$(pane_env j4 2 JAI_HOME)" = "$JHB" ] && [ "$(readlink "$JHB/settings.yaml")" = "$WORK/opjai/settings.yaml" ] \
+  && ok J4-operator-jai-home-is-settings-base || no J4-operator-jai-home-is-settings-base "rc=$rc jai=[$(pane_env j4 2 JAI_HOME)] link=[$(readlink "$JHB/settings.yaml" 2>/dev/null)]"
+
+# ---- J5: a project-local settings file (edited inside the project) is kept, not replaced by the link ----
+rm -f "$JH/settings.yaml"; printf 'local: yes\n' > "$JH/settings.yaml"
+launch j5 --select 3; rc=$?
+[ "$rc" -eq 0 ] && [ ! -L "$JH/settings.yaml" ] && [ "$(cat "$JH/settings.yaml")" = 'local: yes' ] \
+  && ok J5-local-settings-preserved || no J5-local-settings-preserved "rc=$rc $(ls -la "$JH/settings.yaml" 2>&1)"
+
+# ---- J6: no base settings -> no dangling link, launch proceeds ----
+rm -rf "$H/.jai" "$JHB"
+launch j6 --select 4; rc=$?
+[ "$rc" -eq 0 ] && [ -d "$JHB" ] && [ ! -e "$JHB/settings.yaml" ] && [ ! -L "$JHB/settings.yaml" ] \
+  && ok J6-missing-base-settings-not-linked || no J6-missing-base-settings-not-linked "rc=$rc $(ls -la "$JHB" 2>&1 | tr '\n' ' ' | cut -c1-200)"
+
+# ---- J7: a host that cannot be stopped refuses the launch before any tmux session exists ----
+printf '{"protocol":1}' > "$JH/.host.json"
+LENV=(MTEST_JAI_STOP_RC=3); launch j7 --select 3; rc=$?; LENV=()
+[ "$rc" -ne 0 ] && ! grep -q '^new-session' "$WORK/j7.calls" && grep -qi 'jaiharness host' "$WORK/j7.out" \
+  && ok J7-unstoppable-host-refuses-before-session || no J7-unstoppable-host-refuses-before-session "rc=$rc $(tail -n 2 "$WORK/j7.out" | tr '\n' ' ' | cut -c1-200)"
+[ ! -e "$P/alpha/state/live/session" ] && ok J7-refusal-leaves-no-session-reservation || no J7-refusal-leaves-no-session-reservation "$(cat "$P/alpha/state/live/session" 2>&1)"
+LENV=(); launch j7b --select 3; rc=$?
+[ "$rc" -eq 0 ] && ok J7-runtime-claim-released-after-refusal || no J7-runtime-claim-released-after-refusal "rc=$rc $(tail -n 2 "$WORK/j7b.out" | tr '\n' ' ' | cut -c1-200)"
+
+# ---- J8: a dry run neither creates the home nor stops a host ----
+rm -rf "$JH"; : > "$WORK/j8.calls"
+base env MTEST_TMUX_CALLS="$WORK/j8.calls" "$TEST_SHELL" "$MERC" --select 3 --dry-run > "$WORK/j8.out" 2>&1; rc=$?
+[ "$rc" -eq 0 ] && [ ! -e "$JH" ] && ! grep -q '^jaiharness' "$WORK/j8.calls" \
+  && ok J8-dry-run-touches-nothing || no J8-dry-run-touches-nothing "rc=$rc home=$([ -e "$JH" ] && echo present || echo absent) $(grep jaiharness "$WORK/j8.calls" | tr '\n' ' ')"
+
+printf '\njaiharness-home: %d passed, %d failed\n' "$pass" "$fail"
+[ "$fail" -eq 0 ]

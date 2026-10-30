@@ -1559,7 +1559,7 @@ mercury_claude_credit_settings() {
 # MERCURY_IDENTITY_FLAGS=0 disables identity text, not human-only credit. Claude: the Operator's own --append-system-prompt (if any) +
 # newline + identity and credit policy, as one LAST flag. Jaiharness: its CLI has no instruction flag, so the identity
 # line leads its launch prompt (JAIHARNESS_BINDING; the startup prompt already ends with the credit policy), which the
-# coordinator types once the CLI is ready; the pane gets `--cwd` so the shared jaiharness host opens this project.
+# coordinator types once the CLI is ready; the pane gets `--cwd` so the project's jaiharness host opens this repo.
 mercury_bind_flags() {
   BIND_FLAGS_CLAUDE=""; BIND_FLAGS_JAIHARNESS=""; JAIHARNESS_BINDING=""
   CREDIT_POLICY="$(mercury_credit_policy)"
@@ -1579,6 +1579,35 @@ mercury_bind_flags() {
   BIND_FLAGS_CLAUDE="${BIND_FLAGS_CLAUDE}--append-system-prompt $(quote "${user_append:+$user_append$'\n'}$binding")"
   JAIHARNESS_BINDING="${IDENTITY_LINE:-}"   # the startup prompt already ends with the credit policy
   BIND_FLAGS_JAIHARNESS="--cwd $(quote "$JAIHARNESS_DIR")"
+}
+# 2026-10-30 — protocol_version: 1: per-project jai home.
+# jai serves every TUI of one home from ONE long-lived host, and model shell tools inherit the HOST's environment,
+# not the pane's: a host left by another launch would run `mercury` under that launch's binding. Each project gets
+# its own Mercury-owned home; with the runtime claim held (no live session of this project) this launch stops that
+# home's host, so the pane's TUI starts a fresh one with this launch's binding. The Operator's settings (model,
+# provider) are linked from the base home; a project-local settings file is kept. A new home is adopted by jai.
+# Generic launches only: trusted wrappers keep their own CLI contract.
+JAIHARNESS_HOME_ENV=""
+mercury_prepare_jaiharness_home_refuse() { # before any tmux session: only this launch's runtime reservation to undo
+  if [ "${RUNTIME_CLAIMED:-0}" = 1 ]; then rm -f "$LIVE_DIR/session" 2>/dev/null || true; mercury_release_runtime_claim; fi
+  exit 1
+}
+mercury_prepare_jaiharness_home() {
+  [ "$LAUNCH_PROFILE_KIND" = generic ] || return 0
+  local home="$COLLAB/state/jaiharness-home" base="${JAI_HOME:-$HOME/.jai}"
+  if ! { (umask 077; mkdir -p "$home") && chmod 700 "$home"; }; then
+    echo "mercury: cannot create the jaiharness home $home" >&2; mercury_prepare_jaiharness_home_refuse
+  fi
+  if [ -f "$base/settings.yaml" ] && [ ! -e "$home/settings.yaml" ] && [ ! -L "$home/settings.yaml" ]; then
+    ln -s "$base/settings.yaml" "$home/settings.yaml" || echo "mercury: warning: could not link jaiharness settings from $base" >&2
+  fi
+  # jai records its running host in .host.json; a home without one has no host to stop (the CLI is not run).
+  if [ -e "$home/.host.json" ] && ! JAI_HOME="$home" "$JAIHARNESS_BIN" host stop >/dev/null 2>&1; then
+    echo "mercury: cannot stop the project's jaiharness host (JAI_HOME=$home); its tool shells would keep a stale binding. Run 'JAI_HOME=$home jaiharness host stop' and relaunch." >&2
+    mercury_prepare_jaiharness_home_refuse
+  fi
+  [ -f "$home/.host-adoption.json" ] || BIND_FLAGS_JAIHARNESS="--adopt-home $BIND_FLAGS_JAIHARNESS"   # `--cwd <repo>` stays last
+  JAIHARNESS_HOME_ENV=" JAI_HOME=$(quote "$home")"
 }
 # The jaiharness CLI submits on Enter, so its launch prompt is one line: identity and credit first,
 # then the startup prompt. Private to this account; the coordinator claims it before typing it.
@@ -2067,6 +2096,7 @@ if tmux has-session -t "=$SESSION" 2>/dev/null; then
   mercury_attach_if_owned "$SESSION"
 fi
 mercury_update_notice
+mercury_prepare_jaiharness_home
 
 # 2026-09-24 — protocol_version: 1: returning projects load before asking/resuming.
 WORKFLOW_ACTIVE=0
@@ -2264,7 +2294,7 @@ audit_journal "$COLLAB" mercury-wake --content "$P_CLAUDE" outcome=launch-prompt
 audit_journal "$COLLAB" mercury-wake --content "$P_JAIHARNESS" outcome=launch-prompt wake_target=jaiharness
 submit_pane_command "$CLAUDE_PANE" "cd $(quote "$CLAUDE_DIR") && env $SCRUB_ENV MERCURY_AGENT=claude-code $AGENT_ENV$SETTINGS_ENV CLAUDE_CODE_SEND_FEEDBACK=0 CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1 $(quote "$CLAUDE_BIN")$CLAUDE_FLAGS_Q${BIND_CLAUDE_SESSION:+ $BIND_CLAUDE_SESSION}${BIND_FLAGS_CLAUDE:+ $BIND_FLAGS_CLAUDE} $(quote "$P_CLAUDE")"
 mercury_write_jaiharness_launch_prompt
-submit_pane_command "$JAIHARNESS_PANE" "cd $(quote "$JAIHARNESS_DIR") && env $SCRUB_ENV MERCURY_AGENT=jaiharness $AGENT_ENV$SETTINGS_ENV $(quote "$JAIHARNESS_BIN")$JAIHARNESS_FLAGS_Q${BIND_FLAGS_JAIHARNESS:+ $BIND_FLAGS_JAIHARNESS}"
+submit_pane_command "$JAIHARNESS_PANE" "cd $(quote "$JAIHARNESS_DIR") && env $SCRUB_ENV MERCURY_AGENT=jaiharness $AGENT_ENV$SETTINGS_ENV$JAIHARNESS_HOME_ENV $(quote "$JAIHARNESS_BIN")$JAIHARNESS_FLAGS_Q${BIND_FLAGS_JAIHARNESS:+ $BIND_FLAGS_JAIHARNESS}"
 # 2026-09-24 — protocol_version: 1: routine peer logs stay in shared records.
 # The local profile may opt into peer-log auto-input; generic installs keep explicit defaults.
 LIVE_CMD="env $SCRUB_ENV MERCURY_PEER_AUTO_INPUT=${MERCURY_PEER_AUTO_INPUT:-0}$SETTINGS_ENV MERCURY_WORKFLOW=$WORKFLOW_ACTIVE MERCURY_HOME=$(quote "$LAUNCH_HOME") MERCURY_COLLAB=$(quote "$COLLAB") MERCURY_LIVE_DIR=$(quote "$LIVE_DIR") MERCURY_SESSION=$(quote "$SESSION") MERCURY_LAUNCH_ID=$(quote "$MERCURY_LAUNCH_ID") MERCURY_PROJECT_ID=$(quote "$PROJECT_ID") MERCURY_PROJECT_NAME=$(quote "${PICKED_NAME:-}") MERCURY_REPO=$(quote "${PICKED_NAME:+$MERCURY_PROJECT_RESOLVED}") MERCURY_CLAUDE_PANE=$(quote "$CLAUDE_PANE") MERCURY_JAIHARNESS_PANE=$(quote "$JAIHARNESS_PANE") MERCURY_IDENTITY_LINE=$(quote "$IDENTITY_LINE") $(quote "$LIVE_BIN") run"

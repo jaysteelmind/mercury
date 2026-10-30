@@ -376,6 +376,11 @@ The CLI echoes no prompt glyph, so its transcript never triggers presence; Ctrl+
 With the captured question takeover (tests/fixtures/jaiharness-tui-answer-needed-90.ansi) every dispatch
 transport returns 2 or 5 with zero sends; an idle capture dispatches (identity suite S2-11,
 tests/mercury-jaiharness-tui.test.sh).
+The jaiharness pane runs with `JAI_HOME=<COLLAB>/state/jaiharness-home` (2026-10-30): jai's shared host
+supplies the environment of the model's shell commands, so a per-project home whose host the launcher stops
+(with the runtime claim held, before tmux) is what gives those commands this launch's binding. An
+unstoppable host refuses the launch; the base `settings.yaml` is linked in, never overwritten
+(tests/mercury-jaiharness-home.test.sh).
 
 Launch-flag interpretation (revision 3, 2026-09-11T16:19:47-0500). `MERCURY_CLAUDE_FLAGS` / `MERCURY_JAIHARNESS_FLAGS` are parsed ONCE by
 the launcher under POSIX quoting (single quotes literal; double quotes and backslashes honoured; whitespace

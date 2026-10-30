@@ -499,8 +499,20 @@ An idle Esc opens the jaiharness session picker, so Mercury interrupts jaiharnes
 ## The jaiharness CLI
 <!-- 2026-10-29 — protocol_version: 1 -->
 The second pane runs the jaiharness terminal CLI (`jaiharness tui`, also `jaicli`) against the model
-configured in `~/.jai/settings.yaml`; the CLI starts its shared local host itself. jaiharness is published
-separately through its installer script, which pins one release and verifies its archive.
+configured in `~/.jai/settings.yaml`. jaiharness is published separately through its installer script,
+which pins one release and verifies its archive.
+
+<!-- 2026-10-30 — protocol_version: 1: per-project jai home -->
+jai serves every TUI of one home from one long-lived host, and the model's shell commands inherit that host's
+environment, not the pane's. So each project gets its own home, `<COLLAB>/state/jaiharness-home` (mode 700),
+and the pane runs with `JAI_HOME` set to it. While holding the project's runtime claim, the launcher stops
+that home's host (`jaiharness host stop`); the TUI then starts a fresh host carrying this launch's binding,
+so `mercury` commands run by jaiharness act as jaiharness on this launch. A launch whose host cannot be
+stopped is refused before any tmux session exists. The base home's `settings.yaml` (`$JAI_HOME`, else
+`~/.jai`) is linked in, so model and provider settings stay shared; a project-local settings file is kept.
+A new home is adopted with `--adopt-home`. Jaiharness sessions and memory are per project; the shared
+`~/.jai` host is never touched. A project host outlives its session until the next launch of that project
+stops it. Generic launches only; trusted wrappers keep their own CLI contract.
 
 - `mercury jaiharness check` compares the published release with the installed CLI (exit 0 up-to-date,
   10 available, 11 fetch-failed, 3 unverifiable, 12 not-installed; no writes).
