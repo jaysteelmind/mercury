@@ -42,7 +42,7 @@ autonomy: off
 ## Phase 1
 phase_id: 1
 implementer: claude-code
-validator: codex
+validator: jaiharness
 acceptance: x
 max_revision_rounds: 3"
 plan validate badid >/dev/null 2>&1 && bad "validate-catches-id-mismatch" || ok "validate-catches-id-mismatch"
@@ -51,8 +51,8 @@ mk sameagent "plan_id: sameagent
 autonomy: off
 ## Phase 1
 phase_id: 1
-implementer: codex
-validator: codex
+implementer: jaiharness
+validator: jaiharness
 acceptance: x
 max_revision_rounds: 3"
 plan validate sameagent >/dev/null 2>&1 && bad "validate-catches-same-agent" || ok "validate-catches-same-agent"
@@ -62,13 +62,13 @@ autonomy: off
 ## Phase 1
 phase_id: 1
 implementer: claude-code
-validator: codex
+validator: jaiharness
 acceptance: x
 max_revision_rounds: 3
 ## Phase 2
 phase_id: 5
 implementer: claude-code
-validator: codex
+validator: jaiharness
 acceptance: y
 max_revision_rounds: 3"
 plan validate nonseq >/dev/null 2>&1 && bad "validate-catches-nonsequential" || ok "validate-catches-nonsequential"
@@ -78,7 +78,7 @@ autonomy: off
 ## Phase 1
 phase_id: 1
 implementer: claude-code
-validator: codex
+validator: jaiharness
 acceptance:
 max_revision_rounds: 3"
 plan validate emptyaccept >/dev/null 2>&1 && bad "validate-catches-empty-acceptance" || ok "validate-catches-empty-acceptance"
@@ -88,7 +88,7 @@ autonomy: maybe
 ## Phase 1
 phase_id: 1
 implementer: claude-code
-validator: codex
+validator: jaiharness
 acceptance: x
 max_revision_rounds: 3"
 plan validate badautonomy >/dev/null 2>&1 && bad "validate-catches-bad-autonomy" || ok "validate-catches-bad-autonomy"
@@ -98,7 +98,7 @@ autonomy: off
 ## Phase 1
 phase_id: 1
 implementer: gpt-5
-validator: codex
+validator: jaiharness
 acceptance: x
 max_revision_rounds: 3"
 plan validate badagent >/dev/null 2>&1 && bad "validate-catches-bad-agent" || ok "validate-catches-bad-agent"
@@ -108,7 +108,7 @@ autonomy: off
 ## Phase 1
 phase_id: 1
 implementer: claude-code
-validator: codex
+validator: jaiharness
 acceptance: x
 max_revision_rounds: lots"
 plan validate badrounds >/dev/null 2>&1 && bad "validate-catches-bad-rounds" || ok "validate-catches-bad-rounds"
@@ -123,7 +123,7 @@ autonomy: off
 phase_id: 1
 title: T
 implementer: claude-code
-validator: codex
+validator: jaiharness
 acceptance: x
 max_revision_rounds: 3
 validation_artifact: /etc/passwd"
@@ -135,7 +135,7 @@ autonomy: off
 phase_id: 1
 title: T
 implementer: claude-code
-validator: codex
+validator: jaiharness
 acceptance: x
 max_revision_rounds: 3
 validation_artifact: ../../escape.md"
@@ -148,7 +148,7 @@ autonomy: off
 phase_id: 1
 title: T
 implementer: claude-code
-validator: codex
+validator: jaiharness
 acceptance: x
 max_revision_rounds: 3
 validation_artifact: reviews/okartifact-p1.md"
@@ -174,12 +174,12 @@ autonomy: off
 ## Phase 1
 phase_id: 1
 implementer: claude-code
-validator: codex
+validator: jaiharness
 acceptance: done
 max_revision_rounds: 3"
 notitle_out="$(plan validate notitle 2>&1)"
 has "has empty title" "$notitle_out" && ok "validate-missing-title-explicit" || bad "validate-missing-title-explicit"
-has "not claude-code|codex" "$notitle_out" && bad "validate-missing-title-field-shift" || ok "validate-missing-title-no-shift"
+has "not claude-code|jaiharness" "$notitle_out" && bad "validate-missing-title-field-shift" || ok "validate-missing-title-no-shift"
 
 # B3 (isolation): mercury-doctor must WARN (not PASS) on a malformed/traversing active-plan pointer.
 DOCTOR_BIN="$SELF_DIR/../bin/mercury-doctor"

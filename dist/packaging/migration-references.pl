@@ -100,7 +100,7 @@ for my $p (@projects) {
     }
     $allowed{"$repo/README.md"} = 'document' if -d $repo && !-l $repo;
 }
-for my $agent ('codex', 'claude-code') { $allowed{"$root/memory/INDEX.$agent.md"} = 'root-index' }
+for my $agent ('jaiharness', 'claude-code') { $allowed{"$root/memory/INDEX.$agent.md"} = 'root-index' }
 my @attempts = map { "$store/$_" } grep { /^references-\d{8}$/ } children($store);
 my @active;
 for my $dir (@attempts) {
@@ -185,7 +185,7 @@ sub transform {
     my ($text, $kind, $path) = @_;
     if ($kind eq 'root-index') {
         # Only the exact neutral initializer shape is eligible; operator-added text is retained.
-        return $text unless $maps{"$root/memory"} && $text =~ /\A# Memory index — (?:codex|claude-code)\nprotocol_version: 1\ngenerated_by: mercury-init\nupdated: [^\n]+\n\nNo facts yet\.\n\z/;
+        return $text unless $maps{"$root/memory"} && $text =~ /\A# Memory index — (?:jaiharness|claude-code)\nprotocol_version: 1\ngenerated_by: mercury-init\nupdated: [^\n]+\n\nNo facts yet\.\n\z/;
         return "# Historical memory relocated\nprotocol_version: 1\ngenerated_by: mercury-migrate references\n\nThe home root is not a collaboration. Historical indexes and facts are in\n$root/projects/mercury/memory\nSelect that collaboration explicitly for recall:\nMERCURY_COLLAB='$root/projects/mercury' mercury memory recall <query>\n";
     }
     return $text unless @keys;

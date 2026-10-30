@@ -20,7 +20,7 @@ class ProjectPurpose(unittest.TestCase):
                         MERCURY_DISABLE_LOCAL_PROFILE='1', MERCURY_TELEMETRY_DISABLE='1')
         self.old = dict(project_name='Ordinary application', repo_dir='Choose a folder',
                         first_job='Update documentation', investigation_dir='', reference_url='',
-                        special_instructions='', lead='codex', reviewer='claude-code')
+                        special_instructions='', lead='jaiharness', reviewer='claude-code')
         self.no = dict(self.old, cybersecurity='no', cybersecurity_name='', cybersecurity_intent='')
         self.yes = dict(self.old, cybersecurity='yes', cybersecurity_name='Example company / service',
                         cybersecurity_intent='Review and patch our own application.')

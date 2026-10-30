@@ -33,6 +33,7 @@ usage() {
   cat <<'EOF'
 usage: mercury-migrate layout (--dry-run | --confirm | --rollback)
        mercury-migrate references (--dry-run | --confirm | --rollback)
+       mercury-migrate agents (--dry-run | --confirm | --rollback)   codex -> jaiharness agent identity
        mercury-migrate status
 The home is MERCURY_HOME (the ROOT). Registry: MERCURY_PROJECTS_FILE (default ~/.config/mercury/projects.tsv);
 briefs: MERCURY_PROJECT_BRIEF_DIR (default ~/.config/mercury/projects).
@@ -347,7 +348,7 @@ staged_baseline() { # DIR REPO COLLAB LABEL
   if [ ! -L "$target/HANDOFF.md" ] && [ ! -e "$target/HANDOFF.md" ]; then
     g="$(gen)"; mercury_write_clean_handoff "$g" "$repo" "$collab" mercury-init; jwrite "$target/HANDOFF.md" "$label baseline HANDOFF.md" "$g"
   fi
-  for agent in claude-code codex; do
+  for agent in claude-code jaiharness; do
     for f in "memory/INDEX.$agent.md" "log/handoff.$agent.md"; do
       parent="${f%/*}"; [ -d "$target/$parent" ] && [ ! -L "$target/$parent" ] || continue
       if [ -L "$target/$f" ] || [ -e "$target/$f" ]; then continue; fi
@@ -755,6 +756,19 @@ references() {
   done
   perl "$SOURCE_ROOT/packaging/migration-references.pl" "$ROOT" "$action" ${args[@]+"${args[@]}"}
 }
+# 2026-10-29 — protocol_version: 1: agent identity rename (codex -> jaiharness) in every collaboration.
+agents() {
+  local action="$1" d
+  local args=()
+  mercury_home_boundary "$ROOT" >/dev/null || refuse 'agent migration requires a complete v2 home'
+  ROOT="$(phys "$ROOT")"
+  for d in "$ROOT"/projects/*/; do
+    d="${d%/}"; [ -f "$d/project.md" ] || continue
+    if [ "$action" != dry-run ]; then ! collab_live "$d" || refuse "a Mercury session is live in $d"; fi
+    args+=(--project "$d")
+  done
+  perl "$SOURCE_ROOT/packaging/agent-rename.pl" "$ROOT" "$action" ${args[@]+"${args[@]}"}
+}
 [ $# -ge 1 ] || { usage >&2; exit 2; }
 verb="$1"; shift
 case "$verb" in
@@ -763,6 +777,11 @@ case "$verb" in
     case "$1" in --dry-run) action=dry-run ;; --confirm) action=confirm ;; --rollback) action=rollback ;; *) usage >&2; exit 2 ;; esac
     [ "$action" = dry-run ] || mercury_lock_enter "$ROOT/.mercury-home.lock" "$BASH" "${BASH_SOURCE[0]}" ${ORIGINAL_ARGS[@]+"${ORIGINAL_ARGS[@]}"}
     references "$action"; exit 0 ;;
+  agents)
+    [ $# -eq 1 ] || { usage >&2; exit 2; }
+    case "$1" in --dry-run) action=dry-run ;; --confirm) action=confirm ;; --rollback) action=rollback ;; *) usage >&2; exit 2 ;; esac
+    [ "$action" = dry-run ] || mercury_lock_enter "$ROOT/.mercury-home.lock" "$BASH" "${BASH_SOURCE[0]}" ${ORIGINAL_ARGS[@]+"${ORIGINAL_ARGS[@]}"}
+    agents "$action"; exit 0 ;;
   status)
     if mercury_home_is_v2 "$ROOT"; then say "LAYOUT v2 home=$ROOT marker=$( mercury_home_marker_supported "$ROOT" && echo supported || echo unsupported)"; else say "LAYOUT legacy home=$ROOT"; fi
     jl="$(latest_journal)"; [ -z "$jl" ] && say "JOURNAL none" || say "JOURNAL $jl state=$(journal_state "$jl")"

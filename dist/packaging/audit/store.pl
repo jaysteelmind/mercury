@@ -841,7 +841,7 @@ sub cmd_status {
 
 # Internal collector lookup. Only completed captures of the exact native source/generation and
 # session, preceding this read, can supply a tool name. No transcript or collector hint is authority.
-sub cmd_codex_calls {
+sub cmd_jaiharness_calls {
   my ($root) = @_;
   my $input = ''; while (length($input) <= 1048576) { my $n = sysread(STDIN, my $b, 65536); defined $n or die_msg('cannot read call lookup'); last unless $n; $input .= $b }
   length($input) <= 1048576 or die_msg('call lookup is too large', 2);
@@ -856,7 +856,7 @@ sub cmd_codex_calls {
   no warnings 'redefine';
   local *commit_log_lines = sub { my ($k) = @_; my $m = $logs_cache{$k} //= [$logs_orig->($k)]; return @$m };
   local *read_day_any = sub { my ($i, $k) = @_; if (!defined $day_key || $day_key ne $k) { $day_key = $k; $day_data = $day_orig->($i, $k) } return $day_data };
-  my %wanted = map { ("codex-rollout:$q->{session_id}:$_" => $_) } @{ $q->{call_ids} }; my %found;
+  my %wanted = map { ("jaiharness-rollout:$q->{session_id}:$_" => $_) } @{ $q->{call_ids} }; my %found;
   my $before;
   while (keys %wanted) {
     my ($r, $k, $logs, $j) = find_source_record($inv, $q->{identity}, $before); last unless $r;
@@ -876,7 +876,7 @@ sub cmd_codex_calls {
         }
         1;
       } or damaged($@ =~ s/\n\z//r);
-      next unless $e->{source}{kind} eq 'codex-rollout' && ($e->{session_id} // '') eq $q->{session_id};
+      next unless $e->{source}{kind} eq 'jaiharness-rollout' && ($e->{session_id} // '') eq $q->{session_id};
       push @events, $e;
       if ($e->{kind} eq 'command' || $e->{kind} eq 'file-edit') { $derived{ $e->{links}{derived_from} } = $e->{kind} if defined $e->{links}{derived_from} }
     }
@@ -903,5 +903,5 @@ elsif ($cmd eq 'verify-committed-fd' && @ARGV == 1 && $ARGV[0] =~ /\A[0-9]+\z/) 
 elsif ($cmd eq 'creation-policy' && @ARGV == 1) { open_store($ARGV[0], LOCK_SH); print inventory()->{store_id}, '/', policy_now(), "\n" }
 elsif ($cmd eq 'status' && @ARGV == 1) { cmd_status(@ARGV) }
 elsif ($cmd eq 'progress' && @ARGV == 1) { cmd_progress(@ARGV) }
-elsif ($cmd eq 'codex-calls' && @ARGV == 1) { cmd_codex_calls(@ARGV) }
+elsif ($cmd eq 'jaiharness-calls' && @ARGV == 1) { cmd_jaiharness_calls(@ARGV) }
 else { print STDERR "usage: store.pl init|commit|seal|verify|status|progress STORE [FILE|-]\n"; exit 2 }

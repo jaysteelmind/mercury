@@ -4,23 +4,29 @@ import json, os, re, select, subprocess, sys, tty
 from pathlib import Path
 a=os.environ['MERCURY_AGENT'];c=Path(os.environ['HOME'])/a;c.mkdir(exist_ok=True)
 (c/'env').write_text(json.dumps(dict(os.environ)))
-(c/'bootstrap').write_text('\n'.join(sys.argv[1:]))
+# The jaiharness CLI takes no prompt argument: its bootstrap is the first message typed into it.
+jai=a=='jaiharness'
+if not jai:(c/'bootstrap').write_text('\n'.join(sys.argv[1:]))
+def jai_screen(state,right):
+    # Like the real CLI, rules span the pane (minus its two-column margin) so they never wrap.
+    RULE='─'*max(8,os.get_terminal_size(0).columns-2)
+    return RULE+'\r\n'+draft+'\r\n'+RULE+'\r\nlocal-model · /repo      context —\r\nsession · '+state+'      /work · '+right
 tty.setraw(0);draft='';mode='';redraw=True
 while True:
     new=(c/'mode').read_text() if (c/'mode').exists() else 'idle'
     if new!=mode or redraw:
         mode=new;redraw=False
-        if mode=='busy':screen='Working (1s · esc to interrupt)'
+        if mode=='busy':screen=jai_screen('Working…','Esc cancel') if jai else 'Working (1s · esc to interrupt)'
         elif mode=='feedback':screen='❯ '+draft+'\r\n─────────────────\r\n✻ Bug report drafted: tool issue\r\n1 to review · 2 to send · 0 to dismiss'
         elif mode=='footer':screen='❯ '+draft+'\r\n─────────────────\r\n  ⏵⏵ bypass permissions on\r\n  ✔ Update installed · Restart to update\r\n  new task? /clear to save 254.1k tokens'
         elif a=='claude-code':screen='❯ '+draft+'\r\n─────────────────\r\n? for shortcuts'
-        else:screen='› '+draft+'\r\ngpt-test ready'
+        else:screen=jai_screen('Ready','/session')
         sys.stdout.write('\x1b[2J\x1b[H'+screen);sys.stdout.flush()
     if not select.select([0],[],[],.1)[0]:continue
     for ch in os.read(0,4096).decode('utf-8','replace'):
         if mode=='feedback' and ch=='0':
             (c/'feedback-dismissed').touch(); (c/'mode').write_text('footer'); mode='footer'
-        elif ch=='\x15':
+        elif ch=='\x15' and not jai:
             if draft.startswith('Mercury wake:'):(c/'cleared-wake').touch()
             draft=''
         elif ch=='\x05':pass
@@ -29,10 +35,11 @@ while True:
                 (c/'drop-enter').unlink(); (c/'dropped-enter').touch(); continue
             if (c/'ignore-enter').exists():continue
             with (c/'inputs').open('a') as f:f.write(draft+'\n')
+            if jai and not (c/'bootstrap').exists():(c/'bootstrap').write_text(draft)
             m=re.search(r'Mercury wake: read (.+?\.md) and follow',draft);draft=''
             if not m:continue
             # A real TUI removes its submitted draft before performing tool work.
-            sys.stdout.write('\x1b[2J\x1b[HWorking (1s · esc to interrupt)');sys.stdout.flush()
+            sys.stdout.write('\x1b[2J\x1b[H'+(jai_screen('Working…','Esc cancel') if jai else 'Working (1s · esc to interrupt)'));sys.stdout.flush()
             text=Path(m[1]).read_text();cmd=None
             if 'mercury workflow ask' in text:cmd=['ask']
             if 'mercury workflow continue' in text:cmd=['continue']

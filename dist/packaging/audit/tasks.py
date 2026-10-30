@@ -8,7 +8,7 @@ import re
 from collections import defaultdict
 
 VERSION = 'task-attribution-v1'
-NATIVE = {'claude-jsonl', 'codex-rollout'}
+NATIVE = {'claude-jsonl', 'jaiharness-rollout'}
 INPUT = {'agent-input', 'operator-prompt', 'mercury-wake'}
 
 
@@ -39,7 +39,7 @@ def fingerprint(value):
     if not isinstance(value, str):
         return None
     fields = value.split('|')
-    return task_id(fields[0]) if len(fields) == 6 and fields[1] in ('codex', 'claude-code', 'operator') and fields[2] in ('codex', 'claude-code', 'operator') and fields[3] in ('ready', 'in-progress', 'needs-validation', 'needs-revision', 'blocked', 'done') else None
+    return task_id(fields[0]) if len(fields) == 6 and fields[1] in ('jaiharness', 'claude-code', 'operator') and fields[2] in ('jaiharness', 'claude-code', 'operator') and fields[3] in ('ready', 'in-progress', 'needs-validation', 'needs-revision', 'blocked', 'done') else None
 
 
 def answer(task=None, confidence='unknown', method='none', evidence=(), candidates=(), reason='no committed task evidence'):
@@ -109,7 +109,7 @@ def declaration(e, text):
         if t:
             claims.add(t); method = 'journal-fingerprint'
     if sk == 'collab-snapshot' and kind == 'handoff':
-        m = re.match(r'^\S+ (?:codex|claude-code): task=([A-Za-z0-9_.:-]+)(?:\s|$)', text)
+        m = re.match(r'^\S+ (?:jaiharness|claude-code): task=([A-Za-z0-9_.:-]+)(?:\s|$)', text)
         if m and task_id(m[1]):
             claims.add(m[1]); method = 'handoff-header'
     if len(claims) > 1:
@@ -265,7 +265,7 @@ def resolve(store):
             if m.get('prompt') and e['kind'] in INPUT and scoped(e):
                 if m.get('prompt_text') is not None:
                     text = m['prompt_text']
-                target = 'codex' if sk == 'codex-rollout' else 'claude-code'
+                target = 'jaiharness' if sk == 'jaiharness-rollout' else 'claude-code'
                 wake = re.fullmatch(r'Mercury wake: read ([^\n]+) and follow it only if still applicable\.(?: This was auto-submitted by mercury-live; Operator should not forward or resend it\.)?\n?', text)
                 # Complete collection order is resolved below, once all committed deliveries are known.
                 m['delivery'] = (*scope(e), target, hashlib.sha256(text.encode()).hexdigest())
@@ -354,7 +354,7 @@ def resolve(store):
                 terminal[eid] = answer(method='baton-interval', evidence=fences, reason='a recorded audit-off gap interrupts the baton interval')
                 continue
             refs = [x for x in bs if events[x]['ts'] == latest]
-            target = 'codex' if e['source']['kind'] == 'codex-rollout' else 'claude-code'
+            target = 'jaiharness' if e['source']['kind'] == 'jaiharness-rollout' else 'claude-code'
             if all(baton_states[x] == (target, True) for x in refs):
                 edges[eid] = (refs, 'baton-interval', True)
             else:

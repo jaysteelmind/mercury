@@ -134,7 +134,7 @@ rc, v = verify(S); check('the store verifies at the end', rc == 0, v)
 # the launcher journals both launch prompts before handing them to the agents
 launcher = (src / 'bin/mercury').read_text()
 i = launcher.index('submit_pane_command "$CLAUDE_PANE"')
-check('the launcher journals both launch prompts before submitting them', 'audit_journal "$COLLAB" mercury-wake --content "$P_CLAUDE" outcome=launch-prompt' in launcher[i - 400:i] and 'audit_journal "$COLLAB" mercury-wake --content "$P_CODEX" outcome=launch-prompt' in launcher[i - 400:i])
+check('the launcher journals both launch prompts before submitting them', 'audit_journal "$COLLAB" mercury-wake --content "$P_CLAUDE" outcome=launch-prompt' in launcher[i - 400:i] and 'audit_journal "$COLLAB" mercury-wake --content "$P_JAIHARNESS" outcome=launch-prompt' in launcher[i - 400:i])
 wd = (C / 'state/audit/wake-digests').read_text().split()
 check('a journaled delivery is listed by its content digest for the collector', hashlib.sha256(delivered.encode()).hexdigest() in wd, wd)
 print(str(passed) + ' passed, 0 failed')

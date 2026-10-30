@@ -164,7 +164,7 @@ if [ "${MERCURY_TEST_SKIP_INSTALL:-0}" != 1 ]; then
  mv "$WORK/state-only-bin" "$HB/bin"; mv "$WORK/state-only-packaging" "$HB/packaging"
  [ "$rc" -eq 0 ] && [ "$(snap "$HB")" = "$expected" ] && ok P19-install-retry || no P19-install-retry "rc=$rc $(tail -n 8 "$WORK/recovered.log")"
  out="$(run "$B" project set moved repo "$B/repos/repaired" 2>&1)"; rc=$?
- out="$(env -i HOME="$B" PATH="$PATH" MERCURY_HOME="$HB" MERCURY_COLLAB="$HB/projects/moved" MERCURY_PROJECT_ID=moved MERCURY_PROJECT_NAME=Old MERCURY_PROJECT="$A/repositories/moved" MERCURY_AGENT=codex MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1 "$B/.local/bin/mercury" whoami 2>&1)"; rc2=$?
+ out="$(env -i HOME="$B" PATH="$PATH" MERCURY_HOME="$HB" MERCURY_COLLAB="$HB/projects/moved" MERCURY_PROJECT_ID=moved MERCURY_PROJECT_NAME=Old MERCURY_PROJECT="$A/repositories/moved" MERCURY_AGENT=jaiharness MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1 "$B/.local/bin/mercury" whoami 2>&1)"; rc2=$?
  [ "$rc" -eq 0 ] && [ "$rc2" -eq 0 ] && printf '%s\n' "$out" | grep -Fx "repo=$B/repos/repaired" && printf '%s\n' "$out" | grep -Fx "collab=$HB/projects/moved" && ok P20-destination-identity-ignores-old-repo || no P20-destination-identity-ignores-old-repo "rc=$rc/$rc2 $out"
 fi
 printf '\nportability: %d passed, %d failed\n' "$pass" "$fail"

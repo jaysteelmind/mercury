@@ -18,7 +18,7 @@ created: @@CREATED@@
 phase_id: 1
 title: First phase — implement
 implementer: claude-code
-validator: codex
+validator: jaiharness
 acceptance: describe exactly what "done" requires (e.g. the review verdict in the artifact below)
 max_revision_rounds: 3
 validation_artifact: reviews/@@PLAN_ID@@-phase1.md
@@ -27,6 +27,6 @@ validation_artifact: reviews/@@PLAN_ID@@-phase1.md
 phase_id: 2
 title: Second phase — implement
 implementer: claude-code
-validator: codex
+validator: jaiharness
 acceptance: describe exactly what "done" requires
 max_revision_rounds: 3

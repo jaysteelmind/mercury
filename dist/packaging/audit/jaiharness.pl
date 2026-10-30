@@ -1,5 +1,5 @@
 # 2026-10-06 — protocol_version: 1
-# Shared, read-only Codex source selection for collection and audit-off boundaries.
+# Shared, read-only Jaiharness source selection for collection and audit-off boundaries.
 use strict;
 use warnings;
 use Cwd ();
@@ -8,16 +8,16 @@ use Fcntl qw(O_RDONLY O_NOFOLLOW O_NONBLOCK SEEK_SET);
 use JSON::PP ();
 my $CX_DIRECTORY = eval { Fcntl::O_DIRECTORY() } // 0;
 
-sub codex_home {
-  my $p = $ENV{CODEX_HOME} // (($ENV{HOME} // '/nonexistent') . '/.codex');
-  return '/nonexistent/invalid-codex-home' unless $p =~ m{\A/} && $p !~ /[\x00-\x1f\x7f]/;
+sub jaiharness_home {
+  my $p = $ENV{JAIHARNESS_HOME} // (($ENV{HOME} // '/nonexistent') . '/.jaiharness');
+  return '/nonexistent/invalid-jaiharness-home' unless $p =~ m{\A/} && $p !~ /[\x00-\x1f\x7f]/;
   return Cwd::abs_path($p) // $p;
 }
-sub codex_root_binding {
+sub jaiharness_root_binding {
   my ($collab) = @_;
-  return JSON::PP->new->canonical->encode({ root => codex_home() . '/sessions', paths => [claude_project_paths($collab)] });
+  return JSON::PP->new->canonical->encode({ root => jaiharness_home() . '/sessions', paths => [claude_project_paths($collab)] });
 }
-sub codex_admission {
+sub jaiharness_admission {
   my ($fh, $collab) = @_;
   my ($project) = $collab =~ m{([^/]+)\z};
   defined sysseek($fh, 0, SEEK_SET) or return { status => 'pending' };
@@ -70,10 +70,10 @@ sub codex_admission {
   return { status => 'match', binding => $binding, evidence => $why, launch => $launch, session => $meta->{id},
     fingerprint => Digest::SHA::sha256_hex(substr($head, 0, $end)) };
 }
-sub codex_rollouts {
+sub jaiharness_rollouts {
   my ($collab, $store, $visit) = @_;
-  # CODEX_HOME is an explicitly selected root; all components below it are pinned without following links.
-  sysopen(my $home, codex_home(), O_RDONLY | $CX_DIRECTORY) or return;
+  # JAIHARNESS_HOME is an explicitly selected root; all components below it are pinned without following links.
+  sysopen(my $home, jaiharness_home(), O_RDONLY | $CX_DIRECTORY) or return;
   my @h = stat $home; return unless -d _ && $h[4] == $<;
   my @ss = defined $store ? stat($store) : ();
   my $walk; $walk = sub {
@@ -96,7 +96,7 @@ sub codex_rollouts {
         next unless -f _;
         sysopen(my $fh, $name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or next;
         my @s = stat $fh; next unless -f _ && $s[4] == $<;
-        my $binding = codex_admission($fh, $collab);
+        my $binding = jaiharness_admission($fh, $collab);
         $visit->({ root => $root, rel => $path, binding => $binding }, $fh, \@s);
       }
     }

@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# 2026-10-29 — protocol_version: 1: jaiharness CLI release channel for this account.
+# The jaiharness CLI is published elsewhere through its installer script, which pins one release
+# (version + archive sha256) and verifies the archive itself. Each installer run adds a ~1 GB version
+# directory, so Mercury installs only when the published release differs from the installed one and
+# prunes stopped versions afterwards. The installer keeps provider/model settings in ~/.jai.
+set -euo pipefail
+
+CHANNEL="${MERCURY_JAIHARNESS_CHANNEL:-https://jaysteelmind.github.io/jaiharness-install/install.sh}"
+PREFIX="${JAI_INSTALL_DIR:-$HOME/.local/share/jaiharness}"
+TIMEOUT="${MERCURY_JAIHARNESS_TIMEOUT:-1800}"
+
+usage() {
+  cat <<'EOF'
+usage: mercury jaiharness check
+       mercury jaiharness update [--force]
+       mercury jaiharness prune [--keep N] [--dry-run]
+       mercury jaiharness model
+
+check    compare the published release with the installed CLI; exit 0 up-to-date, 10 available,
+         11 fetch-failed, 3 unverifiable, 12 not-installed (no writes)
+update   install the published release when it differs, verify the new version, then prune;
+         exit 13 (deferred) while a jaiharness CLI is running unless --force
+prune    remove stopped version directories, keeping the current one, the newest N-1 others
+         (default N=2) and any version a running process uses
+model    ask the configured default model for one short reply (headless)
+
+MERCURY_JAIHARNESS_CHANNEL overrides the installer URL (https:// or file://); JAI_INSTALL_DIR the install root.
+EOF
+}
+
+report() { printf 'JAIHARNESS_%s\n' "$*"; }
+
+installed_version() {
+  command -v jaiharness >/dev/null 2>&1 || return 1
+  jaiharness --version 2>/dev/null | head -n 1 | tr -d '[:space:]'
+}
+
+# Fetch the channel's installer into $1 and print "<version> <sha256>" from its pinned locals.
+fetch_release() {
+  local out="$1"
+  case "$CHANNEL" in https://*|file://*) ;; *) return 11 ;; esac
+  curl -fsSL --proto '=https,file' --max-time 60 -o "$out" "$CHANNEL" 2>/dev/null || return 11
+  perl -ne '
+    $v=$1 if /^\s*local release_version=\x27([^\x27]*)\x27\s*$/;
+    $h=$1 if /^\s*local archive_hash=\x27([^\x27]*)\x27\s*$/;
+    END { exit 3 unless defined $v && defined $h && $v =~ /\A[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.]+)?\z/ && $h =~ /\A[0-9a-f]{64}\z/; print "$v $h\n" }
+  ' "$out"
+}
+
+# Version directories in use by this account's processes (host or CLI), one path per line.
+running_versions() {
+  ps -u "$(id -u)" -o args= 2>/dev/null | grep -oE "$PREFIX/versions/[^/ ]+" | sort -u || true
+}
+
+cli_running() {
+  ps -u "$(id -u)" -o args= 2>/dev/null | grep -E "$PREFIX/versions/[^ ]+ .*(^| )tui( |$)" >/dev/null
+}
+
+current_target() {
+  [ -L "$PREFIX/current" ] || return 1
+  readlink -f "$PREFIX/current"
+}
+
+check_release() {  # sets INSTALLED RELEASE HASH; returns the check exit code
+  INSTALLED="" RELEASE="" HASH=""
+  local rel rc=0
+  rel="$(fetch_release "$1")" || rc=$?
+  if [ "$rc" -ne 0 ]; then return "$rc"; fi
+  RELEASE="${rel%% *}"; HASH="${rel#* }"
+  INSTALLED="$(installed_version)" || return 12
+  [ -n "$INSTALLED" ] || return 12
+  [ "$INSTALLED" = "$RELEASE" ] && return 0
+  return 10
+}
+
+result_name() {
+  case "$1" in 0) echo up-to-date ;; 10) echo available ;; 11) echo fetch-failed ;; 3) echo unverifiable ;; 12) echo not-installed ;; *) echo error ;; esac
+}
+
+cmd_check() {
+  local tmp rc=0
+  tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' RETURN
+  check_release "$tmp/install.sh" || rc=$?
+  report "CHECK channel=$CHANNEL installed=${INSTALLED:-none} release=${RELEASE:-unknown} result=$(result_name "$rc")"
+  return "$rc"
+}
+
+cmd_prune() {
+  local keep=2 dry=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --keep) [ $# -ge 2 ] && [[ "$2" =~ ^[1-9][0-9]*$ ]] || { usage >&2; return 2; }; keep="$2"; shift 2 ;;
+      --dry-run) dry=1; shift ;;
+      *) usage >&2; return 2 ;;
+    esac
+  done
+  local current running dir kept=1 removed=0
+  current="$(current_target)" || { echo "mercury jaiharness: no current installation under $PREFIX" >&2; return 12; }
+  running="$(running_versions)"
+  # Newest first; only real directories directly under versions/ (never a link).
+  while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
+    [ "$dir" = "$current" ] && continue
+    if printf '%s\n' "$running" | grep -Fxq "$dir"; then report "PRUNE keep=$dir reason=running"; continue; fi
+    if [ "$kept" -lt "$keep" ]; then kept=$((kept + 1)); report "PRUNE keep=$dir reason=previous"; continue; fi
+    if [ "$dry" -eq 1 ]; then report "PRUNE would-remove=$dir"; else rm -rf -- "$dir"; report "PRUNE removed=$dir"; fi
+    removed=$((removed + 1))
+  done < <(find "$PREFIX/versions" -mindepth 1 -maxdepth 1 -type d ! -type l -printf '%T@ %p\n' 2>/dev/null | sort -rn | cut -d' ' -f2-)
+  report "PRUNE current=$current removed=$removed dry_run=$dry"
+}
+
+cmd_update() {
+  local force=0
+  case "${1:-}" in --force) force=1; shift ;; esac
+  [ $# -eq 0 ] || { usage >&2; return 2; }
+  local tmp rc=0 previous after
+  tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' RETURN
+  check_release "$tmp/install.sh" || rc=$?
+  case "$rc" in
+    0) report "UPDATE installed=$INSTALLED release=$RELEASE result=up-to-date"; return 0 ;;
+    10) ;;
+    *) report "UPDATE installed=${INSTALLED:-none} release=${RELEASE:-unknown} result=$(result_name "$rc")"; return "$rc" ;;
+  esac
+  if [ "$force" -eq 0 ] && cli_running; then
+    report "UPDATE installed=$INSTALLED release=$RELEASE result=deferred reason=cli-running next='close the jaiharness CLI (or Mercury), then mercury jaiharness update'"
+    return 13
+  fi
+  previous="$(current_target || true)"
+  if ! timeout "$TIMEOUT" bash "$tmp/install.sh" --skip-setup --no-modify-path </dev/null >"$tmp/install.log" 2>&1; then
+    tail -n 20 "$tmp/install.log" >&2
+    report "UPDATE installed=$INSTALLED release=$RELEASE result=failed"
+    return 1
+  fi
+  after="$(installed_version || true)"
+  if [ "$after" != "$RELEASE" ]; then
+    report "UPDATE installed=${after:-none} release=$RELEASE result=failed reason=version-mismatch"
+    return 1
+  fi
+  # A host started from the replaced version keeps serving it; restart it only when no CLI depends on it.
+  if [ -n "$previous" ] && running_versions | grep -Fxq "$previous" && ! cli_running; then
+    jaiharness host stop >/dev/null 2>&1 || true
+  fi
+  report "UPDATE installed=$after previous=$INSTALLED result=updated"
+  cmd_prune
+}
+
+cmd_model() {
+  local out
+  out="$(timeout 180 jaiharness --profile headless "Reply with the single word pong." </dev/null 2>&1)" || {
+    report "MODEL result=failed detail=$(printf '%s' "$out" | tail -n 1 | cut -c1-200)"; return 1; }
+  if printf '%s' "$out" | grep -qi pong; then report "MODEL result=ok"; return 0; fi
+  report "MODEL result=unexpected detail=$(printf '%s' "$out" | tail -n 1 | cut -c1-200)"
+  return 1
+}
+
+case "${1:-}" in
+  check) shift; [ $# -eq 0 ] || { usage >&2; exit 2; }; cmd_check ;;
+  update) shift; cmd_update "$@" ;;
+  prune) shift; cmd_prune "$@" ;;
+  model) shift; [ $# -eq 0 ] || { usage >&2; exit 2; }; cmd_model ;;
+  -h|--help|help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

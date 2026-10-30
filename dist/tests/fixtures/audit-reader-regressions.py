@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory(prefix='mc1d-') as td:
  def clone(n):
   st=T/n;shutil.copytree(base,st);return st
  c=T/'mercury/projects/p';(c/'state/live').mkdir(parents=True)
- (c/'state/live/dispatch.log').write_text(''.join('2026-10-04T10:00:%02d\tedge-dispatched ALPHA-%02d target=codex\n'%(i,i) for i in range(25)))
+ (c/'state/live/dispatch.log').write_text(''.join('2026-10-04T10:00:%02d\tedge-dispatched ALPHA-%02d target=jaiharness\n'%(i,i) for i in range(25)))
  base=T/'base'; r=audit(base,'collect','--project',c);assert r['rc']==0,r
  r=audit(base,'index');assert r['rc']==0,r
  r=audit(base,'verify');report('healthy collection/index verify control',r['rc']==0,result=r)

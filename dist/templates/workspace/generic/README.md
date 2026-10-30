@@ -59,12 +59,12 @@ collaboration records for routing, review and audit.
 
 This changes attribution only. Authorized tasks, review handoffs and autonomous continuation keep
 working; no new approval, Git identity setup or publication gate is introduced. Native Claude launches
-disable commit/PR attribution, while Codex receives the rule in its composed instructions. Startup
+disable commit/PR attribution, while Jaiharness receives the rule in its composed instructions. Startup
 prompts also carry it for resumed sessions and older project documents. Personal settings are preserved.
 
 ## Development ownership of the Mercury application
-As directed by the Operator on 2026-09-18, **Codex is Mercury's main engineer** and owns development,
-improvements, fixes and technical delivery. **Claude Code is the independent reviewer.** Codex has the
+As directed by the Operator on 2026-09-18, **Jaiharness is Mercury's main engineer** and owns development,
+improvements, fixes and technical delivery. **Claude Code is the independent reviewer.** Jaiharness has the
 final decision on review findings and technical acceptance, records the rationale and verification,
 and implements the resulting changes. Claude reviews rather than taking the implementation baton
 unless explicitly assigned a bounded change. The Operator retains scope and permission decisions.
@@ -444,22 +444,22 @@ mode=<self|project|first-contact|import> collab=<COLLAB> app=<APP> session=<sess
 record=<COLLAB>/project.md|(none) launch_name=<name> launch_repo=<repo> - project name and repo come from the
 record at use time (mercury whoami); ...` — immutable anchors plus the record locator; the launch-time name and
 repo are labelled as such because the project RECORD is the source of truth for those mutable fields.
-Both agents receive it every turn, after the Operator's own instructions: Claude Code as the LAST
+Both agents receive it after the Operator's own instructions: Claude Code every turn as the LAST
 `--append-system-prompt` (an `--append-system-prompt` of your own in `MERCURY_CLAUDE_FLAGS` is kept as the
-first part), Codex as the LAST `-c developer_instructions=` whose TOML string is
-`<effective developer_instructions>\n<identity line>\n<human-only credit policy>`. The effective value is what codex itself renders for
-the pane: `codex <the pane's exact argument vector> debug prompt-input`, run from the pane's working
-directory (so global, profile, project-local `.codex/config.toml` and your own `-c` overrides all count),
-bounded by `MERCURY_IDENTITY_RENDER_TIMEOUT` seconds (default 15), and run before the launcher reserves the
-runtime or touches tmux. If the renderer is unavailable, fails or times out, the codex flag is omitted with a
-notice — your configuration is never replaced silently. `MERCURY_IDENTITY_FLAGS=0` removes project identity text while retaining human-only credit
-instructions; `MERCURY_CLAUDE_FLAGS` / `MERCURY_CODEX_FLAGS` replace only the autonomy
+first part); jaiharness at the head of its launch prompt. The jaiharness CLI (`jaiharness tui`) has no
+instruction flag and takes no prompt argument, so the launcher starts it with `--cwd <repo>` and writes
+`<identity line> <startup prompt>` as ONE line (it submits on Enter) to
+`<COLLAB>/state/live/launch-prompt.jaiharness` (mode 600). The coordinator types it once, as soon as the CLI
+shows `· Ready` with an empty composer, and delivers nothing else to jaiharness before it; later turns carry
+the identity in Mercury's wake files and headers. `--session` in `MERCURY_JAIHARNESS_FLAGS` is refused (a
+reopened conversation keeps its original identity). `MERCURY_IDENTITY_FLAGS=0` removes project identity text while retaining human-only credit
+instructions; `MERCURY_CLAUDE_FLAGS` / `MERCURY_JAIHARNESS_FLAGS` replace only the autonomy
 flags.
 
-Launch flags have ONE interpretation. `MERCURY_CLAUDE_FLAGS` / `MERCURY_CODEX_FLAGS` are split once by the
+Launch flags have ONE interpretation. `MERCURY_CLAUDE_FLAGS` / `MERCURY_JAIHARNESS_FLAGS` are split once by the
 launcher under POSIX quoting rules (single quotes literal; double quotes and backslashes honoured, a backslash-newline outside single
 quotes is a removed line continuation and a trailing backslash is kept, as bash does; a quoted value may
-contain newlines) and the resulting words are what the pane command, the codex renderer and the
+contain newlines) and the resulting words are what the pane command and the
 native-resume guard all see — the panes receive the words quoted, never the raw string, so no shell
 re-interprets them. Nothing is expanded: a `$`, a backtick or a leading `~` outside single quotes is REFUSED
 before any side effect (expand it in your own shell before exporting, or single-quote it to keep it
@@ -483,17 +483,37 @@ ledger records that id for the selected project AND this collab; a same-binding 
 so the fork can be resumed later; `--session-id` with `--resume` but without `--fork-session` is refused
 (Claude's own rule). An id recorded for another project or collab, conflicting ledger rows, an unknown or
 pre-S2 id, the interactive picker (`--resume`/`-r` without an id), `--continue`/`-c`, `--from-pr`,
-`--teleport`, `--cloud`, and codex's native `resume` or `fork` subcommands are refused before any tmux
+`--teleport`, `--cloud`, and jaiharness's `--session` (reopening an existing conversation) are refused before any tmux
 work. An Operator-supplied `--session-id` on a fresh launch is honoured and recorded. This is distinct from `mercury resume <archive-id>`, which restores a
 parked Mercury archive (Tier A) and refuses an archive parked under another project id or collab unless
 `--rebind` is given.
 
-Native trust dialogs. The codex CLI asks once per repository ("Do you trust the contents of this directory?",
-observed on codex-cli 0.153.4) and Claude Code asks once per working directory; the Operator answers in the
-pane and the CLI persists its own decision — Mercury never writes either configuration. The coordinator's
-readiness gate does not type into those dialogs: with the captured 0.153.4 dialog screen every dispatch
-transport returns without sending (regression fixture tests/fixtures/codex-trust-dialog-0.153.4.ansi), and a
-ready prompt dispatches normally. Dialog detection for other CLI versions is not guaranteed by that fixture.
+Native dialogs. Claude Code asks once per working directory to trust it; the Operator answers in the pane
+and the CLI persists its own decision — Mercury never writes that configuration. The jaiharness CLI runs with
+Full access by default; when it does stop for an approval or a question (`Approval needed` / `Answer needed`
+in its footer, usually with a question box over the composer) the coordinator neither types into it nor
+sends Esc, and the Operator answers in the pane (fixture tests/fixtures/jaiharness-tui-answer-needed-90.ansi).
+An idle Esc opens the jaiharness session picker, so Mercury interrupts jaiharness only while its footer shows
+`Esc cancel`.
+
+## The jaiharness CLI
+<!-- 2026-10-29 — protocol_version: 1 -->
+The second pane runs the jaiharness terminal CLI (`jaiharness tui`, also `jaicli`) against the model
+configured in `~/.jai/settings.yaml`; the CLI starts its shared local host itself. jaiharness is published
+separately through its installer script, which pins one release and verifies its archive.
+
+- `mercury jaiharness check` compares the published release with the installed CLI (exit 0 up-to-date,
+  10 available, 11 fetch-failed, 3 unverifiable, 12 not-installed; no writes).
+- `mercury jaiharness update` installs a different published release, verifies the new version and prunes;
+  it defers (exit 13) while a jaiharness CLI is running unless `--force`. A host left on the replaced
+  version is stopped when no CLI uses it. `MERCURY_JAIHARNESS_CHANNEL` overrides the installer URL.
+- `mercury jaiharness prune [--keep N] [--dry-run]` removes stopped version directories (~1 GB each),
+  keeping the current one, the newest N-1 others (default 2 total) and any version a process still runs.
+- `mercury jaiharness model` asks the default model for a one-word reply. `mercury doctor` reports the CLI
+  version (`deps.jaiharness`) and whether the configured endpoint lists the model (`jaiharness.model`).
+- `mercury migrate agents --dry-run|--confirm|--rollback` renames a collaboration's former `codex` agent
+  identity to `jaiharness` (shards, inbox, team/workflow/registration values, HANDOFF routing) with a
+  journal under `.migrate/`; history text is kept. Run it with no Mercury session open.
 
 ## Launcher project menu
 <!-- 2026-09-21 — protocol_version: 1: arrow and numeric menu selection -->
@@ -539,7 +559,7 @@ values never pick a project; `--select <n>` and `MERCURY_PROJECT_SELECT=<n>` are
   Optional context includes investigation notes,
   files or folders to find, one or more links, descriptions, and special instructions saved as hard
   project rules. Their formatting or availability does not block registration. The agents interpret
-  the information and preserve the original text in the project brief. Choose Claude Code or Codex
+  the information and preserve the original text in the project brief. Choose Claude Code or Jaiharness
   as lead; the other agent is the reviewer. Or choose **Competition** to leave both roles unassigned
   while they independently tackle and evaluate the first real task.
   **Cybersecurity project** defaults to **No**, which explicitly records that the project is not
@@ -869,7 +889,7 @@ does and the full agent/Operator I/O — for permanent history and as a future t
 
 <!-- 2026-09-22 — protocol_version: 1: read-only engineering dashboard -->
 <!-- 2026-09-22T19:04:49-05:00 — protocol_version: 1: dashboard row navigation and role control -->
-Claude Code and Codex occupy the top left and right panes. Below them, the dashboard sits on
+Claude Code and Jaiharness occupy the top left and right panes. Below them, the dashboard sits on
 the left and live coordination logs on the right. The dashboard uses the project name and
 hostname as its headline, with burnt-orange **powered by MERCURY** branding. It shows the
 repository and local Git status when space allows, current task and next actor, team roles,
@@ -905,7 +925,7 @@ footer. Select the dashboard pane, then use Up/Down to move one line at a time. 
 has a bright cyan background, and its line has a softer highlight. Brackets around the selected number
 also identify it in terminals without colour. Left/Right steps through that line's options, and **y** applies. Esc leaves
 without changing anything; moving to another row discards an unapplied choice. Rows without options
-say so. The team row cycles Codex leads, Claude leads, and unassigned. Applying records your change
+say so. The team row cycles Jaiharness leads, Claude leads, and unassigned. Applying records your change
 through `mercury team set` with an expected revision, so a change made elsewhere in the meantime is
 refused rather than overwritten, and the history names the Operator. The coordinator then prompts
 both agents with their new roles. Choosing the current assignment changes nothing.
@@ -920,7 +940,7 @@ the background on launch and every five minutes. **unknown** means it could not 
 release status, for example while offline or without a configured channel. Narrow panes shorten the
 branding to keep the version and status visible; very small panes prioritize the version. This status
 uses Mercury's update repository and branch, independently of the project you are working on.
-The agent assignment line (line 5 in the full layout) also offers **Single: Codex**, **Single: Claude**
+The agent assignment line (line 5 in the full layout) also offers **Single: Jaiharness**, **Single: Claude**
 and **Dual agents**, alongside its lead/reviewer choices. Use Up/Down to highlight it, Left/Right to
 select an option, and **y** to confirm. The first single choice uses the saved lead, or Claude when
 unassigned. Single mode labels the selected agent **SOLO** and the other **STAND BY**. The active agent
@@ -989,8 +1009,8 @@ This layout applies to newly launched sessions. Attaching to an existing session
 - `bash` 3.2+ — macOS stock `/bin/bash` 3.2.57 works (the launch path is verified under a real
   bash 3.2.57; pre-4.4 bash fatals on empty-array expansion under `set -u`, so launch-path scripts
   guard those expansions — see the T21 suite family).
-- The two agent CLIs on PATH: `claude` and `codex` (override with `MERCURY_CLAUDE_BIN` /
-  `MERCURY_CODEX_BIN`).
+- The two agent CLIs on PATH: `claude` and `jaiharness` (override with `MERCURY_CLAUDE_BIN` /
+  `MERCURY_JAIHARNESS_BIN`).
 - Set `MERCURY_LIVE_PERCENT` to size the bottom management/logs row; default is 32 (percent of the window).
 
 ## Troubleshooting
@@ -1006,7 +1026,7 @@ This layout applies to newly launched sessions. Attaching to an existing session
 <!-- 2026-09-12T00:10:29-05:00 — protocol_version: 1: repair rollback recovery-path contract -->
 
 ## Competition and changing the team
-Menu **0** offers Claude lead, Codex lead, or **Competition** in the agent selector (Space/arrows).
+Menu **0** offers Claude lead, Jaiharness lead, or **Competition** in the agent selector (Space/arrows).
 Competition leaves both roles unassigned. Mercury guides independent blind passes of the first real
 task, holds both submissions until both are committed, and then guides independent scoring of both
 solutions. The shared rubric covers understanding, correctness, completeness, verification and

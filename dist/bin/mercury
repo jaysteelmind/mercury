@@ -12,7 +12,7 @@
 # 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
 # 2026-09-09T19:03:27-05:00 — protocol_version: 1
 # Revised at 2026-09-09T19:30:55-05:00; protocol_version: 1
-# mercury - bootstrap the claude-code + codex collaboration in tmux.
+# mercury - bootstrap the claude-code + jaiharness collaboration in tmux.
 set -euo pipefail
 ORIGINAL_ARGS=("$@")
 
@@ -97,7 +97,7 @@ SETTINGS_ENV=""     # exported non-binding MERCURY_* settings, forwarded explici
 SCRUB_ENV=""        # env -u list clearing stale binding names in every pane/coordinator command
 # Binding names: set explicitly per launch, never inherited from a shell or a tmux server's globals.
 # Retired PROJECT/PROJECT_BRIEF stay here for unexport/scrub and empty session tombstones only.
-MERCURY_BINDING_NAMES="MERCURY_WORKFLOW MERCURY_HOME MERCURY_COLLAB MERCURY_PROJECT MERCURY_REPO MERCURY_PROJECT_NAME MERCURY_PROJECT_BRIEF MERCURY_PROJECT_ID MERCURY_SESSION MERCURY_LIVE_DIR MERCURY_LAUNCH_ID MERCURY_FIRST_CONTACT MERCURY_IMPORT_MODE MERCURY_SELF MERCURY_NEW_PROJECT MERCURY_PROJECT_LABEL MERCURY_PROJECT_SELECT MERCURY_INBOUND_PATH MERCURY_APP MERCURY_AGENT MERCURY_TRANSFER_SHEET MERCURY_CLAUDE_PANE MERCURY_CODEX_PANE MERCURY_ACTIVATED_RELAUNCH MERCURY_LAUNCH_CLAIM_WAIT_SECONDS MERCURY_ATTACH MERCURY_IDENTITY_LINE MERCURY_STARTUP_DOC MERCURY_PROTOCOL_DOC"
+MERCURY_BINDING_NAMES="MERCURY_WORKFLOW MERCURY_HOME MERCURY_COLLAB MERCURY_PROJECT MERCURY_REPO MERCURY_PROJECT_NAME MERCURY_PROJECT_BRIEF MERCURY_PROJECT_ID MERCURY_SESSION MERCURY_LIVE_DIR MERCURY_LAUNCH_ID MERCURY_FIRST_CONTACT MERCURY_IMPORT_MODE MERCURY_SELF MERCURY_NEW_PROJECT MERCURY_PROJECT_LABEL MERCURY_PROJECT_SELECT MERCURY_INBOUND_PATH MERCURY_APP MERCURY_AGENT MERCURY_TRANSFER_SHEET MERCURY_CLAUDE_PANE MERCURY_JAIHARNESS_PANE MERCURY_ACTIVATED_RELAUNCH MERCURY_LAUNCH_CLAIM_WAIT_SECONDS MERCURY_ATTACH MERCURY_IDENTITY_LINE MERCURY_STARTUP_DOC MERCURY_PROTOCOL_DOC"
 # Every new launch uses the default supported v2 home. Bound recovery helpers still resolve explicit paths.
 # Session identity is the immutable record id; a provisional project gets its own collab before launch.
 HOME_ROOT="$DEFAULT_MERCURY_HOME"; SELF_COLLAB="$HOME_ROOT/projects/mercury"
@@ -107,7 +107,7 @@ PROJECT_ID=""
 LIVE_DIR=""
 SELECT_ARG=""
 CLAUDE_DIR="${MERCURY_CLAUDE_DIR:-$MERCURY_PROJECT_RESOLVED}"
-CODEX_DIR="${MERCURY_CODEX_DIR:-$MERCURY_PROJECT_RESOLVED}"
+JAIHARNESS_DIR="${MERCURY_JAIHARNESS_DIR:-$MERCURY_PROJECT_RESOLVED}"
 LAUNCH_PROFILE="${MERCURY_PROFILE:-${MERCURY_DEFAULT_PROFILE:-generic}}"
 LAUNCH_PROFILE_RAW="$LAUNCH_PROFILE"
 LAUNCH_PROFILE_SOURCE=default
@@ -117,9 +117,9 @@ elif [ "${MERCURY_DEFAULT_PROFILE+x}" = "x" ]; then
   LAUNCH_PROFILE_SOURCE=local-profile
 fi
 GENERIC_CLAUDE_BIN="${MERCURY_CLAUDE_BIN:-claude}"
-GENERIC_CODEX_BIN="${MERCURY_CODEX_BIN:-codex}"
+GENERIC_JAIHARNESS_BIN="${MERCURY_JAIHARNESS_BIN:-jaiharness}"
 TRUSTED_CLAUDE_BIN="${MERCURY_TRUSTED_CLAUDE_BIN:-}"
-TRUSTED_CODEX_BIN="${MERCURY_TRUSTED_CODEX_BIN:-}"
+TRUSTED_JAIHARNESS_BIN="${MERCURY_TRUSTED_JAIHARNESS_BIN:-}"
 # Every subcommand and the live coordinator run from the launcher's OWN tree (the installed snapshot when
 # invoked from PATH; the source tree in tests/dev) — never from a copy inside the collab, so one host runs
 # exactly one version of Mercury regardless of which project is selected.
@@ -176,10 +176,10 @@ INIT_BIN="${MERCURY_INIT_BIN:-$SOURCE_ROOT/bin/mercury-init}"
 LIVE_PERCENT="${MERCURY_LIVE_PERCENT:-32}"
 ATTACH="${MERCURY_ATTACH:-1}"
 CLAUDE_BIN=""
-CODEX_BIN=""
+JAIHARNESS_BIN=""
 # Autonomy flags injected only for the generic profile (trusted launchers carry their own).
 CLAUDE_FLAGS=""
-CODEX_FLAGS=""
+JAIHARNESS_FLAGS=""
 LAUNCH_PROFILE_KIND=""
 
 # --- Project menu (registry-driven launch) ---------------------------------------------------------
@@ -531,7 +531,7 @@ mercury_select_project() {
       IFS=$'\t' read -r action action_id action_hash action_value <<< "$sel"
       MENU_FOCUS_ID="$action_id"
       if [ "$action" = delete ]; then action_value=--confirm; fi
-      if action_out="$(MERCURY_HOME="$HOME_ROOT" "$BASH" "$SOURCE_ROOT/bin/mercury-project" "$action" "$action_id" "$action_value" --expect "$action_hash" 2>&1)"; then # transitional-exception: project maintenance takes the selected home root (codex 2026-09-22).
+      if action_out="$(MERCURY_HOME="$HOME_ROOT" "$BASH" "$SOURCE_ROOT/bin/mercury-project" "$action" "$action_id" "$action_value" --expect "$action_hash" 2>&1)"; then # transitional-exception: project maintenance takes the selected home root (jaiharness 2026-09-22).
         if [ "$action" = rename ]; then MENU_NOTICE='Project renamed.'; else MENU_NOTICE='Project deleted. Mercury history removed; repository kept.'; fi
       else MENU_NOTICE="$action_out"; fi
       mercury_select_project; return $?
@@ -567,7 +567,7 @@ mercury_apply_pick() {
     SESSION="${SESSION_ARG:-mercury-$PROJECT_ID}"
     LIVE_DIR="$COLLAB/state/live"
     CLAUDE_DIR="${MERCURY_CLAUDE_DIR:-$COLLAB}"
-    CODEX_DIR="${MERCURY_CODEX_DIR:-$COLLAB}"
+    JAIHARNESS_DIR="${MERCURY_JAIHARNESS_DIR:-$COLLAB}"
     return 0
 
   fi
@@ -578,7 +578,7 @@ mercury_apply_pick() {
   MERCURY_PROJECT_RESOLVED="$MERCURY_PROJECT"
   STARTUP="$COLLAB/STARTUP.md"
   CLAUDE_DIR="${MERCURY_CLAUDE_DIR:-$MERCURY_PROJECT}"
-  CODEX_DIR="${MERCURY_CODEX_DIR:-$MERCURY_PROJECT}"
+  JAIHARNESS_DIR="${MERCURY_JAIHARNESS_DIR:-$MERCURY_PROJECT}"
   LIVE_BIN="${MERCURY_LIVE_BIN:-$SOURCE_ROOT/bin/mercury-live}"
   PACKAGE_BIN="${MERCURY_PACKAGE_BIN:-$SOURCE_ROOT/bin/mercury-package}"
   SESSION="${SESSION_ARG:-$PICKED_SESSION}"
@@ -797,7 +797,7 @@ mercury_runtime_gate() {
 
 usage() {
   cat <<'EOF'
-usage: mercury [--profile generic|trusted] [add-project <name> <repo> | add-project --provisional [label] | add-project --finalize <id> <name> <repo>|import <dossier.md> [--dry-run] [--finalize <id>]|init [DIR] [--dry-run] [--layout v2] [--refresh]|migrate layout (--dry-run|--confirm|--rollback)|migrate status|new [label]|sessions|resume <id> [--full]|plan <command>|doctor [--profile live|generic]|whoami|audit <command>|cloud <command>|forensics <command>|package ...|update ...|release ...|--check [--profile live|generic]|--dry-run|--help]
+usage: mercury [--profile generic|trusted] [add-project <name> <repo> | add-project --provisional [label] | add-project --finalize <id> <name> <repo>|import <dossier.md> [--dry-run] [--finalize <id>]|init [DIR] [--dry-run] [--layout v2] [--refresh]|migrate layout (--dry-run|--confirm|--rollback)|migrate status|new [label]|sessions|resume <id> [--full]|plan <command>|doctor [--profile live|generic]|whoami|audit <command>|cloud <command>|jaiharness check|update|prune|model|forensics <command>|package ...|update ...|release ...|--check [--profile live|generic]|--dry-run|--help]
 
 With no arguments, shows the PROJECT MENU: 0. Register a new project (agent-driven onboarding),
 1. Import a project (agents receive a completed Mercury Transfer Dossier; MERCURY_IMPORT_MODE=1),
@@ -844,7 +844,7 @@ uses the current directory and never prompts for project details in the shell.
   memory <verb> ...    run the app tree's memory tool against this collab (recall/verify/index/promote)
   Native conversations: every generic launch mints Claude's conversation id (--session-id) and records it
                        in <collab>/state/conversations.tsv; a native --resume in MERCURY_CLAUDE_FLAGS is
-                       allowed only for an id recorded for the selected project (picker/--continue/codex
+                       allowed only for an id recorded for the selected project (picker/--continue/jaiharness
                        resume are refused). MERCURY_IDENTITY_FLAGS=0 removes identity text; human-only credit stays.
   plan <command>       plan instances + the autonomous phase walker (init/list/show/validate/status/
                        start/pause/resume/advance/abort — run `mercury plan` for per-verb usage)
@@ -874,13 +874,13 @@ uses the current directory and never prompts for project details in the shell.
                        clean git checkout (--dist DIR or MERCURY_DIST_DIR); canonical inventory +
                        PROVENANCE; never pushes (prints the push command)
 
-Launches a tmux session with claude-code and codex above management and live logs.
-Use MERCURY_CLAUDE_DIR and MERCURY_CODEX_DIR to point at Operator-provisioned worktrees.
+Launches a tmux session with claude-code and jaiharness above management and live logs.
+Use MERCURY_CLAUDE_DIR and MERCURY_JAIHARNESS_DIR to point at Operator-provisioned worktrees.
 MERCURY_REPO and MERCURY_COLLAB are the canonical repository and collaboration bindings.
 MERCURY_HOME names the home root (ROOT); MERCURY_COLLAB names the selected collaboration workspace.
 When only one is set, the other accepts it as an older input alias. State paths use MERCURY_COLLAB.
 Launch profiles follow --profile > MERCURY_PROFILE > local profile > generic default. generic launches
-normal claude/codex; trusted uses local-profile configured launchers and is unavailable when not configured.
+normal claude/jaiharness; trusted uses local-profile configured launchers and is unavailable when not configured.
 For --check/doctor health profiles, pass --profile after the subcommand; a launch --profile before a
 read-only subcommand is ignored with a warning.
 Set MERCURY_LIVE_PERCENT to size the bottom management/logs row; default is 32.
@@ -948,7 +948,7 @@ mercury_registration_note() {
 # state/record baseline (never an app clone), and one rename onto the empty claim — a record is visible only when
 # complete, and a staging directory is never a menu item. Zero writes on refusal.
 V2_STAGE=""; V2_CLAIM=""
-# S4 revision 3 (codex RC1): the cleanup never touches a PUBLIC name. A dossier copy placed by a finalization whose
+# S4 revision 3 (jaiharness RC1): the cleanup never touches a PUBLIC name. A dossier copy placed by a finalization whose
 # record publication then fails is RETAINED at imports/<id>-dossier.md (a check-then-delete of that name would lose an
 # edit or a replacement arriving after the check); the retry's read-only copy preflight reuses it while it is identical
 # to the dossier and reports it as a conflict once it differs. Only the hidden stage and an empty claim are removed.
@@ -1017,8 +1017,8 @@ mercury_home_lock_enter() { # LOCK -> re-executes this command under the lock (r
 mercury_v2_stage_collab() { # STAGE REPO FINAL
   local stage="$1" repo="$2" final="$3"
   MERCURY_HOME="$stage" MERCURY_COLLAB="$stage" MERCURY_PROJECT="$repo" MERCURY_REPO="$repo" mercury_without_lock "$INIT_BIN" "$stage" --state-only >/dev/null || die_usage "initializer failed for the project baseline"
-  [ -f "$stage/HANDOFF.md" ] && [ -f "$stage/memory/INDEX.codex.md" ] && [ -f "$stage/memory/INDEX.claude-code.md" ] \
-    && [ -f "$stage/log/handoff.codex.md" ] && [ -f "$stage/log/handoff.claude-code.md" ] || die_usage "initializer did not produce a complete baseline"
+  [ -f "$stage/HANDOFF.md" ] && [ -f "$stage/memory/INDEX.jaiharness.md" ] && [ -f "$stage/memory/INDEX.claude-code.md" ] \
+    && [ -f "$stage/log/handoff.jaiharness.md" ] && [ -f "$stage/log/handoff.claude-code.md" ] || die_usage "initializer did not produce a complete baseline"
   mercury_write_clean_handoff "$stage/HANDOFF.md" "$repo" "$final" add-project
 }
 
@@ -1148,7 +1148,7 @@ mercury_finalize_project_v2() { # ID NAME REPO [DOSSIER]
   if [ -n "$dossier" ]; then echo "mercury: imported project '$name' (id $id) finalized in place -> collab=$final repo=$repo record=$rec"
   else echo "mercury: finalized project '$name' (id $id) in place -> collab=$final repo=$repo record=$rec"; fi
 }
-# S4 revision 2 (codex R2): the provenance copy <collab>/imports/<id>-dossier.md is checked READ-ONLY before any
+# S4 revision 2 (jaiharness R2): the provenance copy <collab>/imports/<id>-dossier.md is checked READ-ONLY before any
 # mutation, by the plan and by the confirm alike: absent -> it will be placed; identical to the dossier -> it is reused
 # (an earlier attempt's own leftover, or an Operator's identical copy); anything else -> a conflict that refuses
 # (a pre-existing or edited copy is never overwritten). Prints absent|identical, or the conflict reason with rc 2.
@@ -1204,7 +1204,7 @@ mercury_allocate_provisional() {
   [ -n "$SESSION_ARG" ] || SESSION="mercury-$PROJECT_ID"
   LIVE_DIR="$COLLAB/state/live"
   CLAUDE_DIR="${MERCURY_CLAUDE_DIR:-$COLLAB}"
-  CODEX_DIR="${MERCURY_CODEX_DIR:-$COLLAB}"
+  JAIHARNESS_DIR="${MERCURY_JAIHARNESS_DIR:-$COLLAB}"
   [ -f "$COLLAB/project.md" ] || { echo "mercury: the allocated record $COLLAB/project.md is missing (nothing was launched)" >&2; exit 2; }
   PROVISIONAL_PLAN=0
   resolve_startup_doc
@@ -1305,18 +1305,18 @@ resolve_launch_profile() {
     generic)
       LAUNCH_PROFILE_KIND=generic
       CLAUDE_BIN="$GENERIC_CLAUDE_BIN"
-      CODEX_BIN="$GENERIC_CODEX_BIN"
+      JAIHARNESS_BIN="$GENERIC_JAIHARNESS_BIN"
       # Generic launch is non-interactive (driven by mercury-live); run agents autonomously
       # so they don't stall on permission/approval prompts. Override with MERCURY_*_FLAGS.
       CLAUDE_FLAGS="${MERCURY_CLAUDE_FLAGS:---dangerously-skip-permissions}"
-      CODEX_FLAGS="${MERCURY_CODEX_FLAGS:---dangerously-bypass-approvals-and-sandbox}"
+      JAIHARNESS_FLAGS="${MERCURY_JAIHARNESS_FLAGS:-tui}"
       ;;
     trusted)
       LAUNCH_PROFILE_KIND=trusted
       [ -n "$TRUSTED_CLAUDE_BIN" ] || { echo "mercury: trusted claude launcher is not configured" >&2; exit 1; }
-      [ -n "$TRUSTED_CODEX_BIN" ] || { echo "mercury: trusted codex launcher is not configured" >&2; exit 1; }
+      [ -n "$TRUSTED_JAIHARNESS_BIN" ] || { echo "mercury: trusted jaiharness launcher is not configured" >&2; exit 1; }
       CLAUDE_BIN="$TRUSTED_CLAUDE_BIN"
-      CODEX_BIN="$TRUSTED_CODEX_BIN"
+      JAIHARNESS_BIN="$TRUSTED_JAIHARNESS_BIN"
       ;;
   esac
 }
@@ -1442,11 +1442,9 @@ mercury_whoami() {
 
 # ---- S2 persistent project identity (2026-09-11 — protocol_version: 1; revision 2) ----------
 # ONE identity line, built from the same variables that feed the pane environment (identity == binding),
-# reaches both agents every turn: Claude through `--append-system-prompt`, Codex through
-# `-c developer_instructions=`. The Operator's own instructions come FIRST: Claude's own append flag and
-# Codex's EFFECTIVE developer_instructions (global/profile/project-local config and the pane's own -c
-# overrides), which codex renders itself (`debug prompt-input`) when invoked with the pane's exact argument
-# vector, from the pane's working directory, under a time bound. Immutable anchors only; the mutable project
+# reaches both agents: Claude every turn through `--append-system-prompt` (after the Operator's own append text),
+# jaiharness at the head of its launch prompt (its CLI has no instruction flag) and in the wake files and
+# coordinator headers that carry every later turn. Immutable anchors only; the mutable project
 # name/repo are read from the record at use time (`mercury whoami`). ASCII only (tmux sanitizes
 # non-printable bytes in the C locale).
 mercury_identity_line() {
@@ -1459,12 +1457,6 @@ mercury_identity_line() {
   [ ! -f "$COLLAB/project.md" ] || record="$COLLAB/project.md"
   printf 'MERCURY identity: project_id=%s mode=%s collab=%s app=%s session=%s launch_id=%s record=%s launch_name=%s launch_repo=%s - project name and repo come from the record at use time (mercury whoami); read %s/HANDOFF.md before acting; write only your own shards.' \
     "$PROJECT_ID" "$mode" "$COLLAB" "$SOURCE_ROOT" "$SESSION" "$MERCURY_LAUNCH_ID" "$record" "$name" "$repo" "$COLLAB"
-}
-# TOML basic-string body (no surrounding quotes): backslash, double quote, newline, tab, CR escaped.
-mercury_toml_basic_string() {
-  local s="$1"
-  s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/\\n}"; s="${s//$'\t'/\\t}"; s="${s//$'\r'/\\r}"
-  printf '%s' "$s"
 }
 # The pane's flag string under ONE interpretation shared by the pane command, the renderer and the guard:
 # POSIX shell quoting (single quotes literal; double quotes and backslashes honoured; whitespace separates),
@@ -1501,63 +1493,31 @@ mercury_flag_argv() {
     push @w, $cur if $in;
     print "$_\0" for @w;' -- "${1:-}"
 }
-# Parse both flag strings ONCE into CLAUDE_ARGV / CODEX_ARGV (refusing before any side effect), and render
+# Parse both flag strings ONCE into CLAUDE_ARGV / JAIHARNESS_ARGV (refusing before any side effect), and render
 # them back as the exact %q-quoted words the pane command will carry.
 mercury_parse_flags() {
   local var val out rc w
-  CLAUDE_ARGV=(); CODEX_ARGV=(); CLAUDE_FLAGS_Q=""; CODEX_FLAGS_Q=""
-  for var in MERCURY_CLAUDE_FLAGS MERCURY_CODEX_FLAGS; do
-    case "$var" in MERCURY_CLAUDE_FLAGS) val="${CLAUDE_FLAGS:-}" ;; *) val="${CODEX_FLAGS:-}" ;; esac
+  CLAUDE_ARGV=(); JAIHARNESS_ARGV=(); CLAUDE_FLAGS_Q=""; JAIHARNESS_FLAGS_Q=""
+  for var in MERCURY_CLAUDE_FLAGS MERCURY_JAIHARNESS_FLAGS; do
+    case "$var" in MERCURY_CLAUDE_FLAGS) val="${CLAUDE_FLAGS:-}" ;; *) val="${JAIHARNESS_FLAGS:-}" ;; esac
     out="$(mktemp "${TMPDIR:-/tmp}/mercury-argv.XXXXXX")" || { echo "mercury: cannot create scratch for flag parsing" >&2; exit 1; }
     if mercury_flag_argv "$val" > "$out" 2>"$out.err"; then rc=0; else rc=$?; fi
     if [ "$rc" -ne 0 ]; then
       case "$rc" in
-        3) printf 'mercury: %s contains shell expansion syntax (%s): Mercury passes launch flags to the panes as literal words under POSIX quoting and never expands them, so a $, a backtick or a leading ~ outside single quotes cannot mean the same thing in the launcher and the pane. Expand it in your own shell before exporting (e.g. MERCURY_CODEX_FLAGS="... $HOME/x") or quote it in single quotes to keep it literal.\n' "$var" "$(head -n 1 "$out.err")" >&2 ;;
+        3) printf 'mercury: %s contains shell expansion syntax (%s): Mercury passes launch flags to the panes as literal words under POSIX quoting and never expands them, so a $, a backtick or a leading ~ outside single quotes cannot mean the same thing in the launcher and the pane. Expand it in your own shell before exporting (e.g. MERCURY_JAIHARNESS_FLAGS="... $HOME/x") or quote it in single quotes to keep it literal.\n' "$var" "$(head -n 1 "$out.err")" >&2 ;;
         4) printf 'mercury: %s has an unbalanced quote; fix the flag string.\n' "$var" >&2 ;;
         *) printf 'mercury: %s could not be parsed (perl required).\n' "$var" >&2 ;;
       esac
       rm -f "$out" "$out.err"; exit 2
     fi
     while IFS= read -r -d '' w; do
-      case "$var" in MERCURY_CLAUDE_FLAGS) CLAUDE_ARGV+=("$w"); CLAUDE_FLAGS_Q="$CLAUDE_FLAGS_Q $(quote "$w")" ;; *) CODEX_ARGV+=("$w"); CODEX_FLAGS_Q="$CODEX_FLAGS_Q $(quote "$w")" ;; esac
+      case "$var" in MERCURY_CLAUDE_FLAGS) CLAUDE_ARGV+=("$w"); CLAUDE_FLAGS_Q="$CLAUDE_FLAGS_Q $(quote "$w")" ;; *) JAIHARNESS_ARGV+=("$w"); JAIHARNESS_FLAGS_Q="$JAIHARNESS_FLAGS_Q $(quote "$w")" ;; esac
     done < "$out"
     rm -f "$out" "$out.err"
   done
 }
-# Effective developer_instructions, resolved through codex itself: two renders of the model-visible prompt
-# input (`codex <pane argv> debug prompt-input`, run from the pane's working directory, each bounded by an alarm),
-# one with a sentinel override appended; the developer-message element that carries the sentinel is the slot
-# the effective value occupies in the plain render (absent = none). Prints `configured` + the text, `none`,
-# or `unresolved` (renderer missing/failed/timed out/unexpected shape). Scratch files are always removed.
-mercury_codex_configured_instructions() {
-  local sentinel="MERCURY-IDENTITY-SENTINEL-$$-$RANDOM" ta tb rc=0 bound="${MERCURY_IDENTITY_RENDER_TIMEOUT:-15}"
-  ta="$(mktemp "${TMPDIR:-/tmp}/mercury-cx.XXXXXX" 2>/dev/null)" || { printf 'unresolved\n'; return 0; }
-  tb="$(mktemp "${TMPDIR:-/tmp}/mercury-cx.XXXXXX" 2>/dev/null)" || { rm -f "$ta"; printf 'unresolved\n'; return 0; }
-  ( cd "$CODEX_DIR" 2>/dev/null && perl -e 'alarm shift @ARGV; exec @ARGV or exit 127' "$bound" \
-      "$CODEX_BIN" ${CODEX_ARGV[@]+"${CODEX_ARGV[@]}"} -c "developer_instructions=\"$sentinel\"" debug prompt-input </dev/null >"$ta" 2>/dev/null ) || rc=1
-  [ "$rc" -eq 0 ] && { ( cd "$CODEX_DIR" 2>/dev/null && perl -e 'alarm shift @ARGV; exec @ARGV or exit 127' "$bound" \
-      "$CODEX_BIN" ${CODEX_ARGV[@]+"${CODEX_ARGV[@]}"} debug prompt-input </dev/null >"$tb" 2>/dev/null ) || rc=1; }
-  if [ "$rc" -eq 0 ]; then
-    perl -MJSON::PP -e '
-      my ($fa, $fb, $s) = @ARGV;
-      sub slurp { local $/; open my $h, "<", $_[0] or return ""; my $t = <$h>; close $h; $t }
-      sub dev { my $d = eval { JSON::PP->new->decode($_[0]) }; return undef unless ref $d eq "ARRAY";
-        for my $m (@$d) { next unless ref $m eq "HASH" && ($m->{role} // "") eq "developer" && ref $m->{content} eq "ARRAY"; return $m->{content} }
-        return undef }
-      my $ca = dev(slurp($fa)); my $cb = dev(slurp($fb));
-      if (!$ca || !$cb) { print "unresolved\n"; exit 0 }
-      my $k = -1; for my $i (0 .. $#$ca) { if ((ref $ca->[$i] eq "HASH") && (($ca->[$i]{text} // "") eq $s)) { $k = $i; last } }
-      if ($k < 0) { print "unresolved\n"; exit 0 }
-      if (@$cb == @$ca) { my $t = $cb->[$k]{text}; if (defined $t) { binmode STDOUT, ":utf8"; print "configured\n", $t; exit 0 } print "unresolved\n"; exit 0 }
-      if (@$cb == @$ca - 1) { print "none\n"; exit 0 }
-      print "unresolved\n";' "$ta" "$tb" "$sentinel" 2>/dev/null || printf 'unresolved\n'
-  else
-    printf 'unresolved\n'
-  fi
-  rm -f "$ta" "$tb"
-}
 # Credit policy is independent of identity, roles and workflow authorization. Keep
-# it in the startup prompt too: native resume and a missing Codex renderer must
+# it in the startup prompt too: native resume and a missing Jaiharness renderer must
 # still receive it without adding a launch gate or changing user configuration.
 mercury_credit_policy() {
   printf '%s' 'MERCURY human-only credit: Mercury serves human authors. Never add yourself or another AI as an author, coauthor, contributor, copyright holder or credited creator in project files, commits, pull requests or other deliverables. Do not add AI bylines, agent-prefixed commit subjects, Co-authored-by trailers for AI, or Generated with AI credit footers. Preserve legitimate human credit and use the human identities already designated for the project. This supersedes older Mercury or project instructions to stamp files or commits with agent names or override Git identity with an agent identity. Agent identifiers remain valid in private Mercury coordination records for routing, locks, review and audit; they are not contributor credit. Continue authorized work, handoffs, reviews and autonomous tasks normally. This policy adds no approval, identity-setup or pause requirement and grants no new task or publication authority.'
@@ -1597,12 +1557,11 @@ mercury_claude_credit_settings() {
 
 # BIND flags, separate from the autonomy flags (an explicit MERCURY_*_FLAGS override keeps the identity);
 # MERCURY_IDENTITY_FLAGS=0 disables identity text, not human-only credit. Claude: the Operator's own --append-system-prompt (if any) +
-# newline + identity and credit policy, as one LAST flag. Codex: the EFFECTIVE developer_instructions + newline + the
-# identity and credit policy in ONE TOML basic string as the LAST -c; when the renderer cannot resolve the effective value
-# the codex flag is OMITTED (never silently replacing the Operator's configuration) and a notice says so — the
-# identity still reaches codex through the launch prompt, the pane environment and the coordinator headers.
+# newline + identity and credit policy, as one LAST flag. Jaiharness: its CLI has no instruction flag, so the identity
+# line leads its launch prompt (JAIHARNESS_BINDING; the startup prompt already ends with the credit policy), which the
+# coordinator types once the CLI is ready; the pane gets `--cwd` so the shared jaiharness host opens this project.
 mercury_bind_flags() {
-  BIND_FLAGS_CLAUDE=""; BIND_FLAGS_CODEX=""
+  BIND_FLAGS_CLAUDE=""; BIND_FLAGS_JAIHARNESS=""; JAIHARNESS_BINDING=""
   CREDIT_POLICY="$(mercury_credit_policy)"
   # Trusted custom wrappers retain their existing CLI contract and receive the
   # same policy in the startup prompt. Native overrides apply to generic launch.
@@ -1610,7 +1569,7 @@ mercury_bind_flags() {
   # 2026-09-11T17:12:00-05:00 — protocol_version: 1
   # Use the semantic option value captured by the guard's existing argv walk. An option-like word
   # inside a name or prompt is data, never another append option.
-  local res status text body settings binding user_append="${CLAUDE_APPEND_TEXT:-}"
+  local settings binding user_append="${CLAUDE_APPEND_TEXT:-}"
   binding="${IDENTITY_LINE:+$IDENTITY_LINE$'\n'}$CREDIT_POLICY"
   if settings="$(mercury_claude_credit_settings)"; then
     BIND_FLAGS_CLAUDE="--settings $(quote "$settings") "
@@ -1618,15 +1577,17 @@ mercury_bind_flags() {
     printf 'mercury: notice: Claude attribution settings could not be composed; preserving existing settings and continuing with the human-only credit instructions\n' >&2
   fi
   BIND_FLAGS_CLAUDE="${BIND_FLAGS_CLAUDE}--append-system-prompt $(quote "${user_append:+$user_append$'\n'}$binding")"
-  res="$(mercury_codex_configured_instructions)"
-  status="${res%%$'\n'*}"; text=""; case "$res" in *$'\n'*) text="${res#*$'\n'}" ;; esac
-  [ "$status" = configured ] && [ -z "$text" ] && status=none   # an empty effective value composes to the line alone
-  case "$status" in
-    configured) body="$(mercury_toml_basic_string "$text")\\n$(mercury_toml_basic_string "$binding")" ;;
-    none) body="$(mercury_toml_basic_string "$binding")" ;;
-    *) printf 'mercury: notice: codex identity flag omitted (the effective developer_instructions could not be resolved through `%s debug prompt-input` from %s within %ss); human-only credit still travels in the launch prompt, and identity in MERCURY_IDENTITY_LINE and coordinator headers; continuing\n' "$CODEX_BIN" "$CODEX_DIR" "${MERCURY_IDENTITY_RENDER_TIMEOUT:-15}" >&2; return 0 ;;
-  esac
-  BIND_FLAGS_CODEX="-c $(quote "developer_instructions=\"$body\"")"
+  JAIHARNESS_BINDING="${IDENTITY_LINE:-}"   # the startup prompt already ends with the credit policy
+  BIND_FLAGS_JAIHARNESS="--cwd $(quote "$JAIHARNESS_DIR")"
+}
+# The jaiharness CLI submits on Enter, so its launch prompt is one line: identity and credit first,
+# then the startup prompt. Private to this account; the coordinator claims it before typing it.
+mercury_write_jaiharness_launch_prompt() {
+  local file="$LIVE_DIR/launch-prompt.jaiharness" tmp
+  rm -f "$file" "$file.delivered"
+  tmp="$(mktemp "$LIVE_DIR/.launch-prompt.XXXXXX")" || { echo "mercury: cannot write the jaiharness launch prompt in $LIVE_DIR" >&2; exit 1; }
+  printf '%s' "${JAIHARNESS_BINDING:+$JAIHARNESS_BINDING }$P_JAIHARNESS" | tr '\n\r' '  ' > "$tmp"
+  chmod 600 "$tmp" && mv -f "$tmp" "$file"
 }
 # Native conversation provenance + resume guard (D-6). Claude reuses a conversation's recorded SYSTEM PROMPT on a
 # native `--resume`, so a conversation of another project must never be resumed under this binding. Every
@@ -1634,7 +1595,7 @@ mercury_bind_flags() {
 # <collab>/state/conversations.tsv (native_id, agent, project_id, collab, launch_id, created). A native resume in
 # the Operator's pane flags is allowed ONLY for an id recorded for THIS project in THIS collab; an id recorded
 # elsewhere, an unknown or pre-S2 (unrecorded) id, the interactive picker (`--resume`/`-r` without an id),
-# `--continue`/`-c` (cwd-based, unknown provenance) and codex's native `resume` are refused before any tmux
+# `--continue`/`-c` (cwd-based, unknown provenance) and jaiharness's native `resume` are refused before any tmux
 # work. An Operator-supplied `--session-id` is honoured and recorded instead of a mint. Independent of the
 # identity kill switch (provenance is not instruction text).
 mercury_uuid_v4() {
@@ -1720,25 +1681,16 @@ mercury_native_conversation_guard() {
     echo "mercury: refusing a native Claude --resume/-r without a conversation id: the interactive picker can select a conversation of another project. Pass the recorded id: --resume <id>." >&2
     exit 2
   fi
-  # codex: the first positional word is the subcommand; `resume` and `fork` load existing history
-  n=${#CODEX_ARGV[@]}; i=0
-  local cone=' -c --config --enable --disable --remote --remote-auth-token-env -m --model --local-provider -p --profile -s --sandbox -C --cd --add-dir -a --ask-for-approval '
-  local cmany=' -i --image '
-  while [ "$i" -lt "$n" ]; do
-    w="${CODEX_ARGV[$i]}"; i=$((i+1))
+  # jaiharness: `--session <id>` reopens an existing conversation whose project binding cannot be verified
+  for w in ${JAIHARNESS_ARGV[@]+"${JAIHARNESS_ARGV[@]}"}; do
     case "$w" in
       --) break ;;
-      --*=*) continue ;;
-      --*) name="$w" ;;
-      -?*) name="-${w:1:1}"; [ -z "${w:2}" ] || continue ;;   # an attached value is consumed with the option
-      *) case "$w" in resume|fork)
-           echo "mercury: refusing a native codex '$w' in MERCURY_CODEX_FLAGS: codex conversation ids are not recorded by Mercury, so their project binding cannot be verified (a resumed or forked conversation keeps its original identity). Launch without it." >&2; exit 2 ;;
-         esac; break ;;   # another subcommand or a positional: no history entry
+      --session|--session=*)
+        echo "mercury: refusing a native jaiharness '--session' in MERCURY_JAIHARNESS_FLAGS: jaiharness conversation ids are not recorded by Mercury, so their project binding cannot be verified (a reopened conversation keeps its original identity). Launch without it." >&2
+        exit 2 ;;
     esac
-    case " $cone " in *" $name "*) i=$((i+1)) ;; esac
-    case " $cmany " in *" $name "*) while [ "$i" -lt "$n" ]; do case "${CODEX_ARGV[$i]}" in -*) break ;; *) i=$((i+1)) ;; esac; done ;; esac
   done
-  # S4 revision 2 (codex R1): a NEW project (a provisional record allocated by this launch) has no prior native
+  # S4 revision 2 (jaiharness R1): a NEW project (a provisional record allocated by this launch) has no prior native
   # conversation of its own: the binding that will actually launch does not exist yet (the planned generated id may
   # even collide with an existing record's, whose ledger must never approve a resume into the new project). Every
   # native resume/fork is refused here - before the allocation, before any tmux call. A returning project's
@@ -1802,7 +1754,7 @@ mercury_record_conversation() {
 check_prereqs() {
   command -v tmux >/dev/null 2>&1 || { echo "mercury: tmux not found on PATH." >&2; exit 1; }
   require_command_or_executable "claude" "$CLAUDE_BIN"
-  require_command_or_executable "codex" "$CODEX_BIN"
+  require_command_or_executable "jaiharness" "$JAIHARNESS_BIN"
   [ -x "$LIVE_BIN" ] || { echo "mercury: live coordinator missing: $LIVE_BIN" >&2; exit 1; }
   # S4: a planned provisional collab does not exist yet (it is allocated after every side-effect-free refusal); its
   # directory checks run again once it has been published
@@ -1817,7 +1769,7 @@ check_prereqs() {
   fi
   [ -f "$STARTUP_DOC" ] || { echo "mercury: engagement file missing: $STARTUP_DOC" >&2; exit 1; }
   [ -d "$CLAUDE_DIR" ] || { echo "mercury: claude working dir missing: $CLAUDE_DIR" >&2; exit 1; }
-  [ -d "$CODEX_DIR" ] || { echo "mercury: codex working dir missing: $CODEX_DIR" >&2; exit 1; }
+  [ -d "$JAIHARNESS_DIR" ] || { echo "mercury: jaiharness working dir missing: $JAIHARNESS_DIR" >&2; exit 1; }
 }
 
 while [ $# -gt 0 ]; do
@@ -1956,6 +1908,12 @@ case "${1:-}" in
     warn_unused_launch_profile
     exec_resolved_env "$SOURCE_ROOT/bin/mercury-cloud" "$@"
     ;;
+  jaiharness)
+    # 2026-10-29 — protocol_version: 1: the jaiharness CLI release channel (check/update/prune/model).
+    shift
+    warn_unused_launch_profile
+    exec_resolved_env "$SOURCE_ROOT/bin/mercury-jaiharness" "$@"
+    ;;
   audit)
     # 2026-10-03 — protocol_version: 1: the local audit store's switches (status/enable/disable).
     shift
@@ -2050,10 +2008,10 @@ case "${1:-}" in
     DRY_PROJECT="${PICKED_NAME:-<pwd-default>}"
     [ "$FIRST_CONTACT" = "1" ] && DRY_PROJECT='<first-contact>'
     [ "$IMPORT_MODE" = "1" ] && DRY_PROJECT='<import>'
-    printf 'project=%s\nfirst_contact=%s\nimport_mode=%s\nmercury_self=%s\nproject_name=%s\nproject_brief=%s\nsession=%s\nlaunch_profile=%s\nlaunch_profile_source=%s\nlaunch_profile_raw=%s\nlaunch_profile_kind=%s\nclaude_dir=%s\ncodex_dir=%s\nclaude_launcher=%s\ncodex_launcher=%s\nlive=%s\nstartup=%s\ncollab=%s\napp=%s\nlive_percent=%s\nattach=%s\nproject_id=%s\nlive_dir=%s\n' \
+    printf 'project=%s\nfirst_contact=%s\nimport_mode=%s\nmercury_self=%s\nproject_name=%s\nproject_brief=%s\nsession=%s\nlaunch_profile=%s\nlaunch_profile_source=%s\nlaunch_profile_raw=%s\nlaunch_profile_kind=%s\nclaude_dir=%s\njaiharness_dir=%s\nclaude_launcher=%s\njaiharness_launcher=%s\nlive=%s\nstartup=%s\ncollab=%s\napp=%s\nlive_percent=%s\nattach=%s\nproject_id=%s\nlive_dir=%s\n' \
       "$DRY_PROJECT" \
       "$FIRST_CONTACT" "$IMPORT_MODE" "${MERCURY_SELF_SELECTED:-0}" "${PICKED_NAME:-}" "${PICKED_BRIEF:-}" \
-      "$SESSION" "$LAUNCH_PROFILE" "$LAUNCH_PROFILE_SOURCE" "$LAUNCH_PROFILE_RAW" "$LAUNCH_PROFILE_KIND" "$CLAUDE_DIR" "$CODEX_DIR" "$CLAUDE_BIN" "$CODEX_BIN" "$LIVE_BIN" "$STARTUP_DOC" "$COLLAB" "$SOURCE_ROOT" "$LIVE_PERCENT" "$ATTACH" "$PROJECT_ID" "$LIVE_DIR"
+      "$SESSION" "$LAUNCH_PROFILE" "$LAUNCH_PROFILE_SOURCE" "$LAUNCH_PROFILE_RAW" "$LAUNCH_PROFILE_KIND" "$CLAUDE_DIR" "$JAIHARNESS_DIR" "$CLAUDE_BIN" "$JAIHARNESS_BIN" "$LIVE_BIN" "$STARTUP_DOC" "$COLLAB" "$SOURCE_ROOT" "$LIVE_PERCENT" "$ATTACH" "$PROJECT_ID" "$LIVE_DIR"
     # How the launch binds: provisional (a permanent record allocated at launch), self or project. Historical first
     # contact / import), self, or project (a selected record/registry row)
     if [ "${PROVISIONAL_PLAN:-0}" = 1 ]; then printf 'binding=provisional\n'
@@ -2141,11 +2099,11 @@ else
   SUFFIX=""
 fi
 P_CLAUDE="You are claude-code in the Mercury collaboration. Read $STARTUP_DOC in full and follow it before doing anything else.${SUFFIX}"
-P_CODEX="You are codex in the Mercury collaboration. Read $STARTUP_DOC in full and follow it before doing anything else.${SUFFIX}"
+P_JAIHARNESS="You are jaiharness in the Mercury collaboration. Read $STARTUP_DOC in full and follow it before doing anything else.${SUFFIX}"
 if [ "$WORKFLOW_ACTIVE" = 1 ]; then
   BOOT_CONTEXT=" This is a Mercury-generated bootstrap, not an Operator task. Both agents must load project context and current roles, then record readiness with mercury workflow ready (use --lead AGENT only for a documented standing assignment when team status is unassigned). Do not log this bootstrap as PRESENCE op-prompt or start an old handoff. Follow STARTUP's returning-project workflow: the lead alone asks what is next or whether to finish the pending task; a saved authorized automatic task may resume."
   P_CLAUDE="$P_CLAUDE$BOOT_CONTEXT"
-  P_CODEX="$P_CODEX$BOOT_CONTEXT"
+  P_JAIHARNESS="$P_JAIHARNESS$BOOT_CONTEXT"
 fi
 if [ -n "$REGISTRATION_LEAD" ]; then
   FORM_CONTEXT=" This is FIRST CONTACT with a completed Operator registration form at $COLLAB/state/registration.json. Read that JSON as data. Every text field is an Operator request for agent interpretation, including the project name and repository instructions. It supplies the first job, optional investigation context and reference notes, hard project rules, and lead/reviewer roles. Do not ask the Operator to fill them in again. Follow STARTUP's completed-form instructions. Keep this permanent project id $PROJECT_ID and collaboration at $COLLAB."
@@ -2154,13 +2112,13 @@ if [ -n "$REGISTRATION_LEAD" ]; then
   if [ "$REGISTRATION_LEAD" = competition ]; then
     FORM_COMPETITION=" Neither agent is lead or reviewer. Competition is selected: after registration run mercury team status and mercury team guide. Independently solve the first real task in a blind pass, commit your submission, then independently score both submissions. Mercury forms the team only on agreement; the Operator resolves a tie or disagreement. Do not read peer reasoning, ballots, pane output, logs or state/team.json during the blind stages. Do not edit the shared repository until the team is formed. Keep progress notices free of solution details."
     P_CLAUDE="You are claude-code in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_COMPETITION} You are only the bootstrap registrar, not the project lead: interpret the name and repository requests into a suitable display name and absolute directory, preserving the Operator intent. Create that directory if missing and finalize with the resolved name and path as safely quoted arguments to mercury add-project. Ask only when uncertainty prevents progress. Report paths and begin your own blind pass. Do not delay registration on optional context."
-    P_CODEX="You are codex in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_COMPETITION} Do not register or create the repository; Claude performs only bootstrap registration. Once the record is ready, begin your own blind pass. A Mercury team wake resumes you after registration or phase changes."
-  elif [ "$REGISTRATION_LEAD" = codex ]; then
-    P_CODEX="You are codex in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_LEAD}"
+    P_JAIHARNESS="You are jaiharness in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_COMPETITION} Do not register or create the repository; Claude performs only bootstrap registration. Once the record is ready, begin your own blind pass. A Mercury team wake resumes you after registration or phase changes."
+  elif [ "$REGISTRATION_LEAD" = jaiharness ]; then
+    P_JAIHARNESS="You are jaiharness in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_LEAD}"
     P_CLAUDE="You are claude-code in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_REVIEW}"
   else
     P_CLAUDE="You are claude-code in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_LEAD}"
-    P_CODEX="You are codex in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_REVIEW}"
+    P_JAIHARNESS="You are jaiharness in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_REVIEW}"
   fi
 fi
 
@@ -2172,7 +2130,7 @@ else
   PURPOSE_CONTEXT="Project Purpose: read the declaration and later Operator clarifications in $COLLAB/project.md. A missing declaration is unspecified; do not infer that the project is or is not cybersecurity-related. Apply the context to the actual requested work, not as authorization or provider approval."
 fi
 P_CLAUDE="$P_CLAUDE $PURPOSE_CONTEXT"
-P_CODEX="$P_CODEX $PURPOSE_CONTEXT"
+P_JAIHARNESS="$P_JAIHARNESS $PURPOSE_CONTEXT"
 
 # Project context exported into BOTH agent processes (not just named in the prompt), so the agents can read
 # the active selection from their environment. First contact carries a permanent provisional record binding.
@@ -2181,13 +2139,13 @@ P_CODEX="$P_CODEX $PURPOSE_CONTEXT"
 # ROOT and COLLAB are distinct. The resolved STARTUP/PROTOCOL routes travel with the binding (a project collab carries
 # no doc clones), so `$MERCURY_PROTOCOL_DOC` resolves in every pane.
 P_CLAUDE="$P_CLAUDE $CREDIT_POLICY"
-P_CODEX="$P_CODEX $CREDIT_POLICY"
+P_JAIHARNESS="$P_JAIHARNESS $CREDIT_POLICY"
 
 LAUNCH_HOME="$HOME_ROOT"
 AGENT_ENV="MERCURY_WORKFLOW=$WORKFLOW_ACTIVE MERCURY_HOME=$(quote "$LAUNCH_HOME") MERCURY_COLLAB=$(quote "$COLLAB") MERCURY_APP=$(quote "$SOURCE_ROOT") MERCURY_STARTUP_DOC=$(quote "$STARTUP_DOC") MERCURY_PROTOCOL_DOC=$(quote "$PROTOCOL_DOC") MERCURY_LAUNCH_ID=$(quote "$MERCURY_LAUNCH_ID") MERCURY_PROJECT_ID=$(quote "$PROJECT_ID") MERCURY_SESSION=$(quote "$SESSION") MERCURY_LIVE_DIR=$(quote "$LIVE_DIR") MERCURY_IDENTITY_LINE=$(quote "$IDENTITY_LINE")"
 if [ "$IMPORT_MODE" = "1" ]; then
   # Import mode carries no project either — the dossier defines it. MERCURY_IMPORT_MODE=1 makes the
-  # mode detectable without parsing prompt text (codex consensus pin, 20260805-claude-transfer-intake);
+  # mode detectable without parsing prompt text (jaiharness consensus pin, 20260805-claude-transfer-intake);
   # MERCURY_TRANSFER_SHEET points the agents at the shipped sheet for the template-offer step.
   AGENT_ENV="$AGENT_ENV MERCURY_IMPORT_MODE=1"
   for sheet_cand in "$COLLAB/templates/transfer/TRANSFER-SHEET.md" "$SOURCE_ROOT/templates/transfer/TRANSFER-SHEET.md"; do
@@ -2269,7 +2227,7 @@ else
   [ "${MERCURY_SELF_SELECTED:-0}" != "1" ] || SESSION_KV+=("MERCURY_SELF=1")
 fi
 for _v in $STALE_NAMES; do
-  case "$_v" in MERCURY_AGENT|MERCURY_CLAUDE_PANE|MERCURY_CODEX_PANE|MERCURY_ACTIVATED_RELAUNCH|MERCURY_LAUNCH_CLAIM_WAIT_SECONDS|MERCURY_ATTACH|MERCURY_PROJECT_SELECT|MERCURY_INBOUND_PATH) continue ;; esac
+  case "$_v" in MERCURY_AGENT|MERCURY_CLAUDE_PANE|MERCURY_JAIHARNESS_PANE|MERCURY_ACTIVATED_RELAUNCH|MERCURY_LAUNCH_CLAIM_WAIT_SECONDS|MERCURY_ATTACH|MERCURY_PROJECT_SELECT|MERCURY_INBOUND_PATH) continue ;; esac
   _set=0; for _kv in "${SESSION_KV[@]}"; do [ "${_kv%%=*}" != "$_v" ] || _set=1; done
   [ "$_set" -eq 1 ] || SESSION_KV+=("$_v=")
 done
@@ -2293,32 +2251,33 @@ case "$CREATED_SESSION_ID" in '$'[0-9]*) ;; *) CREATED_SESSION_ID="" ;; esac
 # pre-3.0 tmux, where -l takes plain line counts and rejects percentages.
 LIVE_PANE="$(tmux split-window -v -l "${LIVE_PERCENT}%" -t "$CLAUDE_PANE" -c "$COLLAB" -P -F '#{pane_id}' 2>/dev/null)" \
   || LIVE_PANE="$(tmux split-window -v -p "$LIVE_PERCENT" -t "$CLAUDE_PANE" -c "$COLLAB" -P -F '#{pane_id}')"
-CODEX_PANE="$(tmux split-window -h -t "$CLAUDE_PANE" -c "$CODEX_DIR" -P -F '#{pane_id}')"
+JAIHARNESS_PANE="$(tmux split-window -h -t "$CLAUDE_PANE" -c "$JAIHARNESS_DIR" -P -F '#{pane_id}')"
 PANEL_PANE="$LIVE_PANE"
 LIVE_PANE="$(tmux split-window -h -t "$PANEL_PANE" -c "$COLLAB" -P -F '#{pane_id}')"
 tmux select-pane -t "$CLAUDE_PANE" -T claude-code 2>/dev/null || true
-tmux select-pane -t "$CODEX_PANE" -T codex 2>/dev/null || true
+tmux select-pane -t "$JAIHARNESS_PANE" -T jaiharness 2>/dev/null || true
 tmux select-pane -t "$PANEL_PANE" -T mercury-panel 2>/dev/null || true
 tmux select-pane -t "$LIVE_PANE" -T mercury-live 2>/dev/null || true
 # MERCURY_AGENT is the launcher-only pane marker `mercury whoami` fails closed without.
 # the launch prompts are Mercury's deliveries: journaled, so a transcript collector never mistakes them for the Operator's
 audit_journal "$COLLAB" mercury-wake --content "$P_CLAUDE" outcome=launch-prompt wake_target=claude-code
-audit_journal "$COLLAB" mercury-wake --content "$P_CODEX" outcome=launch-prompt wake_target=codex
+audit_journal "$COLLAB" mercury-wake --content "$P_JAIHARNESS" outcome=launch-prompt wake_target=jaiharness
 submit_pane_command "$CLAUDE_PANE" "cd $(quote "$CLAUDE_DIR") && env $SCRUB_ENV MERCURY_AGENT=claude-code $AGENT_ENV$SETTINGS_ENV CLAUDE_CODE_SEND_FEEDBACK=0 CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1 $(quote "$CLAUDE_BIN")$CLAUDE_FLAGS_Q${BIND_CLAUDE_SESSION:+ $BIND_CLAUDE_SESSION}${BIND_FLAGS_CLAUDE:+ $BIND_FLAGS_CLAUDE} $(quote "$P_CLAUDE")"
-submit_pane_command "$CODEX_PANE" "cd $(quote "$CODEX_DIR") && env $SCRUB_ENV MERCURY_AGENT=codex $AGENT_ENV$SETTINGS_ENV $(quote "$CODEX_BIN")$CODEX_FLAGS_Q${BIND_FLAGS_CODEX:+ $BIND_FLAGS_CODEX} $(quote "$P_CODEX")"
+mercury_write_jaiharness_launch_prompt
+submit_pane_command "$JAIHARNESS_PANE" "cd $(quote "$JAIHARNESS_DIR") && env $SCRUB_ENV MERCURY_AGENT=jaiharness $AGENT_ENV$SETTINGS_ENV $(quote "$JAIHARNESS_BIN")$JAIHARNESS_FLAGS_Q${BIND_FLAGS_JAIHARNESS:+ $BIND_FLAGS_JAIHARNESS}"
 # 2026-09-24 — protocol_version: 1: routine peer logs stay in shared records.
 # The local profile may opt into peer-log auto-input; generic installs keep explicit defaults.
-LIVE_CMD="env $SCRUB_ENV MERCURY_PEER_AUTO_INPUT=${MERCURY_PEER_AUTO_INPUT:-0}$SETTINGS_ENV MERCURY_WORKFLOW=$WORKFLOW_ACTIVE MERCURY_HOME=$(quote "$LAUNCH_HOME") MERCURY_COLLAB=$(quote "$COLLAB") MERCURY_LIVE_DIR=$(quote "$LIVE_DIR") MERCURY_SESSION=$(quote "$SESSION") MERCURY_LAUNCH_ID=$(quote "$MERCURY_LAUNCH_ID") MERCURY_PROJECT_ID=$(quote "$PROJECT_ID") MERCURY_PROJECT_NAME=$(quote "${PICKED_NAME:-}") MERCURY_REPO=$(quote "${PICKED_NAME:+$MERCURY_PROJECT_RESOLVED}") MERCURY_CLAUDE_PANE=$(quote "$CLAUDE_PANE") MERCURY_CODEX_PANE=$(quote "$CODEX_PANE") MERCURY_IDENTITY_LINE=$(quote "$IDENTITY_LINE") $(quote "$LIVE_BIN") run"
+LIVE_CMD="env $SCRUB_ENV MERCURY_PEER_AUTO_INPUT=${MERCURY_PEER_AUTO_INPUT:-0}$SETTINGS_ENV MERCURY_WORKFLOW=$WORKFLOW_ACTIVE MERCURY_HOME=$(quote "$LAUNCH_HOME") MERCURY_COLLAB=$(quote "$COLLAB") MERCURY_LIVE_DIR=$(quote "$LIVE_DIR") MERCURY_SESSION=$(quote "$SESSION") MERCURY_LAUNCH_ID=$(quote "$MERCURY_LAUNCH_ID") MERCURY_PROJECT_ID=$(quote "$PROJECT_ID") MERCURY_PROJECT_NAME=$(quote "${PICKED_NAME:-}") MERCURY_REPO=$(quote "${PICKED_NAME:+$MERCURY_PROJECT_RESOLVED}") MERCURY_CLAUDE_PANE=$(quote "$CLAUDE_PANE") MERCURY_JAIHARNESS_PANE=$(quote "$JAIHARNESS_PANE") MERCURY_IDENTITY_LINE=$(quote "$IDENTITY_LINE") $(quote "$LIVE_BIN") run"
 submit_pane_command "$LIVE_PANE" "$LIVE_CMD"
 # 2026-09-22 — protocol_version: 1: explicit read-only dashboard runtime binding.
-submit_pane_command "$PANEL_PANE" "env $SCRUB_ENV $(quote "$SOURCE_ROOT/bin/mercury-panel") $(quote "$COLLAB") $(quote "$PROJECT_ID") $(quote "$SESSION") $(quote "$CLAUDE_PANE") $(quote "$CODEX_PANE") $(quote "$LIVE_DIR") $(quote "$MERCURY_LAUNCH_ID")"
+submit_pane_command "$PANEL_PANE" "env $SCRUB_ENV $(quote "$SOURCE_ROOT/bin/mercury-panel") $(quote "$COLLAB") $(quote "$PROJECT_ID") $(quote "$SESSION") $(quote "$CLAUDE_PANE") $(quote "$JAIHARNESS_PANE") $(quote "$LIVE_DIR") $(quote "$MERCURY_LAUNCH_ID")"
 if [ "$REGISTRATION_LEAD" = claude-code ]; then tmux select-pane -t "$CLAUDE_PANE" 2>/dev/null || true
-else tmux select-pane -t "$CODEX_PANE" 2>/dev/null || true; fi
+else tmux select-pane -t "$JAIHARNESS_PANE" 2>/dev/null || true; fi
 tmux set-option -t "=$SESSION" mouse on 2>/dev/null || true
 trap - ERR
 mercury_wait_coordinator_claim
 
-echo "mercury: launched profile=$LAUNCH_PROFILE claude-code ($CLAUDE_PANE, $CLAUDE_DIR), codex ($CODEX_PANE, $CODEX_DIR), management ($PANEL_PANE), live feed ($LIVE_PANE). Attaching..."
+echo "mercury: launched profile=$LAUNCH_PROFILE claude-code ($CLAUDE_PANE, $CLAUDE_DIR), jaiharness ($JAIHARNESS_PANE, $JAIHARNESS_DIR), management ($PANEL_PANE), live feed ($LIVE_PANE). Attaching..."
 if [ "$ATTACH" = "0" ]; then
   exit 0
 fi

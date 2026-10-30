@@ -106,7 +106,7 @@ out="$(upd --dry-run 2>&1)"; rc=$?
 printf '#!/usr/bin/env bash\ncase " $* " in *" fetch "*) echo NETWORK >&2; exit 99;; esac; exec %s "$@"\n' "$(command -v git)" > "$H/.local/bin/git"; chmod +x "$H/.local/bin/git"
 # Inherited bindings never select a launch. Menu 0 plans a provisional record in the complete v2
 # default home; dry-run is menu-less and must report cached update state without writing or fetching.
-out="$(run MERCURY_SOURCE_ROOT="$ROOT" MERCURY_HOME="$H/.mercury" MERCURY_PROJECT="$WORK" MERCURY_LIVE_BIN="$ROOT/bin/mercury-live" MERCURY_CLAUDE_BIN=/bin/true MERCURY_CODEX_BIN=/bin/true "$TEST_SHELL" "$ROOT/bin/mercury" --select 0 --dry-run 2>&1)"; rc=$?
+out="$(run MERCURY_SOURCE_ROOT="$ROOT" MERCURY_HOME="$H/.mercury" MERCURY_PROJECT="$WORK" MERCURY_LIVE_BIN="$ROOT/bin/mercury-live" MERCURY_CLAUDE_BIN=/bin/true MERCURY_JAIHARNESS_BIN=/bin/true "$TEST_SHELL" "$ROOT/bin/mercury" --select 0 --dry-run 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && echo "$out" | grep -q 'update available' && ! echo "$out" | grep -q NETWORK && ok C8-launch-banner-from-cache-no-fetch || no C8-banner "rc=$rc $(echo "$out" | grep -iE 'update|NETWORK' | head -3)"
 rm -f "$H/.local/bin/git"
 
@@ -174,7 +174,7 @@ run "$TEST_SHELL" "$CUR/bin/mercury-update" --rollback --to "$V1" --activate-now
 out="$(run MERCURY_LIVE_DIR="$LIVE" "$TEST_SHELL" "$CUR/bin/mercury-update" --activate-now 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && [ "$(readlink "$CUR")" = "$V1" ] && echo "$out" | grep -qi 'expected' && ok B2-stale-pending-refused-after-current-moved || no B2-stale-pending "rc=$rc cur=$(readlink "$CUR") $(echo "$out" | tail -2)"
 run "$TEST_SHELL" "$CUR/bin/mercury-update" --rollback --to "$V2" --activate-now >/dev/null 2>&1; sed -i "s#^expected_current=.*#expected_current=$V2#" "$ROOTDIR/pending"
-out="$(run MERCURY_LIVE_DIR="$LIVE" MERCURY_SOURCE_ROOT="$ROOT" MERCURY_HOME="$H/.mercury" MERCURY_PROJECT="$WORK" MERCURY_LIVE_BIN="$ROOT/bin/mercury-live" MERCURY_CLAUDE_BIN=/bin/true MERCURY_CODEX_BIN=/bin/true "$TEST_SHELL" "$ROOT/bin/mercury" --select 0 --dry-run 2>&1)"; rc=$?
+out="$(run MERCURY_LIVE_DIR="$LIVE" MERCURY_SOURCE_ROOT="$ROOT" MERCURY_HOME="$H/.mercury" MERCURY_PROJECT="$WORK" MERCURY_LIVE_BIN="$ROOT/bin/mercury-live" MERCURY_CLAUDE_BIN=/bin/true MERCURY_JAIHARNESS_BIN=/bin/true "$TEST_SHELL" "$ROOT/bin/mercury" --select 0 --dry-run 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && echo "$out" | grep -q 'pending' && [ "$(readlink "$CUR")" = "$V2" ] && ok C4-dry-run-reports-pending-without-activating || no C4-dryrun-pending "$(echo "$out" | grep -i pending)"
 out="$(run MERCURY_LIVE_DIR="$LIVE" "$TEST_SHELL" "$CUR/bin/mercury-update" --activate-pending 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && [ "$(readlink "$CUR")" = "$V2" ] && [ -f "$ROOTDIR/pending" ] && ok C4-activate-pending-refuses-while-live || no C4-activate-live "rc=$rc $out"
@@ -274,7 +274,7 @@ out="$(upd --check 2>&1)"; rc=$?; rm -f "$H/.local/bin/git"
 out2="$(upd --check 2>&1)"; rc2=$?
 [ "$rc" -ne 0 ] && [ "$rc2" -eq 10 ] && ok C10-partial-fetch-recovers-on-next-check || no C10-partial-fetch "rc=$rc rc2=$rc2 $(echo "$out2" | tail -1)"
 
-# ===== Revision round (codex.slice3.validation.md B1-B5/N1): independent counterexamples as load-bearing
+# ===== Revision round (jaiharness.slice3.validation.md B1-B5/N1): independent counterexamples as load-bearing
 # cases after a working bootstrap. Fresh homes bootstrapped by the wrapper from the r1 clone; the channel
 # head is the newest release, so one no-flag update yields two retained versions.
 runh() { local h="$1"; shift; env -i PATH="$PATH" HOME="$h" TMPDIR="$WORK/tmp" MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1 \
@@ -306,7 +306,7 @@ if newhome rev-src; then
   kill $lps 2>/dev/null; wait $lps 2>/dev/null; rm -rf "$NH/.mercury/state/live"
 fi
 
-# ===== Transition R1 (codex.s1.transition-validation.md): a session that becomes live DURING preparation or
+# ===== Transition R1 (jaiharness.s1.transition-validation.md): a session that becomes live DURING preparation or
 # DURING the candidate's verification must leave current untouched (staged + pending) — on the source-role
 # path and on the channel path. The gate lives inside the fixture launcher's prepare or doctor arm (armed by
 # a per-case file so a gated stub baked into a release stays inert elsewhere); the live pid is published
@@ -335,7 +335,7 @@ late_live_case() { # NAME MODE(prepare|doctor) PATH(source|channel)
   fi
   cp -p "$WORK/stub.orig" "$SRC/bin/mercury"; rm -f "$ARM"
 }
-# R1 (codex transition-r2 validation): a foreign process bound to THIS installation's trees, with NO local
+# R1 (jaiharness transition-r2 validation): a foreign process bound to THIS installation's trees, with NO local
 # runtime pid or reservation (a coordinator or agent of another workspace), must defer the activation.
 # (1) the installer's own liveness helpers, sourced and driven by a controlled `ps` (both path shapes, and
 # the controls: unrelated process, maintenance tool, own ancestry, no ps -> fail-closed);
@@ -502,7 +502,7 @@ if newhome rev-n1; then
   [ "$(stat -c %a "$NR/dist")" = 700 ] && ok RN1-fresh-cache-is-private-0700 || no RN1-cache-mode "mode=$(stat -c %a "$NR/dist")"
 fi
 
-# B2 race (codex.slice3.revalidation.md): a stage-only install whose status was gated AFTER the updater's
+# B2 race (jaiharness.slice3.revalidation.md): a stage-only install whose status was gated AFTER the updater's
 # pending preflight must not replace a rollback record staged meanwhile; it fails, preserves that record
 # byte-for-byte, rolls back only its own candidate, and the staged rollback still activates when idle.
 if newhome rev-race; then

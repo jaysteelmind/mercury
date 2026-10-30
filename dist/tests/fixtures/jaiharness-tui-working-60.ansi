@@ -1,0 +1,40 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  [38;2;196;122;131mJ[38;2;230;230;230mAI[39m
+  [1m[38;2;230;230;230mWelcome to JAI CLI[0m[90m · v0.1.0-rc.11[39m
+  [36mdeepseek-v4.1-flash[39m
+  [90m/home/operator/project[39m
+  [90mNew session · Local workspace[39m
+
+  [90m/models change model · /work view activity[39m
+
+  [1m[36m[48;2;38;38;38m› You[0m[38;2;230;230;230m[48;2;38;38;38m                                                   [39m[49m
+  [2m[38;2;230;230;230m[48;2;38;38;38m  [0m[38;2;230;230;230m[48;2;38;38;38mCount slowly from 1 to 40, one number per line, then  [39m[49m
+  [2m[38;2;230;230;230m[48;2;38;38;38m  [0m[38;2;230;230;230m[48;2;38;38;38msay done.                                             [39m[49m
+
+  [2mContext added · @jai-ai/jai-system-prompt[0m
+  [2mContext added · skill-catalog[0m
+
+  [36mWorking…[39m
+  [38;2;196;122;131m────────────────────────────────────────────────────────[39m
+  [7m [0m
+  [38;2;196;122;131m────────────────────────────────────────────────────────[39m
+  [36mdeepseek-v4.1-flash[2m[39m · w[0m                           [2m— / 1M[0m
+  [2mCount slowly from 1 to · [1m[33mWorking…[0m     [2m/work · [0m[36mEsc cancel[39m
+

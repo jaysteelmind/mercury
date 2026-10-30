@@ -31,9 +31,9 @@ def events(store):
 def mode(p): return stat.S_IMODE(os.lstat(p).st_mode)
 
 C = project('p1'); S = tmp / 'store'
-(C / 'state/live/dispatch.log').write_text(''.join('2026-10-04T10:00:%02d\t%s target=codex n=%d\n' % (i, 'edge-dispatched' if i % 2 else 'queue-drop', i) for i in range(40)))
+(C / 'state/live/dispatch.log').write_text(''.join('2026-10-04T10:00:%02d\t%s target=jaiharness n=%d\n' % (i, 'edge-dispatched' if i % 2 else 'queue-drop', i) for i in range(40)))
 (C / 'notes/claude-code/big.md').write_text('B' * 9000 + '\n')
-subprocess.run(['bash', '-c', '. "$1"; audit_journal "$2" mercury-wake --content "the wake text" wake_target=codex outcome=delivered fingerprint=1:2', '_', str(lib), str(C)], env=env(MERCURY_AUDIT_STORE=str(S), MERCURY_LAUNCH_ID='l-1'), check=True)
+subprocess.run(['bash', '-c', '. "$1"; audit_journal "$2" mercury-wake --content "the wake text" wake_target=jaiharness outcome=delivered fingerprint=1:2', '_', str(lib), str(C)], env=env(MERCURY_AUDIT_STORE=str(S), MERCURY_LAUNCH_ID='l-1'), check=True)
 rc, out, err = audit(S, 'collect', '--project', C); assert rc == 0, err
 rc, out, err = audit(S, 'index')
 n_store = len(events(S))
@@ -115,7 +115,7 @@ check('with Python 3 but no sqlite3 module, the read commands say so', rc == 3 a
 def make(name, lines):
     L = project(name); SL = tmp / ('store-' + name)
     with open(L / 'state/live/dispatch.log', 'w') as f:
-        for i in range(lines): f.write('2026-10-04T10:00:00\tedge-dispatched target=codex line %06d %s\n' % (i, 'x' * 120))
+        for i in range(lines): f.write('2026-10-04T10:00:00\tedge-dispatched target=jaiharness line %06d %s\n' % (i, 'x' * 120))
     for _ in range(1 + lines // 25000):
         rc, out, err = audit(SL, 'collect', '--project', L, '--budget', str(4 << 20), '--seconds', '300'); assert rc == 0, err
     return SL, sum(f.stat().st_size for f in (SL / 'events').rglob('*.ndjson'))

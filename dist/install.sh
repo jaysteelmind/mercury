@@ -145,7 +145,7 @@ run_mercury_env() {
   local home="$1" project="$2" profile="$3"
   shift 3
   mercury_without_lock env -u MERCURY_DEFAULT_PROFILE -u MERCURY_VERIFY_MODE -u MERCURY_DOCTOR_MODE \
-    -u MERCURY_TRUSTED_CLAUDE_BIN -u MERCURY_TRUSTED_CODEX_BIN -u MERCURY_SOURCE_ROOT \
+    -u MERCURY_TRUSTED_CLAUDE_BIN -u MERCURY_TRUSTED_JAIHARNESS_BIN -u MERCURY_SOURCE_ROOT \
     MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_HOME="$home" MERCURY_COLLAB="$home" \
     MERCURY_PROJECT="$project" MERCURY_REPO="$project" MERCURY_PROFILE="$profile" "$@"
 }
@@ -198,7 +198,7 @@ package_hint() {
       esac
       ;;
     claude) printf 'install Claude Code and ensure claude is on PATH\n' ;;
-    codex) printf 'install Codex CLI and ensure codex is on PATH\n' ;;
+    jaiharness) printf 'install Jaiharness CLI and ensure jaiharness is on PATH\n' ;;
     *) printf 'install %s\n' "$dep" ;;
   esac
 }
@@ -709,7 +709,7 @@ print_plan() {
   dependency "$package_manager" node node
   dependency "$package_manager" npm npm
   dependency "$package_manager" claude claude
-  dependency "$package_manager" codex codex
+  dependency "$package_manager" jaiharness jaiharness
 
   print_env_command "$SOURCE_ROOT" "$PROJECT_DIR" "$INSTALL_PROFILE" "$SOURCE_ROOT/bin/mercury" --check --profile "$INSTALL_PROFILE"
   print_env_command "$SOURCE_ROOT" "$PROJECT_DIR" "$INSTALL_PROFILE" "$SOURCE_ROOT/bin/mercury" package classify --source "$SOURCE_ROOT" --manifest "$SOURCE_ROOT/packaging/manifest.tsv"

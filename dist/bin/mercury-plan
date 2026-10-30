@@ -39,7 +39,7 @@ TEMPLATE="${MERCURY_PLAN_TEMPLATE:-$SOURCE_ROOT/templates/plans/plan.template.md
 # The coordinator engine that owns plan-state writes; control verbs delegate to it (pure expansion here).
 LIVE_BIN="${MERCURY_LIVE_BIN:-$SELF/mercury-live}"
 
-AGENTS_RE='^(claude-code|codex)$'
+AGENTS_RE='^(claude-code|jaiharness)$'
 
 die() { printf 'mercury-plan: %s\n' "$*" >&2; exit 1; }
 
@@ -161,7 +161,7 @@ cmd_init() {
   [ -e "$dest" ] && die "plan already exists: $dest"
   [ -n "$title" ] || title="$plan_id"
   local created; created="$(date '+%Y-%m-%dT%H:%M:%S%z')"
-  # LITERAL, ATOMIC substitution (B1, codex): read the template, replace the @@...@@ tokens with bash
+  # LITERAL, ATOMIC substitution (B1, jaiharness): read the template, replace the @@...@@ tokens with bash
   # parameter expansion (literal — no regex/sed metachar hazard), write through a temp file, then mv into
   # place ONLY on success so a failed scaffold never leaves a durable/empty plan instance. plan_id is a
   # safe slug and created has no '@@', so replacing them BEFORE the title makes the title's own content
@@ -239,8 +239,8 @@ cmd_validate() {
     [ "$pid" = "$expect" ] || err "phase #$n has phase_id '$pid', expected sequential '$expect'"
     expect=$((expect + 1))
     [ -n "${title//[[:space:]]/}" ] || err "phase $pid has empty title"
-    case "$impl" in claude-code|codex) ;; *) err "phase $pid implementer '$impl' not claude-code|codex" ;; esac
-    case "$valr" in claude-code|codex) ;; *) err "phase $pid validator '$valr' not claude-code|codex" ;; esac
+    case "$impl" in claude-code|jaiharness) ;; *) err "phase $pid implementer '$impl' not claude-code|jaiharness" ;; esac
+    case "$valr" in claude-code|jaiharness) ;; *) err "phase $pid validator '$valr' not claude-code|jaiharness" ;; esac
     [ "$impl" != "$valr" ] || err "phase $pid implementer and validator are the same agent ('$impl')"
     [ -n "${accept//[[:space:]]/}" ] || err "phase $pid has empty acceptance criteria"
     case "$rounds" in ''|*[!0-9]*) err "phase $pid max_revision_rounds '$rounds' not a non-negative integer" ;; esac

@@ -88,7 +88,7 @@ baseline_target="$WORK/baseline"
 run env MERCURY_HOME="$baseline_target" "$ROOT/bin/mercury-init" > "$WORK/baseline.log" 2>&1
 baseline_collab="$baseline_target/projects/mercury"
 complete=1
-for rel in HANDOFF.md memory/INDEX.codex.md memory/INDEX.claude-code.md log/handoff.codex.md log/handoff.claude-code.md; do
+for rel in HANDOFF.md memory/INDEX.jaiharness.md memory/INDEX.claude-code.md log/handoff.jaiharness.md log/handoff.claude-code.md; do
   [ -f "$baseline_collab/$rel" ] || complete=0
 done
 if [ "$complete" -eq 1 ] && grep -q '^task_id: none$' "$baseline_collab/HANDOFF.md" && \
@@ -101,7 +101,7 @@ else no W9-neutral-complete-startup-state "$(cat "$WORK/baseline.log")"; fi
 mkdir -p "$TEST_HOME/code"
 out="$(reg Portable "$TEST_HOME/code" 2>&1)"; rc=$?; record="$P/portable/project.md"
 [ "$rc" -eq 0 ] && grep -qx 'record: project' "$record" && grep -qx 'project_id: portable' "$record" && grep -qx 'state: ready' "$record" && grep -qx 'repo_dir: $HOME/code' "$record" && grep -q '^finalized: ' "$record" && ok W10-project-record-schema-and-portable-repo || no W10-project-record-schema-and-portable-repo "$out"
-out="$(run env MERCURY_AGENT=codex MERCURY_HOME="$TEST_HOME/.mercury" MERCURY_COLLAB="$P/portable" MERCURY_PROJECT_ID=portable "$ROOT/bin/mercury" whoami 2>&1)"; rc=$?
+out="$(run env MERCURY_AGENT=jaiharness MERCURY_HOME="$TEST_HOME/.mercury" MERCURY_COLLAB="$P/portable" MERCURY_PROJECT_ID=portable "$ROOT/bin/mercury" whoami 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -qxF "record=$record" && ok W11-whoami-record-path || no W11-whoami-record-path "$out"
 # W12: physical repository aliases retain distinct project identities.
 ln -s "$WORK/repo with spaces" "$WORK/repo-alias"
@@ -153,7 +153,7 @@ mkdir -p "$REG.transaction"; printf 'keep\n' > "$REG.transaction/private"
 out="$(reg Foreign "$WORK/repo-foreign" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ "$(cat "$REG.transaction/private")" = keep ] && [ -f "$P/foreign/project.md" ] && ok W18-foreign-registry-journal-preserved || no W18-foreign-registry-journal-preserved "$out"
 # W19: whoami can still inspect an explicit legacy bound home for recovery.
-out="$(run env MERCURY_AGENT=codex MERCURY_HOME="$WORK/legacy" "$ROOT/bin/mercury" whoami 2>&1)"; rc=$?
+out="$(run env MERCURY_AGENT=jaiharness MERCURY_HOME="$WORK/legacy" "$ROOT/bin/mercury" whoami 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -qx 'record=' && ok W19-whoami-missing-record-empty || no W19-whoami-missing-record-empty "$out"
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

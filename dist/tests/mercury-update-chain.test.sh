@@ -41,10 +41,10 @@ run "$SOURCE/bin/mercury-package" build --source "$SOURCE" --output "$WORK/expor
 run "$WORK/export/install.sh" --install --confirm --source "$WORK/export" --install-dir "$PREFIX/versions/old" \
   --current-link "$PREFIX/current" --bin-dir "$USER_BIN" --workspace "$WORK/new workspace" --project "$WORK/repo" \
   --version old > "$WORK/install.log" 2>&1
-[ -f "$WORK/new workspace/memory/INDEX.codex.md" ]
+[ -f "$WORK/new workspace/memory/INDEX.jaiharness.md" ]
 grep -qxF "working_tree: $WORK/new workspace" "$WORK/new workspace/HANDOFF.md"
 printf 'PASS real-fresh-install-complete-workspace\n'
-printf '\n# codex update-chain fixture; 2026-09-09; protocol_version: 1\n' >> "$SOURCE/bin/mercury"
+printf '\n# jaiharness update-chain fixture; 2026-09-09; protocol_version: 1\n' >> "$SOURCE/bin/mercury"
 before="$(digest "$SOURCE")"
 run "$SOURCE/bin/mercury" update --confirm --source "$SOURCE" --installed "$PREFIX/current" \
   --bin-dir "$USER_BIN" --workspace "$SOURCE" --project "$WORK/repo" --version new > "$WORK/update.log" 2>&1

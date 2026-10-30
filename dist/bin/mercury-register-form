@@ -55,8 +55,8 @@ sub validate {
     for my $k (qw(project_name repo_dir first_job)) { $r->{$k} =~ /\S/ or fail("$k is required") }
     # 2026-09-21 — protocol_version: 1: every field is an agent-interpreted request.
     # Preserve text without path parsing, filesystem checks, or shell evaluation.
-    $r->{lead} =~ /\A(?:codex|claude-code|competition)\z/ or fail('invalid lead');
-    $r->{reviewer} eq ($r->{lead} eq 'competition' ? 'unassigned' : $r->{lead} eq 'codex' ? 'claude-code' : 'codex') or fail('reviewer must be the other agent');
+    $r->{lead} =~ /\A(?:jaiharness|claude-code|competition)\z/ or fail('invalid lead');
+    $r->{reviewer} eq ($r->{lead} eq 'competition' ? 'unassigned' : $r->{lead} eq 'jaiharness' ? 'claude-code' : 'jaiharness') or fail('reviewer must be the other agent');
     return $r;
 }
 sub read_request {
@@ -156,7 +156,7 @@ $active = 1;
 emit("\e[?1049h\e[?25l\e[?2004h");
 my %r = (map { $_ => '' } @fields);
 $r{cybersecurity} = 'no';
-$r{lead} = 'claude-code'; $r{reviewer} = 'codex';
+$r{lead} = 'claude-code'; $r{reviewer} = 'jaiharness';
 my ($focus, $cursor, $message, $width, $height) = (0, 0, '', 80, 24);
 sub dimensions {
     # stty is supplied with the terminal by the launcher; no shell or user text involved.
@@ -258,7 +258,7 @@ sub render {
                                   : '  Tab move / Enter / Esc cancel', $muted);
     push @footer, row('  ' . ($message ne '' ? $message : $multiline{$visible[$focus]} ? $hints{$visible[$focus]}
                                 : $visible[$focus] eq 'cybersecurity' ? 'Space/arrows: No / Yes. Yes asks who and what the work is for.'
-                                : $visible[$focus] eq 'roles' ? 'Space/arrows: Claude lead / Codex lead / Competition.'
+                                : $visible[$focus] eq 'roles' ? 'Space/arrows: Claude lead / Jaiharness lead / Competition.'
                                 : 'INJECT starts the selected team workflow.'), $message ne '' ? $orange : $muted);
     my $available = $height - @header - @footer;
     $available = 2 if $available < 2;
@@ -339,10 +339,10 @@ while (1) {
         $message = ''; next;
     }
     if ($field eq 'roles' && ($k eq 'LEFT' || $k eq 'RIGHT' || ($k eq 'TEXT' && $data eq ' '))) {
-        my @choices = qw(claude-code codex competition);
-        my %position = ( 'claude-code'=>0, codex=>1, competition=>2 );
+        my @choices = qw(claude-code jaiharness competition);
+        my %position = ( 'claude-code'=>0, jaiharness=>1, competition=>2 );
         $r{lead} = $choices[($position{$r{lead}} + ($k eq 'LEFT' ? 2 : 1)) % 3];
-        $r{reviewer} = $r{lead} eq 'competition' ? 'unassigned' : $r{lead} eq 'codex' ? 'claude-code' : 'codex';
+        $r{reviewer} = $r{lead} eq 'competition' ? 'unassigned' : $r{lead} eq 'jaiharness' ? 'claude-code' : 'jaiharness';
         next;
     }
     next unless $multiline{$field};

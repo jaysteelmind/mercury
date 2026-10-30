@@ -25,14 +25,14 @@ with tempfile.TemporaryDirectory(prefix='mercury-panel-') as temp:
         p = tools/name; p.write_text('#!/bin/sh\n'+body+'\n'); p.chmod(0o755); return str(p)
     script('tmux', 'exec '+shlex.quote(tmux)+' -S '+shlex.quote(str(socket))+' -f /dev/null "$@"')
     agent = script('agent', 'echo inert-agent; exec sleep 600')
-    live = script('mercury-live', r'''printf "%s %s\n" "$MERCURY_CLAUDE_PANE" "$MERCURY_CODEX_PANE" > "$HOME/routing"
+    live = script('mercury-live', r'''printf "%s %s\n" "$MERCURY_CLAUDE_PANE" "$MERCURY_JAIHARNESS_PANE" > "$HOME/routing"
 mkdir -p "$MERCURY_LIVE_DIR"
 printf '%s\n' "$$" > "$MERCURY_LIVE_DIR/mercury-live.pid"
 printf 'pid: %s\ncollab: %s\nsession: %s\nlaunch_id: %s\nstart: %s\n' "$$" "$MERCURY_COLLAB" "$MERCURY_SESSION" "$MERCURY_LAUNCH_ID" "$(ps -o lstart= -p $$ | sed 's/^ *//')" > "$MERCURY_LIVE_DIR/instance.md"
 echo live-log-sentinel
 sleep 600 & wait
 ''')
-    env.update(MERCURY_CLAUDE_BIN=agent, MERCURY_CODEX_BIN=agent, MERCURY_LIVE_BIN=live)
+    env.update(MERCURY_CLAUDE_BIN=agent, MERCURY_JAIHARNESS_BIN=agent, MERCURY_LIVE_BIN=live)
     def run(*args):
         return subprocess.run(args, env=env, text=True, capture_output=True, timeout=25)
     def tx(*args):
@@ -54,8 +54,8 @@ sleep 600 & wait
         p = mercury('add-project', 'Panel project', str(repo)); assert p.returncode == 0, p.stderr
         p = mercury('--select', '3', '--session', 'panel-test'); assert p.returncode == 0, p.stderr
         ps = panes()
-        check('four named panes', set(ps)=={'claude-code','codex','mercury-panel','mercury-live'}, ps)
-        a,b,c,d = (ps[n] for n in ('claude-code','codex','mercury-panel','mercury-live'))
+        check('four named panes', set(ps)=={'claude-code','jaiharness','mercury-panel','mercury-live'}, ps)
+        a,b,c,d = (ps[n] for n in ('claude-code','jaiharness','mercury-panel','mercury-live'))
         # 2026-09-23 — protocol_version: 1: launch leaves normal input; mouse scrolling remains available.
         check('fresh Mercury panes start in normal input mode',all(tx('display-message','-p','-t',p['id'],'#{pane_in_mode}').strip()=='0' for p in ps.values()))
         check('agents above management and logs', a['top']==b['top']==0 and c['top']==d['top']>0 and a['left']==c['left']==0 and b['left']==d['left']>0, ps)
@@ -88,7 +88,7 @@ sleep 600 & wait
         check('other launch binding never borrows running agents',foreign['coordinator']['tone']!='green' and all(v['tone']!='green' for v in foreign['agents'].values()),foreign)
         tx('respawn-pane','-k','-t',b['id'],'exec /bin/sh')
         exited=status()
-        check('shell left after agent exit is not a running agent',exited['agents']['codex']['label']=='EXITED' and exited['attention']['tone']=='red',exited)
+        check('shell left after agent exit is not a running agent',exited['agents']['jaiharness']['label']=='EXITED' and exited['attention']['tone']=='red',exited)
         check('agent exit leaves the dashboard and peer alive',tx('display-message','-p','-t',c['id'],'#{pane_dead}').strip()=='0' and exited['agents']['claude-code']['label']=='RUNNING')
         other = home/'second repo'; other.mkdir()
         data = re.sub(r'^repo_dir: .*$', lambda _: 'repo_dir: '+str(other), record.read_text().replace('Panel project','Renamed $(touch NEVER) project'), flags=re.M)

@@ -18,7 +18,7 @@ my $actor=$ENV{MERCURY_AGENT}//'';
 my $dir="$collab/state";
 my $path="$dir/workflow.json";
 sub fail {die "mercury workflow: $_[0]\n"}
-sub agent {defined($_[0]) && !ref($_[0]) && $_[0] =~ /\A(?:codex|claude-code)\z/}
+sub agent {defined($_[0]) && !ref($_[0]) && $_[0] =~ /\A(?:jaiharness|claude-code)\z/}
 sub text {defined($_[0]) && !ref($_[0]) && $_[0] =~ /\S/ && length($_[0])<16001 && $_[0] !~ /[\x00-\x08\x0b-\x1f\x7f]/}
 sub token {defined($_[0]) && !ref($_[0]) && $_[0] =~ /\A[A-Za-z0-9][A-Za-z0-9._:-]{0,199}\z/}
 sub read_file {
@@ -81,7 +81,7 @@ if(my $p=$s->{projection}){ref($p) eq 'HASH' && ($p->{before}//'')=~/\A[a-f0-9]{
     defined($p->{body}) && !ref($p->{body}) && length($p->{body})<=2097152 && sha256_hex($p->{body}) eq $p->{after} or fail('invalid handoff projection')}
 if(defined $s->{task}){my $t=$s->{task};ref($t) eq 'HASH' && token($t->{id}) && text($t->{request}) && token($t->{launch}) &&
  ($t->{status}//'')=~/\A(?:active|paused|complete)\z/ && ($t->{resume_policy}//'')=~/\A(?:ask|automatic)\z/ or fail('invalid task authorization')}
-sub required {return $team->{work_mode} eq 'single'?($team->{active_agent}):('codex','claude-code')}
+sub required {return $team->{work_mode} eq 'single'?($team->{active_agent}):('jaiharness','claude-code')}
 sub assignment {
     # Submissions and scores change revision without changing operational roles.
     return sha256_hex(join('|',map {$team->{$_}//''} qw(work_mode active_agent lead reviewer mode_revision assignment_revision)));
@@ -174,7 +174,7 @@ sub notice {
 }
 sub transport_blocks {
     my @blocks;my $live="$collab/state/live";return \@blocks if -l $live;
-    for my $a(qw(codex claude-code)){
+    for my $a(qw(jaiharness claude-code)){
         my $p="$live/delivery-blocked-$a";next unless -f $p && !-l $p && -s "$live/queued-$a-$launch.prompts";
         my $v=eval{read_file($p)};next if $@;chomp $v;my($l,$at,$reason)=split /\t/,$v;
         next unless defined($reason) && $l eq $launch && $at=~/\A\d+\z/ && time()-$at>=0 && time()-$at<15 && $reason=~/\A[a-z-]{1,60}\z/;
@@ -249,7 +249,7 @@ elsif($cmd eq 'boot'){
         $changed=0 if $repeat && $s->{continued};$s->{receipts}{$actor}=$rid;$s->{receipt_assignments}{$actor}=assignment();$s->{continued}=1;
         if(!$s->{delivery} || $s->{delivery}{id} ne $rid){
             !$s->{delivery} || $s->{delivery}{kind} eq 'legacy' or fail('managed handoff changed outside workflow');
-            $s->{delivery}={id=>$rid,kind=>'legacy',stage=>'pending',from=>agent($h->{from})?$h->{from}:($actor eq 'codex'?'claude-code':'codex'),to=>$actor,progress_at=>time()};
+            $s->{delivery}={id=>$rid,kind=>'legacy',stage=>'pending',from=>agent($h->{from})?$h->{from}:($actor eq 'jaiharness'?'claude-code':'jaiharness'),to=>$actor,progress_at=>time()};
         }
         if(!$repeat){$s->{delivery}{stage}='acknowledged';$s->{delivery}{progress_at}=time()}
     }elsif($cmd =~ /\A(?:review|return|transfer|progress|accept)\z/){
@@ -291,7 +291,7 @@ elsif($cmd eq 'boot'){
                 $team->{work_mode} eq 'dual' or fail('independent review requires dual mode');
                 !$d || $d->{kind} ne 'review' or fail('review already pending; return its result first');
                 ($h->{status}//'')=~/\A(?:ready|in-progress|needs-revision)\z/ or fail('implementation handoff required');
-                $target=$actor eq 'codex'?'claude-code':'codex';$status='needs-validation';$kind='review';$implementer=$actor;$return_to=$actor;
+                $target=$actor eq 'jaiharness'?'claude-code':'jaiharness';$status='needs-validation';$kind='review';$implementer=$actor;$return_to=$actor;
             }elsif($cmd eq 'return' || $cmd eq 'accept'){
                 my $solo=$cmd eq 'accept' && $team->{work_mode} eq 'single' && $actor eq $team->{active_agent};
                 $d && $d->{id} eq $rid && ($solo || $d->{kind} eq ($cmd eq 'return'?'review':'result')) &&

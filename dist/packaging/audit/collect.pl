@@ -29,7 +29,7 @@ use POSIX qw(strftime);
 use Time::HiRes ();
 use Time::Local qw(timegm);
 require "$FindBin::RealBin/audit.pl";
-require "$FindBin::RealBin/codex.pl";
+require "$FindBin::RealBin/jaiharness.pl";
 
 my %opt = (budget => 8 << 20, seconds => 10);
 while (@ARGV) {
@@ -41,7 +41,7 @@ defined $opt{project} && defined $opt{store} or do { print STDERR "usage: collec
 my $STORE_PL = $ENV{MERCURY_AUDIT_STORE_PL} // "$FindBin::RealBin/store.pl";
 my $LIBDIR = $FindBin::RealBin;
 my $CHUNK = 1 << 20;   # at most this many bytes per capture
-my $PARSER = 'collect-3-codex-2';
+my $PARSER = 'collect-3-jaiharness-2';
 my $T0;
 my $J = JSON::PP->new->utf8->canonical;
 my $JR = JSON::PP->new->utf8;
@@ -73,7 +73,7 @@ my $PKEY = substr(sha256_hex(do { my $b = $COLLAB; utf8::encode($b); $b }), 0, 1
   my ($pd) = open_dir('projects');
   if ($pd && chdir $pd) { my @a = stat '.'; if (($a[2] & 07777) == 0700 && !lstat "$PKEY.json") {
     my $tmp = ".$PKEY.json.$$";
-    if (sysopen(my $f, $tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)) { print {$f} $J->encode({ collab => $COLLAB, inbox => $ENV{MERCURY_INBOX_DIR} // '', codex_home => codex_home() }); close $f and rename $tmp, "$PKEY.json" or unlink $tmp }
+    if (sysopen(my $f, $tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)) { print {$f} $J->encode({ collab => $COLLAB, inbox => $ENV{MERCURY_INBOX_DIR} // '', jaiharness_home => jaiharness_home() }); close $f and rename $tmp, "$PKEY.json" or unlink $tmp }
   } }
 }
 # ---- one pass per project ----
@@ -289,12 +289,12 @@ my %CLAUDE_BIND;   # session id → [binding, evidence, launch id]
     }
   }
 }
-codex_rollouts($COLLAB, $STORE, sub {
+jaiharness_rollouts($COLLAB, $STORE, sub {
   my ($s) = @_;
-  if ($s->{binding}{status} eq 'pending') { push @UNSAFE, "Codex $s->{rel}: opening header incomplete, unsupported, or larger than 64 KiB; deferred"; return }
+  if ($s->{binding}{status} eq 'pending') { push @UNSAFE, "Jaiharness $s->{rel}: opening header incomplete, unsupported, or larger than 64 KiB; deferred"; return }
   return unless $s->{binding}{status} eq 'match';
-  push @SRC, { %$s, id => "home=$COLLAB|codex=" . codex_home() . "/sessions/$s->{rel}", ivkey => "codex=$s->{rel}",
-    skind => 'codex-rollout', coverage => 'append-stream', parser => 'codex', mode => 'stream' };
+  push @SRC, { %$s, id => "home=$COLLAB|jaiharness=" . jaiharness_home() . "/sessions/$s->{rel}", ivkey => "jaiharness=$s->{rel}",
+    skind => 'jaiharness-rollout', coverage => 'append-stream', parser => 'jaiharness', mode => 'stream' };
 });
 my %WAKE;   # content digests of Mercury's own deliveries (state/audit/wake-digests, written by the journal)
 if ($AUDIT_SAFE && pin($ROOTH, 'state', 'audit')) { $WAKE{$_} = 1 for grep { /\A[0-9a-f]{64}\z/ } split /\n/, slurp_here('wake-digests') // '' }
@@ -604,7 +604,7 @@ sub claude_events {
     if ($type eq 'user' && defined $cont && !ref $cont) {   # a prompt: the Operator's, Mercury's, or other input
       my $b = $cont; utf8::encode($b); my $d = sha256_hex($b);
       my $human = ref $r->{origin} eq 'HASH' && ($r->{origin}{kind} // '') eq 'human' && ($r->{promptSource} // '') =~ /\A(?:typed|suggestion_accepted)\z/;
-      my $mercury = $WAKE{$d} || $cont =~ /\AMercury wake: read / || $cont =~ /\AYou are (?:claude-code|codex) in the Mercury collaboration\./;
+      my $mercury = $WAKE{$d} || $cont =~ /\AMercury wake: read / || $cont =~ /\AYou are (?:claude-code|jaiharness) in the Mercury collaboration\./;
       my ($kind, $actor, $why) = $mercury ? ('mercury-wake', 'mercury', 'delivered by Mercury (journal digest or Mercury prompt form)')
         : $human ? ('operator-prompt', 'operator', 'the transcript records human typed input (origin human) that is not a Mercury delivery')
         : ('agent-input', 'unknown', 'input whose origin is not established as the Operator or Mercury');
@@ -658,21 +658,21 @@ sub claude_events {
   }
   return \@out;
 }
-# Codex native records remain byte-exact in each capture. These events interpret only established fields;
+# Jaiharness native records remain byte-exact in each capture. These events interpret only established fields;
 # unknown/mirror records stay unclassified and do not duplicate the canonical response items.
-sub committed_codex_calls {
+sub committed_jaiharness_calls {
   my ($s, $gen, $from, $ids) = @_;
   my $in = File::Temp->new(UNLINK => 1); binmode $in;
   print {$in} $J->encode({ identity => $s->{id}, generation => $gen, before => $from, session_id => $s->{binding}{session}, call_ids => $ids });
-  close $in or fail_pass('cannot prepare the committed Codex call lookup');
-  my $pid = open(my $kid, '-|') // fail_pass('cannot start the committed Codex call lookup');
-  if (!$pid) { open STDIN, '<', $in->filename or exit 1; exec 'perl', $STORE_PL, 'codex-calls', $STORE; exit 1 }
+  close $in or fail_pass('cannot prepare the committed Jaiharness call lookup');
+  my $pid = open(my $kid, '-|') // fail_pass('cannot start the committed Jaiharness call lookup');
+  if (!$pid) { open STDIN, '<', $in->filename or exit 1; exec 'perl', $STORE_PL, 'jaiharness-calls', $STORE; exit 1 }
   local $/; my $out = <$kid>; close $kid;
   my $r = !$? ? eval { $JR->decode($out // '') } : undef;
-  ref $r eq 'HASH' && ref $r->{calls} eq 'HASH' or fail_pass('the store could not verify committed Codex calls (retried)');
+  ref $r eq 'HASH' && ref $r->{calls} eq 'HASH' or fail_pass('the store could not verify committed Jaiharness calls (retried)');
   return $r->{calls};
 }
-sub codex_events {
+sub jaiharness_events {
   my ($s, $chunk, $gen, $from) = @_;
   if (($s->{calls_generation} // '') ne $gen) { $s->{calls} = {}; $s->{calls_generation} = $gen }
   # Fetch all unresolved results in this chunk together. A local hint cannot establish attribution.
@@ -684,7 +684,7 @@ sub codex_events {
     $missing{$call} = 1 unless exists $s->{calls}{$call};
   }
   if (keys %missing) {
-    my $known = committed_codex_calls($s, $gen, $from, [sort keys %missing]);
+    my $known = committed_jaiharness_calls($s, $gen, $from, [sort keys %missing]);
     $s->{calls}{$_} = $known->{$_} // {} for keys %missing;
   }
   my $binding = $s->{binding};
@@ -708,9 +708,9 @@ sub codex_events {
     my $r = eval { $JR->decode($line) };
     my $ts = ref $r eq 'HASH' && defined $r->{timestamp} && !ref $r->{timestamp} && real_time($r->{timestamp}) ? $r->{timestamp} : undef;
     my $disc = "part=$n";
-    my $emit = sub { my (%v) = @_; push @out, ev(%ctx, ts => $ts, disc => $disc, actor => 'codex',
+    my $emit = sub { my (%v) = @_; push @out, ev(%ctx, ts => $ts, disc => $disc, actor => 'jaiharness',
       labels => { %labels, %{ delete($v{labels}) || {} } }, %v) };
-    my $unknown = sub { $emit->(kind => 'unclassified', summary => 'native Codex record (kept verbatim)', content => $line) };
+    my $unknown = sub { $emit->(kind => 'unclassified', summary => 'native Jaiharness record (kept verbatim)', content => $line) };
     unless (ref $r eq 'HASH' && ($r->{type} // '') eq 'response_item' && ref $r->{payload} eq 'HASH') { $unknown->(); next }
     my $p = $r->{payload}; my $type = $p->{type} // '';
     if ($type eq 'message') {
@@ -718,9 +718,9 @@ sub codex_events {
       unless (defined $text && defined $p->{role} && !ref $p->{role}) { $unknown->(); next }
       my $b = $bytes->($text);
       if ($p->{role} eq 'user') {
-        my $wake = $WAKE{sha256_hex($b)} || $text =~ /\AMercury wake: read / || $text =~ /\AYou are codex in the Mercury collaboration\./;
+        my $wake = $WAKE{sha256_hex($b)} || $text =~ /\AMercury wake: read / || $text =~ /\AYou are jaiharness in the Mercury collaboration\./;
         $emit->(kind => $wake ? 'mercury-wake' : 'agent-input', actor => $wake ? 'mercury' : 'unknown',
-          labels => $wake ? {wake_target => 'codex'} : {}, content => $b, summary => summary($b));
+          labels => $wake ? {wake_target => 'jaiharness'} : {}, content => $b, summary => summary($b));
       } elsif ($p->{role} eq 'developer' || $p->{role} eq 'system') { $emit->(kind => 'startup-doc', content => $b, summary => summary($b)) }
       elsif ($p->{role} eq 'assistant') {
         my $analysis = ($p->{channel} // '') eq 'analysis';
@@ -739,7 +739,7 @@ sub codex_events {
     }
     my $call = $p->{call_id};
     unless (defined $call && !ref $call && $call =~ /\A[A-Za-z0-9_-]{1,256}\z/) { $unknown->(); next }
-    my %links = (call_id => "codex-rollout:$binding->{session}:$call");
+    my %links = (call_id => "jaiharness-rollout:$binding->{session}:$call");
     if ($type eq 'function_call' || $type eq 'custom_tool_call') {
       my $tool = $p->{name}; unless (defined $tool && !ref $tool && length $tool) { $unknown->(); next }
       my $input = $type eq 'function_call' ? $p->{arguments} : $p->{input};
@@ -779,7 +779,7 @@ sub codex_events {
 sub line_events {
   my ($s, $chunk, $pre, $gen, $from) = @_;
   return claude_events($s, $chunk, $gen, $from) if $s->{parser} eq 'claude';
-  return codex_events($s, $chunk, $gen, $from) if $s->{parser} eq 'codex';
+  return jaiharness_events($s, $chunk, $gen, $from) if $s->{parser} eq 'jaiharness';
   if ($s->{parser} eq 'panes') { return [ev(disc => 'part=1', kind => 'pane-raw', actor => 'unknown', labels => { bytes => length $chunk }, summary => 'pane output', content => $chunk)] }
   if ($s->{parser} eq 'failures') {
     return [ev(disc => 'part=1', kind => 'gap', labels => { gap_reason => 'store-unwritable', detail => length($chunk) . ' journal write(s) failed in this interval (their records are missing)' }, summary => 'journal write failures'),
@@ -791,7 +791,7 @@ sub line_events {
     if ($s->{parser} eq 'journal') { push @out, journal_events($line, $n, $pre) }
     elsif ($s->{parser} eq 'dispatch') { my ($msg) = $line =~ /\A[^\t]*\t(.*)\z/s; my ($tok) = ($msg // $line) =~ /\A(\S+)/; push @out, ev(disc => "part=$n", kind => 'mercury-dispatch', labels => { outcome => $tok }, summary => summary($msg // $line), content => $line) }
     elsif ($s->{parser} eq 'plan') { push @out, ev(disc => "part=$n", kind => 'mercury-dispatch', labels => { outcome => 'plan' }, summary => summary($line), content => $line) }
-    elsif ($s->{parser} eq 'handoff') { my $a = $s->{agent} // ''; push @out, ev(disc => "part=$n", kind => 'handoff', actor => ($a =~ /\A(?:claude-code|codex)\z/ ? $a : 'unknown'), labels => { path => $s->{rel} }, summary => summary($line), content => $line) }
+    elsif ($s->{parser} eq 'handoff') { my $a = $s->{agent} // ''; push @out, ev(disc => "part=$n", kind => 'handoff', actor => ($a =~ /\A(?:claude-code|jaiharness)\z/ ? $a : 'unknown'), labels => { path => $s->{rel} }, summary => summary($line), content => $line) }
     elsif ($s->{parser} eq 'switches') {
       my $r = switch_record($line); my ($act, $ts) = $r ? ($r->{action}, $r->{ts_ms}) : ();
       if ($r) {
@@ -820,9 +820,9 @@ sub do_stream {
     return;
   }
   return unless $st eq 'ok';
-  if ($s->{parser} eq 'codex') {
+  if ($s->{parser} eq 'jaiharness') {
     # Recheck the opened source, including same-inode rewrites after enumeration.
-    $s->{binding} = codex_admission($fh, $COLLAB);
+    $s->{binding} = jaiharness_admission($fh, $COLLAB);
     return unless $s->{binding}{status} eq 'match';
     $s->{calls} = {};
   }
@@ -849,7 +849,7 @@ sub do_stream {
       }
     }
   }
-  my $content = $s->{parser} =~ /\A(?:dispatch|panes|plan|handoff|claude|codex)\z/;   # project content; never the store's or Mercury's own audit files
+  my $content = $s->{parser} =~ /\A(?:dispatch|panes|plan|handoff|claude|jaiharness)\z/;   # project content; never the store's or Mercury's own audit files
   my @rg = $content ? sort { $a->[1] <=> $b->[1] } grep { defined } map { stream_range($fh, $dev, $ino, $size, @$_) } @{ $STREAM_IV{ $s->{ivkey} // $s->{rel} } || [] } : ();
   my $gen = "$dev:$ino:$epoch";
   while (1) {
@@ -863,9 +863,9 @@ sub do_stream {
     }
     last unless read_chunks($s, $fh, \$from, $lim, $size, $gen) && $from >= $lim && $lim < $size && @rg;
   }
-  if ($s->{parser} eq 'codex') {
-    pause_at('after-codex-read');
-    my @after = Time::HiRes::stat($fh); my $binding = codex_admission($fh, $COLLAB);
+  if ($s->{parser} eq 'jaiharness') {
+    pause_at('after-jaiharness-read');
+    my @after = Time::HiRes::stat($fh); my $binding = jaiharness_admission($fh, $COLLAB);
     unless (join('/', @after[0,1,7,9,10]) eq join('/', @stt[0,1,7,9,10]) &&
         $binding->{status} eq 'match' && $binding->{fingerprint} eq $s->{binding}{fingerprint}) {
       splice @CAP, $cap_start; $USED = $used_start; delete $NEWHINT{"stream:$s->{id}"};

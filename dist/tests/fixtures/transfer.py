@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-transfer-') as temp:
     t = Path(temp)
     tools = t / 'tools'; tools.mkdir()
     # No agent CLIs or tmux: export/import must not need them.
-    for name in ('tmux', 'claude', 'codex'):
+    for name in ('tmux', 'claude', 'jaiharness'):
         p = tools / name; p.write_text('#!/bin/sh\necho "unexpected $0" >&2\nexit 97\n'); p.chmod(0o755)
     # MERCURY_TEST_OLDBASH (e.g. bash 3.2.57) replaces every bash, including env-bash shebangs.
     if os.environ.get("MERCURY_TEST_OLDBASH"): (tools / "bash").symlink_to(os.environ["MERCURY_TEST_OLDBASH"])
@@ -71,9 +71,9 @@ with tempfile.TemporaryDirectory(prefix='mercury-transfer-') as temp:
     c = homes['alice'] / '.mercury/projects/example-app'
     check('source collab exists', (c / 'project.md').is_file(), list((homes['alice'] / '.mercury/projects').iterdir()))
     for rel, text in [('HANDOFF.md', 'baton history\n'), ('notes/claude-code/plan.md', 'plan\n'), ('memory/facts/f.md', 'fact\n'),
-                      ('log/handoff.codex.md', 'log\n'), ('state/team.json', json.dumps({'project_id': 'example-app', 'lead': 'codex', 'reviewer': 'claude-code', 'revision': 3})),
+                      ('log/handoff.jaiharness.md', 'log\n'), ('state/team.json', json.dumps({'project_id': 'example-app', 'lead': 'jaiharness', 'reviewer': 'claude-code', 'revision': 3})),
                       ('state/registration.json', '{"name":"Example App"}'),
-                      ('state/conversations.tsv', 'native-1\tcodex\n'), ('state/inbox/codex/w.md', 'wake\n'),
+                      ('state/conversations.tsv', 'native-1\tjaiharness\n'), ('state/inbox/jaiharness/w.md', 'wake\n'),
                       ("state/live/mercury-live.pid", str(os.getpid()) + "\n"), ('locks/t--area.lock.md', 'claim\n')]:
         f = c / rel; f.parent.mkdir(parents=True, exist_ok=True); f.write_text(text)
     def workflow(who, collab, launch, *args, agent=None):
@@ -84,18 +84,18 @@ with tempfile.TemporaryDirectory(prefix='mercury-transfer-') as temp:
     def team_status(who, collab):
         return json.loads(subprocess.run([str(src / 'bin/mercury-team'), 'status'], env=env(who, MERCURY_HOME=str(homes[who] / '.mercury'), MERCURY_COLLAB=str(collab), MERCURY_PROJECT_ID=collab.name), capture_output=True, text=True).stdout)
     (c / 'state/team.json').unlink(); (c / 'state/registration.json').unlink()
-    p = subprocess.run([str(src / 'bin/mercury-team'), 'set', 'codex', '--expect-revision', '0', '--operator-request', 'Codex leads.'],
+    p = subprocess.run([str(src / 'bin/mercury-team'), 'set', 'jaiharness', '--expect-revision', '0', '--operator-request', 'Jaiharness leads.'],
                        env=env('alice', MERCURY_HOME=str(homes['alice'] / '.mercury'), MERCURY_COLLAB=str(c), MERCURY_PROJECT_ID='example-app'), capture_output=True, text=True)
     assert p.returncode == 0, p.stderr
-    for a in [('boot',), ('ready', 'codex'), ('ready', 'claude-code'), ('ask', 'codex')]:
+    for a in [('boot',), ('ready', 'jaiharness'), ('ready', 'claude-code'), ('ask', 'jaiharness')]:
         q = workflow('alice', c, 'l-src', a[0], agent=a[1] if len(a) > 1 else None); assert q.returncode == 0, (a, q.stderr)
-    q = workflow('alice', c, 'l-src', 'start', 'task-one', '--operator-request', 'Keep going.', '--resume-policy', 'automatic', agent='codex')
+    q = workflow('alice', c, 'l-src', 'start', 'task-one', '--operator-request', 'Keep going.', '--resume-policy', 'automatic', agent='jaiharness')
     assert q.returncode == 0, q.stderr
-    (c / 'HANDOFF.md').write_text('protocol_version: 1\ntask_id: task-one\nfrom: codex\nto: claude-code\nstatus: needs-validation\nupdated: one\n')
+    (c / 'HANDOFF.md').write_text('protocol_version: 1\ntask_id: task-one\nfrom: jaiharness\nto: claude-code\nstatus: needs-validation\nupdated: one\n')
     (c / 'state/active-plan').write_text('plan-one\n'); (c / 'state/plans').mkdir(exist_ok=True); (c / 'state/plans/plan-one.state.tsv').write_text('step\trunning\n')
     (c / 'plans').mkdir(exist_ok=True); (c / 'plans/plan-one.md').write_text('# plan\n')
     q = workflow('alice', c, 'l-src2', 'boot'); assert q.returncode == 0, q.stderr
-    for a in ('codex', 'claude-code'): assert workflow('alice', c, 'l-src2', 'ready', agent=a).returncode == 0
+    for a in ('jaiharness', 'claude-code'): assert workflow('alice', c, 'l-src2', 'ready', agent=a).returncode == 0
     check('source really holds an automatically resuming authorized task', json.loads(workflow('alice', c, 'l-src2', 'status').stdout)['phase'] == 'active' and workflow('alice', c, 'l-src2', 'gate', 'task-one').returncode == 0)
     source_repo_tree = tree(repo); source_collab_tree = tree(c)
 
@@ -115,7 +115,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-transfer-') as temp:
     check('ignored files are excluded (D3)', not any(n.startswith(('repo/.env', 'repo/node_modules', 'repo/.venv', 'repo/debug.log')) for n in names), names)
     check('Git storage, untracked, staged and symlinks included', all(('repo/' + x) in names for x in ('.git/HEAD', 'untracked.txt', 'staged.txt', 'link-rel', 'link-abs', 'dir with space/naïve.txt')), names)
     check('runtime state excluded', not any(n != 'collab/locks/' and n.startswith(('collab/state/live', 'collab/state/inbox', 'collab/locks/', 'collab/state/workflow.json', 'collab/state/conversations.tsv')) for n in names), names)
-    check('collaboration documentation included', all(('collab/' + x) in names for x in ('project.md', 'HANDOFF.md', 'notes/claude-code/plan.md', 'memory/facts/f.md', 'log/handoff.codex.md', 'state/team.json')), names)
+    check('collaboration documentation included', all(('collab/' + x) in names for x in ('project.md', 'HANDOFF.md', 'notes/claude-code/plan.md', 'memory/facts/f.md', 'log/handoff.jaiharness.md', 'state/team.json')), names)
     with tarfile.open(archive) as tf:
         header = json.load(tf.extractfile('mercury-export/header.json'))
     check('header records source and flags the active session (D2)', header.get('project_id') == 'example-app' and header.get('source_host') == 'alice-host' and header.get('active') is True, header)
@@ -147,17 +147,17 @@ with tempfile.TemporaryDirectory(prefix='mercury-transfer-') as temp:
     rec = (dc / 'project.md').read_text(); hdr = rec.split('\n\n', 1)[0]
     check('record finalized at destination', 'state: ready' in hdr and 'created_by: import' in hdr and 'repo_dir: $HOME/projects/app' in hdr and 'project_id: example-app' in hdr and 'project_name: Example App' in hdr, hdr)
     check('record body notes the transfer and paused start', 'alice-host' in rec.split('\n\n', 1)[1] and 'ask' in rec.split('\n\n', 1)[1].lower(), rec)
-    check('documentation copied exactly', all((dc / x).read_text() == (c / x).read_text() for x in ('HANDOFF.md', 'notes/claude-code/plan.md', 'memory/facts/f.md', 'log/handoff.codex.md')))
+    check('documentation copied exactly', all((dc / x).read_text() == (c / x).read_text() for x in ('HANDOFF.md', 'notes/claude-code/plan.md', 'memory/facts/f.md', 'log/handoff.jaiharness.md')))
     team = json.loads((dc / 'state/team.json').read_text())
-    check('roles retained with destination project id', team.get('lead') == 'codex' and team.get('project_id') == 'example-app', team)
+    check('roles retained with destination project id', team.get('lead') == 'jaiharness' and team.get('project_id') == 'example-app', team)
     check('workflow authorization, plan pointer and plan state not imported', not any((dc / x).exists() for x in ('state/workflow.json', 'state/active-plan', 'state/plans')) and (dc / 'plans/plan-one.md').is_file() and (dc / 'HANDOFF.md').read_text() == (c / 'HANDOFF.md').read_text())
-    for a in [('boot',), ('ready', 'codex'), ('ready', 'claude-code')]:
+    for a in [('boot',), ('ready', 'jaiharness'), ('ready', 'claude-code')]:
         q = workflow('bob', dc, 'l-dst', a[0], agent=a[1] if len(a) > 1 else None); assert q.returncode == 0, (a, q.stderr)
     st = json.loads(workflow('bob', dc, 'l-dst', 'status').stdout)
     check('destination asks once instead of resuming the copied task', st['phase'] == 'ask-user' and not st.get('task') and workflow('bob', dc, 'l-dst', 'gate', 'task-one').returncode != 0 and (st.get('notice') or {}).get('kind') != 'continue', st)
     check('copied actionable baton cannot pass the delivery gate', workflow('bob', dc, 'l-dst', 'gate', 'task-one').returncode != 0)
-    check('roles survive the import', team_status('bob', dc).get('lead') == 'codex', team_status('bob', dc))
-    check('explicit local authorization still works', workflow('bob', dc, 'l-dst', 'ask', agent='codex').returncode == 0 and workflow('bob', dc, 'l-dst', 'start', 'task-one', '--operator-request', 'Resume here.', agent='codex').returncode == 0 and workflow('bob', dc, 'l-dst', 'gate', 'task-one').returncode == 0)
+    check('roles survive the import', team_status('bob', dc).get('lead') == 'jaiharness', team_status('bob', dc))
+    check('explicit local authorization still works', workflow('bob', dc, 'l-dst', 'ask', agent='jaiharness').returncode == 0 and workflow('bob', dc, 'l-dst', 'start', 'task-one', '--operator-request', 'Resume here.', agent='jaiharness').returncode == 0 and workflow('bob', dc, 'l-dst', 'gate', 'task-one').returncode == 0)
     check('no runtime state imported', not any((dc / x).exists() for x in ('state/live/mercury-live.pid', 'state/inbox', 'state/conversations.tsv', 'locks/t--area.lock.md')))
     check('no staging left behind', not [x for x in (bh / 'projects').iterdir() if x.name.startswith('.')] and not [x for x in (bob / 'projects').iterdir() if x.name.startswith('.')])
     p = mercury('bob', 'project', 'rename', 'example-app', 'Renamed')
@@ -274,7 +274,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-transfer-') as temp:
     refused('missing project record', craft([d('repo'), d('collab'), reg('repo/x')]))
     refused('setuid mode', craft(minimal + [(lambda i: (setattr(i[0], 'mode', 0o4755), i)[1])(reg('repo/suid'))]))
 
-    # ---- codex P1 review R1-R6/N1: receiver-side policy and races (tests-first) ----
+    # ---- jaiharness P1 review R1-R6/N1: receiver-side policy and races (tests-first) ----
     def fault_perl(script):
         """Put a perl wrapper first on PATH that runs SCRIPT (python) then the real perl, unmodified."""
         w = tools / 'perl'
@@ -303,14 +303,14 @@ with tempfile.TemporaryDirectory(prefix='mercury-transfer-') as temp:
     team_b = (c / 'state/team.json').read_bytes()
     runtime = craft(minimal + [d('collab/state'), reg('collab/state/team.json', team_b), reg('collab/state/workflow.json', wf),
                                reg('collab/state/active-plan', b'plan-one\n'), d('collab/state/plans'), reg('collab/state/plans/plan-one.state.tsv', b'step\trunning\n'),
-                               d('collab/state/inbox'), reg('collab/state/inbox/w.md', b'wake'), reg('collab/state/conversations.tsv', b'n\tcodex\n'),
+                               d('collab/state/inbox'), reg('collab/state/inbox/w.md', b'wake'), reg('collab/state/conversations.tsv', b'n\tjaiharness\n'),
                                d('collab/locks'), reg('collab/locks/x.lock.md', b'claim'),
-                               reg('collab/HANDOFF.md', b'protocol_version: 1\ntask_id: task-one\nfrom: codex\nto: claude-code\nstatus: needs-validation\nupdated: one\n')])
+                               reg('collab/HANDOFF.md', b'protocol_version: 1\ntask_id: task-one\nfrom: jaiharness\nto: claude-code\nstatus: needs-validation\nupdated: one\n')])
     f = t / 'runtime.tar'; f.write_bytes(runtime)
     q = mercury('bob', 'project', 'import', str(f), '--id', 'crafted', '--repo', str(bob / 'projects/crafted'))
     cr = bh / 'projects/crafted'
     check('R4 crafted runtime archive imports without its runtime state', q.returncode == 0 and (cr / 'state/team.json').is_file() and not any((cr / x).exists() for x in ('state/workflow.json', 'state/active-plan', 'state/plans', 'state/inbox', 'state/conversations.tsv', 'locks/x.lock.md')), (q.stdout, q.stderr))
-    for a in [('boot',), ('ready', 'codex'), ('ready', 'claude-code')]:
+    for a in [('boot',), ('ready', 'jaiharness'), ('ready', 'claude-code')]:
         r = workflow('bob', cr, 'l-crafted', a[0], agent=a[1] if len(a) > 1 else None); assert r.returncode == 0, (a, r.stderr)
     st = json.loads(workflow('bob', cr, 'l-crafted', 'status').stdout)
     check('R4 crafted automatic authorization cannot resume', st['phase'] != 'active' and (st.get('notice') or {}).get('kind') != 'continue' and workflow('bob', cr, 'l-crafted', 'gate', 'task-one').returncode != 0, st)

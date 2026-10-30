@@ -18,7 +18,7 @@ use JSON::PP ();
 use POSIX qw(setsid WNOHANG);
 use Sys::Hostname qw(hostname);
 use Time::HiRes qw(time sleep clock_gettime CLOCK_MONOTONIC);
-@ARGV==2 || @ARGV==7 or die "usage: mercury-panel COLLAB PROJECT_ID [SESSION CLAUDE_PANE CODEX_PANE LIVE_DIR LAUNCH_ID]\n";
+@ARGV==2 || @ARGV==7 or die "usage: mercury-panel COLLAB PROJECT_ID [SESSION CLAUDE_PANE JAIHARNESS_PANE LIVE_DIR LAUNCH_ID]\n";
 my @binding=@ARGV;
 $binding[0] =~ m{^/} && $binding[1] =~ /^[a-z0-9][a-z0-9-]{0,39}$/ or die "invalid panel binding\n";
 binmode STDOUT, ':encoding(UTF-8)';STDOUT->autoflush(1);
@@ -166,9 +166,9 @@ sub render {
  my $d=$s->{delivery}||{label=>'NOT RECORDED',tone=>'muted'};
  my @workflow=$paired->($stage_parts,[piece('HANDOFF ','muted'),piece("$arrow ".$d->{label},$tone->($d->{tone}))]);
  my @agent_parts;
- for my $a (qw(codex claude-code)) {
+ for my $a (qw(jaiharness claude-code)) {
   my $health=$agents->{$a}||{label=>'NOT OBSERVED',tone=>'muted'};
-  push @agent_parts,[piece("$dot ",$tone->($health->{tone})),piece($a eq 'codex'?'CODEX ':'CLAUDE '),piece(($roles->{$a}//'UNASSIGNED').' ','muted'),piece($health->{label},$tone->($health->{tone}))];
+  push @agent_parts,[piece("$dot ",$tone->($health->{tone})),piece($a eq 'jaiharness'?'JAI ':'CLAUDE '),piece(($roles->{$a}//'UNASSIGNED').' ','muted'),piece($health->{label},$tone->($health->{tone}))];
  }
  my @team=$paired->(@agent_parts);
  if(($ui->{sel}//'') =~ /^team:(\d+)$/ && defined $ui->{pending} && defined $team[$1]) {
@@ -243,16 +243,16 @@ sub run_control {
 sub run_team {return run_control('mercury-team',@_)}
 sub first_line {my $t=clean((grep {/\S/} split /\n/,$_[0]//'')[0]//'unavailable');$t =~ s/^mercury team:\s*//;return $t}
 sub say_notice {my($label,$tone,$detail,$secs)=@_;$notice={label=>$label,tone=>$tone,detail=>$detail//'',until=>time()+($secs//8)}}
-my %role_text=(codex=>'Codex leads, Claude reviews','claude-code'=>'Claude leads, Codex reviews',unassigned=>'No lead or reviewer (unassigned)',
- 'single-codex'=>'Single: Codex','single-claude-code'=>'Single: Claude',dual=>'Dual agents');
+my %role_text=(jaiharness=>'Jaiharness leads, Claude reviews','claude-code'=>'Claude leads, Jaiharness reviews',unassigned=>'No lead or reviewer (unassigned)',
+ 'single-jaiharness'=>'Single: Jaiharness','single-claude-code'=>'Single: Claude',dual=>'Dual agents');
 my %controls=(team=>{
- options=>[qw(codex claude-code unassigned)], text=>\%role_text, done=>'ROLES UPDATED',
+ options=>[qw(jaiharness claude-code unassigned)], text=>\%role_text, done=>'ROLES UPDATED',
  begin=>sub{my ($rc,$out)=run_team('status');my $t=$rc==0?eval{$json->decode($out)}:undef;
   return (undef,first_line($out)) unless ref($t) eq 'HASH' && ($t->{project_id}//'') eq $binding[1] && defined($t->{revision});
   my $now=($t->{phase}//'') eq 'formed'?$t->{lead}:($t->{phase}//'') eq 'unassigned'?'unassigned':'';
-  my $lead=($t->{lead}//'') =~ /^(codex|claude-code)$/?$t->{lead}:'claude-code';my $peer=$lead eq 'codex'?'claude-code':'codex';
+  my $lead=($t->{lead}//'') =~ /^(jaiharness|claude-code)$/?$t->{lead}:'claude-code';my $peer=$lead eq 'jaiharness'?'claude-code':'jaiharness';
   $now='single-'.$t->{active_agent} if ($t->{work_mode}//'dual') eq 'single';
-  return ({current=>$now,revision=>$t->{revision},options=>['codex','claude-code','single-'.$lead,'single-'.$peer,'dual','unassigned']},'')},
+  return ({current=>$now,revision=>$t->{revision},options=>['jaiharness','claude-code','single-'.$lead,'single-'.$peer,'dual','unassigned']},'')},
  apply=>sub{my ($c,$v)=@_;my $value=$v;my $verb=$value =~ s/^single-// || $value eq 'dual'?'mode':'set';
   my ($rc,$out)=run_team($verb,$value,'--expect-revision',$c->{revision},'--operator-request',"Operator changed assignment from the Mercury dashboard: $role_text{$v}.");
   return $rc==0?(1,"$role_text{$v}; Mercury will prompt both agents"):(0,first_line($out))},

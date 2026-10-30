@@ -5,7 +5,7 @@
 actor	operator	-	*	the human Operator
 actor	mercury	-	*	Mercury itself (launcher, coordinator, collectors)
 actor	claude-code	-	*	the Claude Code agent
-actor	codex	-	*	the codex agent
+actor	jaiharness	-	*	the jaiharness agent
 actor	tool	-	*	a tool or process acting for an agent (subagent, hook)
 actor	unknown	-	*	origin not established
 kind	operator-prompt	-	-	text the Operator typed to an agent, admitted only with positive evidence of human authorship (a Mercury Operator-prompt marker or a native field identifying human input); without it the text is agent-input
@@ -98,7 +98,7 @@ coverage	immutable-record	-	-	file written once
 coverage	observed-snapshot	-	-	mutable file captured when observed; not every version
 coverage	producer-journal	-	-	record appended by Mercury at the moment of the transition
 source-kind	claude-jsonl	-	-	Claude Code session JSONL
-source-kind	codex-rollout	-	-	codex session rollout JSONL
+source-kind	jaiharness-rollout	-	-	jaiharness session rollout JSONL
 source-kind	mercury-journal	-	-	Mercury producer journal
 source-kind	mercury-inbox	-	-	Mercury inbox prompt file
 source-kind	dispatch-log	-	-	state/live/dispatch.log

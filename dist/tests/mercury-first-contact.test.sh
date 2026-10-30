@@ -22,7 +22,7 @@ for candidate in /usr/bin/true /bin/true "$TRUE"; do
 done
 [ -n "$TRUE_EXEC" ] || TRUE_EXEC="$TRUE"
 # 2026-09-22 — protocol_version: 1: copied-home smoke must not depend on installed agent CLIs.
-export MERCURY_CLAUDE_BIN="${MERCURY_CLAUDE_BIN:-$TRUE_EXEC}" MERCURY_CODEX_BIN="${MERCURY_CODEX_BIN:-$TRUE_EXEC}"
+export MERCURY_CLAUDE_BIN="${MERCURY_CLAUDE_BIN:-$TRUE_EXEC}" MERCURY_JAIHARNESS_BIN="${MERCURY_JAIHARNESS_BIN:-$TRUE_EXEC}"
 pass=0 fail=0 skipn=0
 ok() { printf 'PASS %s\n' "$1"; pass=$((pass+1)); }
 no() { printf 'FAIL %s\n  %s\n' "$1" "${2:-}"; fail=$((fail+1)); }
@@ -118,7 +118,7 @@ grep -q '^project=Mercury$' <<<"$out" \
   && grep -q '^project_name=Mercury$' <<<"$out" \
   && grep -q '^session=mercury-mercury$' <<<"$out" \
   && grep -q "^claude_dir=$self_dir$" <<<"$out" \
-  && grep -q "^codex_dir=$self_dir$" <<<"$out" \
+  && grep -q "^jaiharness_dir=$self_dir$" <<<"$out" \
   && ok T18-select-2-mercury-self-mode || no T18-select-2-mercury-self-mode "$out"
 [ -n "$self_dir" ] && [ -x "$self_dir/bin/mercury" ] && [ -d "$self_dir/templates" ] && [ -d "$self_dir/tests" ] \
   && [ -x "$self_dir/install.sh" ] \
@@ -187,7 +187,7 @@ grep -q '^project_name=#1 App$' <<<"$out" && grep -q '^first_contact=0$' <<<"$ou
 # T13: CRLF-edited registries should parse without carrying carriage returns into paths.
 CRLF_REG="$WORK/crlf-projects.tsv"
 printf 'CRLF\t%s\t%s\t%s\r\n' "$CA" "$WORK/rA" "$CA/project.md" > "$CRLF_REG"
-out="$(MERCURY_PROJECTS_FILE="$CRLF_REG" MERCURY_PROJECT_SELECT=3 MERCURY_LIVE_BIN="$TRUE" MERCURY_CLAUDE_BIN="$TRUE" MERCURY_CODEX_BIN="$TRUE" run --dry-run 2>/dev/null)"
+out="$(MERCURY_PROJECTS_FILE="$CRLF_REG" MERCURY_PROJECT_SELECT=3 MERCURY_LIVE_BIN="$TRUE" MERCURY_CLAUDE_BIN="$TRUE" MERCURY_JAIHARNESS_BIN="$TRUE" run --dry-run 2>/dev/null)"
 case "$out" in
   *$'\r'*) no T13-crlf-registry-cannot-override-record "$out" ;;
   *) grep -q "^project_brief=$CA/project.md$" <<<"$out" && ok T13-crlf-registry-cannot-override-record || no T13-crlf-registry-cannot-override-record "$out" ;;
@@ -206,7 +206,7 @@ if command -v tmux >/dev/null 2>&1; then
   AGENT_STUB="$WORK/agent-probe"
   {
     printf '#!/usr/bin/env bash\n'
-    printf 'case " $* " in *" debug prompt-input "*) exit 2;; esac\n'   # the launcher renders codex instructions through this verb
+    printf 'case " $* " in *" debug prompt-input "*) exit 2;; esac\n'   # the launcher renders jaiharness instructions through this verb
     printf 'env | sort >> %q\n' "$PROBE"
     printf 'printf "ARGS=%%s\\n" "$*" >> %q\n' "$PROBE"
   } > "$AGENT_STUB"
@@ -219,7 +219,7 @@ if command -v tmux >/dev/null 2>&1; then
     TMPDIR="$WORK/tmp" USER=mercury-test MERCURY_LAUNCH_CLAIM_WAIT_SECONDS=1 \
     MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" MERCURY_INIT_BIN="$ROOT/bin/mercury-init" \
     MERCURY_PROJECTS_FILE="$REG" MERCURY_PROJECT_SELECT=3 MERCURY_ATTACH=0 \
-    MERCURY_CLAUDE_BIN="$AGENT_STUB" MERCURY_CODEX_BIN="$AGENT_STUB" MERCURY_LIVE_BIN="$TRUE_EXEC" \
+    MERCURY_CLAUDE_BIN="$AGENT_STUB" MERCURY_JAIHARNESS_BIN="$AGENT_STUB" MERCURY_LIVE_BIN="$TRUE_EXEC" \
     "$MERC" --session "$SESSION" > "$WORK/t14-launch.log" 2>&1
   sleep 1
   "$T14_TMUX" -S "$T14_SOCK" kill-session -t "=$SESSION" >/dev/null 2>&1 || true
@@ -250,12 +250,14 @@ awk 'NR==3{print; print "tmux(){ case \"$1\" in has-session) return 1;; new-sess
 env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME \
   MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" MERCURY_INIT_BIN="$ROOT/bin/mercury-init" \
   MERCURY_PROJECTS_FILE="$REG" MERCURY_PROJECT_SELECT=3 MERCURY_ATTACH=0 \
-  MERCURY_CLAUDE_BIN="$TRUE_EXEC" MERCURY_CODEX_BIN="$TRUE_EXEC" MERCURY_LIVE_BIN="$TRUE_EXEC" \
+  MERCURY_CLAUDE_BIN="$TRUE_EXEC" MERCURY_JAIHARNESS_BIN="$TRUE_EXEC" MERCURY_LIVE_BIN="$TRUE_EXEC" \
   TMPDIR="$WORK/tmp" USER=mercury-test MERCURY_TEST_SK="$SK" bash "$MCOPY" --session t14b >/dev/null 2>&1
-# Both agent pane commands (line 1 = claude, line 2 = codex) must carry the selected project context.
+# Both agent pane commands (line 1 = claude, line 2 = jaiharness) must carry the selected project context.
+# The jaiharness CLI takes no prompt argument; its launch prompt waits in the collab's live dir.
+launch_payload() { sed -n "${1}p" "$2" | sed 's/\\//g'; [ "$1" != 2 ] || cat "$3/state/live/launch-prompt.jaiharness" 2>/dev/null; }
 t14b_ok=1
 for ln in 1 2; do
-  cmd="$(sed -n "${ln}p" "$SK")"; cmd_unesc="$(printf '%s' "$cmd" | sed 's/\\//g')"
+  cmd="$(sed -n "${ln}p" "$SK")"; cmd_unesc="$(launch_payload "$ln" "$SK" "$CA")"
   printf '%s' "$cmd" | grep -q "MERCURY_REPO=$WORK/rA" \
     && printf '%s' "$cmd" | grep -q "MERCURY_PROJECT_NAME=Alpha" \
     && ! printf '%s' "$cmd" | grep -Eq "MERCURY_PROJECT=|MERCURY_PROJECT_BRIEF=" \
@@ -269,7 +271,7 @@ else
   no T14b-commands-carry-project-context-both-agents "$(cat "$SK")"
 fi
 
-# T14c: same deterministic proof for SELF MODE (selection 2): BOTH generated agent commands (claude + codex)
+# T14c: same deterministic proof for SELF MODE (selection 2): BOTH generated agent commands (claude + jaiharness)
 # must export the Mercury workspace as the project, carry MERCURY_SELF=1, and state the Operator's
 # modify/learn-Mercury intent in the prompt. Reuses the T14b function-shim launcher copy and the T18
 # hermetic HOME.
@@ -277,11 +279,11 @@ SKS="$WORK/sendkeys-self.txt"; : > "$SKS"
 env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME \
   HOME="$SELF_HOME" MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" MERCURY_INIT_BIN="$ROOT/bin/mercury-init" \
   MERCURY_PROJECTS_FILE="$REG" MERCURY_PROJECT_SELECT=2 MERCURY_ATTACH=0 \
-  MERCURY_CLAUDE_BIN="$TRUE_EXEC" MERCURY_CODEX_BIN="$TRUE_EXEC" MERCURY_LIVE_BIN="$TRUE_EXEC" \
+  MERCURY_CLAUDE_BIN="$TRUE_EXEC" MERCURY_JAIHARNESS_BIN="$TRUE_EXEC" MERCURY_LIVE_BIN="$TRUE_EXEC" \
   TMPDIR="$WORK/tmp" USER=mercury-test MERCURY_TEST_SK="$SKS" bash "$MCOPY" >/dev/null 2>&1
 t14c_ok=1
 for ln in 1 2; do
-  cmd_unesc="$(sed -n "${ln}p" "$SKS" | sed 's/\\//g')"
+  cmd_unesc="$(launch_payload "$ln" "$SKS" "$SELF_HOME/.mercury/projects/mercury")"
   self_collab="$(printf '%s' "$cmd_unesc" | sed -n 's/.*MERCURY_HOME=\([^ ]*\).*/\1/p')"
   printf '%s' "$cmd_unesc" | grep -q "MERCURY_PROJECT_NAME=Mercury" \
     && printf '%s' "$cmd_unesc" | grep -q "MERCURY_SELF=1" \
@@ -307,7 +309,7 @@ t20_run() { # t20_run VAR=val... file -> launcher copy under the standard select
     TMPDIR="$WORK/tmp" USER=mercury-test \
     MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" MERCURY_INIT_BIN="$ROOT/bin/mercury-init" \
     MERCURY_PROJECTS_FILE="$REG" MERCURY_PROJECT_SELECT=3 MERCURY_ATTACH=0 \
-    MERCURY_CLAUDE_BIN="$TRUE_EXEC" MERCURY_CODEX_BIN="$TRUE_EXEC" MERCURY_LIVE_BIN="$TRUE_EXEC" \
+    MERCURY_CLAUDE_BIN="$TRUE_EXEC" MERCURY_JAIHARNESS_BIN="$TRUE_EXEC" MERCURY_LIVE_BIN="$TRUE_EXEC" \
     "$@"
 }
 
@@ -566,16 +568,16 @@ wout="$("${WHO[@]}" MERCURY_AGENT=claude-code MERCURY_HOME="$HOME/.mercury" MERC
 # Use here-strings in assertions: grep -q can close an echo pipe early under pipefail.
 # T30c2: whoami never derives the repo from cwd (first contact has none), reports the mode, and resolves
 # docs the collab lacks from the session's app tree.
-wout="$(cd "$WORK/rA" && "${WHO[@]}" MERCURY_AGENT=codex MERCURY_HOME="$HOME/.mercury" MERCURY_COLLAB="$CP" MERCURY_PROJECT_ID=pending MERCURY_APP="$ROOT" \
+wout="$(cd "$WORK/rA" && "${WHO[@]}" MERCURY_AGENT=jaiharness MERCURY_HOME="$HOME/.mercury" MERCURY_COLLAB="$CP" MERCURY_PROJECT_ID=pending MERCURY_APP="$ROOT" \
   MERCURY_FIRST_CONTACT=1 "$MERC" whoami 2>&1)"
 grep -q '^repo=$' <<<"$wout" && grep -q '^mode=first-contact$' <<<"$wout" \
   && grep -q "^startup=$ROOT/templates/workspace/generic/STARTUP.md$" <<<"$wout" \
   && grep -q "^protocol=$ROOT/templates/workspace/generic/PROTOCOL.md$" <<<"$wout" \
   && ok T30c2-whoami-no-cwd-repo-inference || no T30c2-whoami-no-cwd-repo-inference "$wout"
 # T30c3: whoami takes no arguments (a stray --help must not print a binding) and refuses a relative collab.
-"${WHO[@]}" MERCURY_AGENT=codex MERCURY_HOME="$CA" "$MERC" whoami --help >/dev/null 2>&1; [ $? = 2 ] \
+"${WHO[@]}" MERCURY_AGENT=jaiharness MERCURY_HOME="$CA" "$MERC" whoami --help >/dev/null 2>&1; [ $? = 2 ] \
   && ok T30c3-whoami-rejects-arguments || no T30c3-whoami-rejects-arguments
-(cd "$WORK" && "${WHO[@]}" MERCURY_AGENT=codex MERCURY_HOME=cA "$MERC" whoami >/dev/null 2>&1); [ $? = 2 ] \
+(cd "$WORK" && "${WHO[@]}" MERCURY_AGENT=jaiharness MERCURY_HOME=cA "$MERC" whoami >/dev/null 2>&1); [ $? = 2 ] \
   && ok T30c3-whoami-refuses-relative-collab || no T30c3-whoami-refuses-relative-collab
 # T30d: a state-only collab (no STARTUP.md, has PROTOCOL.md) is pointed at the app's copy; a collab WITH
 # STARTUP.md keeps its own; an EMPTY directory and a MISSING directory are still refused (pre-S0 parity).

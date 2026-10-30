@@ -147,7 +147,7 @@ verify_generic_tooling_group() {
 }
 
 verify_generic_absence_group() {
-  for path in "$APP_ROOT/HANDOFF.md" "$APP_ROOT/log" "$APP_ROOT/memory" "$APP_ROOT/notes" "$APP_ROOT/reviews" "$APP_ROOT/artifacts" "$APP_ROOT/state" "$APP_ROOT/projects" "$APP_ROOT/verification/BASELINE.md" "$APP_ROOT/tasks/BOARD.claude-code.md" "$APP_ROOT/tasks/BOARD.codex.md" "$APP_ROOT/local-profile"; do
+  for path in "$APP_ROOT/HANDOFF.md" "$APP_ROOT/log" "$APP_ROOT/memory" "$APP_ROOT/notes" "$APP_ROOT/reviews" "$APP_ROOT/artifacts" "$APP_ROOT/state" "$APP_ROOT/projects" "$APP_ROOT/verification/BASELINE.md" "$APP_ROOT/tasks/BOARD.claude-code.md" "$APP_ROOT/tasks/BOARD.jaiharness.md" "$APP_ROOT/local-profile"; do
     if [ -e "$path" ]; then
       fail "generic export contains live/profile path: $path"
     else

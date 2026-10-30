@@ -77,7 +77,7 @@ switch() {   # switch ACTION (disable | enable | status) — everything through 
           my $candidate = eval { $json->decode($bytes) };
           next unless ref $candidate eq "HASH" && defined $candidate->{collab} && !ref $candidate->{collab};
           my $ok = 1;
-          for my $key (qw(collab inbox codex_home)) {
+          for my $key (qw(collab inbox jaiharness_home)) {
             next unless exists $candidate->{$key};
             if (!defined $candidate->{$key} || ref $candidate->{$key} || !utf8::downgrade($candidate->{$key}, 1)) { $ok = 0; last }
           }
@@ -87,7 +87,7 @@ switch() {   # switch ACTION (disable | enable | status) — everything through 
           $r = $candidate; last;
         }
         next unless $r;
-        local $ENV{CODEX_HOME} = $r->{codex_home} if defined $r->{codex_home} && !ref $r->{codex_home} && $r->{codex_home} =~ m{\A/};
+        local $ENV{JAIHARNESS_HOME} = $r->{jaiharness_home} if defined $r->{jaiharness_home} && !ref $r->{jaiharness_home} && $r->{jaiharness_home} =~ m{\A/};
         $p{ $r->{collab} } = boundary_snapshot($r->{collab}, $store, (defined $r->{inbox} && !ref $r->{inbox} && length $r->{inbox} ? $r->{inbox} : undef));
         chdir $root or unsafe("cannot re-enter $store");
       }
@@ -266,7 +266,7 @@ live_entry() {   # register|unregister COLLAB PID [LAUNCH]: a running coordinato
     chdir $root or exit 3; mkdir "projects", 0700 unless lstat "projects";
     sysopen(my $pd, "projects", O_RDONLY | O_NOFOLLOW | $O_DIRECTORY) or exit 3; my @u = stat $pd; -d _ && $u[4] == $< && ($u[2] & 07777) == 0700 or exit 3; chdir $pd or exit 3;
     my $ptmp = ".$name.$$"; sysopen(my $pf, $ptmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600) or exit 3;
-    print {$pf} JSON::PP->new->ascii->canonical->encode({ collab => $collab, inbox => $inbox // "", codex_home => Cwd::abs_path($ENV{CODEX_HOME} // "$ENV{HOME}/.codex") // ($ENV{CODEX_HOME} // "$ENV{HOME}/.codex") }); close $pf or exit 3;
+    print {$pf} JSON::PP->new->ascii->canonical->encode({ collab => $collab, inbox => $inbox // "", jaiharness_home => Cwd::abs_path($ENV{JAIHARNESS_HOME} // "$ENV{HOME}/.jaiharness") // ($ENV{JAIHARNESS_HOME} // "$ENV{HOME}/.jaiharness") }); close $pf or exit 3;
     rename $ptmp, $name or exit 3;
   ' "$STORE" "$@"
 }

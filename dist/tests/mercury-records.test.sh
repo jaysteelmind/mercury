@@ -55,7 +55,7 @@ snapshot() { # full retention evidence: every path + file contents/modes (NUL-sa
 base() { # HOME-FIXTURE cmd... -> run under a hermetic HOME; the launcher's root is that HOME's default ($HOME/.mercury for a source app)
   local home="$1"; shift
   env -u MERCURY_HOME -u MERCURY_COLLAB -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_SOURCE_ROOT -u MERCURY_PROJECTS_FILE -u TMUX HOME="$home" USER=tester TMPDIR="$WORK/tmp" PATH="$tmuxdir:$PATH" \
-    MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1 MERCURY_CLAUDE_BIN=/bin/true MERCURY_CODEX_BIN=/bin/true MERCURY_LIVE_BIN=/bin/true MERCURY_ATTACH=0 MERCURY_LAUNCH_CLAIM_WAIT_SECONDS=0 "$@"; }
+    MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1 MERCURY_CLAUDE_BIN=/bin/true MERCURY_JAIHARNESS_BIN=/bin/true MERCURY_LIVE_BIN=/bin/true MERCURY_ATTACH=0 MERCURY_LAUNCH_CLAIM_WAIT_SECONDS=0 "$@"; }
 dry() { base "$1" "$TEST_SHELL" "$MERC" --select "$2" --dry-run 2>"$WORK/dry.err"; }
 field() { printf '%s\n' "$1" | awk -v k="$2=" 'index($0,k)==1{print substr($0,length(k)+1); exit}'; }
 # ---- a LEGACY home fixture (registry + collabs, as today) and a V2 home fixture (marker + records) ----
@@ -95,7 +95,7 @@ fi
 
 # ---- V2: the layout boundary — a legacy home keeps the registry; a v2 home reads records (created order; skips non-records) ----
 before="$(snapshot "$H1")"; out="$(dry "$H1" 3)"; rc=$?; [ "$rc" -eq 2 ] && grep -q "mercury migrate layout --dry-run" "$WORK/dry.err" && [ "$(snapshot "$H1")" = "$before" ] && ok V2-legacy-home-routes-to-migration || no V2-legacy-home-routes-to-migration "rc=$rc $(cat "$WORK/dry.err")"
-out="$(dry "$H2" 3)"; { [ "$(field "$out" collab)" = "$V2/projects/alpha" ] && [ "$(field "$out" project_id)" = alpha ] && [ "$(field "$out" project_name)" = Alpha ] && [ "$(field "$out" codex_dir)" = "$WORK/rA" ]; } && ok V2-v2-home-row-3-is-oldest-record || no V2-v2-home-row-3-is-oldest-record "$(printf '%s' "$out" | grep -E '^(collab|project_id|project_name|codex_dir)=' | tr '\n' ' ')"
+out="$(dry "$H2" 3)"; { [ "$(field "$out" collab)" = "$V2/projects/alpha" ] && [ "$(field "$out" project_id)" = alpha ] && [ "$(field "$out" project_name)" = Alpha ] && [ "$(field "$out" jaiharness_dir)" = "$WORK/rA" ]; } && ok V2-v2-home-row-3-is-oldest-record || no V2-v2-home-row-3-is-oldest-record "$(printf '%s' "$out" | grep -E '^(collab|project_id|project_name|jaiharness_dir)=' | tr '\n' ' ')"
 out="$(dry "$H2" 4)"; [ "$(field "$out" project_id)" = bravo ] && [ "$(field "$out" collab)" = "$V2/projects/bravo" ] && ok V2-v2-home-row-4-by-created-order || no V2-v2-home-row-4-by-created-order "$(field "$out" project_id)"
 menu="$(base "$H2" "$TEST_SHELL" "$MERC" --dry-run 2>&1 >/dev/null)"   # the menu text renders only without an argv selector
 { printf '%s' "$menu" | grep -q '  3\. Alpha' && printf '%s' "$menu" | grep -q '  4\. Bravo' && ! printf '%s' "$menu" | grep -qi 'oldarchive\|zulu\|empty-claim' && printf '%s' "$menu" | grep -qi 'broken'; } && ok V2-menu-lists-records-skips-archives-staging-claims-reports-invalid || no V2-menu-lists-records-skips-archives-staging-claims-reports-invalid "$(printf '%s' "$menu" | grep -E '^  ' | tr '\n' '|')"
@@ -113,7 +113,7 @@ rm -f "$H2/.config/mercury/projects.tsv"
 mkdir -p "$WORK/rNew" "$WORK/rNew2"; before_cfg="$(snapshot "$H2/.config")"
 out="$(base "$H2" "$TEST_SHELL" "$MERC" add-project "New Project" "$WORK/rNew" 2>&1)"; rc=$?
 REC="$V2/projects/new-project/project.md"
-{ [ "$rc" -eq 0 ] && [ -f "$REC" ] && grep -q '^project_id: new-project$' "$REC" && grep -q "^repo_dir: $WORK/rNew$" "$REC" && [ -f "$V2/projects/new-project/HANDOFF.md" ] && [ -f "$V2/projects/new-project/memory/INDEX.codex.md" ] && [ ! -e "$V2/projects/new-project/bin" ] && [ ! -e "$V2/projects/new-project/tests" ] && [ "$(snapshot "$H2/.config")" = "$before_cfg" ]; } \
+{ [ "$rc" -eq 0 ] && [ -f "$REC" ] && grep -q '^project_id: new-project$' "$REC" && grep -q "^repo_dir: $WORK/rNew$" "$REC" && [ -f "$V2/projects/new-project/HANDOFF.md" ] && [ -f "$V2/projects/new-project/memory/INDEX.jaiharness.md" ] && [ ! -e "$V2/projects/new-project/bin" ] && [ ! -e "$V2/projects/new-project/tests" ] && [ "$(snapshot "$H2/.config")" = "$before_cfg" ]; } \
   && ok V3-add-project-2-args-writes-record-and-baseline-only || no V3-add-project-2-args-writes-record-and-baseline-only "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-140) $(ls "$V2/projects/new-project" 2>/dev/null | tr '\n' ' ')"
 printf '%s' "$out" | grep -q "$V2/projects/new-project" && ok V3-registration-reports-actual-collab || no V3-registration-reports-actual-collab "$(printf '%s' "$out" | head -n 1 | cut -c1-140)"
 out="$(dry "$H2" 5)"; [ "$(field "$out" project_id)" = new-project ] && [ "$(field "$out" collab)" = "$V2/projects/new-project" ] && ok V3-new-record-selectable-from-menu || no V3-new-record-selectable-from-menu "$(field "$out" project_id)"
@@ -182,7 +182,7 @@ out="$(base "$H2" "$TEST_SHELL" "$MERC" import "$DOS" 2>&1)"; rc=$?
   && ok V4-import-v2-ignores-collab-dir-reports-record || no V4-import-v2-ignores-collab-dir-reports-record "rc=$rc $(printf '%s' "$out" | tail -n 2 | tr '\n' ' ' | cut -c1-200)"
 
 # ---- V5: session archives move to sessions/; legacy projects/ archives stay listed and restorable; the record tree is never mistaken for archives ----
-SC="$H1/cA"; mkdir -p "$WORK/live5"; printf 'task_id: fx5\nfrom: claude-code\nto: codex\nstatus: ready\nupdated: 2026-01-01T00:00:00Z\n' > "$SC/HANDOFF.md"
+SC="$H1/cA"; mkdir -p "$WORK/live5"; printf 'task_id: fx5\nfrom: claude-code\nto: jaiharness\nstatus: ready\nupdated: 2026-01-01T00:00:00Z\n' > "$SC/HANDOFF.md"
 mkdir -p "$SC/projects/20260101-000000-legacyarch"; printf '# Mercury session archive\nprotocol_version: 1\nsession_id: 20260101-000000-legacyarch\ncreated: 2026-01-01\nkind: partial\nparked_task_id: old\nparked_handoff_status: ready\n' > "$SC/projects/20260101-000000-legacyarch/manifest.md"
 out="$(env HOME="$H1" MERCURY_HOME="$SC" MERCURY_COLLAB="$SC" MERCURY_LIVE_DIR="$WORK/live5" MERCURY_DOCTOR_BIN=/bin/true MERCURY_MEMORY_BIN=/bin/true "$TEST_SHELL" "$SESS" archive --name nsmove 2>&1)"; rc=$?
 sid="$(ls -1 "$SC/sessions" 2>/dev/null | grep -- '-nsmove$' | head -n 1)"
@@ -211,7 +211,7 @@ printf '# mercury projects\nLegacy Row\t%s\t%s\t\n' "$H2/legacy-collab" "$WORK/r
 out="$(base "$H2" env MERCURY_HOME="$V2" MERCURY_COLLAB="$V2" "$TEST_SHELL" "$DOC" 2>&1)"
 printf '%s' "$out" | grep -qi 'WARN.*legacy\|WARN.*registry' && ok V7-doctor-warns-legacy-registry-in-v2-home || no V7-doctor-warns-legacy-registry-in-v2-home "$(printf '%s' "$out" | grep -i 'registry' | head -n 2 | tr '\n' '|')"
 
-# ---- V8 (codex R1): every input field validated before any write; a registered home still classifies and builds ----
+# ---- V8 (jaiharness R1): every input field validated before any write; a registered home still classifies and builds ----
 H5="$WORK/home5"; mkdir -p "$H5"; base "$H5" "$TEST_SHELL" "$INIT" "$H5/.mercury" --layout v2 >/dev/null 2>&1; V5="$H5/.mercury"
 mkdir -p "$WORK/bad newline
 repo" "$WORK/bad	tab" "$WORK/rOk"
@@ -231,7 +231,7 @@ rm -rf "$WORK/build5"; mkdir -p "$WORK/build5"; out="$(base "$H5" "$TEST_SHELL" 
 [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q 'BUILD PASS' && ok V8-registered-home-builds || no V8-registered-home-builds "rc=$rc $out"
 [ -f "$V5/.mercury-home.lock" ] && ok V8-persistent-lock-retained-not-unlinked || no V8-persistent-lock-retained-not-unlinked
 
-# ---- V9 (codex R2): one strict interpretation, used by whoami and both doctor modes ----
+# ---- V9 (jaiharness R2): one strict interpretation, used by whoami and both doctor modes ----
 vt2() { (cd "$WORK" && env -i HOME="$H2" PATH="$PATH" MERCURY_HOME=/poisoned/alias "$TEST_SHELL" -c 'source "$1"; mercury_project_validate "$2"' _ "$LIB" "$3" >"$WORK/v.out" 2>&1); printf '%s' "$?"; }
 rf() { (cd "$WORK" && env -i HOME="$H2" PATH="$PATH" MERCURY_HOME=/poisoned/alias "$TEST_SHELL" -c 'source "$1"; mercury_project_field "$2" "$3"' _ "$LIB" "$2" "$3" 2>/dev/null); }
 mkdir -p "$H2/repo" "$V2/repo-in-home"
@@ -248,7 +248,7 @@ mkrecord "$V2/projects/badtime" badtime BadTime "$WORK/rA" "yesterday"; [ "$(vt2
 mkdir -p "$V2/projects/wsline"; printf 'protocol_version: 1\nrecord: project\nproject_id: wsline\nproject_name: WS\nstate: ready\nrepo_dir: %s\ncreated: 2026-09-06T00:00:00Z\ncreated_by: add-project\nfinalized: 2026-09-06T00:00:00Z\n   \nproject_id: BODY-NOT-HEADER\nbody text\n' "$WORK/rA" > "$V2/projects/wsline/project.md"
 [ "$(vt2 _ _ "$V2/projects/wsline")" = 0 ] && [ "$(rf _ "$V2/projects/wsline/project.md" project_id)" = wsline ] && ok V9-whitespace-line-ends-header-for-reader-and-validator || no V9-whitespace-line-ends-header-for-reader-and-validator "vt=$(vt2 _ _ "$V2/projects/wsline") field=$(rf _ "$V2/projects/wsline/project.md" project_id) $(cat "$WORK/v.out" | head -n 1)"; rm -rf "$V2/projects/wsline"
 # whoami refuses an invalid v2 record (fail closed), reports a legacy record as legacy, and uses the shared reader
-out="$(base "$H2" env MERCURY_AGENT=codex MERCURY_HOME="$V2" MERCURY_COLLAB="$V2/projects/broken" MERCURY_PROJECT_ID=broken "$TEST_SHELL" "$MERC" whoami 2>&1)"; rc=$?
+out="$(base "$H2" env MERCURY_AGENT=jaiharness MERCURY_HOME="$V2" MERCURY_COLLAB="$V2/projects/broken" MERCURY_PROJECT_ID=broken "$TEST_SHELL" "$MERC" whoami 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && printf '%s' "$out" | grep -qi 'invalid\|duplicate' && ok V9-whoami-refuses-invalid-record || no V9-whoami-refuses-invalid-record "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
 # doctor validates records exactly once in generic mode and once in local mode
 out="$(base "$H2" env MERCURY_HOME="$V2" MERCURY_COLLAB="$V2" "$TEST_SHELL" "$DOC" 2>&1)"; g="$(printf '%s\n' "$out" | grep -c 'record\.alpha')"
@@ -257,7 +257,7 @@ out="$(base "$H2" env MERCURY_HOME="$V2" MERCURY_COLLAB="$V2" MERCURY_DOCTOR_MOD
 # import writes a valid origin and the agreed body contract
 grep -q '^created_by: import$' "$V2/projects/imported-one/project.md" && grep -q '^## Rules$' "$V2/projects/imported-one/project.md" && grep -q '^## Rules$' "$V2/projects/new-project/project.md" && ok V9-record-origin-and-rules-contract || no V9-record-origin-and-rules-contract "$(grep '^created_by' "$V2/projects/imported-one/project.md")"
 
-# ---- V10 (codex R3): a v2 launch binds ROOT and COLLAB separately; the docs route resolves; registration guidance is layout-aware ----
+# ---- V10 (jaiharness R3): a v2 launch binds ROOT and COLLAB separately; the docs route resolves; registration guidance is layout-aware ----
 reset_launch; out="$(base "$H2" "$TEST_SHELL" "$MERC" --select 3 2>&1)"; rc=$?
 { [ "$rc" -eq 0 ] && [ "$(pane_argv 1 | assignment MERCURY_HOME)" = "$V2" ] && [ "$(pane_argv 1 | assignment MERCURY_COLLAB)" = "$V2/projects/alpha" ] && [ "$(pane_argv 2 | assignment MERCURY_HOME)" = "$V2" ] && [ "$(live_argv | assignment MERCURY_HOME)" = "$V2" ] && [ "$(live_argv | assignment MERCURY_COLLAB)" = "$V2/projects/alpha" ] && grep -qx "MERCURY_HOME=$V2" "$TSESS" && grep -qx "MERCURY_COLLAB=$V2/projects/alpha" "$TSESS"; } \
   && ok V10-v2-launch-emits-root-and-collab-split || no V10-v2-launch-emits-root-and-collab-split "rc=$rc pane HOME=$(pane_argv 1 | assignment MERCURY_HOME) COLLAB=$(pane_argv 1 | assignment MERCURY_COLLAB) live HOME=$(live_argv | assignment MERCURY_HOME)"
@@ -274,7 +274,7 @@ reset_launch; out="$(base "$H1" "$TEST_SHELL" "$MERC" --select 0 2>&1)"; rc=$?
 reset_launch; out="$(base "$H1" "$TEST_SHELL" "$MERC" --select 3 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && [ ! -s "$TSK" ] && [ ! -s "$TSESS" ] && ok V10-legacy-project-launch-refused-before-tmux || no V10-legacy-project-launch-refused-before-tmux "rc=$rc $out"
 
-# ---- V11 (codex R4): supported non-selectable states are visible; the home boundary and self record are validated; doctor self from the explicit ROOT ----
+# ---- V11 (jaiharness R4): supported non-selectable states are visible; the home boundary and self record are validated; doctor self from the explicit ROOT ----
 mkrecord "$V2/projects/needsrepo" needsrepo NeedsRepo "" 2026-09-07T00:00:00Z needs-repo; sed -i 's/^created_by: fixture$/created_by: add-project/' "$V2/projects/needsrepo/project.md"
 menu="$(base "$H2" "$TEST_SHELL" "$MERC" --dry-run 2>&1 >/dev/null)"
 printf '%s' "$menu" | grep -q 'needsrepo' && printf '%s' "$menu" | grep -qi 'needs repo' && ! printf '%s' "$menu" | grep -qE '^  [0-9]+\. NeedsRepo' && ok V11-needs-repo-record-visible-unnumbered || no V11-needs-repo-record-visible-unnumbered "$(printf '%s' "$menu" | grep -i 'needs' | head -n 2 | tr '\n' '|')"
@@ -294,7 +294,7 @@ printf '%s' "$out" | grep -q "collab=$H7/other/projects/mercury" && ! printf '%s
 out="$(base "$H7" env MERCURY_HOME="$H7/other" MERCURY_COLLAB="$H7/other" MERCURY_PROJECTS_FILE="$H7/none.tsv" "$TEST_SHELL" "$DOC" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q 'PASS records.home' && printf '%s' "$out" | grep -q 'PASS record.mercury' && ok V11-doctor-complete-v2-home-passes || no V11-doctor-complete-v2-home-passes "rc=$rc $(printf '%s' "$out" | grep 'FAIL' | head -n 2 | tr '\n' '|')"
 
-# ---- V12 (codex R5): import dry-run runs the same preflight as registration ----
+# ---- V12 (jaiharness R5): import dry-run runs the same preflight as registration ----
 mkdos() { cat > "$1" <<EOF
 mercury_transfer_version: 1
 project_name: $2
@@ -351,7 +351,7 @@ out="$(base "$H2" "$TEST_SHELL" "$MERC" add-project "Stuck" "$WORK/rStuck" 2>&1)
 [ "$rc" -eq 2 ] && printf '%s' "$out" | grep -q 'already claimed' && [ "$(snapshot "$V2")" = "$before" ] && ok V12-interrupted-claim-named-and-retained || no V12-interrupted-claim-named-and-retained "rc=$rc $(printf '%s' "$out" | head -n 1 | cut -c1-120)"
 rm -rf "$V2/projects/stuck" "$V2/projects/.stage-stuck.AbCdEf"
 
-# ---- V14 (codex RC1): the document routes are BINDINGS - inherited or stale-server values never win, selected values do ----
+# ---- V14 (jaiharness RC1): the document routes are BINDINGS - inherited or stale-server values never win, selected values do ----
 mkdir -p "$WORK/foreign"; printf 'Foreign operating document\n' > "$WORK/foreign/startup.md"; printf 'Foreign protocol\n' > "$WORK/foreign/protocol.md"
 reset_launch; out="$(base "$H2" env MERCURY_STARTUP_DOC="$WORK/foreign/startup.md" MERCURY_PROTOCOL_DOC="$WORK/foreign/protocol.md" MERCURY_FORENSICS=0 "$TEST_SHELL" "$MERC" --select 3 2>&1)"; rc=$?
 want_s="$ROOT/templates/workspace/generic/STARTUP.md"; want_p="$ROOT/templates/workspace/generic/PROTOCOL.md"
@@ -362,12 +362,12 @@ want_s="$ROOT/templates/workspace/generic/STARTUP.md"; want_p="$ROOT/templates/w
   && ok V14-doc-routes-in-the-scrub-list || no V14-doc-routes-in-the-scrub-list "$(pane_argv 1 | sed -n '/^-u$/{n;p;}' | tr '\n' ' ' | cut -c1-200)"
 # a new selection from an already bound pane (every binding name inherited) plus stale server globals
 printf 'MERCURY_STARTUP_DOC=%s\nMERCURY_PROTOCOL_DOC=%s\nMERCURY_COLLAB=%s\n' "$WORK/foreign/startup.md" "$WORK/foreign/protocol.md" "$WORK/foreign" > "$WORK/tmux.globals"
-reset_launch; out="$(base "$H2" env MTEST_TMUX_GLOBALS="$WORK/tmux.globals" MERCURY_STARTUP_DOC="$WORK/foreign/startup.md" MERCURY_PROTOCOL_DOC="$WORK/foreign/protocol.md" MERCURY_HOME="$WORK/foreign" MERCURY_COLLAB="$WORK/foreign" MERCURY_PROJECT_ID=foreign MERCURY_PROJECT_NAME=Foreign MERCURY_AGENT=codex MERCURY_SELF=1 "$TEST_SHELL" "$MERC" --select 3 2>&1)"; rc=$?
+reset_launch; out="$(base "$H2" env MTEST_TMUX_GLOBALS="$WORK/tmux.globals" MERCURY_STARTUP_DOC="$WORK/foreign/startup.md" MERCURY_PROTOCOL_DOC="$WORK/foreign/protocol.md" MERCURY_HOME="$WORK/foreign" MERCURY_COLLAB="$WORK/foreign" MERCURY_PROJECT_ID=foreign MERCURY_PROJECT_NAME=Foreign MERCURY_AGENT=jaiharness MERCURY_SELF=1 "$TEST_SHELL" "$MERC" --select 3 2>&1)"; rc=$?
 { [ "$rc" -eq 0 ] && [ "$(pane_argv 1 | effective MERCURY_STARTUP_DOC)" = "$want_s" ] && [ "$(pane_argv 2 | effective MERCURY_PROTOCOL_DOC)" = "$want_p" ] && [ "$(pane_argv 1 | effective MERCURY_HOME)" = "$V2" ] && [ "$(pane_argv 1 | effective MERCURY_COLLAB)" = "$V2/projects/alpha" ] && [ "$(pane_argv 2 | effective MERCURY_SELF)" = "" ] && grep -qx "MERCURY_STARTUP_DOC=$want_s" "$TSESS" && grep -qx "MERCURY_PROTOCOL_DOC=$want_p" "$TSESS"; } \
   && ok V14-new-selection-from-bound-pane-with-stale-server-binds-selected-docs || no V14-new-selection-from-bound-pane-with-stale-server-binds-selected-docs "rc=$rc STARTUP=$(pane_argv 1 | effective MERCURY_STARTUP_DOC) HOME=$(pane_argv 1 | effective MERCURY_HOME) SELF=[$(pane_argv 2 | effective MERCURY_SELF)]"
 rm -f "$WORK/tmux.globals"
 
-# ---- V15 (codex RC2): init/repair publish only validated state and preserve every existing or late-created destination ----
+# ---- V15 (jaiharness RC2): init/repair publish only validated state and preserve every existing or late-created destination ----
 H8="$WORK/home8"; mkdir -p "$H8"; nl_home="$H8/bad
 home"
 out="$(base "$H8" "$TEST_SHELL" "$INIT" "$nl_home" --layout v2 2>&1)"; rc=$?
@@ -396,20 +396,20 @@ rm -f "$SELF9/project.md"; before="$(snapshot "$H9/.mercury")"
 out="$(base "$H9" "$TEST_SHELL" "$INIT" "$H9/.mercury" --layout v2 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ -f "$SELF9/project.md" ] && [ "$(printf '%s\n' "$(snapshot "$H9/.mercury")" | grep -v 'projects/mercury/project.md')" = "$(printf '%s\n' "$before" | grep -v 'projects/mercury/project.md')" ] && ok V15-ordinary-repair-control-writes-only-the-record || no V15-ordinary-repair-control-writes-only-the-record "rc=$rc"
 rm -rf "$SELF9"; before="$(snapshot "$H9/.mercury")"; out="$(base "$H9" "$TEST_SHELL" "$INIT" "$H9/.mercury" --layout v2 2>&1)"; rc=$?
-[ "$rc" -eq 0 ] && [ -f "$SELF9/project.md" ] && [ -f "$SELF9/HANDOFF.md" ] && [ -f "$SELF9/memory/INDEX.codex.md" ] && ok V15-repair-recreates-absent-self-collab-with-baseline || no V15-repair-recreates-absent-self-collab-with-baseline "rc=$rc"
+[ "$rc" -eq 0 ] && [ -f "$SELF9/project.md" ] && [ -f "$SELF9/HANDOFF.md" ] && [ -f "$SELF9/memory/INDEX.jaiharness.md" ] && ok V15-repair-recreates-absent-self-collab-with-baseline || no V15-repair-recreates-absent-self-collab-with-baseline "rc=$rc"
 # the repair takes the home lock: a held lock refuses it with zero writes
 rm -f "$SELF9/project.md"; before="$(snapshot "$H9/.mercury")"
 perl -MFcntl=:flock,F_SETFD -e 'open(my $f,">>",$ARGV[0]) or die; flock($f,LOCK_EX) or die; fcntl($f,F_SETFD,0) or die; exec(@ARGV[1..$#ARGV]) ' "$H9/.mercury/.mercury-home.lock" "$TEST_SHELL" -c 'exec "$@"' _ env HOME="$H9" PATH="$PATH" MERCURY_DISABLE_LOCAL_PROFILE=1 "$TEST_SHELL" "$INIT" "$H9/.mercury" --layout v2 > "$WORK/locked.out" 2>&1; rc=$?
 [ "$rc" -ne 0 ] && grep -qi 'holds\|lock' "$WORK/locked.out" && [ "$(snapshot "$H9/.mercury")" = "$before" ] && ok V15-repair-refused-while-home-lock-held || no V15-repair-refused-while-home-lock-held "rc=$rc $(tail -n 1 "$WORK/locked.out" | cut -c1-120)"
 
-# ---- V16 (codex RC3): a v2 binding needs a present, valid record; an unsupported marker is never current v2 for writes ----
+# ---- V16 (jaiharness RC3): a v2 binding needs a present, valid record; an unsupported marker is never current v2 for writes ----
 saved="$(cat "$V2/projects/alpha/project.md")"; rm -f "$V2/projects/alpha/project.md"
-out="$(base "$H2" env MERCURY_AGENT=codex MERCURY_HOME="$V2" MERCURY_COLLAB="$V2/projects/alpha" MERCURY_PROJECT_ID=alpha MERCURY_PROJECT_NAME="Old Alpha" MERCURY_REPO="$WORK/rA" MERCURY_APP="$ROOT" "$TEST_SHELL" "$MERC" whoami 2>&1)"; rc=$?
+out="$(base "$H2" env MERCURY_AGENT=jaiharness MERCURY_HOME="$V2" MERCURY_COLLAB="$V2/projects/alpha" MERCURY_PROJECT_ID=alpha MERCURY_PROJECT_NAME="Old Alpha" MERCURY_REPO="$WORK/rA" MERCURY_APP="$ROOT" "$TEST_SHELL" "$MERC" whoami 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && printf '%s' "$out" | grep -qi 'record' && ! printf '%s' "$out" | grep -q 'record_source=launch-env' && ok V16-whoami-refuses-missing-v2-record || no V16-whoami-refuses-missing-v2-record "rc=$rc $(printf '%s' "$out" | grep 'record_source\|mercury:' | head -n 1 | cut -c1-120)"
 printf '%s\n' "$saved" > "$V2/projects/alpha/project.md"
-out="$(base "$H2" env MERCURY_AGENT=codex MERCURY_HOME="$V2" MERCURY_COLLAB="$V2/projects/mercury" MERCURY_PROJECT_ID=bootstrap MERCURY_FIRST_CONTACT=1 MERCURY_APP="$ROOT" "$TEST_SHELL" "$MERC" whoami 2>&1)"; rc=$?
+out="$(base "$H2" env MERCURY_AGENT=jaiharness MERCURY_HOME="$V2" MERCURY_COLLAB="$V2/projects/mercury" MERCURY_PROJECT_ID=bootstrap MERCURY_FIRST_CONTACT=1 MERCURY_APP="$ROOT" "$TEST_SHELL" "$MERC" whoami 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && printf "%s" "$out" | grep -qi "record" && ok V16-bootstrap-binding-no-longer-exempt || no V16-bootstrap-binding-no-longer-exempt "rc=$rc $out"
-out="$(base "$H1" env MERCURY_PROJECTS_FILE="$H1/.config/mercury/projects.tsv" MERCURY_AGENT=codex MERCURY_HOME="$H1/cA" MERCURY_COLLAB="$H1/cA" MERCURY_PROJECT_ID=alpha MERCURY_PROJECT_NAME=Alpha MERCURY_REPO="$WORK/rA" MERCURY_APP="$ROOT" "$TEST_SHELL" "$MERC" whoami 2>&1)"; rc=$?
+out="$(base "$H1" env MERCURY_PROJECTS_FILE="$H1/.config/mercury/projects.tsv" MERCURY_AGENT=jaiharness MERCURY_HOME="$H1/cA" MERCURY_COLLAB="$H1/cA" MERCURY_PROJECT_ID=alpha MERCURY_PROJECT_NAME=Alpha MERCURY_REPO="$WORK/rA" MERCURY_APP="$ROOT" "$TEST_SHELL" "$MERC" whoami 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && ok V16-legacy-binding-without-record-still-reads-launch-env || no V16-legacy-binding-without-record-still-reads-launch-env "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-100)"
 marker_saved="$(cat "$V2/.mercury-home")"; printf 'protocol_version: 99\nlayout: 999\n' > "$V2/.mercury-home"; mkdir -p "$WORK/rUnknown"; before="$(snapshot "$V2")"
 out="$(base "$H2" "$TEST_SHELL" "$MERC" add-project "Unknown Layout" "$WORK/rUnknown" 2>&1)"; rc=$?
@@ -426,7 +426,7 @@ mkrecord "$V2/projects/mercury" mercury Mercury "$V2" 2026-08-01T00:00:00Z; sed 
 out="$(base "$H2" "$TEST_SHELL" "$MERC" add-project "No Self" "$WORK/rNoSelf" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ -f "$V2/projects/no-self/project.md" ] && ok V16-registration-control-after-repair || no V16-registration-control-after-repair "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
 
-# ---- V17 (codex RD1): the repair baseline uses lstat semantics - links and their targets are left alone, absent files are
+# ---- V17 (jaiharness RD1): the repair baseline uses lstat semantics - links and their targets are left alone, absent files are
 # created without clobbering a late arrival, and rollback removes only unchanged objects this repair created ----
 H10="$WORK/home10"; mkdir -p "$H10"; base "$H10" "$TEST_SHELL" "$INIT" "$H10/.mercury" --layout v2 >/dev/null 2>&1; SELF10="$H10/.mercury/projects/mercury"
 rm -f "$SELF10/project.md" "$SELF10/HANDOFF.md"; ln -s "$WORK/outside-handoff" "$SELF10/HANDOFF.md"
@@ -437,7 +437,7 @@ out="$(base "$H10" "$TEST_SHELL" "$INIT" "$H10/.mercury" --layout v2 2>&1)"; rc=
 [ "$(ls -A "$WORK/outside-memory" | tr '\n' ' ')" = "keep " ] && [ -L "$SELF10/memory" ] && [ -f "$SELF10/project.md" ] && [ "$rc" -eq 0 ] && ok V17-baseline-directory-link-never-written-through || no V17-baseline-directory-link-never-written-through "rc=$rc outside=[$(ls -A "$WORK/outside-memory" | tr '\n' ' ')]"
 rm -f "$SELF10/memory"; mkdir -p "$SELF10/memory"; printf 'Operator baseline\n' > "$SELF10/HANDOFF.md"; cp "$SELF10/HANDOFF.md" "$WORK/handoff.before"; rm -f "$SELF10/project.md"
 out="$(base "$H10" "$TEST_SHELL" "$INIT" "$H10/.mercury" --layout v2 2>&1)"; rc=$?
-[ "$rc" -eq 0 ] && cmp -s "$SELF10/HANDOFF.md" "$WORK/handoff.before" && [ -f "$SELF10/memory/INDEX.codex.md" ] && ok V17-existing-regular-baseline-retained-absent-created || no V17-existing-regular-baseline-retained-absent-created "rc=$rc"
+[ "$rc" -eq 0 ] && cmp -s "$SELF10/HANDOFF.md" "$WORK/handoff.before" && [ -f "$SELF10/memory/INDEX.jaiharness.md" ] && ok V17-existing-regular-baseline-retained-absent-created || no V17-existing-regular-baseline-retained-absent-created "rc=$rc"
 # late baseline edit + late record at the exact commit gate: the record commit refuses, the changed HANDOFF survives, honest report
 gate="$H10/.local/bin"; mkdir -p "$gate"; cat > "$gate/perl" <<'GATE'
 #!/usr/bin/env bash
@@ -461,7 +461,7 @@ out="$(base "$H10" env MTEST_LATE_TARGET="$SELF10/project.md" MTEST_LATE_HIT="$W
 [ -f "$WORK/late.hit" ] && [ "$rc" -ne 0 ] && [ ! -e "$SELF10/HANDOFF.md" ] && [ ! -e "$SELF10/notes" ] && [ ! -e "$SELF10/log" ] && [ "$(cat "$SELF10/project.md" 2>/dev/null)" = "Operator late record" ] && ok V17-failure-after-scaffolding-exact-rollback-record-preserved || no V17-failure-after-scaffolding-exact-rollback-record-preserved "rc=$rc handoff=$([ -e "$SELF10/HANDOFF.md" ] && echo present || echo absent) log=$([ -e "$SELF10/log" ] && echo present || echo absent)"
 rm -f "$gate/perl" "$SELF10/project.md"
 out="$(base "$H10" "$TEST_SHELL" "$INIT" "$H10/.mercury" --layout v2 2>&1)"; rc=$?
-[ "$rc" -eq 0 ] && [ -f "$SELF10/project.md" ] && [ -f "$SELF10/HANDOFF.md" ] && [ -d "$SELF10/log" ] && [ -f "$SELF10/log/handoff.codex.md" ] && ok V17-ordinary-repair-control-scaffolds-absent-baseline || no V17-ordinary-repair-control-scaffolds-absent-baseline "rc=$rc"
+[ "$rc" -eq 0 ] && [ -f "$SELF10/project.md" ] && [ -f "$SELF10/HANDOFF.md" ] && [ -d "$SELF10/log" ] && [ -f "$SELF10/log/handoff.jaiharness.md" ] && ok V17-ordinary-repair-control-scaffolds-absent-baseline || no V17-ordinary-repair-control-scaffolds-absent-baseline "rc=$rc"
 
 # 2026-09-11T23:52:47-05:00 — protocol_version: 1
 # V19: record ownership BEFORE publishing a baseline file. An edit just after link(2) succeeds is
@@ -558,7 +558,7 @@ out="$(base "$H10" env MTEST_ROLLBACK_MODE=park-refusal MTEST_LATE_TARGET="$SELF
 [ -f "$WORK/rollback.hit" ] && [ "$rc" -ne 0 ] && [ -f "$SELF10/HANDOFF.md" ] && printf '%s' "$out" | grep -q 'retained (' && ! compgen -G "$H10/.mercury/projects/.repair-*" >/dev/null && ok V20-park-failure-retains-public-file || no V20-park-failure-retains-public-file "gate=$([ -f "$WORK/rollback.hit" ] && echo hit || echo miss) rc=$rc"
 rm -f "$gate/perl" "$gate/cksum"
 
-# ---- V18 (codex RD2): the marker has ONE interpretation - a single protocol_version and a single layout value; duplicates,
+# ---- V18 (jaiharness RD2): the marker has ONE interpretation - a single protocol_version and a single layout value; duplicates,
 # conflicts and unknown content refuse every v2 read/write path before writes ----
 marker_saved="$(cat "$V2/.mercury-home")"; mkdir -p "$WORK/rAmb"
 check_marker_refused() { # NAME MARKER-CONTENT
@@ -586,7 +586,7 @@ migration: pending
 printf 'protocol_version: 1\nlayout: 2\nlayout: 999\n' > "$V2/.mercury-home"; rm -f "$V2/projects/mercury/project.md"; before="$(snapshot "$V2")"
 out="$(base "$H2" "$TEST_SHELL" "$INIT" "$V2" --layout v2 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && [ "$(snapshot "$V2")" = "$before" ] && printf '%s' "$out" | grep -qi 'marker' && ok V18-repair-refused-under-ambiguous-marker-zero-writes || no V18-repair-refused-under-ambiguous-marker-zero-writes "rc=$rc"
-out="$(base "$H2" env MERCURY_AGENT=codex MERCURY_HOME="$V2" MERCURY_COLLAB="$V2/projects/alpha" MERCURY_PROJECT_ID=alpha MERCURY_APP="$ROOT" "$TEST_SHELL" "$MERC" whoami 2>&1)"; rc=$?
+out="$(base "$H2" env MERCURY_AGENT=jaiharness MERCURY_HOME="$V2" MERCURY_COLLAB="$V2/projects/alpha" MERCURY_PROJECT_ID=alpha MERCURY_APP="$ROOT" "$TEST_SHELL" "$MERC" whoami 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && printf '%s' "$out" | grep -qi 'marker' && ok V18-whoami-refused-under-ambiguous-marker || no V18-whoami-refused-under-ambiguous-marker "rc=$rc"
 out="$(base "$H2" env MERCURY_HOME="$V2" MERCURY_COLLAB="$V2" "$TEST_SHELL" "$DOC" --project alpha 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qi 'marker' && ok V18-doctor-project-refused-under-ambiguous-marker || no V18-doctor-project-refused-under-ambiguous-marker "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
@@ -596,7 +596,7 @@ out="$(base "$H2" "$TEST_SHELL" "$MERC" add-project "Ambiguous control" "$WORK/r
 out="$(base "$H1" env MERCURY_PROJECTS_FILE="$H1/.config/mercury/projects.tsv" "$TEST_SHELL" "$MERC" --select 3 --dry-run 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && printf "%s" "$out" | grep -q "mercury migrate layout --dry-run" && ok V18-legacy-home-without-marker-routes-migration || no V18-legacy-home-without-marker-routes-migration "rc=$rc $out"
 
-# ---- V13 (codex R6): the retention/canary evidence detects structure and content changes, not only record files ----
+# ---- V13 (jaiharness R6): the retention/canary evidence detects structure and content changes, not only record files ----
 T="$WORK/canary"; mkdir -p "$T/projects/alpha"; printf 'x\n' > "$T/projects/alpha/project.md"; s1="$(snapshot "$T")"
 mkdir "$T/projects/empty-claim"; s2="$(snapshot "$T")"; printf 'y\n' > "$T/projects/alpha/HANDOFF.md"; s3="$(snapshot "$T")"; printf 'z\n' > "$T/projects/alpha/HANDOFF.md"; s4="$(snapshot "$T")"
 [ "$s1" != "$s2" ] && [ "$s2" != "$s3" ] && [ "$s3" != "$s4" ] && [ "$(snapshot "$WORK/absent-tree")" = absent ] && ok V13-retention-evidence-detects-dirs-files-and-content || no V13-retention-evidence-detects-dirs-files-and-content

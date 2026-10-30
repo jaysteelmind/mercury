@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-panel-cloud-') as tmp:
  env=dict(HOME=tmp,PATH=os.environ['PATH'],SHELL='/bin/bash',LANG='C.UTF-8',TERM='xterm-256color',
           COLORTERM='truecolor',XDG_DATA_HOME=str(home/'custom-data'),XDG_CONFIG_HOME=str(home/'config'),
           MERCURY_DISABLE_LOCAL_PROFILE='1',MERCURY_TELEMETRY_DISABLE='1',
-          MERCURY_CLAUDE_BIN='/bin/true',MERCURY_CODEX_BIN='/bin/true')
+          MERCURY_CLAUDE_BIN='/bin/true',MERCURY_JAIHARNESS_BIN='/bin/true')
  marker=home/'custom-data/mercury/cloud/LOCAL_ONLY'
  # Keep the real panel, collector and cloud state machine. Replace only service
  # installation so terminal checks cannot touch the host supervisor or network.

@@ -15,8 +15,8 @@ use POSIX qw(setsid WNOHANG);
 use Time::HiRes qw(time sleep);
 use Time::Local qw(timegm);
 my $watch=@ARGV && $ARGV[-1] eq '--watch' ? pop(@ARGV) : '';
-@ARGV==2 || @ARGV==7 or die "usage: panel-state.pl COLLAB ID [SESSION CLAUDE_PANE CODEX_PANE LIVE_DIR LAUNCH_ID] [--watch]\n";
-my ($collab,$id,$session,$claude_pane,$codex_pane,$live,$launch)=@ARGV;
+@ARGV==2 || @ARGV==7 or die "usage: panel-state.pl COLLAB ID [SESSION CLAUDE_PANE JAIHARNESS_PANE LIVE_DIR LAUNCH_ID] [--watch]\n";
+my ($collab,$id,$session,$claude_pane,$jaiharness_pane,$live,$launch)=@ARGV;
 $collab =~ m{^/} && $id =~ /^[a-z0-9][a-z0-9-]{0,39}$/ or die "invalid panel binding\n";
 $live ||= "$collab/state/live";
 my $app=dirname($RealBin); my $json=JSON::PP->new->utf8->canonical;
@@ -165,8 +165,8 @@ sub git_state {
  %gitcache=%$g;return $g;
 }
 sub runtime {
- my %r=(coordinator=>signal_value('NOT OBSERVED','muted'),agents=>{map {$_=>signal_value('NOT OBSERVED','muted')} qw(codex claude-code)});
- return \%r unless defined($session) && $session ne '' && ($launch//'') ne '' && $claude_pane =~ /^%\d+$/ && $codex_pane =~ /^%\d+$/ && $live eq "$collab/state/live";
+ my %r=(coordinator=>signal_value('NOT OBSERVED','muted'),agents=>{map {$_=>signal_value('NOT OBSERVED','muted')} qw(jaiharness claude-code)});
+ return \%r unless defined($session) && $session ne '' && ($launch//'') ne '' && $claude_pane =~ /^%\d+$/ && $jaiharness_pane =~ /^%\d+$/ && $live eq "$collab/state/live";
  my $binding=command(.7,'tmux','show-environment','-t',"=$session");
  my %e;for(split /\n/,$binding//''){$e{$1}=$2 if /^(MERCURY_[A-Z_]+)=(.*)$/}
  if (($e{MERCURY_COLLAB}//'') ne $collab || ($e{MERCURY_PROJECT_ID}//'') ne $id || ($e{MERCURY_LAUNCH_ID}//'') ne $launch) {
@@ -175,7 +175,7 @@ sub runtime {
  my $ps=command(.7,'ps','-axo','pid=,ppid=,stat=,comm=');my (%p,%kids);
  if(!defined($ps)){$r{coordinator}=signal_value('RUNTIME UNKNOWN','amber');return \%r;}
  for(split /\n/,$ps//''){if(/^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/){$p{$1}=[$2,$3,$4];push @{$kids{$2}},$1}}
- for my $a (['codex',$codex_pane],['claude-code',$claude_pane]) {
+ for my $a (['jaiharness',$jaiharness_pane],['claude-code',$claude_pane]) {
   my ($agent,$pane)=@$a;my $v=command(.5,'tmux','display-message','-p','-t',$pane,'#{session_name}|#{pane_pid}|#{pane_dead}');
   if(!defined($v)){ $r{agents}{$agent}=signal_value('UNAVAILABLE','red');next }
   chomp $v;my ($s,$pid,$dead)=split /\|/,$v;
@@ -190,7 +190,7 @@ sub runtime {
     } else {$unknown=1}
    } else {
     # On systems without /proc, exact executable names in this pane tree are the available proof.
-    $found=1 if $p{$child}[2] =~ m{(?:^|/)(?:codex|claude)(?:$|[- ])} && ($agent eq 'codex'?$p{$child}[2]=~/codex/:$p{$child}[2]=~/claude/);
+    $found=1 if $p{$child}[2] =~ m{(?:^|/)(?:jaiharness|claude)(?:$|[- ])} && ($agent eq 'jaiharness'?$p{$child}[2]=~/jaiharness/:$p{$child}[2]=~/claude/);
     $unknown=1;
    }
   }
@@ -206,7 +206,7 @@ sub runtime {
  return \%r;
 }
 sub snapshot {
- my $s={protocol_version=>1,project_id=>$id,name=>'Project record unavailable',repo=>'',roles=>{codex=>'UNASSIGNED','claude-code'=>'UNASSIGNED'},team_detail=>'Roles not recorded',task=>'No handoff recorded',stage=>'NO HANDOFF',next=>'Unassigned',checks=>signal_value('NOT RECORDED','muted','No structured check results recorded'),review=>signal_value('NOT RECORDED','muted'),delivery=>signal_value('NOT RECORDED','muted'),attention=>signal_value('NO ACTION REQUESTED','muted',''),observed_at=>int(time())};
+ my $s={protocol_version=>1,project_id=>$id,name=>'Project record unavailable',repo=>'',roles=>{jaiharness=>'UNASSIGNED','claude-code'=>'UNASSIGNED'},team_detail=>'Roles not recorded',task=>'No handoff recorded',stage=>'NO HANDOFF',next=>'Unassigned',checks=>signal_value('NOT RECORDED','muted','No structured check results recorded'),review=>signal_value('NOT RECORDED','muted'),delivery=>signal_value('NOT RECORDED','muted'),attention=>signal_value('NO ACTION REQUESTED','muted',''),observed_at=>int(time())};
  $s->{mercury_update}=mercury_update();
  my $identity=command(1,'bash','-c',q{. "$1"; mercury_project_validate "$2" "$3" >/dev/null || exit 1
 mercury_project_field "$2/project.md" project_name
@@ -214,13 +214,13 @@ mercury_project_field "$2/project.md" repo_dir
 mercury_record_raw_field "$2/project.md" state},'mercury-panel',"$app/bin/mercury-resolve.sh",$collab,$id);
  if (defined $identity) {my @v=split /\n/,$identity,-1;if(@v==4){$s->{name}=text($v[0]);$s->{repo}=text($v[1]);$s->{record_state}=$v[2]}}
  if ($s->{name} eq 'Project record unavailable') {
-  $s->{coordinator}=signal_value('NOT OBSERVED','muted');$s->{agents}={map {$_=>signal_value('NOT OBSERVED','muted')} qw(codex claude-code)};
+  $s->{coordinator}=signal_value('NOT OBSERVED','muted');$s->{agents}={map {$_=>signal_value('NOT OBSERVED','muted')} qw(jaiharness claude-code)};
   $s->{git}={label=>'UNAVAILABLE',tone=>'muted',branch=>'',changed=>0};
   $s->{attention}=signal_value('PROJECT RECORD UNAVAILABLE','red','Identity could not be validated');return $s;
  }
  my $raw=readfile("$collab/HANDOFF.md");my $h=fields($raw);my $status=$h->{status}//'';
  my %stages=(ready=>'READY FOR PICKUP','in-progress'=>'WORK IN PROGRESS','needs-validation'=>'INDEPENDENT REVIEW','needs-revision'=>'REVISION REQUESTED',blocked=>'BLOCKED',done=>'DONE (RECORDED)');
- my %names=(codex=>'Codex','claude-code'=>'Claude',operator=>'Operator');
+ my %names=(jaiharness=>'Jaiharness','claude-code'=>'Claude',operator=>'Operator');
  if((defined($raw) && !$stages{$status}) || (!defined($raw) && (-e "$collab/HANDOFF.md" || -l "$collab/HANDOFF.md"))) {$s->{attention}=signal_value('HANDOFF UNAVAILABLE','amber','Recorded workflow state could not be read')}
  if ($status && $stages{$status}) {
   $s->{task}=$h->{task}||$h->{task_id}||'Untitled task';$s->{stage}=$stages{$status};$s->{next}=$names{$h->{to}//''}//'Unassigned';
@@ -250,7 +250,7 @@ mercury_record_raw_field "$2/project.md" state},'mercury-panel',"$app/bin/mercur
  my $team=defined($tv)?eval{$json->decode($tv)}:undef;
  if(ref($team) eq 'HASH' && ($team->{project_id}//'') eq $id) {
   $s->{work_mode}=$team->{work_mode}//'dual';$s->{active_agent}=$team->{active_agent}//'unassigned';
-  if(($team->{phase}//'') eq 'formed') {for(qw(codex claude-code)){$s->{roles}{$_}=($team->{lead}//'') eq $_?'LEAD':'REVIEWER'}$s->{team_detail}='Roles from Mercury team state'}
+  if(($team->{phase}//'') eq 'formed') {for(qw(jaiharness claude-code)){$s->{roles}{$_}=($team->{lead}//'') eq $_?'LEAD':'REVIEWER'}$s->{team_detail}='Roles from Mercury team state'}
   elsif(($team->{phase}//'') =~ /^(submissions|scoring|awaiting-operator)$/) {
    my $phase=$team->{phase};$s->{stage}=$phase eq 'submissions'?'BLIND SUBMISSIONS':$phase eq 'scoring'?'INDEPENDENT SCORING':'COMPETITION DECISION';
    my $n=@{$phase eq 'submissions'?$team->{submitted}:$team->{scored}};
@@ -258,11 +258,11 @@ mercury_record_raw_field "$2/project.md" state},'mercury-panel',"$app/bin/mercur
    $s->{attention}=signal_value($phase eq 'awaiting-operator'?'YOUR DECISION NEEDED':'COMPETITION IN PROGRESS',$phase eq 'awaiting-operator'?'amber':'cyan',$s->{team_detail});
    $s->{checks}=signal_value('NOT RECORDED','muted');$s->{review}=signal_value('COMPETITION','cyan');$s->{delivery}=signal_value('INDEPENDENT PASSES','cyan');
   }
- } else {$s->{team_detail}='Team state unavailable';$s->{roles}={codex=>'UNKNOWN','claude-code'=>'UNKNOWN'};$s->{attention}=signal_value('TEAM STATE UNAVAILABLE','amber','Inspect mercury team status')}
+ } else {$s->{team_detail}='Team state unavailable';$s->{roles}={jaiharness=>'UNKNOWN','claude-code'=>'UNKNOWN'};$s->{attention}=signal_value('TEAM STATE UNAVAILABLE','amber','Inspect mercury team status')}
  # 2026-09-23 — protocol_version: 1: assignment is distinct from saved lead/reviewer roles.
  if(($s->{work_mode}//'') eq 'single') {
-  my $active=$s->{active_agent};my $name=$active eq 'codex'?'Codex':'Claude';
-  for(qw(codex claude-code)){$s->{roles}{$_}=$_ eq $active?'SOLO':'STAND BY'}
+  my $active=$s->{active_agent};my $name=$active eq 'jaiharness'?'Jaiharness':'Claude';
+  for(qw(jaiharness claude-code)){$s->{roles}{$_}=$_ eq $active?'SOLO':'STAND BY'}
   $s->{team_detail}="Single agent: $name; saved roles retained";$s->{next}=$name;
   $s->{stage}='SINGLE AGENT' if $s->{stage} =~ /REVIEW|PICKUP/;
   $s->{review}=signal_value('NOT REQUIRED','muted','Single-agent mode; no peer review requested');
@@ -300,7 +300,7 @@ mercury_record_raw_field "$2/project.md" state},'mercury-panel',"$app/bin/mercur
  }
  my $rt=runtime();$s->{$_}=$rt->{$_} for qw(coordinator agents);
  if($s->{coordinator}{tone} eq 'red'){$s->{attention}=signal_value('COORDINATOR UNAVAILABLE','red','Check the Mercury log pane')}
- for(qw(codex claude-code)){if($s->{agents}{$_}{tone} eq 'red'){$s->{attention}=signal_value(uc($names{$_}).' '.$s->{agents}{$_}{label},'red','The agent process is not running; inspect its pane')}}
+ for(qw(jaiharness claude-code)){if($s->{agents}{$_}{tone} eq 'red'){$s->{attention}=signal_value(uc($names{$_}).' '.$s->{agents}{$_}{label},'red','The agent process is not running; inspect its pane')}}
  $s->{git}=git_state($s->{repo});
  if(($s->{git}{conflicts}//0)>0 && $s->{attention}{tone} ne 'red'){$s->{attention}=signal_value('GIT CONFLICT','red','Unresolved paths in the repository')}
  if($s->{name} eq 'Project record unavailable'){$s->{repo}='';$s->{attention}=signal_value('PROJECT RECORD UNAVAILABLE','red','Identity could not be validated')}

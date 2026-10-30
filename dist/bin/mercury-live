@@ -81,12 +81,10 @@ PEER_AUTO_INPUT="${MERCURY_PEER_AUTO_INPUT:-0}"
 PRESENCE_TRIGGER_AUTO_INPUT="${MERCURY_PRESENCE_TRIGGER_AUTO_INPUT:-1}"
 PRESENCE_MARKER_WAIT_SECONDS="${MERCURY_PRESENCE_MARKER_WAIT_SECONDS:-0}"
 PRESENCE_DISPATCH_CAP="${MERCURY_PRESENCE_DISPATCH_CAP:-6}"
-CODEX_SUBMIT_VERIFY_SECONDS="${MERCURY_CODEX_SUBMIT_VERIFY_SECONDS:-0.6}"
-CODEX_SUBMIT_SETTLE_SECONDS="${MERCURY_CODEX_SUBMIT_SETTLE_SECONDS:-0.35}"
-CODEX_SUBMIT_RETRY_SECONDS="${MERCURY_CODEX_SUBMIT_RETRY_SECONDS:-0.25}"
-CODEX_SUBMIT_RETRY_COUNT="${MERCURY_CODEX_SUBMIT_RETRY_COUNT:-2}"
-CODEX_RESUME_BLOCKED_GOAL="${MERCURY_CODEX_RESUME_BLOCKED_GOAL:-1}"
-CODEX_RESUME_COOLDOWN_SECONDS="${MERCURY_CODEX_RESUME_COOLDOWN_SECONDS:-30}"
+JAIHARNESS_SUBMIT_VERIFY_SECONDS="${MERCURY_JAIHARNESS_SUBMIT_VERIFY_SECONDS:-0.6}"
+JAIHARNESS_SUBMIT_SETTLE_SECONDS="${MERCURY_JAIHARNESS_SUBMIT_SETTLE_SECONDS:-0.35}"
+JAIHARNESS_SUBMIT_RETRY_SECONDS="${MERCURY_JAIHARNESS_SUBMIT_RETRY_SECONDS:-0.25}"
+JAIHARNESS_SUBMIT_RETRY_COUNT="${MERCURY_JAIHARNESS_SUBMIT_RETRY_COUNT:-2}"
 HANDOFF_STABLE_SECONDS="${MERCURY_HANDOFF_STABLE_SECONDS:-1}"
 HANDOFF_STABLE_TRIES="${MERCURY_HANDOFF_STABLE_TRIES:-5}"
 AUTO_DISPATCH_CAP="${MERCURY_AUTO_DISPATCH_CAP:-3}"
@@ -228,8 +226,8 @@ live_temp_file() {
 
 other_agent() {
   case "$1" in
-    claude-code) printf 'codex\n' ;;
-    codex) printf 'claude-code\n' ;;
+    claude-code) printf 'jaiharness\n' ;;
+    jaiharness) printf 'claude-code\n' ;;
     *) return 1 ;;
   esac
 }
@@ -251,10 +249,6 @@ queue_lock_dir() {
 auto_state_file() {
   local agent="$1"
   printf '%s/auto-send-%s.state\n' "$LIVE_DIR" "$agent"
-}
-
-codex_goal_resume_state_file() {
-  printf '%s/codex-goal-resume.state\n' "$LIVE_DIR"
 }
 
 instance_pid_file() {
@@ -386,13 +380,6 @@ presence_trigger_auto_input_enabled() {
   esac
 }
 
-codex_resume_blocked_goal_enabled() {
-  case "$CODEX_RESUME_BLOCKED_GOAL" in
-    1|true|TRUE|yes|YES|on|ON) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-
 display_panes_enabled() {
   case "$DISPLAY_PANES" in
     1|true|TRUE|yes|YES|on|ON) return 0 ;;
@@ -486,7 +473,7 @@ lock_mtime() {
   stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || printf '0\n'
 }
 
-# BOUNDED lock acquisition with stale recovery (B1, codex 20260703): the old unbounded spin could hang
+# BOUNDED lock acquisition with stale recovery (B1, jaiharness 20260703): the old unbounded spin could hang
 # the edge dispatch AND the reconciler forever on a stale queued-*.lock (a crashed holder never releases
 # a bare mkdir dir). Retry up to QUEUE_LOCK_WAIT_SECONDS; if a lock older than QUEUE_LOCK_STALE_SECONDS
 # blocks us, reclaim it ONCE (durably logged) and retry; if still blocked, RETURN NONZERO so the caller
@@ -707,16 +694,83 @@ pane_leave_copy_mode() {
   pane_accepts_input "$pane"
 }
 
-# One anchored grammar for Codex hint chrome in readiness, goal recovery and
-# shutdown. The agents-only form is Codex's compact layout. Callers must first
-# see a Codex model footer below the prompt; this is not a draft allow-list.
-# POSIX character classes and [?] work unchanged in both awk and Perl.
-codex_footer_hint_pattern() {
-  printf '%s' '^(← for agents([[:space:]]+·[[:space:]]+[?] for shortcuts)?|[?] for shortcuts)([[:space:]]+(⚠(️)?|:warning:)[[:space:]]+[0-9]+[[:space:]]+warnings?[[:space:]]+·[[:space:]]+f2 to view)?$'
+# 2026-10-29 — protocol_version: 1: jaiharness CLI screen grammar.
+# One parser for readiness, generated-draft recovery and shutdown interrupts.
+# Reads a capture-pane -e screen on stdin and prints "<state>\t<draft>", where
+# state is idle, working, attention, disconnected or unrecognized and draft is
+# the input box text (wrapped rows joined by a space). The bottom row is the
+# CLI activity footer: "<title> · <state>[ · <alert>...]   <right items>". The
+# title is free text, so only the slot just before the right group is trusted.
+# Anything else (menus, pickers, question takeovers) fails closed.
+jaiharness_screen_state() {
+  perl -CS -Mutf8 -e '
+    my @l = map {
+      my $s = $_;
+      s/\e\[[0-9;?]*[ -\/]*[@-~]//g, s/\e\][^\a]*(?:\a|\e\\)//g, s/\x{00a0}/ /g,
+        s/[\x00-\x08\x0B-\x1F\x7F]//g, s/\s+$//, s/^\s+// for $s;
+      $s
+    } <STDIN>;
+    pop @l while @l && $l[-1] eq "";
+    sub out { print "$_[0]\t", ($_[1] // ""), "\n"; exit 0 }
+    out("unrecognized") if @l < 4;
+    my $foot = $l[-1];
+    my $right = qr/(?:\s{2,}(?:\/work · )?(?:\/session|Esc cancel))?$/;
+    out("attention") if $foot =~ / · (?:Approval needed|Answer needed|\d+ question\(s\) · (?:Ctrl\+Q answer|\^Q))(?: · |\s{2,}|$)/;
+    out("disconnected") if $foot =~ / · Disconnected(?: · |\s{2,}|$)/;
+    my $state;
+    if ($foot =~ / · (?:Ready|(?:Esc|Ctrl\+C) · Cancelled)(?:\s{2,}(?:\/work · )?\/session)?$/) { $state = "idle" }
+    elsif ($foot =~ / · (?:Working…|(?:Esc|Ctrl\+C) · Cancelling…)(?:\s{2,}(?:\/work · )?Esc cancel)?$/) { $state = "working" }
+    else { out("unrecognized") }
+    # Composer: rule, input rows, rule, model row, footer.
+    my $rule = qr/^─{8,}$/;
+    out("unrecognized") unless $l[-3] =~ $rule;
+    my $top;
+    for (my $i = $#l - 3; $i >= 0 && $i >= $#l - 40; $i--) { if ($l[$i] =~ $rule) { $top = $i; last } }
+    out("unrecognized") unless defined $top;
+    my @input = grep { $_ ne "" } @l[$top + 1 .. $#l - 3];
+    out($state, join(" ", @input));
+  '
+}
+
+jaiharness_pane_state() {
+  tmux capture-pane -p -e -t "$1" 2>/dev/null | jaiharness_screen_state || printf 'unrecognized\t\n'
+}
+
+# The jaiharness CLI takes no prompt argument. The launcher leaves the identity
+# and launch prompt in the live dir; the coordinator types it once, when the
+# CLI is first ready. Claiming the file before typing keeps delivery at most
+# once even if the coordinator restarts mid-delivery.
+jaiharness_launch_prompt_file() {
+  printf '%s/launch-prompt.jaiharness\n' "$LIVE_DIR"
+}
+
+deliver_jaiharness_launch_prompt() {
+  local pane="$1" file text result=1
+  file="$(jaiharness_launch_prompt_file)"
+  [ -f "$file" ] || return 0
+  [ ! -L "$file" ] || return 1
+  acquire_queue_lock input-jaiharness || return 1
+  if pane_ready_for_auto_input "$pane" jaiharness && mv -f "$file" "$file.delivered" \
+    && text="$(cat "$file.delivered")" && submit_text_to_agent jaiharness "$pane" "$text"; then
+    sleep "$JAIHARNESS_SUBMIT_VERIFY_SECONDS"
+    ensure_jaiharness_generated_prompt_submitted "$pane" || true
+    result=0
+  fi
+  release_queue_lock input-jaiharness
+  return "$result"
+}
+
+watch_jaiharness_launch() {
+  local target
+  while [ -f "$(jaiharness_launch_prompt_file)" ]; do
+    target="$(resolve_agent_pane jaiharness)"
+    if [ -n "$target" ]; then deliver_jaiharness_launch_prompt "$target" || true; fi
+    sleep "$POLL_SECONDS"
+  done
 }
 
 pane_ready_for_auto_input() {
-  local pane="$1" agent="${2:-}" glyph raw_recent recent prompt_record prompt_no prompt_line raw_prompt_line rest active_before_prompt goal_blocked trailing
+  local pane="$1" agent="${2:-}" glyph raw_recent recent prompt_record prompt_no prompt_line raw_prompt_line rest trailing
   local expected="${4:-}" join='' boundary
   PANE_READY_REASON=input-unavailable
   pane_accepts_input "$pane" || return 1
@@ -724,9 +778,22 @@ pane_ready_for_auto_input() {
   workflow_enabled && capture_start=0
   # Shutdown and explicit assignment notices need the current screen, not historical busy text.
   case "${3:-}" in shutdown|assignment) capture_start=0 ;; submission) capture_start=0; join=-J ;; esac
+  if [ "$agent" = jaiharness ]; then
+    local state
+    state="$(jaiharness_pane_state "$pane")"
+    case "${state%%$'\t'*}" in
+      idle)
+        if [ -n "${state#*$'\t'}" ]; then PANE_READY_REASON=operator-draft; return 1; fi
+        PANE_READY_REASON=idle; return 0 ;;
+      working) PANE_READY_REASON=agent-working ;;
+      attention) PANE_READY_REASON=agent-attention ;;
+      disconnected) PANE_READY_REASON=agent-disconnected ;;
+      *) PANE_READY_REASON=unrecognized-screen-text ;;
+    esac
+    return 1
+  fi
   case "$agent" in
     claude-code) glyph="❯" ;;
-    codex) glyph="›" ;;
     *) glyph="" ;;
   esac
   [ -n "$glyph" ] || return 1
@@ -811,59 +878,13 @@ pane_ready_for_auto_input() {
     rest="$expected"
     prompt_no=$((boundary - 1))
   fi
-  if [ "$agent" = "codex" ]; then
-    active_before_prompt="$(printf '%s\n' "$recent" | awk -v start="$prompt_no" '
-      NR >= start { exit }
-      NR < start - 8 { next }
-      {
-        line = $0
-        sub(/^[[:space:]]*/, "", line)
-        sub(/[[:space:]]*$/, "", line)
-      }
-      line ~ /^[^[:alnum:]]*(Working|Thinking|Whisking|Tinkering|Transfiguring|Ruminating|Manifesting|Enchanting|Osmosing|Crunching|Wandering)[[:space:]]*\([^)]*[0-9][^)]*esc to interrupt[^)]*\)/ {
-        print
-        exit
-      }
-      line ~ /^[^[:alnum:]]*still thinking[[:space:]]*\([^)]*[0-9][^)]*\)/ {
-        print
-        exit
-      }
-    ')"
-    if [ -n "$active_before_prompt" ]; then
-      PANE_READY_REASON=agent-working
-      return 1
-    fi
-    # Model display casing varies by account; status text stays case-sensitive.
-    # Codex 0.164 names the blocked state "Goal stalled"; paused and limited
-    # goals must not qualify for automatic recovery.
-    goal_blocked="$(printf '%s\n' "$recent" | awk -v start="$prompt_no" '
-      NR <= start { next }
-      {
-        line = $0
-        sub(/^[[:space:]]*/, "", line)
-        sub(/[[:space:]]*$/, "", line)
-        if (line ~ /^([A-Za-z0-9_-]+\.)*[gG][pP][tT]-[^[:space:]]+[[:space:]]/ && line ~ /Goal (blocked|stalled)[[:space:]]*\(\/goal resume\)/) {
-          print line
-          exit
-        }
-      }
-    ')"
-    if [ -n "$goal_blocked" ]; then
-      PANE_READY_REASON=goal-blocked
-      return 1
-    fi
-  fi
-  trailing="$(printf '%s\n' "$recent" | awk -v start="$prompt_no" -v agent="$agent" -v codex_hint="$(codex_footer_hint_pattern)" '
+  trailing="$(printf '%s\n' "$recent" | awk -v start="$prompt_no" '
     NR <= start { next }
     {
       line = $0
       sub(/^[[:space:]]*/, "", line)
       sub(/[[:space:]]*$/, "", line)
       if (line == "") { next }
-      if (line ~ /^gpt-[^[:space:]]+[[:space:]]/ ||
-          (agent == "codex" && line ~ /^([A-Za-z0-9_-]+\.)*[gG][pP][tT]-[^[:space:]]+[[:space:]]/)) {
-        codex_footer=(agent == "codex"); next
-      }
       if (line ~ /esc to interrupt|still thinking|tab to queue message|queue message|Working|Thinking|Whisking|Tinkering|Transfiguring|Ruminating|Manifesting|Enchanting|Osmosing|Crunching|Wandering/) {
         print line
         next
@@ -871,9 +892,6 @@ pane_ready_for_auto_input() {
       if (line ~ /^[─━═-]+$/) { chrome=1; next }
       if (line ~ /^⏵/) { next }
       if (line ~ /^\? for shortcuts$/) { next }
-      # Codex 0.164 has no input separator. Require its model footer first,
-      # then only known hint chrome, never arbitrary trailing text.
-      if (codex_footer && line ~ codex_hint) { next }
       if (line ~ /bypass permissions/) { next }
       # Known idle footers only below the input separator. Unknown dialogs and
       # real drafts stay blocked; never clear input to make delivery fit.
@@ -891,9 +909,16 @@ pane_ready_for_auto_input() {
 
 pane_has_generated_prompt_draft() {
   local pane="$1" agent="${2:-}" glyph recent prompt_record prompt_line rest
+  if [ "$agent" = jaiharness ]; then
+    rest="$(jaiharness_pane_state "$pane")"
+    [ "${rest%%$'\t'*}" = idle ] || return 1
+    rest="${rest#*$'\t'}"
+    [ -n "$rest" ] || return 1
+    is_mercury_generated_input "$rest"
+    return
+  fi
   case "$agent" in
     claude-code) glyph="❯" ;;
-    codex) glyph="›" ;;
     *) glyph="" ;;
   esac
   [ -n "$glyph" ] || return 1
@@ -925,150 +950,6 @@ pane_has_generated_prompt_draft() {
 	  is_mercury_generated_input "$rest"
 }
 
-pane_has_codex_goal_resume_draft() {
-  local pane="$1" glyph recent prompt_line rest
-  glyph="›"
-  recent="$(tmux capture-pane -p -e -t "$pane" -S -20 2>/dev/null \
-    | tail -n 12 \
-    | strip_ansi \
-    | perl -CS -pe 's/\x{00a0}/ /g; s/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]//g' || true)"
-  prompt_line="$(printf '%s\n' "$recent" | awk -v glyph="$glyph" '
-    {
-      line = $0
-      sub(/^[[:space:]]*/, "", line)
-      if (index(line, glyph) == 1) {
-        last = line
-      }
-    }
-    END { print last }
-  ')"
-  [ -n "$prompt_line" ] || return 1
-  rest="${prompt_line#"$glyph"}"
-  rest="$(printf '%s' "$rest" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
-  [ "$rest" = "/goal resume" ]
-}
-
-pane_codex_goal_blocked_resume_ready() {
-  local pane="$1" glyph raw_recent recent prompt_record prompt_no prompt_line raw_prompt_line rest active_before_prompt goal_blocked trailing
-  pane_accepts_input "$pane" || return 1
-  glyph="›"
-  raw_recent="$(tmux capture-pane -p -e -t "$pane" -S -60 2>/dev/null \
-    | tail -n 40 \
-    | perl -CS -pe 's/\x{00a0}/ /g; s/[\x00-\x08\x0B\x0C\x0E-\x1A\x1C-\x1F\x7F]//g' || true)"
-  recent="$(printf '%s\n' "$raw_recent" \
-    | strip_ansi \
-    | perl -CS -pe 's/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]//g' || true)"
-  [ -n "${recent//[[:space:]]/}" ] || return 1
-  prompt_record="$(printf '%s\n' "$recent" | awk -v glyph="$glyph" '
-    {
-      line = $0
-      sub(/^[[:space:]]*/, "", line)
-      if (index(line, glyph) == 1) {
-        line_no = NR
-        last = line
-      }
-    }
-    END {
-      if (line_no != "") {
-        printf "%s\t%s\n", line_no, last
-      }
-    }
-  ')"
-  [ -n "$prompt_record" ] || return 1
-  prompt_no="${prompt_record%%$'\t'*}"
-  prompt_line="${prompt_record#*$'\t'}"
-  raw_prompt_line="$(printf '%s\n' "$raw_recent" | sed -n "${prompt_no}p")"
-  rest="${prompt_line#"$glyph"}"
-  rest="$(printf '%s' "$rest" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
-  if [ -n "$rest" ] && ! prompt_remainder_is_dim_placeholder "$raw_prompt_line" "$glyph" "$rest"; then
-    return 1
-  fi
-  active_before_prompt="$(printf '%s\n' "$recent" | awk -v start="$prompt_no" '
-    NR >= start { exit }
-    NR < start - 8 { next }
-    {
-      line = $0
-      sub(/^[[:space:]]*/, "", line)
-      sub(/[[:space:]]*$/, "", line)
-    }
-    line ~ /^[^[:alnum:]]*(Working|Thinking|Whisking|Tinkering|Transfiguring|Ruminating|Manifesting|Enchanting|Osmosing|Crunching|Wandering)[[:space:]]*\([^)]*[0-9][^)]*esc to interrupt[^)]*\)/ {
-      print
-      exit
-    }
-    line ~ /^[^[:alnum:]]*still thinking[[:space:]]*\([^)]*[0-9][^)]*\)/ {
-      print
-      exit
-    }
-  ')"
-  [ -z "$active_before_prompt" ] || return 1
-  goal_blocked="$(printf '%s\n' "$recent" | awk -v start="$prompt_no" '
-    NR <= start { next }
-    {
-      line = $0
-      sub(/^[[:space:]]*/, "", line)
-      sub(/[[:space:]]*$/, "", line)
-      if (line ~ /^([A-Za-z0-9_-]+\.)*[gG][pP][tT]-[^[:space:]]+[[:space:]]/ && line ~ /Goal (blocked|stalled)[[:space:]]*\(\/goal resume\)/) {
-        print line
-        exit
-      }
-    }
-  ')"
-  [ -n "$goal_blocked" ] || return 1
-  trailing="$(printf '%s\n' "$recent" | awk -v start="$prompt_no" -v codex_hint="$(codex_footer_hint_pattern)" '
-    NR <= start { next }
-    {
-      line = $0
-      sub(/^[[:space:]]*/, "", line)
-      sub(/[[:space:]]*$/, "", line)
-      if (line == "") { next }
-      if (line ~ /^([A-Za-z0-9_-]+\.)*[gG][pP][tT]-[^[:space:]]+[[:space:]]/) { codex_footer=1; next }
-      if (line ~ /esc to interrupt|still thinking|tab to queue message|queue message|Working|Thinking|Whisking|Tinkering|Transfiguring|Ruminating|Manifesting|Enchanting|Osmosing|Crunching|Wandering/) {
-        print line
-        next
-      }
-      if (line ~ /^[─━═-]+$/) { next }
-      if (line ~ /^⏵/) { next }
-      if (line ~ /^\? for shortcuts$/) { next }
-      if (codex_footer && line ~ codex_hint) { next }
-      if (line ~ /bypass permissions/) { next }
-      print line
-    }
-  ')"
-  [ -z "$trailing" ]
-}
-
-reserve_codex_goal_resume() {
-  local state_file now last cooldown
-  mkdir -p "$LIVE_DIR"
-  state_file="$(codex_goal_resume_state_file)"
-  now="$(date +%s)"
-  last=0
-  if [ -f "$state_file" ]; then
-    IFS= read -r last < "$state_file" || last=0
-  fi
-  case "$last" in
-    ''|*[!0-9]*) last=0 ;;
-  esac
-  cooldown="$(codex_resume_cooldown_seconds)"
-  if [ $((now - last)) -lt "$cooldown" ]; then
-    return 1
-  fi
-  printf '%s\n' "$now" > "$state_file"
-}
-
-maybe_resume_codex_goal() {
-  local pane="$1"
-  codex_resume_blocked_goal_enabled || return 1
-  pane_codex_goal_blocked_resume_ready "$pane" || return 1
-  reserve_codex_goal_resume || return 1
-  submit_text_to_agent codex "$pane" '/goal resume'
-  if ! ensure_codex_goal_resume_submitted "$pane"; then
-    return 1
-  fi
-  printf '%s [mercury-live] requested codex goal resume; queued prompt will retry after readiness gate\n' \
-    "$(date '+%H:%M:%S')"
-}
-
 auto_dispatch_cap() {
   case "$AUTO_DISPATCH_CAP" in
     ''|*[!0-9]*) printf '0\n' ;;
@@ -1087,13 +968,6 @@ presence_marker_wait_seconds() {
   case "$PRESENCE_MARKER_WAIT_SECONDS" in
     ''|*[!0-9]*) printf '8\n' ;;
     *) printf '%s\n' "$PRESENCE_MARKER_WAIT_SECONDS" ;;
-  esac
-}
-
-codex_resume_cooldown_seconds() {
-  case "$CODEX_RESUME_COOLDOWN_SECONDS" in
-    ''|*[!0-9]*) printf '30\n' ;;
-    *) printf '%s\n' "$CODEX_RESUME_COOLDOWN_SECONDS" ;;
   esac
 }
 
@@ -1116,44 +990,44 @@ integer_setting() {
   esac
 }
 
-codex_submit_settle_seconds() {
-  decimal_setting "$CODEX_SUBMIT_SETTLE_SECONDS" "0.35"
+jaiharness_submit_settle_seconds() {
+  decimal_setting "$JAIHARNESS_SUBMIT_SETTLE_SECONDS" "0.35"
 }
 
-codex_submit_retry_seconds() {
-  decimal_setting "$CODEX_SUBMIT_RETRY_SECONDS" "0.25"
+jaiharness_submit_retry_seconds() {
+  decimal_setting "$JAIHARNESS_SUBMIT_RETRY_SECONDS" "0.25"
 }
 
-codex_submit_retry_count() {
-  integer_setting "$CODEX_SUBMIT_RETRY_COUNT" "2"
+jaiharness_submit_retry_count() {
+  integer_setting "$JAIHARNESS_SUBMIT_RETRY_COUNT" "2"
 }
 
 submit_text_to_agent() {
   local agent="$1" pane="$2" text="$3"
   pane_accepts_input "$pane" || return 2
   tmux send-keys -t "$pane" -l "$text" || return 1
-  if [ "$agent" = "codex" ]; then
-    sleep "$(codex_submit_settle_seconds)"
+  if [ "$agent" = "jaiharness" ]; then
+    sleep "$(jaiharness_submit_settle_seconds)"
   fi
   pane_accepts_input "$pane" || return 2
   tmux send-keys -t "$pane" C-m
 }
 
-ensure_codex_generated_prompt_submitted() {
+ensure_jaiharness_generated_prompt_submitted() {
   local pane="$1" tries max
-  max="$(codex_submit_retry_count)"
+  max="$(jaiharness_submit_retry_count)"
   tries=0
-  while pane_has_generated_prompt_draft "$pane" codex; do
+  while pane_has_generated_prompt_draft "$pane" jaiharness; do
     pane_accepts_input "$pane" || return 1
     if [ "$tries" -ge "$max" ]; then
       tmux send-keys -t "$pane" C-u
       return 1
     fi
-    sleep "$(codex_submit_retry_seconds)"
+    sleep "$(jaiharness_submit_retry_seconds)"
     pane_accepts_input "$pane" || return 1
-    pane_has_generated_prompt_draft "$pane" codex || return 0
+    pane_has_generated_prompt_draft "$pane" jaiharness || return 0
     tmux send-keys -t "$pane" C-m
-    sleep "$CODEX_SUBMIT_VERIFY_SECONDS"
+    sleep "$JAIHARNESS_SUBMIT_VERIFY_SECONDS"
     tries=$((tries + 1))
   done
 }
@@ -1278,25 +1152,6 @@ dismiss_claude_feedback() {
   dispatch_log 'feedback-dismissed agent=claude-code reason=authorized-delivery'
 }
 
-ensure_codex_goal_resume_submitted() {
-  local pane="$1" tries max
-  max="$(codex_submit_retry_count)"
-  sleep "$CODEX_SUBMIT_VERIFY_SECONDS"
-  tries=0
-  while pane_has_codex_goal_resume_draft "$pane"; do
-    pane_accepts_input "$pane" || return 1
-    if [ "$tries" -ge "$max" ]; then
-      tmux send-keys -t "$pane" C-u
-      return 1
-    fi
-    sleep "$(codex_submit_retry_seconds)"
-    pane_accepts_input "$pane" || return 1
-    tmux send-keys -t "$pane" C-m
-    sleep "$CODEX_SUBMIT_VERIFY_SECONDS"
-    tries=$((tries + 1))
-  done
-}
-
 clean_presence_summary() {
   local raw="$1"
   printf '%s' "$raw" \
@@ -1367,9 +1222,14 @@ shutdown_active() {
 pane_shutdown_interruptible() {
   local pane="$1" agent="$2" glyph
   pane_accepts_input "$pane" || return 1
-  case "$agent" in claude-code) glyph='❯' ;; codex) glyph='›' ;; *) return 1 ;; esac
+  if [ "$agent" = jaiharness ]; then
+    glyph="$(jaiharness_pane_state "$pane")"
+    [ "${glyph%%$'\t'*}" = working ]
+    return
+  fi
+  case "$agent" in claude-code) glyph='❯' ;; *) return 1 ;; esac
   tmux capture-pane -p -e -t "$pane" 2>/dev/null | perl -CS -Mutf8 -MEncode=decode -e '
-    my $glyph=decode("UTF-8",shift); my $codex_hint=decode("UTF-8",shift);
+    my $glyph=decode("UTF-8",shift);
     my @raw=<STDIN>; my @lines=@raw;
     for (@lines) { s/\e\[[0-9;?]*[ -\/]*[@-~]//g; s/\s+$//; s/^\s+//; }
     pop @lines while @lines && $lines[-1] eq "";
@@ -1389,27 +1249,21 @@ pane_shutdown_interruptible() {
         my $ch=substr($rest,0,1,""); exit 1 if $ch !~ /\s/ && !$dim;
       }
     }
-    my $codex_footer=0;
     for my $i ($active+1..$#lines) {
       my $line=$lines[$i];
       next if $line eq "" || (defined($prompt) && $i==$prompt);
-      if ($glyph eq "›" && $line =~ /^(?:[A-Za-z0-9_-]+\.)*[gG][pP][tT]-\S+\s/) {
-        $codex_footer=1 if defined($prompt) && $i>$prompt;
-        next;
-      }
-      next if $line =~ /^(?:gpt-\S+\s|⏵|[─━═\-]+$)/;
+      next if $line =~ /^(?:⏵|[─━═\-]+$)/;
       next if $line eq "? for shortcuts";
       next if $glyph eq "❯" && $line =~ /^\? for shortcuts/;
-      next if $codex_footer && $line =~ /$codex_hint/;
       exit 1;
     }
     exit 0;
-  ' "$glyph" "$(codex_footer_hint_pattern)"
+  ' "$glyph"
 }
 
 shutdown_probe() {
   local agent="${1:-}" target
-  case "$agent" in codex|claude-code) ;; *) return 2 ;; esac
+  case "$agent" in jaiharness|claude-code) ;; *) return 2 ;; esac
   target="$(resolve_agent_pane "$agent")"
   if [ "${2:-}" = --leave-copy-mode ]; then
     pane_leave_copy_mode "$target" || { printf 'blocked\n'; return 0; }
@@ -1421,7 +1275,7 @@ shutdown_probe() {
 
 shutdown_notify() {
   local request="${1:-}" agent="${2:-}" prompt rc target
-  case "$agent" in codex|claude-code) ;; *) return 2 ;; esac
+  case "$agent" in jaiharness|claude-code) ;; *) return 2 ;; esac
   prompt="$("$LIVE_SELF_DIR/mercury-shutdown" prompt "$COLLAB" "${MERCURY_PROJECT_ID:-}" "$request" "$agent")" || return 1
   target="$(resolve_agent_pane "$agent")"
   # An explicit save/exit action returns the owned pane to its current agent screen.
@@ -1561,12 +1415,14 @@ team_delivery_gate() {
 
 send_prompt_to_agent() {
   prompt_transport_allowed "${6:-default}" "${4:-}" || return $?
-  if [ "$1" = claude-code ] && [ "${6:-default}" != shutdown ]; then
+  if [ "${6:-default}" != shutdown ]; then
+    # Nothing reaches jaiharness before its launch prompt (identity) has been typed.
+    if [ "$1" = jaiharness ] && [ -f "$(jaiharness_launch_prompt_file)" ]; then return 2; fi
     mkdir -p "$LIVE_DIR" || return 2
-    acquire_queue_lock input-claude-code || return 2
+    acquire_queue_lock "input-$1" || return 2
     local result
     if send_prompt_to_agent_locked "$@"; then result=0; else result=$?; fi
-    release_queue_lock input-claude-code
+    release_queue_lock "input-$1"
     return "$result"
   fi
   send_prompt_to_agent_locked "$@"
@@ -1610,9 +1466,6 @@ send_prompt_to_agent_locked() {
         cleanup_claude_wake_locked "$target"
       fi
 	    if pane_looks_busy "$target" "$agent" "$transport"; then
-	      if [ "$agent" = "codex" ] && [ "$transport" != shutdown ] && [[ "$cap_key" != team:* ]]; then
-	        maybe_resume_codex_goal "$target" || true
-	      fi
 	      return 2
 	    fi
 	  fi
@@ -1640,9 +1493,9 @@ send_prompt_to_agent_locked() {
     tmux send-keys -t "$target" C-u || return 1
     submit_text_to_agent "$agent" "$target" "$delivery_prompt" || return $?
   fi
-  if [ "$agent" = "codex" ]; then
-    sleep "$CODEX_SUBMIT_VERIFY_SECONDS"
-    if ! ensure_codex_generated_prompt_submitted "$target"; then
+  if [ "$agent" = "jaiharness" ]; then
+    sleep "$JAIHARNESS_SUBMIT_VERIFY_SECONDS"
+    if ! ensure_jaiharness_generated_prompt_submitted "$target"; then
       return 2
     fi
   fi
@@ -1916,7 +1769,7 @@ resolve_agent_pane() {
   local from_env=""
   case "$agent" in
     claude-code) from_env="${MERCURY_CLAUDE_PANE:-}" ;;
-    codex) from_env="${MERCURY_CODEX_PANE:-}" ;;
+    jaiharness) from_env="${MERCURY_JAIHARNESS_PANE:-}" ;;
   esac
   if [ -n "$from_env" ]; then
     printf '%s\n' "$from_env"
@@ -1930,7 +1783,7 @@ resolve_agent_pane() {
   fi
   case "$agent" in
     claude-code) pane_by_position 1 ;;
-    codex) pane_by_position 2 ;;
+    jaiharness) pane_by_position 2 ;;
   esac
 }
 
@@ -2170,7 +2023,7 @@ dispatch_presence_update() {
   # Baton-wins: a non-marker presence/trigger update is fully suppressed when the peer already owns an
   # actionable baton (the handoff dispatch carries the real instruction). For a marker-origin update we
   # still deliver the Operator's real summary as context, but NEVER with a "wait silently" instruction
-  # while the peer owns a baton -- that masking is what stalled codex on its own ready batons.
+  # while the peer owns a baton -- that masking is what stalled jaiharness on its own ready batons.
   if [ "$owns_actionable" = "1" ] && [ "$origin" != "marker" ]; then
     write_presence_brief "$source" "$target_agent" "$summary" "$origin" "$offset" "$fingerprint" "suppressed-baton-wins"
     printf '%s [mercury-live] suppressed %s to %s: actionable handoff will dispatch\n' \
@@ -2221,7 +2074,8 @@ is_mercury_generated_input() {
     *"Mercury automated handoff:"*|*"Mercury peer update"*|*"Mercury peer reconcile:"*|*"Mercury observer update:"*|*"Mercury presence:"*|*"Mercury wake:"*)
       return 0
       ;;
-    *" in the Mercury collaboration. Read "*)
+    "MERCURY identity: "*|*" in the Mercury collaboration. Read "*)
+      # The jaiharness launch prompt starts with the identity line (unsplit by input wrapping).
       # The launch prompt bin/mercury types into each agent pane ("You are <agent> in the Mercury
       # collaboration. Read .../STARTUP.md ..."). It re-renders on every transcript redraw and must
       # never read as an Operator prompt.
@@ -2250,9 +2104,6 @@ is_presence_trigger_line() {
       ;;
   esac
   case "$source" in
-    codex)
-      [[ "$line" =~ ^[0-9:]+[[:space:]]\[codex\][[:space:]]+›[[:space:]]*[^[:space:]] ]]
-      ;;
     claude-code)
       [[ "$line" =~ ^[0-9:]+[[:space:]]\[claude-code\][[:space:]]+❯[[:space:]]*[^[:space:]] ]]
       ;;
@@ -2330,7 +2181,7 @@ flush_presence_pending_trigger() {
 
 flush_presence_pending_triggers() {
   flush_presence_pending_trigger claude-code
-  flush_presence_pending_trigger codex
+  flush_presence_pending_trigger jaiharness
 }
 
 # panes.log is cumulative across sessions while the saved offset dies with the previous watcher, so a
@@ -2381,7 +2232,7 @@ watch_presence_triggers() {
       line="$(printf '%s\n' "$raw" | strip_ansi)"
       source=""
       case "$line" in
-        *"[codex]"*) source="codex" ;;
+        *"[jaiharness]"*) source="jaiharness" ;;
         *"[claude-code]"*) source="claude-code" ;;
       esac
       if [ -n "$source" ] && is_presence_trigger_line "$source" "$line" "$raw"; then
@@ -2423,20 +2274,20 @@ setup_pipes() {
   local pane_log="$LIVE_DIR/panes.log"
   touch "$pane_log"
 
-  local claude_pane codex_pane
+  local claude_pane jaiharness_pane
   claude_pane="$(resolve_agent_pane claude-code)"
-  codex_pane="$(resolve_agent_pane codex)"
-  if [ -z "$claude_pane" ] || [ -z "$codex_pane" ]; then
-    echo "mercury-live: could not resolve claude/codex panes in $SESSION:$WINDOW" >&2
+  jaiharness_pane="$(resolve_agent_pane jaiharness)"
+  if [ -z "$claude_pane" ] || [ -z "$jaiharness_pane" ]; then
+    echo "mercury-live: could not resolve claude/jaiharness panes in $SESSION:$WINDOW" >&2
     return 1
   fi
 
   local pipe_log
   pipe_log="$(quote "$pane_log")"
   tmux pipe-pane -t "$claude_pane" 2>/dev/null || true
-  tmux pipe-pane -t "$codex_pane" 2>/dev/null || true
+  tmux pipe-pane -t "$jaiharness_pane" 2>/dev/null || true
   tmux pipe-pane -t "$claude_pane" "while IFS= read -r line; do ts=\$(date +%%H:%%M:%%S); echo \"\$ts [claude-code] \$line\"; done >> $pipe_log"
-  tmux pipe-pane -t "$codex_pane" "while IFS= read -r line; do ts=\$(date +%%H:%%M:%%S); echo \"\$ts [codex] \$line\"; done >> $pipe_log"
+  tmux pipe-pane -t "$jaiharness_pane" "while IFS= read -r line; do ts=\$(date +%%H:%%M:%%S); echo \"\$ts [jaiharness] \$line\"; done >> $pipe_log"
 }
 
 dispatch_baton() {
@@ -2450,7 +2301,7 @@ EOF
   [ "$AUTO_HANDOFF" = "1" ] || return 0
   is_actionable_status "$status" || return 0
   case "$to" in
-    claude-code|codex) ;;
+    claude-code|jaiharness) ;;
     *) return 0 ;;
   esac
   # S1/D4: a still-actionable baton for the ACTIVE plan while that plan is non-advancing
@@ -2585,7 +2436,7 @@ poll_team_state() {
     my($r,$p,$l,$v)=@{$s}{qw(revision phase lead reviewer)};
     exit 1 unless defined($r) && $r =~ /\A\d+\z/ && defined($p) && $p =~ /\A(?:submissions|scoring|awaiting-operator|formed|unassigned)\z/;
     exit 1 if $r == 0 && ($p eq "formed" || $p eq "unassigned");
-    my %ok=map {$_=>1} qw(codex claude-code);
+    my %ok=map {$_=>1} qw(jaiharness claude-code);
     ($l,$v)=("-","-") unless $p eq "formed" && defined($l) && defined($v) && $ok{$l} && $ok{$v} && $l ne $v;
     print "$r $p $l $v ".($s->{work_mode}//"dual")." ".($s->{active_agent}//"unassigned")." ".($s->{mode_revision}//0);
   ')" || return 0
@@ -2599,7 +2450,7 @@ poll_team_state() {
     case "$phase" in formed|unassigned) transport=assignment ;; esac
     # Saved roles are learned during bootstrap. Notify only changes observed in this launch.
     if [ "$(cat "$LIVE_DIR/team-watch-launch" 2>/dev/null || true)" != "$MERCURY_LAUNCH_ID" ]; then
-      for agent in codex claude-code; do
+      for agent in jaiharness claude-code; do
         printf '%s\n' "$summary" > "$LIVE_DIR/last-team-$agent"
         rm -f "$LIVE_DIR/last-team-time-$agent"
       done
@@ -2618,7 +2469,7 @@ poll_team_state() {
         summary="$summary $grant" ;;
     esac
   fi
-  for agent in codex claude-code; do
+  for agent in jaiharness claude-code; do
     stamp="$LIVE_DIR/last-team-$agent"
     last="$(cat "$stamp" 2>/dev/null || true)"
     if [ "$last" = "$summary" ]; then
@@ -2648,7 +2499,7 @@ poll_team_state() {
       prompt="Mercury assignment change: expected revision=$revision; Single-agent mode, active=$active. Run mercury team status first; if changed, follow current state and ignore this stale notice. $role Saved lead=$lead reviewer=$reviewer will resume when the Operator selects Dual agents. Acknowledge briefly; never restart completed work."
     else
     case "$phase:$lead" in
-      formed:codex|formed:claude-code)
+      formed:jaiharness|formed:claude-code)
         if [ "$agent" = "$lead" ]; then role=LEAD; else role=REVIEWER; fi
         prompt="Mercury role change: team revision=$revision sets lead=$lead reviewer=$reviewer; you ($agent) are now the $role. Run mercury team status to confirm; if the revision differs, use the current state. Apply the new roles from your next action: finish or hand off in-progress work through HANDOFF under the new roles, agree any file-lock transfer through your own log, and never restart completed work. Keep this acknowledgement brief." ;;
       unassigned:*)
@@ -2699,7 +2550,7 @@ watch_handoff() {
     sleep "$POLL_SECONDS"
     # RESILIENCE: no single iteration's failure may kill this loop. If watch_handoff dies, ALL future
     # agent handoffs are silently lost while the other loops keep running (observed 2026-06-16: loop
-    # died, last-handoff froze, codex never received its needs-validation baton). Guard every step.
+    # died, last-handoff froze, jaiharness never received its needs-validation baton). Guard every step.
     raw_fp="$(current_fingerprint 2>/dev/null || true)"
     if [ -z "$raw_fp" ] || [ "$raw_fp" = "$last_fp" ]; then
       continue
@@ -2728,7 +2579,7 @@ watch_handoff() {
 # This is the safety net under the edge watcher: capped drops, gate misjudgments, unresolved panes and
 # missed edges all become bounded delays. Pickup or a fingerprint change ends the cycle.
 # ONE reconcile tick (extracted so the shipped test can exercise it deterministically without starting
-# the infinite watcher — codex frozen F2: the idle proof must actually run the reconciler, not just check
+# the infinite watcher — jaiharness frozen F2: the idle proof must actually run the reconciler, not just check
 # static state). Returns 0 always; every action is durable (ledger + dispatch.log). On a fresh install
 # (no HANDOFF, no actionable baton) it does NOTHING: no ledger, no dispatch — that is the idle guarantee.
 baton_reconcile_tick() {
@@ -2750,7 +2601,7 @@ RECON_EOF
     return 0
   fi
   case "$to" in
-    claude-code|codex) ;;
+    claude-code|jaiharness) ;;
     *) clear_baton_ledger; return 0 ;;
   esac
   # S1/D4: a baton for the active plan while that plan is non-advancing is PARKED — clear the ledger (so
@@ -2903,7 +2754,7 @@ acquire_plan_lock() {
       # subsequent `mkdir $lock` is the atomic arbiter). If instead a LIVE reclaimer holds $rlock briefly,
       # we do NOT touch it — we fall through to the bounded wait below (never spin), so acquisition still
       # returns nonzero within PLAN_LOCK_WAIT_SECONDS. (Before this, the stale branch `continue`d past the
-      # timeout check, so a leaked $rlock + stale main lock spun forever — codex slice-4 finding.)
+      # timeout check, so a leaked $rlock + stale main lock spun forever — jaiharness slice-4 finding.)
       if [ "$(( now - $(lock_mtime "$rlock") ))" -ge "${PLAN_LOCK_STALE_SECONDS}" ]; then
         rm -rf "$rlock" 2>/dev/null || true
         dispatch_log "plan-reclaim-lock-reclaim plan=$id"
@@ -3517,7 +3368,7 @@ sup_running() {  # pid -> 0 if alive (exists and not a zombie)
 
 # Force a loop's child to die WITHOUT ever blocking the supervisor. A hung watcher may be merely STOPPED
 # (e.g. SIGSTOP), and a stopped process does not act on SIGTERM until resumed -> a naive `kill; wait` blocks
-# forever, so the stall-restart would itself hang on exactly the case it exists to fix (codex needs-revision
+# forever, so the stall-restart would itself hang on exactly the case it exists to fix (jaiharness needs-revision
 # 20260616-mercury-handoff-stall). Sequence: CONT (resume so signals are deliverable) -> TERM (ask to exit)
 # -> short BOUNDED grace -> KILL (terminates even a stopped process) -> reap (now guaranteed to return).
 sup_force_kill() {
@@ -3635,7 +3486,7 @@ audit_off_mark() {   # start|stop while audit is off: a boundary snapshot of thi
 shutdown_drain() {
   local coordinator_pid="${1:-}"
   audit_journal "$COLLAB" resume outcome=stop agent_name=claude-code pane="${MERCURY_CLAUDE_PANE:-}"
-  audit_journal "$COLLAB" resume outcome=stop agent_name=codex pane="${MERCURY_CODEX_PANE:-}"
+  audit_journal "$COLLAB" resume outcome=stop agent_name=jaiharness pane="${MERCURY_JAIHARNESS_PANE:-}"
   audit_journal "$COLLAB" launch outcome=stop project_id="${MERCURY_PROJECT_ID:-}" session="$SESSION" coordinator_pid="$coordinator_pid"
   audit_off_mark stop
   if [ "${MERCURY_AUDIT:-1}" != 0 ] && [ -x "$AUDIT_BIN" ] && [[ "$coordinator_pid" =~ ^[0-9]+$ ]]; then
@@ -3651,9 +3502,9 @@ run_feed() {
   export MERCURY_SESSION_ID
   m_emit live session-start "live.session-started" success session="$MERCURY_SESSION_ID"
   audit_journal "$COLLAB" launch outcome=start project_id="${MERCURY_PROJECT_ID:-}" session="$SESSION" coordinator_pid="$$" \
-    claude_pane="${MERCURY_CLAUDE_PANE:-}" codex_pane="${MERCURY_CODEX_PANE:-}" workflow="${MERCURY_WORKFLOW:-}"
+    claude_pane="${MERCURY_CLAUDE_PANE:-}" jaiharness_pane="${MERCURY_JAIHARNESS_PANE:-}" workflow="${MERCURY_WORKFLOW:-}"
   audit_journal "$COLLAB" resume outcome=start agent_name=claude-code pane="${MERCURY_CLAUDE_PANE:-}"
-  audit_journal "$COLLAB" resume outcome=start agent_name=codex pane="${MERCURY_CODEX_PANE:-}"
+  audit_journal "$COLLAB" resume outcome=start agent_name=jaiharness pane="${MERCURY_JAIHARNESS_PANE:-}"
   audit_register register
   audit_off_mark start
   trap 'release_single_instance' EXIT
@@ -3699,9 +3550,10 @@ run_feed() {
   sup_register handoff           "watch_handoff"                 ""
   sup_register team              "watch_team_state"              ""
   sup_register log-claude-code   "watch_log_shard claude-code"   ""
-  sup_register log-codex         "watch_log_shard codex"         ""
+  sup_register log-jaiharness         "watch_log_shard jaiharness"         ""
   sup_register queue-claude-code "watch_agent_queue claude-code" ""
-  sup_register queue-codex       "watch_agent_queue codex"       ""
+  sup_register queue-jaiharness       "watch_agent_queue jaiharness"       ""
+  sup_register jaiharness-launch "watch_jaiharness_launch"       '[ -f "$(jaiharness_launch_prompt_file)" ]'
   sup_register baton-reconcile   "watch_baton_reconcile"         ""
   sup_register phase-walker      "watch_phase_walker"            ""
   sup_register presence-trigger  "watch_presence_triggers"       '! workflow_enabled && [ "$PRESENCE_LISTENER" = "1" ] && [ "$PRESENCE_TRIGGER" = "1" ]'
@@ -3718,7 +3570,7 @@ run_feed() {
     if [ -z "${AUDIT_LAUNCH_STOPPED:-}" ]; then   # the EXIT trap may run this a second time after INT/TERM
       AUDIT_LAUNCH_STOPPED=1
       audit_journal "$COLLAB" resume outcome=stop agent_name=claude-code pane="${MERCURY_CLAUDE_PANE:-}"
-      audit_journal "$COLLAB" resume outcome=stop agent_name=codex pane="${MERCURY_CODEX_PANE:-}"
+      audit_journal "$COLLAB" resume outcome=stop agent_name=jaiharness pane="${MERCURY_JAIHARNESS_PANE:-}"
       audit_journal "$COLLAB" launch outcome=stop project_id="${MERCURY_PROJECT_ID:-}" session="$SESSION" coordinator_pid="$$"
       audit_off_mark stop
       audit_register unregister
@@ -3747,7 +3599,7 @@ run_feed() {
 status() {
   printf 'collab=%s\nsession=%s\nwindow=%s\nlive_dir=%s\n' "$COLLAB" "$SESSION" "$WINDOW" "$LIVE_DIR"
   printf 'claude_pane=%s\n' "$(resolve_agent_pane claude-code)"
-  printf 'codex_pane=%s\n' "$(resolve_agent_pane codex)"
+  printf 'jaiharness_pane=%s\n' "$(resolve_agent_pane jaiharness)"
   print_handoff_summary
   printf 'peer_listener=%s\n' "$PEER_LISTENER"
   printf 'presence_listener=%s\n' "$PRESENCE_LISTENER"
@@ -3760,12 +3612,10 @@ status() {
   printf 'presence_trigger_auto_input=%s\n' "$PRESENCE_TRIGGER_AUTO_INPUT"
   printf 'memory_recall_on_task=%s\n' "$MEMORY_RECALL_ON_TASK"
   printf 'presence_marker_wait_seconds=%s\n' "$(presence_marker_wait_seconds)"
-  printf 'codex_submit_verify_seconds=%s\n' "$CODEX_SUBMIT_VERIFY_SECONDS"
-  printf 'codex_submit_settle_seconds=%s\n' "$(codex_submit_settle_seconds)"
-  printf 'codex_submit_retry_seconds=%s\n' "$(codex_submit_retry_seconds)"
-  printf 'codex_submit_retry_count=%s\n' "$(codex_submit_retry_count)"
-  printf 'codex_resume_blocked_goal=%s\n' "$CODEX_RESUME_BLOCKED_GOAL"
-  printf 'codex_resume_cooldown_seconds=%s\n' "$(codex_resume_cooldown_seconds)"
+  printf 'jaiharness_submit_verify_seconds=%s\n' "$JAIHARNESS_SUBMIT_VERIFY_SECONDS"
+  printf 'jaiharness_submit_settle_seconds=%s\n' "$(jaiharness_submit_settle_seconds)"
+  printf 'jaiharness_submit_retry_seconds=%s\n' "$(jaiharness_submit_retry_seconds)"
+  printf 'jaiharness_submit_retry_count=%s\n' "$(jaiharness_submit_retry_count)"
   printf 'display_raw_panes=%s\n' "$DISPLAY_PANES"
   if [ -f "$(instance_pid_file)" ]; then
     printf 'coordinator_pid=%s\n' "$(cat "$(instance_pid_file)")"
@@ -3785,15 +3635,15 @@ status() {
   printf 'auto_dispatch_cap=%s\n' "$(auto_dispatch_cap)"
   printf 'presence_dispatch_cap=%s\n' "$(presence_dispatch_cap)"
   printf 'claude_log_lines=%s\n' "$(line_count "$(log_shard claude-code)")"
-  printf 'codex_log_lines=%s\n' "$(line_count "$(log_shard codex)")"
+  printf 'jaiharness_log_lines=%s\n' "$(line_count "$(log_shard jaiharness)")"
   printf 'claude_queue=%s\n' "$(queue_count "$(queue_file claude-code)")"
-  printf 'codex_queue=%s\n' "$(queue_count "$(queue_file codex)")"
+  printf 'jaiharness_queue=%s\n' "$(queue_count "$(queue_file jaiharness)")"
   printf 'claude_presence_queue=%s\n' "$(presence_queue_count "$(queue_file claude-code)")"
-  printf 'codex_presence_queue=%s\n' "$(presence_queue_count "$(queue_file codex)")"
+  printf 'jaiharness_presence_queue=%s\n' "$(presence_queue_count "$(queue_file jaiharness)")"
   printf 'claude_inbox=%s\n' "$(inbox_count claude-code)"
-  printf 'codex_inbox=%s\n' "$(inbox_count codex)"
+  printf 'jaiharness_inbox=%s\n' "$(inbox_count jaiharness)"
   printf 'presence_claude_pending_trigger=%s\n' "$(pending_presence_trigger claude-code)"
-  printf 'presence_codex_pending_trigger=%s\n' "$(pending_presence_trigger codex)"
+  printf 'presence_jaiharness_pending_trigger=%s\n' "$(pending_presence_trigger jaiharness)"
   if [ -f "$(presence_file claude-code)" ]; then
     printf 'presence_claude_updated=%s\n' "$(field_value "$(presence_file claude-code)" updated)"
     printf 'presence_claude_notification=%s\n' "$(field_value "$(presence_file claude-code)" notification)"
@@ -3801,12 +3651,12 @@ status() {
     printf 'presence_claude_updated=\n'
     printf 'presence_claude_notification=\n'
   fi
-  if [ -f "$(presence_file codex)" ]; then
-    printf 'presence_codex_updated=%s\n' "$(field_value "$(presence_file codex)" updated)"
-    printf 'presence_codex_notification=%s\n' "$(field_value "$(presence_file codex)" notification)"
+  if [ -f "$(presence_file jaiharness)" ]; then
+    printf 'presence_jaiharness_updated=%s\n' "$(field_value "$(presence_file jaiharness)" updated)"
+    printf 'presence_jaiharness_notification=%s\n' "$(field_value "$(presence_file jaiharness)" notification)"
   else
-    printf 'presence_codex_updated=\n'
-    printf 'presence_codex_notification=\n'
+    printf 'presence_jaiharness_updated=\n'
+    printf 'presence_jaiharness_notification=\n'
   fi
 }
 

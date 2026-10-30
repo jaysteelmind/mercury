@@ -2,14 +2,14 @@
 ledger=absent
 dispatch=empty
 @@ reconcile-active
-TIME reconcile-armed fp=trace-task|claude-code|codex|needs-validation|2026-01-01T00:00:00Z|N:103 target=codex
-trace-task|claude-code|codex|needs-validation|2026-01-01T00:00:00Z|N:103	codex	0	N	0	armed
+TIME reconcile-armed fp=trace-task|claude-code|jaiharness|needs-validation|2026-01-01T00:00:00Z|N:108 target=jaiharness
+trace-task|claude-code|jaiharness|needs-validation|2026-01-01T00:00:00Z|N:108	jaiharness	0	N	0	armed
 @@ queue-append
 -|trace-cap|handoff|queued body
 queue=flushed
 @@ cap-gate-timeout
-cap-suppressed agent=codex label=trace transport=handoff
-gate-blocked agent=codex queued=1 for=30s reason=trace
+cap-suppressed agent=jaiharness label=trace transport=handoff
+gate-blocked agent=jaiharness queued=1 for=30s reason=trace
 plan-lock-timeout plan=traceplan waited=0s
 @@ walker-bootstrap
 ## Current baton
@@ -58,15 +58,15 @@ TIME traceplan	plan-started active_phase=1
 TIME traceplan	phase-dispatched phase=1 gen=1 role=implementation actor=claude-code
 TIME traceplan	phase-picked-up phase=1 gen=1 role=implementation
 TIME traceplan	phase-transition-accepted phase=1 gen=1 from=claude-code status=needs-validation
-TIME traceplan	phase-dispatched phase=1 gen=2 role=validation actor=codex
+TIME traceplan	phase-dispatched phase=1 gen=2 role=validation actor=jaiharness
 TIME traceplan	phase-picked-up phase=1 gen=2 role=validation
 TIME traceplan	revision-round phase=1 round=1
 TIME traceplan	phase-dispatched phase=1 gen=3 role=implementation actor=claude-code
 TIME traceplan	phase-picked-up phase=1 gen=3 role=implementation
 TIME traceplan	phase-transition-accepted phase=1 gen=3 from=claude-code status=needs-validation
-TIME traceplan	phase-dispatched phase=1 gen=4 role=validation actor=codex
+TIME traceplan	phase-dispatched phase=1 gen=4 role=validation actor=jaiharness
 TIME traceplan	phase-picked-up phase=1 gen=4 role=validation
-TIME traceplan	phase-transition-accepted phase=1 gen=4 from=codex status=done
+TIME traceplan	phase-transition-accepted phase=1 gen=4 from=jaiharness status=done
 TIME traceplan	phase-done phase=1
 TIME traceplan	plan-complete phases=1
 @@ walker-final

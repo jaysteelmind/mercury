@@ -4,9 +4,9 @@ from pathlib import Path
 
 S=Path(sys.argv[1]).resolve(); T=Path(tempfile.mkdtemp(prefix='mercury-audit-results-'))
 H=T/'home'; H.mkdir(); C=H/'.mercury/projects/demo'; (C/'state/live').mkdir(parents=True)
-R=T/'repo'; R.mkdir(); CFG=T/'codex'; CC=T/'claude'; STORE=T/'store'
+R=T/'repo'; R.mkdir(); CFG=T/'jaiharness'; CC=T/'claude'; STORE=T/'store'
 (C/'project.md').write_text(f'project_id: demo\nrepo_dir: {R}\n')
-E=dict(HOME=str(H),PATH=os.environ['PATH'],LANG='C.UTF-8',PYTHONDONTWRITEBYTECODE='1',CODEX_HOME=str(CFG),CLAUDE_CONFIG_DIR=str(CC),MERCURY_AUDIT_STORE=str(STORE),MERCURY_FORENSICS='0',MERCURY_TELEMETRY_DISABLE='1')
+E=dict(HOME=str(H),PATH=os.environ['PATH'],LANG='C.UTF-8',PYTHONDONTWRITEBYTECODE='1',JAIHARNESS_HOME=str(CFG),CLAUDE_CONFIG_DIR=str(CC),MERCURY_AUDIT_STORE=str(STORE),MERCURY_FORENSICS='0',MERCURY_TELEMETRY_DISABLE='1')
 A=S/'bin/mercury-audit'; passed=0
 def run(*args,ok=True,extra=None):
  p=subprocess.run(list(map(str,args)),env=dict(E,**(extra or {})),capture_output=True,text=True,timeout=120)
@@ -29,7 +29,7 @@ def msg(role,text):return cx('response_item',dict(type='message',role=role,conte
 def call(cid,cmd,tool='exec_command',args=None):return cx('response_item',dict(type='function_call',name=tool,call_id=cid,arguments=json.dumps(args or dict(cmd=cmd))))
 def result(cid,out,code=0,**kw):return cx('response_item',dict(type='function_call_output',call_id=cid,output=dict(output=out,exit_code=code,**kw)))
 def head(sid):return [cx('session_meta',dict(id=sid,cwd=str(R))),msg('developer',f'MERCURY identity: project_id=demo mode=self collab={C} app=/app session=m launch_id=l record={C}/project.md launch_name=Demo launch_repo={R} - binding')]
-w=C/'state/inbox/codex/task.md';w.parent.mkdir(parents=True);w.write_text('# Mercury wake inbox\nprotocol_version: 1\ngenerated_by: mercury-live\ntarget_agent: codex\nexpected_handoff_fingerprint: check-task|codex|codex|ready|t|1:1\n\n## Instruction\nRun checks.\n')
+w=C/'state/inbox/jaiharness/task.md';w.parent.mkdir(parents=True);w.write_text('# Mercury wake inbox\nprotocol_version: 1\ngenerated_by: mercury-live\ntarget_agent: jaiharness\nexpected_handoff_fingerprint: check-task|jaiharness|jaiharness|ready|t|1:1\n\n## Instruction\nRun checks.\n')
 P=CFG/'sessions/2026/10/06/rollout-checks.jsonl';suite='bash tests/mercury-workspace.test.sh'
 good='PASS alpha\nPASS beta\n\n2 passed, 0 failed\n'; bad='PASS alpha\nFAIL beta\n\n1 passed, 1 failed\n'
 records(P,head('native-checks')+[msg('user',f'Mercury wake: read {w} and follow it only if still applicable.'),call('pass',suite),result('pass',good)])
@@ -129,10 +129,10 @@ def review(file,body):
 def block(obj):return '```mercury-review\n'+json.dumps(obj)+'\n```\n'
 r1=dict(schema='mercury-review-v1',review_id='review-A',author='claude-code',verdict='needs-revision',findings=[dict(id='F1',severity='P1',title='Lost results')])
 review('claude-code.review.md','task_id: check-task\n\n'+block(r1))
-r2=dict(schema='mercury-review-v1',review_id='reply-A',author='codex',verdict='comment',dispositions=[dict(review_id='review-A',finding_id='F1',action='accepted',reason='Will repair')])
-review('codex.reply.md','task_id: check-task\n\n'+block(r2))
+r2=dict(schema='mercury-review-v1',review_id='reply-A',author='jaiharness',verdict='comment',dispositions=[dict(review_id='review-A',finding_id='F1',action='accepted',reason='Will repair')])
+review('jaiharness.reply.md','task_id: check-task\n\n'+block(r2))
 review('claude-code.legacy.md','<!-- claude-code — 2026-10-06 — protocol_version: 1 -->\n# Review\n\ntask_id: check-task · status: **needs-revision**\n\n### C1 — P2: old result loses its task\nEvidence.\n\n```\n### FAKE — P1: quoted example\n```\n')
-review('codex.legacy.md','task_id: check-task\n\n## F5 disposition: accepted and implemented\nAn assertion only.\n')
+review('jaiharness.legacy.md','task_id: check-task\n\n## F5 disposition: accepted and implemented\nAn assertion only.\n')
 collect();rv=rows('reviews')
 check('structured review verdict is recorded with its author',any(x['record']=='review' and x['review_id']=='review-A' and x['verdict']=='needs-revision' and x['author']=='claude-code' for x in rv))
 f=next(x for x in rv if x['record']=='finding' and x['finding_id']=='F1');check('findings are searchable with severity and original evidence',f['severity']=='P1' and bool(f['evidence']))
@@ -141,32 +141,32 @@ check('legacy finding headings are recognized conservatively',any(x['record']=='
 check('quoted findings are ignored',not any(x.get('finding_id')=='FAKE' for x in rv))
 check('legacy accepted and implemented stays a reported disposition',any(x.get('finding_id')=='F5' and x.get('verification')=='reported' and x.get('relation')=='unresolved' for x in rv))
 check('finding filters include its dispositions',len(rows('reviews','--finding','F1'))==2)
-check('review filters can search author and disposition',len(rows('reviews','--author','codex','--disposition','accepted'))==2)
+check('review filters can search author and disposition',len(rows('reviews','--author','jaiharness','--disposition','accepted'))==2)
 review('claude-code.quoted.md','task_id: check-task\n\n````markdown\n'+block(dict(r1,review_id='quoted-review'))+'````\n')
 review('claude-code.unterminated.md','task_id: check-task\nstatus: accepted\n\n```mercury-review\n'+json.dumps(dict(r1,review_id='unfinished-review'))+'\n')
 collect();rv=rows('reviews')
 check('a structured review quoted inside an example is not a decision',not any(x.get('review_id')=='quoted-review' for x in rv))
 check('an unfinished structured review cannot fall back to header approval',any(x['record']=='invalid-review' and x['event_id'] for x in rv) and not any(x.get('review_id','').endswith('claude-code.unterminated.md') and x.get('verdict')=='accepted' for x in rv))
 review('claude-code.next.md','task_id: check-task\n\n'+block(dict(schema='mercury-review-v1',review_id='review-B',author='claude-code',verdict='accepted',supersedes=['review-A'])))
-review('codex.unknown.md','task_id: check-task\n\n'+block(dict(r2,review_id='reply-unknown',dispositions=[dict(review_id='missing-review',finding_id='F1',action='resolved',reason='claimed done')])))
-review('codex.malformed.md','task_id: check-task\n\n```mercury-review\n{"schema":"mercury-review-v1","review_id":"bad","verdict":"accepted","verdict":"needs-revision"}\n```\n')
+review('jaiharness.unknown.md','task_id: check-task\n\n'+block(dict(r2,review_id='reply-unknown',dispositions=[dict(review_id='missing-review',finding_id='F1',action='resolved',reason='claimed done')])))
+review('jaiharness.malformed.md','task_id: check-task\n\n```mercury-review\n{"schema":"mercury-review-v1","review_id":"bad","verdict":"accepted","verdict":"needs-revision"}\n```\n')
 collect();rv=rows('reviews')
 check('explicit supersession preserves earlier findings as historical',any(x.get('review_id')=='review-A' and x['record']=='finding' and x['state']=='superseded' for x in rv))
 check('missing finding target never silently closes another review',any(x.get('review_id')=='reply-unknown' and x.get('relation')=='unresolved' for x in rv))
 check('malformed or duplicate fields cannot manufacture acceptance',any(x['record']=='invalid-review' for x in rv) and not any(x.get('review_id')=='bad' and x.get('verdict')=='accepted' for x in rv))
 review('claude-code.cycle-one.md','task_id: check-task\n\n'+block(dict(r1,review_id='cycle-one',supersedes=['cycle-two'])))
 review('claude-code.cycle-two.md','task_id: check-task\n\n'+block(dict(r1,review_id='cycle-two',supersedes=['cycle-one'])))
-review('codex.extra-field.md','task_id: check-task\n\n'+block(dict(schema='mercury-review-v1',review_id='extra-field',author='codex',verdict='accepted',status='rejected')))
+review('jaiharness.extra-field.md','task_id: check-task\n\n'+block(dict(schema='mercury-review-v1',review_id='extra-field',author='jaiharness',verdict='accepted',status='rejected')))
 review('bad-unicode.md','task_id: check-task\n\n'+block(dict(schema='mercury-review-v1',review_id='bad-unicode',author='\ud800',verdict='accepted')))
 review('claude-code.isolated.md','task_id: check-task\n\n'+block(dict(r1,review_id='isolated-A')))
-review('codex.override.md','task_id: check-task\n\n'+block(dict(schema='mercury-review-v1',review_id='override',author='codex',verdict='accepted',supersedes=['isolated-A'])))
+review('jaiharness.override.md','task_id: check-task\n\n'+block(dict(schema='mercury-review-v1',review_id='override',author='jaiharness',verdict='accepted',supersedes=['isolated-A'])))
 collect();rv=rows('reviews')
 check('cyclic supersession stays ambiguous rather than hiding both reviews',all(x['state']=='ambiguous' for x in rv if x.get('review_id') in ('cycle-one','cycle-two')))
 check('unknown structured fields cannot hide a contradictory decision',not any(x.get('review_id')=='extra-field' and x.get('verdict')=='accepted' for x in rv))
 check('invalid Unicode in structured metadata becomes a diagnostic',not any(x.get('review_id')=='bad-unicode' and x.get('verdict')=='accepted' for x in rv))
 check('one author cannot silently supersede another authors review',all(x['state']=='recorded' for x in rv if x.get('review_id')=='isolated-A'))
 foreign=H/'.mercury/projects/foreign';(foreign/'reviews/check-task').mkdir(parents=True);(foreign/'project.md').write_text('project_id: foreign\nrepo_dir: /absent\n')
-(foreign/'reviews/check-task/codex.reply.md').write_text('task_id: check-task\n\n'+block(dict(r2,review_id='foreign-reply')))
+(foreign/'reviews/check-task/jaiharness.reply.md').write_text('task_id: check-task\n\n'+block(dict(r2,review_id='foreign-reply')))
 audit('collect','--project',foreign,'--seconds','300')
 check('review links never cross project boundaries',any(x.get('review_id')=='foreign-reply' and x.get('relation')=='unresolved' for x in rows('reviews')))
 for i in range(45):

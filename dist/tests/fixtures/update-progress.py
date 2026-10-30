@@ -307,7 +307,7 @@ class NoSuiteUpdates(unittest.TestCase):
         (self.source/'notes/operator/private.md').write_text('project context must stay local\n')
         self.env=dict(HOME=str(self.w/'home'),PATH='/usr/bin:/bin',TERM='xterm',
                       MERCURY_TELEMETRY_DISABLE='1',MERCURY_AUDIT='0',MERCURY_FORENSICS='0',
-                      MERCURY_CLAUDE_BIN='/bin/true',MERCURY_CODEX_BIN='/bin/true',
+                      MERCURY_CLAUDE_BIN='/bin/true',MERCURY_JAIHARNESS_BIN='/bin/true',
                       SUITE_EXECUTED=str(self.marker),PYTHONDONTWRITEBYTECODE='1')
         Path(self.env['HOME']).mkdir()
     def tearDown(self):self.tmp.cleanup()

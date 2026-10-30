@@ -32,7 +32,7 @@ p=Path(os.environ['MERCURY_LIVE_DIR']);p.mkdir(parents=True,exist_ok=True)
 (p/'fixture-binding.json').write_text(json.dumps({k:v for k,v in os.environ.items() if k.startswith('MERCURY_')}))
 while True:time.sleep(600)
 ''')
- env=dict(HOME=temp,PATH=str(tools)+':/usr/bin:/bin',SHELL='/bin/bash',LANG='C.UTF-8',TERM='xterm-256color',NO_COLOR='1',MERCURY_DISABLE_LOCAL_PROFILE='1',MERCURY_TELEMETRY_DISABLE='1',MERCURY_ATTACH='0',MERCURY_INITIAL_SEND_SETTLE_SECONDS='0',MERCURY_LAUNCH_CLAIM_WAIT_SECONDS='0',MERCURY_CLAUDE_BIN=agent,MERCURY_CODEX_BIN=agent,MERCURY_LIVE_BIN=live)
+ env=dict(HOME=temp,PATH=str(tools)+':/usr/bin:/bin',SHELL='/bin/bash',LANG='C.UTF-8',TERM='xterm-256color',NO_COLOR='1',MERCURY_DISABLE_LOCAL_PROFILE='1',MERCURY_TELEMETRY_DISABLE='1',MERCURY_ATTACH='0',MERCURY_INITIAL_SEND_SETTLE_SECONDS='0',MERCURY_LAUNCH_CLAIM_WAIT_SECONDS='0',MERCURY_CLAUDE_BIN=agent,MERCURY_JAIHARNESS_BIN=agent,MERCURY_LIVE_BIN=live)
  def run(*args,extra=None):return subprocess.run(['bash',str(src/'bin/mercury'),*args],env={**env,**(extra or {})},cwd=h,input='',capture_output=True,text=True,timeout=30)
  def tx(*args):return subprocess.run([str(tools/'tmux'),*args],env=env,cwd=h,capture_output=True,text=True,timeout=10)
  def wait(test):
@@ -41,7 +41,7 @@ while True:time.sleep(600)
    if test():return True
    time.sleep(.1)
   return False
- def bound(id,**extra):return dict(MERCURY_HOME=str(home),MERCURY_COLLAB=str(projects/id),MERCURY_PROJECT_ID=id,MERCURY_AGENT='codex',**extra)
+ def bound(id,**extra):return dict(MERCURY_HOME=str(home),MERCURY_COLLAB=str(projects/id),MERCURY_PROJECT_ID=id,MERCURY_AGENT='jaiharness',**extra)
  def selector(name):
   p=run('--dry-run');assert p.returncode==0,p.stderr
   match=re.search(r'^\s*(?:[›>]\s*)?(\d+)\. '+re.escape(name)+r'\s*$',p.stderr,re.M)
@@ -61,7 +61,7 @@ while True:time.sleep(600)
    p=run('add-project',name,str(repo));check('register shared repo '+name,p.returncode==0,p.stdout+p.stderr)
   ids=('sample-ui','sample-mcp','sample-memory')
   check('spaces in display name do not merge project identity',fields(projects/'sample-memory/project.md')['project_name']=='sample memory')
-  check('shared repo projects have independent collaboration baselines',all((projects/id/'HANDOFF.md').is_file() and (projects/id/'memory/INDEX.codex.md').is_file() for id in ids))
+  check('shared repo projects have independent collaboration baselines',all((projects/id/'HANDOFF.md').is_file() and (projects/id/'memory/INDEX.jaiharness.md').is_file() for id in ids))
   before=snapshot(projects)
   p=run('add-project','sample-ui',str(repo));check('same project id still refuses without changing records',p.returncode!=0 and snapshot(projects)==before,p.stderr)
   alias=h/'sample-link';alias.symlink_to(repo,target_is_directory=True)
@@ -96,7 +96,7 @@ while True:time.sleep(600)
    before=snapshot(projects);p=run('add-project','bad-'+label,str(path))
    check('shared-repo support preserves '+label+' guard',p.returncode!=0 and snapshot(projects)==before,p.stderr)
   # Distinct teams and histories remain keyed by project, never by repo path.
-  for id,lead in (('sample-ui','codex'),('sample-mcp','claude-code')):
+  for id,lead in (('sample-ui','jaiharness'),('sample-mcp','claude-code')):
    p=run('team','set',lead,'--expect-revision','0','--operator-request','Operator assigns '+lead+' to '+id,extra=bound(id))
    check('set independent team '+id,p.returncode==0,p.stdout+p.stderr)
    (projects/id/'memory/fixture.txt').write_text(id+' private history')
@@ -105,8 +105,8 @@ while True:time.sleep(600)
   for id,name in zip(ids,('sample-ui','sample-mcp','sample memory')):
    p=run('--select',selector(name));check('launch independent shared-repo session '+id,p.returncode==0,p.stdout+p.stderr)
    c=projects/id
-   check('both agents and coordinator start for '+id,wait(lambda:all((c/'state'/('agent-'+a+'.json')).is_file() for a in ('codex','claude-code')) and (c/'state/live/fixture-binding.json').is_file()))
-   for a in ('codex','claude-code'):
+   check('both agents and coordinator start for '+id,wait(lambda:all((c/'state'/('agent-'+a+'.json')).is_file() for a in ('jaiharness','claude-code')) and (c/'state/live/fixture-binding.json').is_file()))
+   for a in ('jaiharness','claude-code'):
     actual=json.loads((c/'state'/('agent-'+a+'.json')).read_text());e=actual['env']
     check(id+' '+a+' receives own identity and common repo',actual['cwd']==str(repo) and e['MERCURY_PROJECT_ID']==id and e['MERCURY_COLLAB']==str(c) and e['MERCURY_REPO']==str(repo) and e['MERCURY_LIVE_DIR']==str(c/'state/live'),e)
    p=run('whoami',extra=bound(id))

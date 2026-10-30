@@ -197,7 +197,7 @@ for c in (lim / 'cursors').iterdir(): c.unlink()
 rc, out, err = run('verify', lim)
 check('documented limit: a consistent removal of the last capture (event, commit record, index) still verifies', rc == 0, (out, err))
 
-# ==== writer revision r1: codex AS1-AS11 ====
+# ==== writer revision r1: jaiharness AS1-AS11 ====
 def fresh(name): d = tmp / name; run('init', d); return d
 def cursor_of(store, ident):
     for c in (store / 'cursors').iterdir():
@@ -321,7 +321,7 @@ rc, out, err = commit(a11, [capture(uid, 0, b'u', [ev('record', 'unicode')])])
 check('AS11 a Unicode source identity commits and gets a cursor', rc == 0 and cursor_of(a11, uid) is not None and cursor_of(a11, uid)['offset'] == 1, (rc, err))
 rc, out, err = commit(a11, [capture(ID, 0, b'a', [ev('record', 'ascii')])])
 check('AS11 an unrelated capture after it still commits', rc == 0 and len(events_of(a11)) == 2, (rc, err))
-# ==== writer revision r2: codex WR1-WR6 ====
+# ==== writer revision r2: jaiharness WR1-WR6 ====
 def events_only(store): return [e for e in events_of(store) if e['kind'] != 'health']
 # WR1: an explicit seal runs the same recovery first and seals only committed history
 for fault in ('after-events', 'after-commit'):
@@ -384,7 +384,7 @@ p6 = subprocess.run(['perl', str(store_pl), 'commit', str(w6), 'captures.ndjson'
 check('WR6 a relative capture file name is read from the caller\'s directory', p6.returncode == 0 and [e['content']['inline'] for e in events_of(w6)] == ['relative'], p6.stderr)
 p6 = subprocess.run(['perl', str(store_pl), 'commit', str(w6), str(cwd / 'captures.ndjson')], capture_output=True, text=True, env=e6)
 check('WR6 an absolute capture file name works too (no duplicate)', p6.returncode == 0 and len(events_of(w6)) == 1, p6.stderr)
-# ==== writer revision r3: codex WR3-R1, WR3-R2, WR5-R1 ====
+# ==== writer revision r3: jaiharness WR3-R1, WR3-R2, WR5-R1 ====
 def rewrite_last(store, change, key='2026-10-02'):
     lp = logpath(store, key); recs = [json.loads(l) for l in lp.read_text().splitlines()]; change(recs[-1])
     lp.write_text(''.join(json.dumps(r, sort_keys=True, separators=(',', ':')) + '\n' for r in recs))
@@ -439,7 +439,7 @@ for name, newgen in (('different inode', '1:3:1'), ('same inode', '1:2:1')):
 w = fresh('wr5r1-clash'); commit(w, [capture(ID, 0, b'abcd', [ev('record', 'A')], gen='1:2:0')])
 rc, out, err = commit(w, [capture(ID, 0, b'ef', [ev('record', 'B')], gen='1:3:0')])
 check('WR5-R1 a different file claiming the current epoch is refused, and the cursor is unchanged', rc != 0 and (cursor_of(w, ID)['generation'], cursor_of(w, ID)['offset']) == ('1:2:0', 4), (rc, err, cursor_of(w, ID)))
-# ==== writer revision r4: codex WR7, WR8 ====
+# ==== writer revision r4: jaiharness WR7, WR8 ====
 # WR7: a capture repeated within one invocation still commits a record with its own evidence
 A7 = lambda: capture(ID, 0, b'aaaa', [ev('record', 'A')]); B7 = lambda: capture('home=/h|stream=b7', 0, b'bb', [ev('record', 'B')])
 for name, pre, batch, want in (('fresh A, A', [], [A7(), A7()], 1), ('known A, then A, A', [A7()], [A7(), A7()], 1), ('fresh A, B, A', [], [A7(), B7(), A7()], 2)):

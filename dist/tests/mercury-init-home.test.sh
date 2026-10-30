@@ -9,7 +9,7 @@ H="$WORK/home"; mkdir -p "$H/.local/bin" "$WORK/tmp" "$WORK/repo"
 pass=0 fail=0
 ok() { printf 'PASS %s\n' "$1"; pass=$((pass+1)); }
 no() { printf 'FAIL %s %s\n' "$1" "${2:-}"; fail=$((fail+1)); }
-base() { env -i HOME="$H" PATH="$H/.local/bin:$PATH" TMPDIR="$WORK/tmp" USER=tester MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1 MERCURY_CLAUDE_BIN=/bin/true MERCURY_CODEX_BIN=/bin/true "$@"; }
+base() { env -i HOME="$H" PATH="$H/.local/bin:$PATH" TMPDIR="$WORK/tmp" USER=tester MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1 MERCURY_CLAUDE_BIN=/bin/true MERCURY_JAIHARNESS_BIN=/bin/true "$@"; }
 init() { base "$SH" "$ROOT/bin/mercury-init" "$@"; }
 boundary() { base "$SH" -c '. "$1"; mercury_home_boundary "$2"' _ "$ROOT/bin/mercury-resolve.sh" "$1"; }
 snap() { (cd "$1" && find . -print | LC_ALL=C sort | while IFS= read -r p; do printf '%s ' "$p"; if [ -L "$p" ]; then readlink "$p"; elif [ -f "$p" ]; then cksum < "$p"; else echo dir; fi; done) | cksum; }

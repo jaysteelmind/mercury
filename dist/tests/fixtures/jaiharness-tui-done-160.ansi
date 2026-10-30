@@ -1,0 +1,45 @@
+
+
+  [38;2;196;122;131m     ██[38;2;230;230;230m  ██   ██    ██  [39m   [36mdeepseek-v4.1-flash[39m
+  [38;2;196;122;131m██   ██[38;2;230;230;230m  ███████    ██  [39m   [90m/home/operator/project[39m
+  [38;2;196;122;131m █████ [38;2;230;230;230m  ██   ██  ██████[39m   [90mNew session · Local workspace[39m
+
+  [90m/models change model · /work view activity[39m
+
+  [1m[36m[48;2;38;38;38m› You[0m[38;2;230;230;230m[48;2;38;38;38m                                                                                                                                                       [39m[49m
+  [2m[38;2;230;230;230m[48;2;38;38;38m  [0m[38;2;230;230;230m[48;2;38;38;38mList the files in the current directory with a shell command, then write a 3-sentence summary of what tmux is.                                            [39m[49m
+
+  [2mContext added · @jai-ai/jai-system-prompt[0m
+  [2mContext added · skill-catalog[0m
+
+  [1m[38;2;196;122;131mJai[0m
+  I'll list the directory contents first.
+
+  [2m• [1m[32mDone · bash · List files in current directory[0m
+  [2m  ┊ [1m[36mls -la[0m
+  [2m  └ [0mtotal 8
+  [2m    [0mdrwxrwxr-x 2 operator operator   80 Oct 29 16:33 .
+  [2m    [0mdrwx------ 4 operator operator  100 Oct 29 16:32 ..
+  [2m    [0m-rw-rw-r-- 1 operator operator 2705 Oct 29 16:33 busy.ansi
+  [2m    [0m-rw-rw-r-- 1 operator operator 2099 Oct 29 16:33 idle.ansi
+  [2m    [0m
+  [2m▸ Thinking · Ctrl+O expand[0m
+  [2m── [1m[38;2;196;122;131mWorked for 15s[39m ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+  [1m[38;2;196;122;131mJai[0m
+  The current directory ([1m[36m/home/operator/project[0m) contains two files:
+
+  [1mFile[0m       [1mSize[0m
+  [2m─────────  ──────────[0m
+  [1m[36mbusy.ansi[0m  2705 bytes
+  [1m[36midle.ansi[0m  2099 bytes
+
+  [1mtmux summary:[0m tmux is a terminal multiplexer that lets you create, detach from, and reattach to multiple shell sessions inside a single terminal window.
+  Each session can hold several windows and panes, so you can run and monitor long-lived processes while switching between them without losing state. Because
+  sessions persist on the server side, you can disconnect or close your terminal and later reconnect to find everything still running exactly as you left it.
+
+  [38;2;196;122;131m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[39m
+  [7m [0m
+  [38;2;196;122;131m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[39m
+  [36mdeepseek-v4.1-flash[2m[39m · /home/operator/project[0m                               [2m~25.3K / 1M[0m
+  [2mList the files in the · [1m[32mReady[0m                                                                                                               [2m/work · /session[0m
+

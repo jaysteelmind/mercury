@@ -320,18 +320,16 @@ session=<session> launch_id=<id> record=<COLLAB>/project.md|(none) launch_name=<
 launch_repo=<REPO|(none)> - project name and repo come from the record at use time (mercury whoami); read
 <COLLAB>/HANDOFF.md before acting; write only your own shards.` — and delivers it every turn AFTER the
 Operator's own instructions: Claude Code as the LAST `--append-system-prompt` (an Operator `--append-system-
-prompt` in the pane flags becomes the first part, then a newline, then the line); Codex as the LAST
-`-c developer_instructions="<TOML basic string>"` whose body is the EFFECTIVE developer_instructions + `\n` +
-the line. The effective value is resolved through codex's own renderer, invoked exactly as the pane will
-be: `<codex launcher> <pane flags parsed as the pane shell parses them> [-c developer_instructions="<sentinel>"]
-debug prompt-input`, run from the pane's working directory (CODEX_DIR: global, profile, project-local
-`.codex/config.toml` and the pane's own `-c` overrides all apply), twice (sentinel + plain; the developer
-element carrying the sentinel is the effective slot; absent slot = nothing configured; an empty value
-composes to the line alone), each render bounded by an alarm of MERCURY_IDENTITY_RENDER_TIMEOUT seconds
-(default 15); scratch files are always removed. Unavailable/failed/timed-out renderer => the codex flag is
-OMITTED with a notice; the launcher never replaces the Operator's configuration silently. Identity and
+prompt` in the pane flags becomes the first part, then a newline, then the line); jaiharness at the head of
+its launch prompt. The jaiharness CLI has no instruction flag and no prompt argument: the pane runs
+`<jaiharness launcher> <pane flags, default tui> --cwd <JAIHARNESS_DIR>` and the launcher writes
+`<identity line> <startup prompt>` with CR/LF folded to spaces to `<LIVE_DIR>/launch-prompt.jaiharness`
+(0600, replaced atomically each launch; a stale `.delivered` marker is removed). The coordinator's
+`watch_jaiharness_launch` claims the file (rename to `.delivered`) and types it once the CLI is ready;
+until then every non-shutdown delivery to jaiharness returns 2 (queued). The launcher never runs
+jaiharness itself. Identity and
 provenance are computed before any runtime reservation or tmux work. `MERCURY_IDENTITY_FLAGS=0` removes project identity text while retaining
-human-only credit instructions; `MERCURY_CLAUDE_FLAGS` / `MERCURY_CODEX_FLAGS` replace only the autonomy flags; the
+human-only credit instructions; `MERCURY_CLAUDE_FLAGS` / `MERCURY_JAIHARNESS_FLAGS` replace only the autonomy flags; the
 trusted profile carries no bind flags. The typed launch prompt keeps its exact phrase and stays the last
 argument. `MERCURY_IDENTITY_LINE` is a binding name (scrubbed when inherited; exported explicitly into both
 panes and onto LIVE_CMD).
@@ -359,35 +357,38 @@ Native conversation provenance + resume guard (D-6). Every generic launch mints 
 `--resume <id>`/`--resume=<id>`/`-r <id>` in the pane flags is allowed only when that id is recorded for the
 selected project in that collab (then nothing is minted and the flag is forwarded); an id recorded for
 another project, an unknown or pre-S2 id, the interactive picker (`--resume`/`-r` without an id),
-`--continue`/`-c`, and a codex native `resume` are refused (exit 2) before any tmux work. This guard is
+`--continue`/`-c`, and a jaiharness native `resume` are refused (exit 2) before any tmux work. This guard is
 independent of the identity kill switch. Mercury archive restore is a different boundary: a parked
 session's manifest records `project_id` and `collab`; `mercury resume <archive-id>` refuses another project
 id or collab (exit 2 before any side effect, dry-run included) unless `--rebind`; archives without the fields
 restore as before; the launcher's resume arm forwards the pane's `MERCURY_PROJECT_ID`.
 
-Native trust dialogs (supersedes the withdrawn preflight of the first S2 round). The codex CLI (observed
-0.153.4) asks once per repository and persists its own answer; Claude Code asks once per working directory.
-Mercury never reads or writes either configuration for this purpose and never refuses a launch on it. The
-coordinator's readiness gate (`pane_ready_for_auto_input` / `pane_looks_busy`) does not type into the dialog:
-with the captured 0.153.4 dialog screen (tests/fixtures/codex-trust-dialog-0.153.4.ansi) the pane is
-not-ready and busy, and every dispatch transport (handoff, presence, presence-trigger, peer, default)
-returns 2 with zero sends; a ready prompt control returns 0 with two sends (identity suite S2-11, archived
-verification evidence artifacts/codex/20260911-s2-validation/native-gate.log). Detection of other CLI
-versions' dialogs is not guaranteed by the fixture; the gate's contract is "the prompt glyph is the last
-content line".
+Native dialogs. Mercury never reads or writes either CLI's configuration to suppress a dialog and never
+refuses a launch on it. The jaiharness CLI is read by one grammar (`jaiharness_screen_state` in
+mercury-live; packages/client/cli/src/terminal/views.tsx in jaiharness 0.1.0-rc.11): the last row is the
+activity footer `<title> · <state>[ · <alert>]   <right items>` and the composer is the input between the
+two pane-wide rules above the model row. Ready = `· Ready` (or `<key> · Cancelled`) immediately before a
+`/session` right group with an empty composer; busy = `Working…`/`Cancelling…` with `Esc cancel`;
+`Approval needed`, `Answer needed` and pending questions are attention (never typed into, never
+interrupted); `Disconnected`, queued items, history, read-only and any other screen (pickers, takeovers)
+are not ready. Esc is sent only while the footer shows `Esc cancel` — an idle Esc opens the session picker.
+The CLI echoes no prompt glyph, so its transcript never triggers presence; Ctrl+U does not clear its input.
+With the captured question takeover (tests/fixtures/jaiharness-tui-answer-needed-90.ansi) every dispatch
+transport returns 2 or 5 with zero sends; an idle capture dispatches (identity suite S2-11,
+tests/mercury-jaiharness-tui.test.sh).
 
-Launch-flag interpretation (revision 3, 2026-09-11T16:19:47-0500). `MERCURY_CLAUDE_FLAGS` / `MERCURY_CODEX_FLAGS` are parsed ONCE by
+Launch-flag interpretation (revision 3, 2026-09-11T16:19:47-0500). `MERCURY_CLAUDE_FLAGS` / `MERCURY_JAIHARNESS_FLAGS` are parsed ONCE by
 the launcher under POSIX quoting (single quotes literal; double quotes and backslashes honoured; whitespace
 separates; a quoted word may contain newlines) into argument vectors that the pane command (each word
-%q-quoted, never the raw string), the codex renderer and the native-resume guard share; no expansion is
+%q-quoted, never the raw string), the jaiharness renderer and the native-resume guard share; no expansion is
 performed, and a `$` or backtick outside single quotes, a leading unquoted `~`, or an unbalanced quote is
 refused (exit 2, the variable named) before any side effect. The renderer, the guard and the identity line
 run before the runtime reservation and before any tmux call. The native guard walks the argument vector with
-the CLIs' option shapes (one-value, variadic, optional-value, attached short values; codex's first positional
+the CLIs' option shapes (one-value, variadic, optional-value, attached short values; jaiharness's first positional
 word is its subcommand): Claude `--from-pr`, `--teleport`, `--continue`/`-c` and the picker are refused;
 `--resume`/`--resume=`/`-r`/`-r<id>` are checked against the ledger, which must hold exactly one binding for
 the id and it must equal the selected project id AND the physical collab (conflicting rows are refused);
-`--fork-session` is allowed only with a recorded resume; codex `resume` and `fork` are refused.
+`--fork-session` is allowed only with a recorded resume; jaiharness `--session` is refused.
 
 Supported option contract and fork provenance (revision 4, 2026-09-11T16:50:57-0500). Tokenizer boundaries: a backslash-newline
 outside single quotes is a removed line continuation; a trailing unquoted backslash is kept (bash parity on
@@ -405,7 +406,7 @@ Docs anchoring. STARTUP/PROTOCOL/README (root + workspace template, byte-identic
 legend REPO = `$MERCURY_REPO`, COLLAB = `$MERCURY_COLLAB`, APP = `$MERCURY_APP`; every path is anchored on
 those names; `MERCURY_HOME` appears only as a declared legacy alias. tests/mercury-docs-lint.test.sh
 enforces it (array-based paths; supported prefixes may contain spaces). Suites: tests/mercury-identity.test.sh
-(battery; hermetic HOME, tmux shim, codex stub + real-codex round trips when the CLI is present),
+(battery; hermetic HOME, tmux shim, jaiharness stub + real-jaiharness round trips when the CLI is present),
 tests/mercury-docs-lint.test.sh, tests/mercury-walker.test.sh (B1/B1e).
 
 ### S3a shared resolver (2026-09-11)
@@ -426,7 +427,7 @@ refuse to guess. The recorder stays unbound without an explicit binding. Gate: t
 from an unrelated cwd, bound vs new selection, direct + transitive delegations, harness fallback, no-write, one
 default; grep gate: no private default outside the library, no bare HOME prefix without its COLLAB partner).
 
-### S3a revision 2 (2026-09-11T19:17:57-0500) — after codex.s3a.validation.md R1-R3
+### S3a revision 2 (2026-09-11T19:17:57-0500) — after jaiharness.s3a.validation.md R1-R3
 The release SOURCE is the explicit HOME root (`MERCURY_RELEASE_SOURCE`/`--source`, else `MERCURY_HOME`, else the
 legacy alias `MERCURY_COLLAB` only when HOME is absent; never the default; unbound refuses) —
 `mercury_resolve_explicit_home` in the library; a collab is never a release source. `mercury doctor --project`
@@ -536,8 +537,8 @@ stay anchored to COLLAB. Gate: tests/mercury-records.test.sh V14-V16 (both shell
 copy with the final suite bytes).
 Packager (found by the revision-3 battery, fixed tests-first): source classification (`mercury package classify`,
 the coverage gate of export/build) is NUL-delimited (`rel_files`: `find -print0` / `git ls-files -z`, readers
-`read -r -d ''`), so a path carrying a newline is ONE path classified by its prefix - codex's retained RC2 evidence
-(a directory literally named `new<newline>home` under artifacts/codex/) had split into two half paths and failed
+`read -r -d ''`), so a path carrying a newline is ONE path classified by its prefix - jaiharness's retained RC2 evidence
+(a directory literally named `new<newline>home` under artifacts/jaiharness/) had split into two half paths and failed
 every real build and the export dry-run of this source tree. A control byte in a SHIP path is refused with its
 reason (the existing inventory policy, now also at classification); reports render control bytes as `?`. Gate:
 tests/mercury-release.test.sh R29 (both shells) + R13's real build of this tree.
@@ -643,7 +644,7 @@ reads `mercury init --help` (probe collab inside the installer journal): `--fina
 v2` only -> the initializer creates the v2 home directly at the final path (`via=direct-initializer`; retained if the
 app install fails later); neither -> staged legacy workspace reported `layout=legacy`; an initializer that produces
 nothing or fails after a partial write fails the install with the stage removed. Gate: tests/mercury-migrate.test.sh
-R1-R8 cases (both shells; red on the frozen S3c copy artifacts/codex/20260915-s3c-validation/source).
+R1-R8 cases (both shells; red on the frozen S3c copy artifacts/jaiharness/20260915-s3c-validation/source).
 
 ### S3c revision 3 — after review RC1-RC6 (2026-09-17T12:51:33-05:00)
 updated: 2026-09-17T12:51:33-05:00; protocol_version: 1
@@ -674,7 +675,7 @@ home lock first, then runtime locks, everywhere. RC6 The installer compatibility
 `tests/fixtures/older-initializers/{s3a,s3b}/mercury-init` (byte-exact accepted initializers; PROVENANCE.md carries
 their sha256) overlaid on a ship-only copy of the current tree; the suite verifies the fixtures against their
 provenance. Gate: tests/mercury-migrate.test.sh RC1-RC6 cases (both shells; red on the frozen revision-2 copy
-artifacts/codex/20260917-s3c-r2-validation/source).
+artifacts/jaiharness/20260917-s3c-r2-validation/source).
 
 ### S3c revision 4 — after review D1/D2/V1 (2026-09-17T19:52:31-05:00)
 updated: 2026-09-17T19:52:31-05:00; protocol_version: 1
@@ -692,12 +693,12 @@ shipped suite's retention oracle reads retained STATE only (the app/doc clone th
 bin/, templates/, packaging/, root docs - and harness gate scripts are excluded), every sentinel is runtime-unique
 (`_$U`), gate hits are required, and a negative control proves the oracle reports absence once the retained payload is
 removed. Gate: tests/mercury-migrate.test.sh D1/D2/V1 cases (both shells; red on the frozen revision-3 copy
-artifacts/codex/20260917-s3c-r3-validation/source).
+artifacts/jaiharness/20260917-s3c-r3-validation/source).
 
 ### S4 — permanent project binding before launch (finalize in place) (2026-09-17T21:34:31-05:00)
 updated: 2026-09-17T21:34:31-05:00; protocol_version: 1
 
-Registration form extension — codex, 2026-09-21, protocol_version: 1:
+Registration form extension — jaiharness, 2026-09-21, protocol_version: 1:
 Interactive menu choice 0 opens `bin/mercury-register-form` (core Perl, no additional UI framework).
 Required: project name request, repository request, first job. Every text field is free-form,
 agent-interpreted text: no path parsing, expansion, existence/type checking or URL-format gate.
@@ -711,7 +712,7 @@ original name/repository requests beside the canonical identity, and original op
 context in Investigation Material and Reference Information; special instructions remain hard rules.
 Agents resolve references after registration, report unavailable material, continue where possible,
 and ask only when ambiguity prevents progress. Interpretation does not silently replace Operator rules.
-Lead defaults to claude-code, reviewer to codex; switching the lead swaps the roles. Tab/Shift-Tab
+Lead defaults to claude-code, reviewer to jaiharness; switching the lead swaps the roles. Tab/Shift-Tab
 navigates, Enter advances/activates the focused button, Ctrl-J inserts a newline in any text field,
 and Escape/CANCEL returns to the menu without allocating a record or touching tmux. Bracketed paste
 is text, never a button press or command. Empty required fields and invalid values keep the form open.
@@ -777,7 +778,7 @@ collab; the label reserves the id) and launches `--select 0`; legacy homes keep 
 runtime of a project being configured can be checked; unknown ids are still refused. Ids are immutable
 (no rename verb; `project_name` is the display name). Legacy homes keep the bootstrap binding and three-argument
 registration. Gate: tests/mercury-binding.test.sh (68 cases, both shells; red on the accepted S3c bytes
-artifacts/codex/20260917-s3c-r4-validation/source), records V2 retargeted to the plan, docs pair (STARTUP first
+artifacts/jaiharness/20260917-s3c-r4-validation/source), records V2 retargeted to the plan, docs pair (STARTUP first
 contact / import steps rewritten for the bound record; README S4 section).
 
 ### S4 revision 2 — after review R1/R2 (2026-09-17T22:50:42-05:00)
@@ -804,8 +805,8 @@ legacy. Gate: tests/mercury-binding.test.sh B21 (resume/fork into a new project,
 refused before allocation with zero writes and no tmux; the bare collision allocates `-2`; a returning project's resume
 proceeds) and B22-B26 (failed publication restores byte-for-byte and retry succeeds; identical leftover reused by plan
 and confirm; different copy is a conflict for both; pre-existing provenance kept on failure; bound-session retry from
-the peer pane) - red on codex's frozen S4 source artifacts/codex/20260917-s4-validation/source; codex's probes.py
-replayed against the corrected source (both shells) under artifacts/claude-code/20260918-s4/r2/codex-probes-replay/.
+the peer pane) - red on jaiharness's frozen S4 source artifacts/jaiharness/20260917-s4-validation/source; jaiharness's probes.py
+replayed against the corrected source (both shells) under artifacts/claude-code/20260918-s4/r2/jaiharness-probes-replay/.
 
 ### S4 revision 3 — after review RC1 (2026-09-18T12:24:21-05:00)
 updated: 2026-09-18T12:24:21-05:00; protocol_version: 1
@@ -820,8 +821,8 @@ plan and confirm) reuses the copy while it is byte-identical to the dossier and 
 Invalid-input and dry-run refusals still write nothing. Gate: tests/mercury-binding.test.sh B22 (retained copy,
 everything else untouched, retry plan says identical and confirm succeeds), B27/B28 (an edit / a replacement at the
 failure instant is retained; the retry reports the conflict for plan and confirm; a moved-away copy lets it proceed;
-the launcher carries no compare-then-remove of the public name), B25/B26 unchanged - red on codex's frozen revision-2
-source artifacts/codex/20260917-s4-r2-validation/source; codex's probes.py and cleanup-retention.py replayed against
+the launcher carries no compare-then-remove of the public name), B25/B26 unchanged - red on jaiharness's frozen revision-2
+source artifacts/jaiharness/20260917-s4-r2-validation/source; jaiharness's probes.py and cleanup-retention.py replayed against
 the corrected source under artifacts/claude-code/20260918-s4/r3/.
 
 ### S3b rollback publication window — 2026-09-12T00:10:29-05:00
@@ -838,7 +839,7 @@ Tests V20 cover an edit after the complete public fingerprint, a conflicting res
 refusal; V19 still checks ownership before publication and reporting before stage cleanup.
 
 
-### S5 portable context — 2026-09-18T14:40:50-05:00, codex; protocol_version: 1
+### S5 portable context — 2026-09-18T14:40:50-05:00, jaiharness; protocol_version: 1
 
 Explicit workflow: copy a quiescent v2 source home to a fresh destination with rsync -a and excludes
 projects/*/state/live/, .migrate/, local-profile/; install.sh --from-home DIR --dry-run, then
@@ -864,9 +865,9 @@ Tests: tests/mercury-portability.test.sh, hermetic HOME_A/HOME_B with spaces, ex
 source retention, locator resolution, context/native-ledger retention, failed publication/retry,
 no-live-rebind, invalid destination and actual from-home build/install. Existing record/identity/
 installer/migration tests remain regression gates. No native transcript/credential transport, no real
-host activation or migration in this slice. Independent reviewer: Claude; final disposition: Codex.
+host activation or migration in this slice. Independent reviewer: Claude; final disposition: Jaiharness.
 
-### S6a source-home update and refresh — 2026-09-18, codex; protocol_version: 1
+### S6a source-home update and refresh — 2026-09-18, jaiharness; protocol_version: 1
 
 Only an otherwise unconfigured host with no explicit channel defaults update to its home. Positive
 source evidence requires bin/mercury, packaging/manifest.tsv and the source-only frozen-repo installer
@@ -914,7 +915,7 @@ is a remaining step; historical archive/reset clauses above describe the previou
 
 ## Team competition and role maintenance
 - `mercury team` uses the selected v2 project binding. `status` (default), `guide` and `reveal` are read-only.
-- The interactive form selects Claude lead, Codex lead or Competition. Existing fixed-role JSON remains
+- The interactive form selects Claude lead, Jaiharness lead or Competition. Existing fixed-role JSON remains
   compatible; Competition stores `lead: competition`, `reviewer: unassigned`. Claude alone performs
   bootstrap registration, which assigns no project lead. The brief links current team authority.
 - Initial defaults come from `state/registration.json`. The first team mutation publishes `state/team.json`
@@ -1000,7 +1001,7 @@ consumer and update-stop suites exercise terminal output, retained logs, timeout
 fail-fast behavior, release verification and session shutdown.
 
 
-Project menu actions — codex, 2026-09-21, protocol_version: 1:
+Project menu actions — jaiharness, 2026-09-21, protocol_version: 1:
 `mercury-menu manage` retains numeric output for normal selection; R/D on a user project opens a
 rename/delete dialog and returns tab-separated action, immutable id, displayed record SHA256 and
 text. Bracketed paste is text, never a submit key. Escape cancels; deletion requires exact `DELETE`.
@@ -1031,8 +1032,8 @@ directory to the home before detaching/removing history. Unreadable regular hist
 unlinked without reading or changing their contents.
 
 
-Engineering dashboard — codex, 2026-09-22, protocol_version: 1:
-`mercury-panel COLLAB ID [SESSION CLAUDE_PANE CODEX_PANE LIVE_DIR LAUNCH_ID]` renders a
+Engineering dashboard — jaiharness, 2026-09-22, protocol_version: 1:
+`mercury-panel COLLAB ID [SESSION CLAUDE_PANE JAIHARNESS_PANE LIVE_DIR LAUNCH_ID]` renders a
 terminal dashboard that is read-only apart from explicit Operator row controls (below). The launcher passes only the explicit selected runtime binding to the panel;
 agent startup commands, free-form registration, tmux layout and coordinator routing are unchanged.
 Two-argument standalone invocation retains identity/workflow data and reports runtime NOT OBSERVED.
@@ -1057,7 +1058,7 @@ worker leaves rendering responsive, visibly marks observations stale, and remove
 Publisher/source-build gates include panel-state, panel-design and management-pane regressions along
 with existing registration/menu/INJECT/team checks. Verified channel updates keep their fast path.
 
-Compact dashboard rows — codex, 2026-09-22, protocol_version: 1:
+Compact dashboard rows — jaiharness, 2026-09-22, protocol_version: 1:
 Wide panels normally render an eight-row frame. Stage/handoff, agent observations, checks/review
 and attention/explanation share rows when their complete labels fit the available terminal cells.
 Narrower panels split those fields; short panels prioritize task, next actor, evidence and attention.
@@ -1066,7 +1067,7 @@ headings, generic role-source prose and blank vertical padding are omitted. Resi
 previous frame, including rows below a shorter footer. Collector semantics and tmux pane sizes
 remain unchanged. The panel-design regression exercises wide/tall/narrow/short terminals.
 
-Dashboard typography — codex, 2026-09-22, protocol_version: 1:
+Dashboard typography — jaiharness, 2026-09-22, protocol_version: 1:
 The panel uses regular weight in truecolor, 256-color and basic ANSI modes, including branding,
 project name, task and agent labels. Normal-intensity resets clear inherited bold/faint styling.
 Truecolor/indexed body foreground is subdued; the project headline retains brighter contrast.
@@ -1096,7 +1097,7 @@ The records, binding, first-contact, portability and migration suites also exerc
 Dashboard row controls — claude-code, 2026-09-22T19:04:49-05:00, protocol_version: 1:
 In an interactive panel the terminal is placed in non-canonical, no-echo mode (restored on exit).
 Up/Down select a rendered row, Left/Right step through that row's options, y applies and Esc leaves.
-A control is registered per row; the team row and final footer have controls. It cycles codex, claude-code and
+A control is registered per row; the team row and final footer have controls. It cycles jaiharness, claude-code and
 unassigned, captures the team revision on the first step and applies with
 `mercury-team set VALUE --expect-revision N --operator-request TEXT` without MERCURY_AGENT, so
 history attributes the Operator and a concurrent change is refused. `mercury team set unassigned`
@@ -1138,7 +1139,7 @@ A synchronous final audit drain uses the remaining budget; unfinished collection
 and catches up next launch. Runtime records are cleared only if their exact bytes still match.
 Each request keeps outcome.json; state/shutdown/latest.md points to recovery for next-start orientation.
 
-Internal commands: start/start-documents COLLAB ID SESSION CLAUDE_PANE CODEX_PANE LIVE_DIR LAUNCH_ID;
+Internal commands: start/start-documents COLLAB ID SESSION CLAUDE_PANE JAIHARNESS_PANE LIVE_DIR LAUNCH_ID;
 status/active/prompt/deliver/begin/acknowledge/cancel/resume use the same explicit project binding.
 Resume restarts an interrupted worker with its existing request/deadline. Force is refused for bounded
 saves. The old MERCURY_SHUTDOWN_MESSAGE_SECONDS delay no longer applies to bounded requests.
@@ -1147,7 +1148,7 @@ It covers busy/unresponsive/blocked agents, independent recovery, deadlines, can
 storage, changed roles, stale identities, worker recovery, process scope and documents-only behavior.
 Real model availability, macOS and physical power-loss durability still need platform trials.
 
-Dashboard version and simplified releases — codex, 2026-09-23, protocol_version: 1:
+Dashboard version and simplified releases — jaiharness, 2026-09-23, protocol_version: 1:
 The footer displays MERCURY plus the release from this executable's physical application install
 marker. It never follows the mutable current symlink or trusts inherited/project version strings.
 The version is captured at panel startup and remains readable in compact layouts. Uninstalled source
@@ -1191,7 +1192,7 @@ cover busy-to-save for either lead, recovery for unavailable or blocked models, 
 no session termination, cancellation, expired APIs, worker recovery, unsafe storage and damaged records.
 Real-model failures, macOS and physical storage failure still need platform trials.
 
-Dashboard release status — codex, 2026-09-23, protocol_version: 1:
+Dashboard release status — jaiharness, 2026-09-23, protocol_version: 1:
 The footer (line 8 in the ordinary full layout) pairs its pinned running release with lowercase ok or
 update now. Unknown/checking are neutral; stale collector observations or expired/mismatched check
 metadata cannot stay green. Compact panes shorten branding before hiding status; tiny panes retain
@@ -1217,7 +1218,7 @@ version rollover, legacy dates, offline/slow probes, unsafe metadata, changed cu
 origins and cached polling. Panel-design tests cover footer status, compact widths, stale/expired or
 wrong-version observations and preserved exit controls. Neither test uses the production channel.
 
-Single-agent assignment — codex, 2026-09-23, protocol_version: 1:
+Single-agent assignment — jaiharness, 2026-09-23, protocol_version: 1:
 Team state stores work_mode (dual/single), active_agent and mode_revision alongside saved permanent
 lead/reviewer roles. Missing fields in legacy records default to dual/unassigned/0 without writes;
 invalid fields fail closed. Mode changes use the existing atomic lock/revision/history transaction.
@@ -1229,14 +1230,14 @@ The collector shows SOLO/STAND BY, NOT REQUIRED review and paused automatic hand
 Ordinary automated delivery is suppressed for both agents, including already queued work; current
 assignment notices still reach both with safe-input gating. New team notices replace older queued
 team notices and take priority. Delivery checks revision again before terminal submission. A notice
-never invokes Codex goal resume. The plan walker parks in solo and on unverifiable team status.
+The plan walker parks in solo and on unverifiable team status.
 The current single agent owns document updates/shutdown saves even when it is the saved reviewer;
 mode/role revision changes invalidate old receipts/checkpoints. Returning dual restores saved roles.
 STARTUP/PROTOCOL document the review waiver, safe stand-down, preserved locks/shards and current-state
 revalidation; the application never interrupts a busy turn merely to change mode. The team-wake
 fixture pins its runtime directory as well as HOME/COLLAB to prevent inherited live-state writes.
 
-Terminal input recovery — codex, 2026-09-23, protocol_version: 1:
+Terminal input recovery — jaiharness, 2026-09-23, protocol_version: 1:
 Shutdown progress and cancellation fit a four-line operation pane. Background wakes
 and goal-resume input defer while a pane is in a tmux mode; they must not interpret generated text
 as copy-mode commands. Explicit save/exit delivery cancels only copy mode, rechecks normal input,
@@ -1329,7 +1330,7 @@ Mercury launches Claude with `CLAUDE_CODE_SEND_FEEDBACK=0` and
 `CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1`, both in its process environment and in the native
 session settings overlay. This disables optional drafted bug reports and quality surveys in
 Mercury sessions. It does not disable manual `/feedback`, change global Claude configuration,
-or apply these overrides to Codex. Existing unrelated settings remain intact. Native managed
+or apply these overrides to Jaiharness. Existing unrelated settings remain intact. Native managed
 settings keep their precedence; a failed settings merge retains the existing launch behavior
 and environment fallback. Already-running agents need a new launch to receive these settings.
 
@@ -1368,9 +1369,9 @@ old agent-signature guidance without rewriting collaboration-local documents. Pr
 identifiers, task grants, review receipts and restart policy remain operational and unchanged.
 
 Generic native launches also compose the rule after the Operator's existing Claude append prompt and
-Codex developer instructions. `MERCURY_IDENTITY_FLAGS=0` removes project identity text only; it keeps
-credit instructions. Codex resolution remains bounded and preserves configured instructions on failure;
-the launch continues with credit guidance in the startup prompt. No undocumented Codex toggle is used.
+Jaiharness developer instructions. `MERCURY_IDENTITY_FLAGS=0` removes project identity text only; it keeps
+credit instructions. Jaiharness resolution remains bounded and preserves configured instructions on failure;
+the launch continues with credit guidance in the startup prompt. No undocumented Jaiharness toggle is used.
 Trusted custom wrappers keep their CLI contract and receive policy through the startup prompt.
 
 Claude gets `attribution.commit=""`, `attribution.pr=""`, and `attribution.sessionUrl=false` in an
@@ -1530,7 +1531,7 @@ agent-program prerequisite, then waits for Enter and redraws the menu with a not
 imported (exit 0), a kept repository copy (exit 4) or nothing installed (anything else). Choice 2
 continues to the existing dossier import (`MERCURY_IMPORT_MODE=1`). Enter returns to the menu.
 `--select 1` and `MERCURY_PROJECT_SELECT=1` remain the dossier route. Regression coverage in
-`tests/mercury-transfer-ssh.test.sh` drives the real launcher in a PTY without `claude`/`codex` on PATH.
+`tests/mercury-transfer-ssh.test.sh` drives the real launcher in a PTY without `claude`/`jaiharness` on PATH.
 It checks import, cancellation and return, the menu responder, same-home silence and takeover, opt-out,
 the dossier route, and responder release while a launch keeps running.
 
@@ -1808,7 +1809,7 @@ arrive in later phases. Coverage in `tests/mercury-audit-contract.test.sh`:
   tested.
 
 Coverage in `tests/mercury-audit-store.test.sh` (161 checks, with test hooks `MERCURY_AUDIT_NOW` and
-`MERCURY_AUDIT_FAULT`): every case above, including codex's AS1–AS11, WR1–WR8 and r2 source-progress reproductions:
+`MERCURY_AUDIT_FAULT`): every case above, including jaiharness's AS1–AS11, WR1–WR8 and r2 source-progress reproductions:
 - partial multi-part captures;
 - an out-of-range cursor;
 - a replay three days later;
@@ -2080,16 +2081,16 @@ Coverage in `tests/mercury-audit-collect.test.sh` (121 original checks, 46 bound
 - byte budgets, including a budget smaller than one line;
 - a store inside the project, and two projects in one store;
 - the coordinator's entry, final pass and off mark;
-- codex's C1–C6 reproductions: a fresh store, a read race, linked roots, sidecar retention after the project
+- jaiharness's C1–C6 reproductions: a fresh store, a read race, linked roots, sidecar retention after the project
   is gone, malformed records, overlapping passes, a same-size rewrite, and disappearance;
 - the exact off policy: a backlog before the disable, bytes while off, a quick disable and enable with no
   pass between, a file replaced while off, a coordinator started while off, restarts without collector
   state, snapshots written while off, environment-off launches with and without a stop, and a project not
   running while off;
-- codex's r1 findings: store exclusion from any inbox root, unsafe leaves reported (links, FIFOs,
+- jaiharness's r1 findings: store exclusion from any inbox root, unsafe leaves reported (links, FIFOs,
   unreadable), impossible switch dates, malformed collector state;
 - coordinator registration and unregistration;
-- codex's B1–B6: a pass across a disable (and a rapid disable and enable), rewrites while off (shorter,
+- jaiharness's B1–B6: a pass across a disable (and a rapid disable and enable), rewrites while off (shorter,
   equal, longer, replaced) next to a genuine backlog, known projects without a coordinator and a late
   start, excluded versions after a metadata change and state loss, recovery of an unended launch, and a
   torn switch record;
@@ -2203,14 +2204,19 @@ Coverage in `tests/mercury-audit-claude.test.sh` (28 checks):
 - the launch-prompt journal records.
 
 
-### Audit store: the Codex collector (phase 3)
+### Audit store: the Jaiharness collector (phase 3)
+
+<!-- 2026-10-29 — protocol_version: 1 -->
+Pending: this section describes the Codex rollout format inherited by the rename. The jaiharness CLI stores
+sessions as `~/.jai/sessions/<cwd>/session-<id>/session.jsonl.zstd`; until a collector for that format
+exists, this collector finds no files and jaiharness conversations have no native audit coverage.
 
 <!-- 2026-10-06 — protocol_version: 1 -->
-The existing supervised collector also reads native Codex rollouts under
-`${CODEX_HOME:-$HOME/.codex}/sessions/YYYY/MM/DD/rollout-*.jsonl`. CODEX_HOME must be an absolute path.
-These files are read-only. This does not launch Codex or upload data.
+The existing supervised collector also reads native Jaiharness rollouts under
+`${JAIHARNESS_HOME:-$HOME/.jaiharness}/sessions/YYYY/MM/DD/rollout-*.jsonl`. JAIHARNESS_HOME must be an absolute path.
+These files are read-only. This does not launch Jaiharness or upload data.
 
-- **Project selection:** `packaging/audit/codex.pl` supplies one selector to collection and boundary
+- **Project selection:** `packaging/audit/jaiharness.pl` supplies one selector to collection and boundary
   snapshots. It reads at most 64 KiB of the opening header through the first complete user message.
   An explicit Mercury identity in developer context must name this exact project and collab; conflicting
   or foreign identities refuse even if cwd matches a shared repository. Without that identity, matching
@@ -2220,8 +2226,8 @@ These files are read-only. This does not launch Codex or upload data.
   Incomplete or oversized headers defer with health evidence. There is no inode-only binding cache.
   The opened source is checked again at use, and a source changed during reading is retried before commit.
 - **Private paths:** only the dated session tree is enumerated. Directory/file links, foreign-owned entries
-  and non-regular files below CODEX_HOME are not followed. Native source identity includes the project
-  and Codex root, preventing cursor reuse between independently bound projects or configured homes.
+  and non-regular files below JAIHARNESS_HOME are not followed. Native source identity includes the project
+  and Jaiharness root, preventing cursor reuse between independently bound projects or configured homes.
 - **Inputs and output:** user messages are `agent-input`, or `mercury-wake` when established by a journaled
   delivery digest or Mercury prompt form. They are never asserted to be human merely because their role
   is user. Developer/system messages are `startup-doc`; assistant text is `agent-message`, or
@@ -2233,7 +2239,7 @@ These files are read-only. This does not launch Codex or upload data.
   apply_patch derives `file-edit`. JavaScript orchestration is not presented as a shell command. A result
   derives `command-output` with a matching shell call and a recognized native exit-status envelope.
   A later pass obtains the tool and derived kind from validated committed call evidence through the internal
-  `store.pl codex-calls` lookup, including sealed history; loss of collector or cursor hints does not change
+  `store.pl jaiharness-calls` lookup, including sealed history; loss of collector or cursor hints does not change
   the mapping. Lookups require the same source, session and generation, before the result's capture range.
   Unknown, excluded or prior-generation calls cannot establish attribution. Damaged evidence pauses the
   pass for retry rather than storing an incomplete mapping. A cold lookup may walk older source captures
@@ -2241,10 +2247,10 @@ These files are read-only. This does not launch Codex or upload data.
 - **Unknown records:** metadata, context, compaction, mirror event_msg records, malformed/unsupported items
   and overlong record fragments remain `unclassified` with byte-exact raw evidence. Mirror messages do not
   double-count assistant output. Partial final lines wait for completion.
-- **Audit off:** Codex rollouts participate in the same global/environment-off union and writer policy guard.
-  A newly created Mercury project never attests that its independent Codex history began empty. Root
+- **Audit off:** Jaiharness rollouts participate in the same global/environment-off union and writer policy guard.
+  A newly created Mercury project never attests that its independent Jaiharness history began empty. Root
   observations include project selection, so a later repo attachment cannot inherit another repo's baseline.
-  Registration records the configured Codex home for switch commands run from a different shell.
+  Registration records the configured Jaiharness home for switch commands run from a different shell.
   Bound sources use full-prefix hashes; other candidates contribute only dev/inode/size metadata, never
   their bodies, to boundary snapshots. If such a header becomes eligible later, its unknown-age prefix is
   conservatively skipped at first observation with a durable gap; later on-period activity resumes.
@@ -2253,7 +2259,7 @@ These files are read-only. This does not launch Codex or upload data.
   deletion of a native file does not yet produce a disappeared event. A previously committed copy remains
   in the store. Task/baton joins and secret flags remain phase 4 work.
 
-`tests/mercury-audit-codex.test.sh` exercises native mappings, source isolation, idempotency, partial and
+`tests/mercury-audit-jaiharness.test.sh` exercises native mappings, source isolation, idempotency, partial and
 oversized records, source races, custom homes, strict off boundaries, unknown projects, real project
 creation and repository rebinding. It is included in the package's release gates.
 

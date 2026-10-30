@@ -1,4 +1,4 @@
-# Synthetic Mercury, Claude and Codex evidence only; no live store or agent is used.
+# Synthetic Mercury, Claude and Jaiharness evidence only; no live store or agent is used.
 import gzip, hashlib, json, os, shutil, sqlite3, subprocess, sys, tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -6,11 +6,11 @@ from pathlib import Path
 S = Path(sys.argv[1]).resolve()
 T = Path(tempfile.mkdtemp(prefix='mercury-audit-tasks-'))
 H = T/'home'; H.mkdir(); C = H/'.mercury/projects/demo'; (C/'state/live').mkdir(parents=True)
-R = T/'repo'; R.mkdir(); CFG = T/'codex'; CC = T/'claude'
+R = T/'repo'; R.mkdir(); CFG = T/'jaiharness'; CC = T/'claude'
 (C/'project.md').write_text(f'project_id: demo\nrepo_dir: {R}\n')
 STORE = T/'store'; A = S/'bin/mercury-audit'
 E = dict(HOME=str(H), PATH=os.environ['PATH'], LANG='C.UTF-8', PYTHONDONTWRITEBYTECODE='1',
-         CODEX_HOME=str(CFG), CLAUDE_CONFIG_DIR=str(CC), MERCURY_AUDIT_STORE=str(STORE),
+         JAIHARNESS_HOME=str(CFG), CLAUDE_CONFIG_DIR=str(CC), MERCURY_AUDIT_STORE=str(STORE),
          MERCURY_FORENSICS='0', MERCURY_TELEMETRY_DISABLE='1')
 passed = 0
 def check(name, condition, detail=None):
@@ -43,12 +43,12 @@ def call(cid,marker): return cx('response_item',dict(type='function_call',name='
 def result(cid,marker): return cx('response_item',dict(type='function_call_output',call_id=cid,output=dict(exit_code=0,output=marker)))
 def head(sid,c=C,repo=R):
     return [cx('session_meta',dict(id=sid,cwd=str(repo))),msg('developer',f'MERCURY identity: project_id={c.name} mode=self collab={c} app=/app session=m launch_id=launch-one record={c}/project.md launch_name=Test launch_repo={repo} - binding')]
-def wake(task,agent='codex',name=None,c=C):
+def wake(task,agent='jaiharness',name=None,c=C):
     f=c/'state/inbox'/agent/(name or task+'.md');f.parent.mkdir(parents=True,exist_ok=True)
-    fp=f'{task}|codex|{agent}|ready|2026-10-06T10:00:00Z|1:1'
+    fp=f'{task}|jaiharness|{agent}|ready|2026-10-06T10:00:00Z|1:1'
     f.write_text(f'# Mercury wake inbox\nprotocol_version: 1\ngenerated_by: mercury-live\ntarget_agent: {agent}\nexpected_handoff_fingerprint: {fp}\n\n## Instruction\nReview the recorded task.\n')
     return f'Mercury wake: read {f} and follow it only if still applicable.'
-def journal(task,text,target='codex',**labels):
+def journal(task,text,target='jaiharness',**labels):
     run('bash','-c','. "$1"; shift; c="$1"; shift; audit_journal "$c" mercury-wake --content "$1" "${@:2}"','_',S/'bin/mercury-audit-journal.sh',C,text,
         'wake_target='+target,'outcome=delivered',*[k+'='+v for k,v in labels.items()],extra={'MERCURY_TASK_ID':task,'MERCURY_LAUNCH_ID':'launch-one'})
 def snapshot_bytes():
@@ -58,7 +58,7 @@ WA= wake('task-A'); WB=wake('task-B')
 P=CFG/'sessions/2026/10/06/rollout-main.jsonl'
 records(P,head('native-main')+[msg('user',WA),call('slow','COMMAND-A')]); collect()
 # The live baton has moved before the original command returns.
-(C/'HANDOFF.md').write_text('task_id: task-B\nfrom: codex\nto: claude-code\nstatus: ready\n')
+(C/'HANDOFF.md').write_text('task_id: task-B\nfrom: jaiharness\nto: claude-code\nstatus: ready\n')
 records(P,[msg('user',WB),call('fast','COMMAND-B'),result('slow','LATE-RESULT-A'),result('fast','RESULT-B')])
 review=C/'reviews/task-A/review.md';review.parent.mkdir(parents=True);review.write_text('# Review\n\ntask_id: task-A\nstatus: accepted\n\nEvidence follows.\n')
 collect()
@@ -116,7 +116,7 @@ rp.write_text('# Review\n\ntask_id: task-X\ntask_id: task-Y\n\nCONFLICTING-REVIE
 a=attr(find('review','CONFLICTING-REVIEW'));check('contradictory review headers retain both candidates',a['confidence']=='ambiguous' and a['candidates']==['task-X','task-Y'],a)
 
 # Read only committed evidence: neither native paths nor inbox references are live file reads.
-missing=C/'state/inbox/codex/never-collected.md';missing.write_text('task_id: DO-NOT-READ-LIVE\n')
+missing=C/'state/inbox/jaiharness/never-collected.md';missing.write_text('task_id: DO-NOT-READ-LIVE\n')
 records(P,[msg('user',f'Mercury wake: read {missing} and follow it only if still applicable.'),call('no-proof','NO-COMMITTED-INBOX')])
 saved=missing.read_bytes();missing.unlink();collect();missing.write_bytes(saved)
 check('a live inbox that was never committed cannot establish attribution',attr(find('tool-call','NO-COMMITTED-INBOX'))['task_id'] is None)
@@ -134,7 +134,7 @@ records(P,[msg('user','DELIVERY-TO-CLAUDE-ONLY'),call('recipient-only','OTHER-AG
 check('a delivery to another agent does not supply exact prompt evidence',attr(find('tool-call','OTHER-AGENT-DELIVERY'))['task_id'] is None)
 
 # A later capture of a missing inbox enriches history without changing any original event.
-later=C/'state/inbox/codex/later.md';prompt=f'Mercury wake: read {later} and follow it only if still applicable.'
+later=C/'state/inbox/jaiharness/later.md';prompt=f'Mercury wake: read {later} and follow it only if still applicable.'
 records(P,[msg('user',prompt),call('later','LATER-EVIDENCE')]);collect();target=find('tool-call','LATER-EVIDENCE');before_event=target.copy()
 check('attribution initially states missing evidence',attr(target)['task_id'] is None)
 wake('task-LATER',name='later.md');collect();a=attr(target)
@@ -146,8 +146,8 @@ cr=CFG/'sessions/2026/10/06/rollout-cr.jsonl';cr.parent.mkdir(parents=True,exist
 cr.write_bytes(b''.join(json.dumps(r).encode().replace(b',',b',\r ',1)+b'\n' for r in head('native-cr')+[msg('user',WA),call('cr','CARRIAGE-RETURN-CALL')]))
 collect();check('native record positions use the collector LF framing',attr(find('tool-call','CARRIAGE-RETURN-CALL'))['task_id']=='task-A')
 
-def baton(task, status='ready', target='codex', cleared=False):
-    fp=f'{task}|codex|{target}|{status}|2026-10-06T10:00:00Z|1:1'
+def baton(task, status='ready', target='jaiharness', cleared=False):
+    fp=f'{task}|jaiharness|{target}|{status}|2026-10-06T10:00:00Z|1:1'
     text='prior: \nnew: '+('(cleared)' if cleared else fp+'\t'+target+'\t1\t0\t0\tsent')
     run('bash','-c','. "$1"; audit_journal "$2" baton --content "$3" outcome="$4" baton_to="$5"','_',S/'bin/mercury-audit-journal.sh',C,text,
         'ledger-cleared' if cleared else 'ledger-sent',target,extra={'MERCURY_TASK_ID':task,'MERCURY_LAUNCH_ID':'launch-one'})

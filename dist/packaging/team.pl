@@ -12,13 +12,13 @@ use POSIX qw(strftime);
 my ($collab, $id, $cmd, @args) = @ARGV;
 $cmd //= 'status';
 my $json = JSON::PP->new->utf8->canonical->pretty;
-my @agents = qw(codex claude-code);
+my @agents = qw(jaiharness claude-code);
 my @criteria = qw(understanding correctness completeness verification maintainability);
 my $actor = $ENV{MERCURY_AGENT} // '';
 my $dir = "$collab/state";
 my $path = "$dir/team.json";
 sub fail { die "mercury team: $_[0]\n" }
-sub agent { defined($_[0]) && !ref($_[0]) && ($_[0] eq 'codex' || $_[0] eq 'claude-code') }
+sub agent { defined($_[0]) && !ref($_[0]) && ($_[0] eq 'jaiharness' || $_[0] eq 'claude-code') }
 sub text_value {
     my ($v, $max) = @_;
     return defined($v) && !ref($v) && $v =~ /\S/ && length($v) <= $max && $v !~ /[\x00-\x08\x0b-\x1f\x7f-\x9f]/;
@@ -132,15 +132,15 @@ sub ballot {
             $totals{$a} += $v->{score};
         }
     }
-    my $winner=$totals{codex}==$totals{'claude-code'} ? 'tie' : $totals{codex}>$totals{'claude-code'} ? 'codex' : 'claude-code';
+    my $winner=$totals{jaiharness}==$totals{'claude-code'} ? 'tie' : $totals{jaiharness}>$totals{'claude-code'} ? 'jaiharness' : 'claude-code';
     return {ballot=>$b, totals=>\%totals, winner=>$winner};
 }
 sub form_team {
     my ($s,$winner)=@_;
-    $s->{phase}='formed'; $s->{lead}=$winner; $s->{reviewer}=$winner eq 'codex' ? 'claude-code' : 'codex';
+    $s->{phase}='formed'; $s->{lead}=$winner; $s->{reviewer}=$winner eq 'jaiharness' ? 'claude-code' : 'jaiharness';
 }
 my %commands = map {$_=>1} qw(status guide reveal submit score decide set mode);
-$commands{$cmd} or fail('usage: mercury team status|guide|reveal|submit FILE|score FILE|decide AGENT|set AGENT|unassigned|mode single|codex|claude-code|dual --expect-revision N --operator-request TEXT');
+$commands{$cmd} or fail('usage: mercury team status|guide|reveal|submit FILE|score FILE|decide AGENT|set AGENT|unassigned|mode single|jaiharness|claude-code|dual --expect-revision N --operator-request TEXT');
 my $mutates = $cmd =~ /\A(?:submit|score|decide|set|mode)\z/;
 @args == ($mutates ? ($cmd eq 'submit' || $cmd eq 'score' ? 1 : 5) : 0) or fail('wrong arguments; run mercury team guide');
 -l $dir and fail('linked state directory');
@@ -179,14 +179,14 @@ verification: evidence, failure-seeking tests and honest limitations;
 maintainability: simplicity, durability and practical cost.
 0 absent/unsupported; 1 major gaps; 2 partial; 3 adequate; 4 strong; 5 thorough and well evidenced.
 Cite concrete passages/evidence per criterion. Do not reward length, confidence, speed or identity.
-Write JSON with exactly codex and claude-code keys; each contains all five criterion names,
+Write JSON with exactly jaiharness and claude-code keys; each contains all five criterion names,
 each holding {"score": 0, "evidence": "specific reasons and evidence"}.
 Commit once: mercury team score /absolute/path/scores.json
 Log only the phase notice; ballots remain hidden until both are committed. Mercury derives each
 winner from the totals. Agreement on the same non-tied winner forms the team automatically.
 On tie or disagreement Claude, the bootstrap registrar, uses mercury team reveal to present both
 evaluations and ask the Operator to choose; both wait. Then record their actual instruction:
-mercury team decide codex --expect-revision N --operator-request 'Operator chose Codex because ...'
+mercury team decide jaiharness --expect-revision N --operator-request 'Operator chose Jaiharness because ...'
 Never invent Operator approval. No unilateral winner, majority fiction, or endless debate.
 After formation the lead coordinates implementation and the reviewer challenges and helps improve
 it. Combine the best parts of BOTH solutions. Record a shared synthesis, acceptance criteria and
@@ -199,9 +199,9 @@ dashboard: Up/Down to the team row, Left/Right to choose, y to apply. Mercury th
 agents with their new roles.
 For a quick independent task, keep those roles and change the operational assignment:
 mercury team mode single --expect-revision N --operator-request 'actual instruction'
-Single defaults to the saved lead (Claude if unassigned). Use mode codex or mode claude-code to
+Single defaults to the saved lead (Claude if unassigned). Use mode jaiharness or mode claude-code to
 choose explicitly, and mode dual to restore normal lead/reviewer work. The dashboard team line
-offers Single: Codex, Single: Claude and Dual agents, alongside role choices. Confirm with y.
+offers Single: Jaiharness, Single: Claude and Dual agents, alongside role choices. Confirm with y.
 In single mode the selected agent works independently without peer review and can complete its
 own task. The other agent must STAND DOWN: safely pause current work, release finished claims,
 record unfinished work in its own log, then wait. Do not take over another agent's locks or shards.

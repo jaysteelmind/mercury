@@ -424,7 +424,7 @@ check_queue_file() {
 
 check_queues() {
   local agent file lock age
-  for agent in claude-code codex; do
+  for agent in claude-code jaiharness; do
     file="$LIVE_DIR/queued-$agent.prompts"
     if [ -e "$file" ]; then
       check_queue_file "$agent" "$file"
@@ -481,7 +481,7 @@ BATON_EOF
       ;;
   esac
   case "$to" in
-    claude-code|codex) ;;
+    claude-code|jaiharness) ;;
     *)
       emit PASS baton.delivery "baton addressed to=$to (not an agent)"
       return
@@ -679,6 +679,41 @@ check_launch_deps() {
   fi
 }
 
+# 2026-10-29 — protocol_version: 1: the jaiharness CLI and its configured model server.
+# Static and cheap: the version comes from the installed CLI and the model check only lists the
+# server's models (no generation). `mercury jaiharness model` runs a real one-line request.
+check_jaiharness() {
+  local version settings endpoint model body
+  if ! command -v jaiharness >/dev/null 2>&1; then
+    emit WARN deps.jaiharness "not found on PATH — 'mercury' runs the jaiharness CLI in its second pane; install it, then 'mercury jaiharness check'"
+    return 0
+  fi
+  version="$(jaiharness --version 2>/dev/null | head -n 1)" || version=""
+  emit PASS deps.jaiharness "found=$(command -v jaiharness) version=${version:-unknown}"
+  settings="${JAI_HOME:-$HOME/.jai}/settings.yaml"
+  [ -f "$settings" ] || { emit WARN jaiharness.model "no $settings — select a provider and model with 'jaiharness setup'"; return 0; }
+  # agent-default-model names provider+model; llm-pi-ai.providers.<provider>.baseURL is its endpoint.
+  read -r endpoint model < <(perl -ne '
+    s/\s+#.*$//; s/\s+$//; next unless length;
+    my ($ind) = /^( *)/; $ind = length $ind;
+    if ($ind == 0) { ($top) = /^([^:]+):/; $prov = ""; next }
+    if ($top eq "agent-default-model") { $dp = $1 if /^\s+provider:\s*["\x27]?([^"\x27]+)/; $dm = $1 if /^\s+model:\s*["\x27]?([^"\x27]+)/ }
+    if ($top eq "llm-pi-ai") { $prov = $1 if $ind == 4 && /^\s+([^:\s]+):\s*$/; $url{$prov} = $1 if $ind == 6 && /^\s+baseURL:\s*["\x27]?([^"\x27\s]+)/ }
+    END { print(($dp && $url{$dp} ? $url{$dp} : "-"), " ", ($dm // "-"), "\n") }
+  ' "$settings" 2>/dev/null || printf -- '- -\n')
+  if [ "${endpoint:--}" = - ] || [ "${model:--}" = - ]; then
+    emit WARN jaiharness.model "no default model endpoint in $settings — select one with 'jaiharness setup'"
+    return 0
+  fi
+  if ! body="$(curl -fsS --max-time "${MERCURY_JAIHARNESS_MODEL_TIMEOUT:-5}" "${endpoint%/}/models" 2>/dev/null)"; then
+    emit WARN jaiharness.model "model server unreachable endpoint=$endpoint model=$model — start or reconnect the server, then 'mercury jaiharness model'"
+  elif printf '%s' "$body" | grep -Fq "\"$model\""; then
+    emit PASS jaiharness.model "endpoint=$endpoint model=$model listed"
+  else
+    emit WARN jaiharness.model "endpoint=$endpoint does not list model=$model"
+  fi
+}
+
 check_command_on_path() {
   # Is the 'mercury' command reachable the way the user invokes it? Both this script and the launcher force
   # ~/.local/bin onto PATH, so we inspect the INBOUND PATH captured before that munging (MERCURY_INBOUND_PATH)
@@ -702,6 +737,7 @@ check_command_on_path() {
 
 check_environment() {
   check_launch_deps
+  check_jaiharness
   check_command_on_path
 }
 

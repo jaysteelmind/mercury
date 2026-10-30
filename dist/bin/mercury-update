@@ -163,7 +163,7 @@ run_mercury_env() {
   local home="$1" project="$2" profile="$3"
   shift 3
   env -u MERCURY_DEFAULT_PROFILE -u MERCURY_VERIFY_MODE -u MERCURY_DOCTOR_MODE \
-    -u MERCURY_TRUSTED_CLAUDE_BIN -u MERCURY_TRUSTED_CODEX_BIN -u MERCURY_SOURCE_ROOT \
+    -u MERCURY_TRUSTED_CLAUDE_BIN -u MERCURY_TRUSTED_JAIHARNESS_BIN -u MERCURY_SOURCE_ROOT \
     MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_HOME="$home" MERCURY_COLLAB="$home" \
     MERCURY_PROJECT="$project" MERCURY_REPO="$project" MERCURY_PROFILE="$profile" "$@"
 }
@@ -405,7 +405,7 @@ write_pending() { # target expected_current inventory_hash — installer-owned: 
   [ -x "$INSTALLED_SCRIPT" ] || die "installed installer missing: $INSTALLED_SCRIPT"
   MERCURY_INSTALL_PROFILE="$PROFILE" scrub "$INSTALLED_SCRIPT" "${args[@]}" || die "the pending record was not written (see above)"
 }
-scrub() { mercury_without_lock env -u MERCURY_DEFAULT_PROFILE -u MERCURY_VERIFY_MODE -u MERCURY_DOCTOR_MODE -u MERCURY_TRUSTED_CLAUDE_BIN -u MERCURY_TRUSTED_CODEX_BIN -u MERCURY_SOURCE_ROOT MERCURY_DISABLE_LOCAL_PROFILE=1 "$@"; }
+scrub() { mercury_without_lock env -u MERCURY_DEFAULT_PROFILE -u MERCURY_VERIFY_MODE -u MERCURY_DOCTOR_MODE -u MERCURY_TRUSTED_CLAUDE_BIN -u MERCURY_TRUSTED_JAIHARNESS_BIN -u MERCURY_SOURCE_ROOT MERCURY_DISABLE_LOCAL_PROFILE=1 "$@"; }
 
 # An update never creates, selects or edits a workspace: the workspace only hosts the candidate's
 # post-install checks. An INHERITED binding (MERCURY_HOME from some shell) that is not a Mercury workspace
