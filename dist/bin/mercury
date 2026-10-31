@@ -2131,7 +2131,7 @@ fi
 P_CLAUDE="You are claude-code in the Mercury collaboration. Read $STARTUP_DOC in full and follow it before doing anything else.${SUFFIX}"
 P_JAIHARNESS="You are jaiharness in the Mercury collaboration. Read $STARTUP_DOC in full and follow it before doing anything else.${SUFFIX}"
 if [ "$WORKFLOW_ACTIVE" = 1 ]; then
-  BOOT_CONTEXT=" This is a Mercury-generated bootstrap, not an Operator task. Both agents must load project context and current roles, then record readiness with mercury workflow ready (use --lead AGENT only for a documented standing assignment when team status is unassigned). Do not log this bootstrap as PRESENCE op-prompt or start an old handoff. Follow STARTUP's returning-project workflow: the lead alone asks what is next or whether to finish the pending task; a saved authorized automatic task may resume."
+  BOOT_CONTEXT=" This is a Mercury-generated bootstrap, not an Operator task. Both agents must load project context and current roles, then record readiness with mercury workflow ready (in single mode only the active agent records readiness; use --lead AGENT only for a documented standing assignment when team status is unassigned). Do not log this bootstrap as PRESENCE op-prompt or start an old handoff. Follow STARTUP's returning-project workflow: the lead alone asks what is next or whether to finish the pending task; a saved authorized automatic task may resume."
   P_CLAUDE="$P_CLAUDE$BOOT_CONTEXT"
   P_JAIHARNESS="$P_JAIHARNESS$BOOT_CONTEXT"
 fi

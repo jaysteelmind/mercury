@@ -3,6 +3,8 @@
 import concurrent.futures, fcntl, json, os, pty, re, select, shlex, signal, struct, subprocess, sys, tempfile, termios, time
 from pathlib import Path
 src = Path(sys.argv[1]).resolve()
+# A runner timeout or hangup must still reach the finally/with cleanup below (private tmux server, temp HOME).
+for _sig in (signal.SIGTERM, signal.SIGHUP): signal.signal(_sig, lambda n, _f: sys.exit(128 + n))
 passed = 0
 def check(name, ok, detail=''):
     global passed
