@@ -34,8 +34,15 @@ WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/tmp"
 # Hermetic runtime (S1): the launcher inspects the legacy per-user /tmp runtime and the collab's own
 # state/live; a private TMPDIR/USER keeps every probe away from this host's live session.
+# The full binding is scrubbed, not just the four path vars: an agent pane also exports
+# MERCURY_PROJECT_ID/SESSION/IDENTITY_LINE/LIVE_DIR/WORKFLOW, and a leaked PROJECT_ID makes the launcher
+# refuse a fixture record as a relabel ("bound to project_id mercury"), which broke the build gate while
+# Mercury was live.
+BINDING_SCRUB=(-u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME -u MERCURY_PROJECT_ID
+  -u MERCURY_SESSION -u MERCURY_IDENTITY_LINE -u MERCURY_LIVE_DIR -u MERCURY_WORKFLOW
+  -u MERCURY_STARTUP_DOC -u MERCURY_PROTOCOL_DOC -u MERCURY_LAUNCH_NAME)
 run() {
-  env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME \
+  env "${BINDING_SCRUB[@]}" \
     TMPDIR="$WORK/tmp" USER=mercury-test \
     MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" MERCURY_INIT_BIN="$ROOT/bin/mercury-init" \
     MERCURY_LIVE_BIN="$ROOT/bin/mercury-live" \
@@ -551,7 +558,7 @@ grep -q '^PASS generic.verify' <<<"$dout" \
 # launcher-only MERCURY_AGENT marker: MERCURY_HOME alone (an Operator export, a profile, a tmux window
 # that inherited the server env) must NOT count as bound. Every probe scrubs inherited pane env first.
 # 2026-09-18 — protocol_version: 1: preserve source paths with spaces in shipped smoke.
-WHO=(env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME -u MERCURY_AGENT -u MERCURY_APP -u MERCURY_SELF -u MERCURY_FIRST_CONTACT -u MERCURY_IMPORT_MODE -u MERCURY_PROJECT_BRIEF -u MERCURY_PROJECT_NAME -u MERCURY_LAUNCH_ID MERCURY_DISABLE_LOCAL_PROFILE=1 "MERCURY_SOURCE_ROOT=$ROOT")
+WHO=(env "${BINDING_SCRUB[@]}" -u MERCURY_AGENT -u MERCURY_APP -u MERCURY_SELF -u MERCURY_FIRST_CONTACT -u MERCURY_IMPORT_MODE -u MERCURY_PROJECT_BRIEF -u MERCURY_PROJECT_NAME -u MERCURY_LAUNCH_ID MERCURY_DISABLE_LOCAL_PROFILE=1 "MERCURY_SOURCE_ROOT=$ROOT")
 werr="$("${WHO[@]}" "$MERC" whoami 2>&1 >/dev/null)"; wrc=$?
 [ "$wrc" = "2" ] && grep -qi 'no project bound' <<<"$werr" \
   && ok T30c-whoami-unbound-exits-2 || no T30c-whoami-unbound-exits-2 "rc=$wrc $werr"

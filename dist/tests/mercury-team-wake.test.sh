@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # 2026-09-21 — protocol_version: 1
 set -euo pipefail
+
+# Ambient workflow mode must not change this test: workflow mode rewrites the pickup and team-notification
+# paths these tests exercise (baton_picked_up delegates to `workflow received`; poll_team_state takes its
+# workflow branch), so an agent pane running the suite saw different results.
+unset MERCURY_WORKFLOW
 # 2026-09-22 — protocol_version: 1: negated greps never trip set -e; assert absence explicitly.
 ROOT="${MERCURY_SOURCE_ROOT_UNDER_TEST:-$(cd "$(dirname "$0")/.." && pwd -P)}"
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT

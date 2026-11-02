@@ -11,6 +11,9 @@ class PackageProgress(unittest.TestCase):
   self.tmp=tempfile.TemporaryDirectory(prefix='mercury-smoke-progress-');self.root=Path(self.tmp.name)
   self.export=self.root/'export';(self.export/'bin').mkdir(parents=True);(self.export/'tests').mkdir()
   shutil.copy2(src/'bin/mercury-update-session',self.export/'bin/mercury-update-session')
+  # The gate runs the guarded shipped tests through this runner (it pins HOME); the fixture export must
+  # carry it or every guarded step fails with status 127.
+  shutil.copy2(src/'bin/mercury-smoke.sh',self.export/'bin/mercury-smoke.sh')
   launcher=self.export/'bin/mercury';launcher.write_text('#!/bin/sh\necho "COMMAND $*"\n[ "$1" != "${FAIL_STEP:-none}" ]\n');launcher.chmod(0o755)
   for name in suites:
    p=self.export/f'tests/{name}.test.sh';p.write_text('#!/bin/sh\n'+f'echo fixture-{name}\n'+f'if [ "{name}" = "$SLOW_STEP" ]; then sleep "$DELAY"; fi\n'+f'if [ "{name}" = "$FAIL_STEP" ]; then echo FIRST_FAILURE_DETAIL; seq 1 150; exit 1; fi\n')

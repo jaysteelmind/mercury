@@ -3,6 +3,11 @@
 # protocol_version: 1; date: 2026-08-27T21:54:00-0500
 set -uo pipefail
 
+# Ambient workflow mode must not change this test: it compares normalized coordinator behavior against a
+# frozen oracle, and workflow mode rewrites the pickup and team-notification paths (baton_picked_up
+# delegates to `workflow received`; poll_team_state takes its workflow branch), so the trace drifts.
+unset MERCURY_WORKFLOW
+
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
 LIVE_SRC="${MERCURY_LIVE_SRC:-$SELF_DIR/../bin/mercury-live}"
 FIXTURE="${MERCURY_TRACE_FIXTURE:-$SELF_DIR/fixtures/mercury-trace-parity.expected}"

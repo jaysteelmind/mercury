@@ -350,11 +350,17 @@ run_generic_smoke() {
     MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_VERIFY_STRICT_EXPORT=1 MERCURY_HOME="$export_dir" MERCURY_COLLAB="$export_dir" \
     MERCURY_PROJECT="$empty_project" MERCURY_REPO="$empty_project" "$export_dir/bin/mercury" doctor || return $?
   # Shipped hermetic handoff self-test (proves the closed-loop machinery on the CLEAN exported tree +
-  # the fresh-install idle proof). It self-pins its own temp HOME; run it from the export bin.
+  # the fresh-install idle proof). It self-pins its own temp HOME; run it from the export bin through
+  # mercury-smoke.sh, which pins HOME to the fresh-install fake home so a LIVE real home cannot trip the
+  # test's immutability guard (the gate must pass while Mercury is running). Seed a record in that fake
+  # home's owned tree so the guard protects real content instead of only catching tree creation.
+  mkdir -p "$fake_home/.mercury/projects/mercury"
+  printf 'protocol_version: 1\nproject_id: mercury\n' > "$fake_home/.mercury/projects/mercury/project.md"
   handoff_test="$export_dir/tests/mercury-handoff.test.sh"
   if [ -f "$handoff_test" ]; then
-    MERCURY_LIVE_SRC="$export_dir/bin/mercury-live" MERCURY_DOCTOR_SRC="$export_dir/bin/mercury-doctor" \
-      smoke_step mercury-handoff "$smoke_dir/mercury-handoff.test.txt" bash "$handoff_test" || return $?
+    smoke_step mercury-handoff "$smoke_dir/mercury-handoff.test.txt" \
+      "$export_dir/bin/mercury-smoke.sh" "$fake_home" "$handoff_test" \
+      MERCURY_LIVE_SRC="$export_dir/bin/mercury-live" MERCURY_DOCTOR_SRC="$export_dir/bin/mercury-doctor" || return $?
   else
     printf 'shipped handoff test missing: %s\n' "$handoff_test" > "$smoke_dir/mercury-handoff.test.txt"
     cat "$smoke_dir/mercury-handoff.test.txt"
@@ -370,22 +376,24 @@ run_generic_smoke() {
     cat "$smoke_dir/mercury-plan.test.txt"
     printf 'GENERIC_SMOKE FAIL reason=missing-test\n'; return 1
   fi
-  # Slice 3: the phase-walker FSM test on the clean exported tree.
+  # Slice 3: the phase-walker FSM test on the clean exported tree (same hermetic HOME pin as the handoff test).
   local walker_test="$export_dir/tests/mercury-walker.test.sh"
   if [ -f "$walker_test" ]; then
-    MERCURY_LIVE_SRC="$export_dir/bin/mercury-live" MERCURY_PLAN_BIN="$export_dir/bin/mercury-plan" \
-      smoke_step mercury-walker "$smoke_dir/mercury-walker.test.txt" bash "$walker_test" || return $?
+    smoke_step mercury-walker "$smoke_dir/mercury-walker.test.txt" \
+      "$export_dir/bin/mercury-smoke.sh" "$fake_home" "$walker_test" \
+      MERCURY_LIVE_SRC="$export_dir/bin/mercury-live" MERCURY_PLAN_BIN="$export_dir/bin/mercury-plan" || return $?
   else
     printf 'shipped walker test missing: %s\n' "$walker_test" > "$smoke_dir/mercury-walker.test.txt"
     cat "$smoke_dir/mercury-walker.test.txt"
     printf 'GENERIC_SMOKE FAIL reason=missing-test\n'; return 1
   fi
-  # Slice 4: the Operator-control (plan-ctl) test on the clean exported tree.
+  # Slice 4: the Operator-control (plan-ctl) test on the clean exported tree (same hermetic HOME pin).
   local ctl_test="$export_dir/tests/mercury-plan-control.test.sh"
   if [ -f "$ctl_test" ]; then
-    MERCURY_LIVE_SRC="$export_dir/bin/mercury-live" MERCURY_LIVE_BIN="$export_dir/bin/mercury-live" \
-    MERCURY_PLAN_BIN="$export_dir/bin/mercury-plan" MERCURY_DOCTOR_SRC="$export_dir/bin/mercury-doctor" \
-      smoke_step mercury-plan-control "$smoke_dir/mercury-plan-control.test.txt" bash "$ctl_test" || return $?
+    smoke_step mercury-plan-control "$smoke_dir/mercury-plan-control.test.txt" \
+      "$export_dir/bin/mercury-smoke.sh" "$fake_home" "$ctl_test" \
+      MERCURY_LIVE_SRC="$export_dir/bin/mercury-live" MERCURY_LIVE_BIN="$export_dir/bin/mercury-live" \
+      MERCURY_PLAN_BIN="$export_dir/bin/mercury-plan" MERCURY_DOCTOR_SRC="$export_dir/bin/mercury-doctor" || return $?
   else
     printf 'shipped control test missing: %s\n' "$ctl_test" > "$smoke_dir/mercury-plan-control.test.txt"
     cat "$smoke_dir/mercury-plan-control.test.txt"

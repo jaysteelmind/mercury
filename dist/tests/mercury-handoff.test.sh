@@ -34,6 +34,9 @@ export HOME="$TMP_HOME"
 export MERCURY_HOME="$TMP_COLLAB" MERCURY_COLLAB="$TMP_COLLAB"
 export MERCURY_LIVE_DIR="$TMP_LIVE" LIVE_DIR="$TMP_LIVE"
 export MERCURY_PROJECTS_FILE="$TMP_HOME/.config/mercury/projects.tsv"
+# Ambient workflow mode must not change this test: it exercises the legacy log-shard pickup path, which
+# workflow mode bypasses (baton_picked_up delegates to `workflow received`).
+unset MERCURY_WORKFLOW
 
 FUNCS="$TMP_LIVE/funcs.sh"
 awk 'index($0, "case \"${1:-run}\"")==1 { exit } { print }' "$LIVE_SRC" \
@@ -135,7 +138,7 @@ presence_trigger_content_seen claude-code "❯ different prompt" && bad "dedup-n
 
 # real-state immutability
 REAL_AFTER="$(real_state)"
-[ "$REAL_BEFORE" = "$REAL_AFTER" ] && ok "real-registry-immutable" || bad "REAL REGISTRY MUTATED"
+[ "$REAL_BEFORE" = "$REAL_AFTER" ] && ok "real-registry-immutable" || bad "REAL REGISTRY MUTATED (a live Mercury session owns the real home; the build gate pins HOME via bin/mercury-smoke.sh)"
 
 rm -rf "$TMP_COLLAB" "$TMP_LIVE"
 printf '\n== mercury-handoff shipped test: %s passed, %s failed ==\n' "$PASS" "$FAIL"

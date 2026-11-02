@@ -26,6 +26,9 @@ bad() { FAIL=$((FAIL+1)); printf 'FAIL %s\n' "$1"; }
 TMPC="$(mktemp -d)"; TMPL="$(mktemp -d)"
 export HOME="$TMPC/home"; mkdir -p "$HOME"
 export MERCURY_HOME="$TMPC/ws" MERCURY_COLLAB="$TMPC/ws" MERCURY_LIVE_DIR="$TMPL" LIVE_DIR="$TMPL"
+# Ambient workflow mode must not change this test: it exercises the legacy log-shard pickup path, which
+# workflow mode bypasses (baton_picked_up delegates to `workflow received`).
+unset MERCURY_WORKFLOW
 mkdir -p "$TMPC/ws/plans" "$TMPC/ws/state/plans" "$TMPC/ws/log"
 export PHASE_WALKER_SECONDS=1 PLAN_LOCK_WAIT_SECONDS=2 PLAN_LOCK_STALE_SECONDS=60 PHASE_STALL_SECONDS=1800
 
@@ -386,7 +389,7 @@ fi
 
 # ===== real-state immutability =====
 REAL_AFTER="$(real_state)"
-[ "$REAL_BEFORE" = "$REAL_AFTER" ] && ok "real-state-immutable" || bad "REAL REGISTRY MUTATED"
+[ "$REAL_BEFORE" = "$REAL_AFTER" ] && ok "real-state-immutable" || bad "REAL REGISTRY MUTATED (a live Mercury session owns the real home; the build gate pins HOME via bin/mercury-smoke.sh)"
 
 rm -rf "$TMPC" "$TMPL"
 printf '\n== walker FSM test: %s passed, %s failed ==\n' "$PASS" "$FAIL"
