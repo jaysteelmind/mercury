@@ -173,7 +173,7 @@ mercury_activate_pending_at_launch() {
   fi
 }
 INIT_BIN="${MERCURY_INIT_BIN:-$SOURCE_ROOT/bin/mercury-init}"
-LIVE_PERCENT="${MERCURY_LIVE_PERCENT:-32}"
+LIVE_PERCENT="${MERCURY_LIVE_PERCENT:-}"
 ATTACH="${MERCURY_ATTACH:-1}"
 CLAUDE_BIN=""
 JAIHARNESS_BIN=""
@@ -883,7 +883,8 @@ Launch profiles follow --profile > MERCURY_PROFILE > local profile > generic def
 normal claude/jaiharness; trusted uses local-profile configured launchers and is unavailable when not configured.
 For --check/doctor health profiles, pass --profile after the subcommand; a launch --profile before a
 read-only subcommand is ignored with a warning.
-Set MERCURY_LIVE_PERCENT to size the bottom management/logs row; default is 32.
+The bottom management/logs row starts at eight lines (fewer in very short terminals).
+Set MERCURY_LIVE_PERCENT to override this with a percentage. Panes remain freely resizable.
 EOF
 }
 
@@ -2041,6 +2042,7 @@ case "${1:-}" in
       "$DRY_PROJECT" \
       "$FIRST_CONTACT" "$IMPORT_MODE" "${MERCURY_SELF_SELECTED:-0}" "${PICKED_NAME:-}" "${PICKED_BRIEF:-}" \
       "$SESSION" "$LAUNCH_PROFILE" "$LAUNCH_PROFILE_SOURCE" "$LAUNCH_PROFILE_RAW" "$LAUNCH_PROFILE_KIND" "$CLAUDE_DIR" "$JAIHARNESS_DIR" "$CLAUDE_BIN" "$JAIHARNESS_BIN" "$LIVE_BIN" "$STARTUP_DOC" "$COLLAB" "$SOURCE_ROOT" "$LIVE_PERCENT" "$ATTACH" "$PROJECT_ID" "$LIVE_DIR"
+    [ -n "$LIVE_PERCENT" ] || printf 'live_lines=8\n'
     # How the launch binds: provisional (a permanent record allocated at launch), self or project. Historical first
     # contact / import), self, or project (a selected record/registry row)
     if [ "${PROVISIONAL_PLAN:-0}" = 1 ]; then printf 'binding=provisional\n'
@@ -2265,8 +2267,16 @@ SESSION_ENV=(); for _kv in "${SESSION_KV[@]}"; do SESSION_ENV+=(-e "$_kv"); done
 trap cleanup_partial_session ERR
 # A SPACE separates the two ids (a tab is sanitized to '_' by tmux in the C locale); ids carry no spaces.
 NS_FMT='#{pane_id} #{session_id}'
-if ! NS_OUT="$(tmux new-session -d -s "$SESSION" -n agents -c "$CLAUDE_DIR" "${SESSION_ENV[@]}" -P -F "$NS_FMT" 2>/dev/null)"; then
-  NS_OUT="$(tmux new-session -d -s "$SESSION" -n agents -c "$CLAUDE_DIR" -P -F "$NS_FMT")"
+# Detached sessions otherwise start at tmux's default size. Seed the real terminal
+# size so the first attachment does not expand the compact bottom row.
+SESSION_SIZE=()
+LAUNCH_SIZE="$(stty size 2>/dev/null || true)"
+LAUNCH_SIZE_PATTERN='^([0-9]+)[[:space:]]+([0-9]+)$'
+if [[ "$LAUNCH_SIZE" =~ $LAUNCH_SIZE_PATTERN ]] && [ "${BASH_REMATCH[1]}" -gt 0 ] && [ "${BASH_REMATCH[2]}" -gt 0 ]; then
+  SESSION_SIZE=(-x "${BASH_REMATCH[2]}" -y "${BASH_REMATCH[1]}")
+fi
+if ! NS_OUT="$(tmux new-session -d -s "$SESSION" -n agents -c "$CLAUDE_DIR" ${SESSION_SIZE[@]+"${SESSION_SIZE[@]}"} "${SESSION_ENV[@]}" -P -F "$NS_FMT" 2>/dev/null)"; then
+  NS_OUT="$(tmux new-session -d -s "$SESSION" -n agents -c "$CLAUDE_DIR" ${SESSION_SIZE[@]+"${SESSION_SIZE[@]}"} -P -F "$NS_FMT")"
   SESSION_CREATED=1
   for _kv in "${SESSION_KV[@]}"; do
     tmux set-environment -t "=$SESSION" "${_kv%%=*}" "${_kv#*=}" 2>/dev/null || true
@@ -2276,11 +2286,35 @@ SESSION_CREATED=1
 CLAUDE_PANE="${NS_OUT%% *}"
 case "$NS_OUT" in *" "*) CREATED_SESSION_ID="${NS_OUT#* }" ;; *) CREATED_SESSION_ID="" ;; esac
 case "$CREATED_SESSION_ID" in '$'[0-9]*) ;; *) CREATED_SESSION_ID="" ;; esac
-# Size the bottom row with -l N% (tmux >= 3.0). The deprecated -p percentage flag is broken on tmux 3.4
-# (upstream typo: its handler reads -l and errors "size missing"); keep -p only as a fallback for
-# pre-3.0 tmux, where -l takes plain line counts and rejects percentages.
-LIVE_PANE="$(tmux split-window -v -l "${LIVE_PERCENT}%" -t "$CLAUDE_PANE" -c "$COLLAB" -P -F '#{pane_id}' 2>/dev/null)" \
-  || LIVE_PANE="$(tmux split-window -v -p "$LIVE_PERCENT" -t "$CLAUDE_PANE" -c "$COLLAB" -P -F '#{pane_id}')"
+# A multi-line status bar would shrink both rows on first attachment. Account for
+# it before splitting, preserving the window's inherited or explicit sizing policy.
+if [ -n "${SESSION_SIZE[1]:-}" ]; then
+  STATUS_LINES="$(tmux display-message -p -t "$CLAUDE_PANE" '#{status}' 2>/dev/null || true)"
+  case "$STATUS_LINES" in [2-5])
+    WINDOW_LINES=$(( SESSION_SIZE[3] - STATUS_LINES ))
+    if [ "$WINDOW_LINES" -gt 0 ]; then
+      WINDOW_SIZE_POLICY="$(tmux show-options -wv -t "$CLAUDE_PANE" window-size 2>/dev/null || true)"
+      tmux set-option -t "$CLAUDE_PANE" default-size "${SESSION_SIZE[1]}x${WINDOW_LINES}"
+      tmux resize-window -t "$CLAUDE_PANE" -y "$WINDOW_LINES"
+      if [ -n "$WINDOW_SIZE_POLICY" ]; then tmux set-option -w -t "$CLAUDE_PANE" window-size "$WINDOW_SIZE_POLICY"
+      else tmux set-option -wu -t "$CLAUDE_PANE" window-size; fi
+    fi ;;
+  esac
+fi
+# Eight dashboard rows by default; leave the agents more room even in short terminals.
+# Size only at creation so manual resizing and reattaching retain the user's layout.
+if [ -n "$LIVE_PERCENT" ]; then
+  # Explicit percentage override: -p is broken on tmux 3.4, but needed before 3.0.
+  LIVE_PANE="$(tmux split-window -v -l "${LIVE_PERCENT}%" -t "$CLAUDE_PANE" -c "$COLLAB" -P -F '#{pane_id}' 2>/dev/null)" \
+    || LIVE_PANE="$(tmux split-window -v -p "$LIVE_PERCENT" -t "$CLAUDE_PANE" -c "$COLLAB" -P -F '#{pane_id}')"
+else
+  LIVE_LINES=8
+  PANE_LINES="$(tmux display-message -p -t "$CLAUDE_PANE" '#{pane_height}' 2>/dev/null || true)"
+  case "$PANE_LINES" in ''|*[!0-9]*) ;; *)
+    if [ "$PANE_LINES" -gt 3 ] && [ "$PANE_LINES" -lt 18 ]; then LIVE_LINES=$(( (PANE_LINES - 2) / 2 )); fi ;;
+  esac
+  LIVE_PANE="$(tmux split-window -v -l "$LIVE_LINES" -t "$CLAUDE_PANE" -c "$COLLAB" -P -F '#{pane_id}')"
+fi
 JAIHARNESS_PANE="$(tmux split-window -h -t "$CLAUDE_PANE" -c "$JAIHARNESS_DIR" -P -F '#{pane_id}')"
 PANEL_PANE="$LIVE_PANE"
 LIVE_PANE="$(tmux split-window -h -t "$PANEL_PANE" -c "$COLLAB" -P -F '#{pane_id}')"

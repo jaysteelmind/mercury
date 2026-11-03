@@ -1011,19 +1011,21 @@ tmux's zoom key (normally prefix then z) to see more. Arrow keys drive the row c
 basic colour, 256-colour, truecolour, Unicode and ASCII fallbacks are supported. Changes refresh
 automatically; the layout of the surrounding tmux panes is unchanged.
 
-This layout applies to newly launched sessions. Attaching to an existing session preserves its layout.
+New sessions give the bottom dashboard and log panes eight lines, leaving the remaining height
+for Claude Code and Jaiharness. Very short terminals use fewer bottom lines to keep the agent panes larger.
+You can resize the panes at any time; attaching to an existing session preserves its layout.
 
 ## Requirements & sizing
 
-- `tmux` on PATH; 3.0+ recommended. The launcher sizes the bottom management/logs row with `split-window -l N%`
-  and falls back to the deprecated `-p` flag only on pre-3.0 tmux. (tmux 3.4's `-p` handler is broken
-  upstream — it fails with `size missing` — which the `-l N%` form avoids.)
+- `tmux` on PATH; 3.0+ recommended. The default bottom row uses `split-window -l 8`.
+  Explicit percentage overrides use `-l N%`, with `-p` as a fallback for pre-3.0 tmux.
+  This avoids tmux 3.4's broken `-p` handler, which fails with `size missing`.
 - `bash` 3.2+ — macOS stock `/bin/bash` 3.2.57 works (the launch path is verified under a real
   bash 3.2.57; pre-4.4 bash fatals on empty-array expansion under `set -u`, so launch-path scripts
   guard those expansions — see the T21 suite family).
 - The two agent CLIs on PATH: `claude` and `jaiharness` (override with `MERCURY_CLAUDE_BIN` /
   `MERCURY_JAIHARNESS_BIN`).
-- Set `MERCURY_LIVE_PERCENT` to size the bottom management/logs row; default is 32 (percent of the window).
+- Set `MERCURY_LIVE_PERCENT` to override the eight-line default with a percentage of the window.
 
 ## Troubleshooting
 

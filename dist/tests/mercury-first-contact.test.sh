@@ -306,8 +306,8 @@ fi
 
 # T20 family: the live-pane split must be portable across tmux versions. tmux 3.4 ships an upstream typo
 # that breaks the deprecated -p percentage flag (its handler reads -l instead of -p and errors
-# "size missing"), so the launcher must size with -l N% (tmux >= 3.0) and keep -p only as a pre-3.0
-# fallback; and a launch that still fails must not leave a half-built session behind (the next run would
+# "size missing"), so explicit percentage overrides must use -l N% (tmux >= 3.0) and keep -p only as a
+# pre-3.0 fallback. The default uses eight lines. A failed launch must not leave a half-built session (the next run would
 # attach to a broken layout with no agents). Each probe overrides tmux as a shell function in a fresh
 # launcher copy (T14b technique) so the tmux behavior under test is deterministic.
 shim_copy() { awk -v shim="$2" 'NR==3{print; print shim; next} {print}' "$MERC" > "$1"; }
@@ -320,15 +320,24 @@ t20_run() { # t20_run VAR=val... file -> launcher copy under the standard select
     "$@"
 }
 
-# T20a: the vertical live-pane split uses -l <percent>% and no split ever passes lowercase -p.
+# T20a: the default vertical split uses eight lines, not a percentage.
 SPLITS="$WORK/splits-t20a.txt"; : > "$SPLITS"
 M20A="$WORK/mercury-t20a"
 shim_copy "$M20A" 'tmux(){ case "$1" in has-session) return 1;; new-session) echo "%0";; split-window) shift; echo "$*" >> "$MERCURY_TEST_SPLITS"; echo "%1";; *) return 0;; esac; }'
 if t20_run MERCURY_TEST_SPLITS="$SPLITS" bash "$M20A" --session t20a >/dev/null 2>&1 \
-  && grep -q -- "-v -l 32% " "$SPLITS" && ! grep -q -- " -p " "$SPLITS"; then
-  ok T20a-live-split-uses-l-percent
+  && grep -q -- "-v -l 8 " "$SPLITS" && ! grep -q -- " -p " "$SPLITS"; then
+  ok T20a-live-split-uses-eight-lines
 else
-  no T20a-live-split-uses-l-percent "$(cat "$SPLITS" 2>/dev/null)"
+  no T20a-live-split-uses-eight-lines "$(cat "$SPLITS" 2>/dev/null)"
+fi
+
+# Explicit percentages retain the portable -l N% route.
+: > "$SPLITS"
+if t20_run MERCURY_LIVE_PERCENT=40 MERCURY_TEST_SPLITS="$SPLITS" bash "$M20A" --session t20a-percent >/dev/null 2>&1 \
+  && grep -q -- "-v -l 40% " "$SPLITS" && ! grep -q -- " -p " "$SPLITS"; then
+  ok T20a-explicit-percent-override
+else
+  no T20a-explicit-percent-override "$(cat "$SPLITS" 2>/dev/null)"
 fi
 
 # T20b: tmux-3.4 regression guard — a tmux whose split-window rejects -p with "size missing" (the 3.4
@@ -346,7 +355,7 @@ fi
 SPLITS_C="$WORK/splits-t20c.txt"; : > "$SPLITS_C"
 M20C="$WORK/mercury-t20c"
 shim_copy "$M20C" 'tmux(){ case "$1" in has-session) return 1;; new-session) echo "%0";; split-window) case " $* " in *" -l "*"%"*) echo "size invalid" >&2; return 1;; esac; shift; echo "$*" >> "$MERCURY_TEST_SPLITS"; echo "%1";; *) return 0;; esac; }'
-if t20_run MERCURY_TEST_SPLITS="$SPLITS_C" bash "$M20C" --session t20c >/dev/null 2>&1 \
+if t20_run MERCURY_LIVE_PERCENT=32 MERCURY_TEST_SPLITS="$SPLITS_C" bash "$M20C" --session t20c >/dev/null 2>&1 \
   && grep -q -- "-v -p 32 " "$SPLITS_C"; then
   ok T20c-pre30-tmux-falls-back-to-p
 else
