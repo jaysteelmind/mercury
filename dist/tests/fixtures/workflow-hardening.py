@@ -57,6 +57,10 @@ class WorkflowHardening(unittest.TestCase):
     def test_idle_banners_and_operator_drafts(self):
         screens=[('❯\u00a0\n? for shortcuts\n',True),
                  ('❯\u00a0\n───\n  ⏵⏵ bypass permissions on\n  ✔ Update installed · Restart to update\n  new task? /clear to save 254.1k tokens\n',True),
+                 ('❯ \n───\n  ⏵⏵ bypass permissions on\n  ✔ Update installed · /restart to apply\n',True),
+                 ('❯ keep my draft\n───\n  ✔ Update installed · /restart to apply\n',False),
+                 ('❯ \n  ✔ Update installed · /restart to apply\n',False),
+                 ('❯ \n───\n  ✔ Update installed · run an unknown command\n',False),
                  ('❯ keep my draft\n✔ Update installed · Restart to update\n',False),
                  ('❯\n  second line of my draft\n',False),
                  ('❯\nUnrecognized permission approval dialog\n',False),
@@ -248,6 +252,58 @@ if dismiss_claude_feedback %fake "$OWNED"; then echo dismissed; else echo held; 
         p=self.shell('if queue_prompt codex payload - team:new assignment; then exit 0; else exit 1; fi')
         self.assertNotEqual(p.returncode,0)
         self.assertEqual(list(queue.iterdir()),[])
+    def test_explicit_role_change_ignores_background_handoff_switch(self):
+        self.shell('poll_team_state')
+        self.good('complete',actor='codex')
+        self.change('claude-code')
+        p=self.shell('deliver_or_queue_prompt() { echo NOTICE-$1-$6; }; poll_team_state',
+                     extra={'MERCURY_AUTO_HANDOFF':'0'})
+        self.assertEqual(p.returncode,0,p.stderr)
+        self.assertIn('NOTICE-codex-assignment',p.stdout)
+        self.assertIn('NOTICE-claude-code-assignment',p.stdout)
+        self.assertEqual(self.good('status')['task']['status'],'complete')
+
+    def test_role_change_before_first_poll_is_not_bootstrap(self):
+        self.good('complete',actor='codex')
+        self.change('claude-code')
+        p=self.shell('deliver_or_queue_prompt() { echo NOTICE-$1-$6; }; poll_team_state; poll_team_state')
+        self.assertEqual(p.returncode,0,p.stderr)
+        self.assertIn('NOTICE-codex-assignment',p.stdout)
+        self.assertIn('NOTICE-claude-code-assignment',p.stdout)
+        self.assertEqual(self.good('status')['task']['status'],'complete')
+
+    def test_first_poll_recovers_only_missing_assignment_acknowledgements(self):
+        self.change('claude-code')
+        self.good('ready',actor='codex')
+        p=self.shell('deliver_or_queue_prompt() { echo NOTICE-$1; }; poll_team_state')
+        self.assertEqual(p.returncode,0,p.stderr)
+        self.assertNotIn('NOTICE-codex',p.stdout)
+        self.assertIn('NOTICE-claude-code',p.stdout)
+        self.good('ready',actor='claude-code')
+        p=self.shell('deliver_or_queue_prompt() { echo NOTICE-$1; }; poll_team_state',
+                     extra={'MERCURY_ASSIGNMENT_RETRY_SECONDS':'0'})
+        self.assertNotIn('NOTICE',p.stdout)
+
+    def test_returning_launch_initial_assignment_stays_quiet(self):
+        self.change('claude-code')
+        self.env['MERCURY_LAUNCH_ID']='l-returning'
+        self.good('boot')
+        p=self.shell('deliver_or_queue_prompt() { echo NOTICE; }; poll_team_state; poll_team_state')
+        self.assertEqual(p.returncode,0,p.stderr)
+        self.assertNotIn('NOTICE',p.stdout)
+        self.assertEqual(self.good('status')['phase'],'loading')
+
+    def test_missing_notice_timestamp_cannot_hide_unacknowledged_change(self):
+        self.shell('poll_team_state')
+        self.change('claude-code')
+        self.shell('deliver_or_queue_prompt() { :; }; poll_team_state')
+        for agent in ['codex','claude-code']:
+            (self.live/('last-team-time-'+agent)).unlink()
+        p=self.shell('deliver_or_queue_prompt() { echo NOTICE-$1; }; poll_team_state')
+        self.assertEqual(p.returncode,0,p.stderr)
+        self.assertIn('NOTICE-codex',p.stdout)
+        self.assertIn('NOTICE-claude-code',p.stdout)
+
     def test_missing_assignment_ack_retries_without_resetting_task(self):
         self.shell('poll_team_state')
         self.change('claude-code')

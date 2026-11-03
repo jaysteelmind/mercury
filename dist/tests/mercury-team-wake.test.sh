@@ -138,3 +138,4 @@ echo 'PASS dual delivery resumes and solo leaves baton reconciliation parked'
 
 # Codex footer compatibility and input safety, including queued delivery.
 python3 "$ROOT/tests/fixtures/codex-footer.py" "$ROOT"
+python3 "$ROOT/tests/fixtures/assignment-wake.py" "$ROOT"

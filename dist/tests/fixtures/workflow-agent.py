@@ -12,6 +12,7 @@ while True:
         mode=new;redraw=False
         if mode=='busy':screen='Working (1s · esc to interrupt)'
         elif mode=='feedback':screen='❯ '+draft+'\r\n─────────────────\r\n✻ Bug report drafted: tool issue\r\n1 to review · 2 to send · 0 to dismiss'
+        elif mode=='restart-footer':screen='❯ '+draft+'\r\n─────────────────\r\n  ⏵⏵ bypass permissions on\r\n  ✔ Update installed · /restart to apply'
         elif mode=='footer':screen='❯ '+draft+'\r\n─────────────────\r\n  ⏵⏵ bypass permissions on\r\n  ✔ Update installed · Restart to update\r\n  new task? /clear to save 254.1k tokens'
         elif a=='claude-code':screen='❯ '+draft+'\r\n─────────────────\r\n? for shortcuts'
         else:screen='› '+draft+'\r\ngpt-test ready'

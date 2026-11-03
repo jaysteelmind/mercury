@@ -877,7 +877,7 @@ pane_ready_for_auto_input() {
       if (line ~ /bypass permissions/) { next }
       # Known idle footers only below the input separator. Unknown dialogs and
       # real drafts stay blocked; never clear input to make delivery fit.
-      if (chrome && line ~ /^✔ Update installed · Restart to update$/) { next }
+      if (chrome && line ~ /^✔ Update installed · (Restart to update|\/restart to apply)$/) { next }
       if (chrome && line ~ /^new task\? \/clear to save [0-9.]+[kKmM]? tokens$/) { next }
       print line
     }
@@ -2590,21 +2590,33 @@ poll_team_state() {
     print "$r $p $l $v ".($s->{work_mode}//"dual")." ".($s->{active_agent}//"unassigned")." ".($s->{mode_revision}//0);
   ')" || return 0
   [ -n "$summary" ] || return 0
-  local lead reviewer role mode active mode_revision transport
+  local lead reviewer role mode active mode_revision transport assignment_id='' codex_assignment='' claude_assignment=''
   read -r revision phase lead reviewer mode active mode_revision <<< "$summary"
-  [ "$AUTO_HANDOFF" = 1 ] || [ "$mode_revision" -gt 0 ] || return 0
   transport=handoff
   [ "$mode_revision" -eq 0 ] || transport=assignment
   if workflow_enabled; then
     case "$phase" in formed|unassigned) transport=assignment ;; esac
-    # Saved roles are learned during bootstrap. Notify only changes observed in this launch.
+  fi
+  # Explicit assignment controls are independent of background task handoffs.
+  [ "$AUTO_HANDOFF" = 1 ] || [ "$transport" = assignment ] || return 0
+  if workflow_enabled; then
+    if [ "$transport" = assignment ]; then
+      local orientation
+      orientation="$(workflow_command status 2>/dev/null | perl -MJSON::PP -0777 -e '
+        my $s=eval{decode_json(<STDIN>)}; exit 1 unless $s && ($s->{launch}//"") eq $ARGV[0] &&
+          ($s->{assignment_id}//"") =~ /\A[a-f0-9]{64}\z/ && ref($s->{ready}) eq "HASH";
+        print join(" ",$s->{assignment_id},$s->{ready}{codex}//"-",$s->{ready}{"claude-code"}//"-");
+      ' "$MERCURY_LAUNCH_ID")" || return 0
+      read -r assignment_id codex_assignment claude_assignment <<< "$orientation"
+    fi
+    # Bootstrap loads saved roles. Prior readiness from this launch also proves a
+    # later assignment change, even if the watcher first sees it after the change.
     if [ "$(cat "$LIVE_DIR/team-watch-launch" 2>/dev/null || true)" != "$MERCURY_LAUNCH_ID" ]; then
       for agent in codex claude-code; do
         printf '%s\n' "$summary" > "$LIVE_DIR/last-team-$agent"
         rm -f "$LIVE_DIR/last-team-time-$agent"
       done
       printf '%s\n' "$MERCURY_LAUNCH_ID" > "$LIVE_DIR/team-watch-launch"
-      return 0
     fi
     case "$phase" in
       submissions|scoring|awaiting-operator)
@@ -2623,10 +2635,12 @@ poll_team_state() {
     last="$(cat "$stamp" 2>/dev/null || true)"
     if [ "$last" = "$summary" ]; then
       if workflow_enabled && [ "$transport" = assignment ]; then
-        # Initial context is loaded by bootstrap; retry only an assignment observed
-        # and notified in this launch, never wake an unopened returning task.
-        [ -f "$LIVE_DIR/last-team-time-$agent" ] || continue
-        workflow_command oriented "$agent" >/dev/null 2>&1 && continue
+        # Retry an observed change or an earlier acknowledged assignment. A cache
+        # stamp alone is not an agent acknowledgement; initial loading stays quiet.
+        local prior_assignment="$codex_assignment"
+        [ "$agent" != claude-code ] || prior_assignment="$claude_assignment"
+        [ "$prior_assignment" != "$assignment_id" ] || continue
+        [ -f "$LIVE_DIR/last-team-time-$agent" ] || [ "$prior_assignment" != - ] || continue
         local retry last_time now
         retry="${MERCURY_ASSIGNMENT_RETRY_SECONDS:-30}"; case "$retry" in ''|*[!0-9]*) retry=30 ;; esac
         last_time="$(cat "$LIVE_DIR/last-team-time-$agent" 2>/dev/null || printf '0')"
@@ -2659,8 +2673,6 @@ poll_team_state() {
     if [ "$mode_revision" -gt 0 ]; then prompt="Dual-agent mode restored. $prompt"; fi
     fi
     if workflow_enabled && [ "$transport" = assignment ]; then
-      local assignment_id
-      assignment_id="$(workflow_command status 2>/dev/null | perl -MJSON::PP -0777 -ne 'my $s=eval{decode_json($_)};exit 1 unless $s;print $s->{assignment_id}')" || continue
       prompt="$prompt Reload the changed assignment; if standing down, checkpoint and pause first. Run mercury workflow ready --expect-assignment $assignment_id to acknowledge this assignment, then check mercury workflow status. Existing ownership remains with its holder: finish a pending independent review using workflow return, or safely release claims and transfer a checkpoint using workflow transfer. Assignment alone never authorizes a new task."
     fi
     if deliver_or_queue_prompt "$agent" "team phase=$phase revision=$revision" "$prompt" "-" "team:$revision:$phase" "$transport"; then
