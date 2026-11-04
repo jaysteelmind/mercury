@@ -42,7 +42,7 @@ type audit_enabled >/dev/null 2>&1 || audit_enabled() { return 1; }
 m_dispatch_outcome() {
   case "${1:-}" in
     edge-failed*) printf fell_back ;;
-    edge-parked*|edge-suppressed*|gate-blocked*) printf blocked ;;
+    edge-parked*|edge-suppressed*|gate-blocked*|launch-prompt-blocked*) printf blocked ;;
     cap-suppressed*) printf suppressed ;;
     queue-drop*) printf degraded ;;
     *timeout*|*retry*|*reclaim*) printf retried ;;
@@ -695,13 +695,17 @@ pane_leave_copy_mode() {
 }
 
 # 2026-10-29 — protocol_version: 1: jaiharness CLI screen grammar.
+# 2026-11-04 — protocol_version: 1: rc.14 one-row status footer (model row folded into the state row).
 # One parser for readiness, generated-draft recovery and shutdown interrupts.
 # Reads a capture-pane -e screen on stdin and prints "<state>\t<draft>", where
 # state is idle, working, attention, disconnected or unrecognized and draft is
 # the input box text (wrapped rows joined by a space). The bottom row is the
-# CLI activity footer: "<title> · <state>[ · <alert>...]   <right items>". The
-# title is free text, so only the slot just before the right group is trusted.
-# Anything else (menus, pickers, question takeovers) fails closed.
+# CLI activity footer. rc.11-rc.13: "<title> · <state>[ · <alert>...]   <right items>"
+# under a separate model row; rc.14+: "<model> · <cwd> · <context> · <state>[ · <alert>...][ · Esc cancel]"
+# as the only status row. The leading items are free text, so only the state slot (last before the
+# optional right group or trailing cancel hint) is trusted; the composer is anchored on the rule
+# nearest the footer, never on a fixed row offset. Anything else (menus, pickers, question takeovers,
+# unknown chrome) fails closed.
 jaiharness_screen_state() {
   perl -CS -Mutf8 -e '
     my @l = map {
@@ -719,15 +723,21 @@ jaiharness_screen_state() {
     out("disconnected") if $foot =~ / · Disconnected(?: · |\s{2,}|$)/;
     my $state;
     if ($foot =~ / · (?:Ready|(?:Esc|Ctrl\+C) · Cancelled)(?:\s{2,}(?:\/work · )?\/session)?$/) { $state = "idle" }
-    elsif ($foot =~ / · (?:Working…|(?:Esc|Ctrl\+C) · Cancelling…)(?:\s{2,}(?:\/work · )?Esc cancel)?$/) { $state = "working" }
+    elsif ($foot =~ / · (?:Working…|(?:Esc|Ctrl\+C) · Cancelling…)(?:\s{2,}(?:\/work · )?Esc cancel| · Esc cancel)?$/) { $state = "working" }
     else { out("unrecognized") }
-    # Composer: rule, input rows, rule, model row, footer.
+    # Composer: rule, input rows, rule, then the status footer: the single row of rc.14+, or the
+    # model row plus state row of rc.11-rc.13. Anchor on the rule nearest the footer (the one with
+    # at most one row between it and the bottom), never on a fixed offset: a CLI release that adds
+    # or removes a status row must not silently wedge every delivery (2026-11-04 incident).
     my $rule = qr/^─{8,}$/;
-    out("unrecognized") unless $l[-3] =~ $rule;
+    my $bottom;
+    if ($l[$#l - 1] =~ $rule) { $bottom = $#l - 1 }
+    elsif ($l[$#l - 2] =~ $rule) { $bottom = $#l - 2 }
+    else { out("unrecognized") }
     my $top;
-    for (my $i = $#l - 3; $i >= 0 && $i >= $#l - 40; $i--) { if ($l[$i] =~ $rule) { $top = $i; last } }
+    for (my $i = $bottom - 1; $i >= 0 && $i >= $bottom - 38; $i--) { if ($l[$i] =~ $rule) { $top = $i; last } }
     out("unrecognized") unless defined $top;
-    my @input = grep { $_ ne "" } @l[$top + 1 .. $#l - 3];
+    my @input = grep { $_ ne "" } @l[$top + 1 .. $bottom - 1];
     out($state, join(" ", @input));
   '
 }
@@ -744,14 +754,37 @@ jaiharness_launch_prompt_file() {
   printf '%s/launch-prompt.jaiharness\n' "$LIVE_DIR"
 }
 
+# 2026-11-04 — protocol_version: 1: a refused launch prompt is otherwise invisible (the watcher only
+# polls), and the launch prompt is the ONLY input a fresh jaiharness pane ever receives. Record the gate
+# reason in dispatch.log once per reason, then at most every LAUNCH_PROMPT_BLOCK_LOG_SECONDS, so chrome
+# drift in jaiharness_screen_state reads as "launch-prompt-blocked ... reason=unrecognized-screen-text"
+# instead of a silent wedge. The throttle record lives beside the prompt and is dropped on delivery;
+# one older than the prompt (a previous launch) does not throttle this launch's first line.
+LAUNCH_PROMPT_BLOCK_LOG_SECONDS="${MERCURY_LAUNCH_PROMPT_BLOCK_LOG_SECONDS:-60}"
+note_launch_prompt_blocked() {
+  local reason="${1:-input-unavailable}" prompt record last_reason last_at now
+  prompt="$(jaiharness_launch_prompt_file)"; record="$prompt.blocked"
+  now="$(date +%s)"
+  if [ -f "$record" ] && [ ! -L "$record" ] && [ ! "$prompt" -nt "$record" ]; then
+    IFS=$'\t' read -r last_reason last_at < "$record" || true
+    case "$last_at" in ''|*[!0-9]*) last_at=0 ;; esac
+    if [ "$reason" = "$last_reason" ] && [ $((now - last_at)) -lt "$LAUNCH_PROMPT_BLOCK_LOG_SECONDS" ]; then return 0; fi
+  fi
+  printf '%s\t%s\n' "$reason" "$now" > "$record" 2>/dev/null || true
+  dispatch_log "launch-prompt-blocked agent=jaiharness reason=$reason"
+}
+
 deliver_jaiharness_launch_prompt() {
   local pane="$1" file text result=1
   file="$(jaiharness_launch_prompt_file)"
   [ -f "$file" ] || return 0
   [ ! -L "$file" ] || return 1
   acquire_queue_lock input-jaiharness || return 1
-  if pane_ready_for_auto_input "$pane" jaiharness && mv -f "$file" "$file.delivered" \
+  if ! pane_ready_for_auto_input "$pane" jaiharness; then
+    note_launch_prompt_blocked "${PANE_READY_REASON:-input-unavailable}"
+  elif mv -f "$file" "$file.delivered" \
     && text="$(cat "$file.delivered")" && submit_text_to_agent jaiharness "$pane" "$text"; then
+    rm -f "$file.blocked"
     sleep "$JAIHARNESS_SUBMIT_VERIFY_SECONDS"
     ensure_jaiharness_generated_prompt_submitted "$pane" || true
     result=0

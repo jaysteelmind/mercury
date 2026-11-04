@@ -1,7 +1,10 @@
-"""jaiharness CLI (jaiharness tui, 0.1.0-rc.11) screen grammar for the coordinator.
+"""jaiharness CLI (jaiharness tui) screen grammar for the coordinator.
 
 Fixtures jaiharness-tui-*.ansi are tmux capture-pane -e captures of the real CLI
-at 160, 90 and 60 columns, with the workspace path and account name replaced.
+(0.1.0-rc.11 at 160, 90 and 60 columns; rc14-* from 0.1.0-rc.14 at 95 columns),
+with the workspace path and account name replaced. rc.11-rc.13 draw two status
+rows under the composer (model row, then "<title> · <state>   /work · /session");
+rc.14 draws ONE row ("<model> · <cwd> · <context> · <state>[ · Esc cancel]").
 Variants marked synthetic below edit one footer item of a real capture to a
 state rendered by packages/client/cli/src/terminal/views.tsx (activity footer).
 Only tmux I/O is stubbed; readiness, draft, interrupt and launch delivery run
@@ -22,8 +25,14 @@ def fixture(name):
     return (ROOT / f'tests/fixtures/jaiharness-tui-{name}.ansi').read_text()
 
 
-IDLE = ['idle-160', 'idle-90', 'idle-60', 'done-160', 'cancelled-90']
+IDLE = ['idle-160', 'idle-90', 'idle-60', 'done-160', 'cancelled-90', 'rc14-idle-95']
 WORKING = ['working-160', 'working-90', 'working-60']
+DRAFTS = ['draft-160', 'draft-wrapped-160', 'rc14-draft-95']
+
+
+def rc14_working():
+    # 2026-11-04 — protocol_version: 1: synthetic rc.14 working footer ("Esc cancel" follows the state inline).
+    return replace_footer(fixture('rc14-idle-95'), 'Ready', 'Working…\x1b[0m · \x1b[36mEsc cancel')
 
 
 def replace_footer(screen, old, new):
@@ -102,7 +111,7 @@ if pane_shutdown_interruptible %1 jaiharness; then echo yes; else echo no; fi
                 self.assertEqual(self.ready(fixture(name)), ['1', 'agent-working'])
 
     def test_operator_draft_blocks_delivery(self):
-        for name in ['draft-160', 'draft-wrapped-160']:
+        for name in DRAFTS:
             with self.subTest(name):
                 self.assertEqual(self.ready(fixture(name)), ['1', 'operator-draft'])
 
@@ -126,6 +135,34 @@ if pane_shutdown_interruptible %1 jaiharness; then echo yes; else echo no; fi
             with self.subTest(name):
                 self.assertEqual(self.ready(screen)[1], reason)
 
+    def test_rc14_one_row_footer_states(self):
+        # 2026-11-04 — protocol_version: 1: jaiharness rc.14 merged the model row and the state row into one
+        # footer row; alerts and hints follow the state inline (" · "), nothing is right-aligned any more.
+        idle = fixture('rc14-idle-95')
+        cases = {
+            'working': (rc14_working(), 'agent-working'),
+            'cancelling': (replace_footer(idle, 'Ready', 'Esc · Cancelling…\x1b[0m · \x1b[36mEsc cancel'), 'agent-working'),
+            'cancelled': (replace_footer(idle, 'Ready', 'Esc · Cancelled'), 'idle'),
+            'approval': (replace_footer(idle, 'Ready', 'Ready\x1b[0m · \x1b[33mApproval needed'), 'agent-attention'),
+            'questions': (replace_footer(idle, 'Ready', 'Ready\x1b[0m · \x1b[33m1 question(s) · Ctrl+Q answer'), 'agent-attention'),
+            'disconnected': (replace_footer(idle, 'Ready', 'Disconnected'), 'agent-disconnected'),
+            'queued': (replace_footer(idle, 'Ready', 'Ready\x1b[0m · \x1b[36m2 queued'), 'unrecognized-screen-text'),
+            'history': (replace_footer(idle, 'Ready', 'Ready\x1b[0m · \x1b[36mCtrl+L latest'), 'unrecognized-screen-text'),
+            'subagents': (replace_footer(idle, 'Ready', 'Ready\x1b[0m · 2 agents · /work'), 'unrecognized-screen-text'),
+            'parent': (replace_footer(idle, 'Ready', 'Ready\x1b[0m · \x1b[36mCtrl+B parent'), 'unrecognized-screen-text'),
+        }
+        for name, (screen, reason) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.ready(screen)[1], reason)
+        # The model row of rc.11-rc.13 is still accepted when it is present (both composers coexist in the fleet).
+        self.assertEqual(self.ready(fixture('idle-90')), ['0', 'idle'])
+
+    def test_rc14_draft_text_is_read_between_the_rules(self):
+        p, keys = self.run_shell(fixture('rc14-draft-95'), 'jaiharness_pane_state %1')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout.rstrip('\n'), 'idle\tmercury fixture draft: not submitted')
+        self.assertEqual(keys, '')
+
     def test_title_text_cannot_fake_ready(self):
         # The title is free text from the first message; only the state slot counts.
         working = replace_footer(fixture('working-90'), 'Count slowly from 1 to', 'say · Ready')
@@ -144,12 +181,13 @@ if pane_shutdown_interruptible %1 jaiharness; then echo yes; else echo no; fi
 
     def test_escape_only_while_working(self):
         # An idle Esc opens the session picker, so idle panes are never interruptible.
-        for name in IDLE + ['draft-160']:
+        for name in IDLE + DRAFTS:
             with self.subTest(name):
                 self.assertEqual(self.interruptible(fixture(name)), 'no')
         for name in WORKING:
             with self.subTest(name):
                 self.assertEqual(self.interruptible(fixture(name)), 'yes')
+        self.assertEqual(self.interruptible(rc14_working()), 'yes')
 
     def test_generated_draft_is_resubmitted(self):
         idle = fixture('idle-90')
@@ -194,6 +232,60 @@ if pane_has_generated_prompt_draft %1 jaiharness; then echo draft; else echo non
         p, keys = self.run_shell(fixture('idle-90'), 'if deliver_jaiharness_launch_prompt %1; then echo rc=0; else echo rc=1; fi')
         self.assertIn('rc=0', p.stdout)
         self.assertEqual(keys, '')
+
+    def test_launch_prompt_delivered_to_rc14_composer(self):
+        # 2026-11-04 — protocol_version: 1: the one-row footer must not wedge the launch prompt.
+        live = self.collab / 'state/live'
+        prompt = live / 'launch-prompt.jaiharness'
+        text = 'MERCURY identity: project_id=test. You are jaiharness in the Mercury collaboration. Read /x/STARTUP.md in full.'
+        prompt.write_text(text)
+        p, keys = self.run_shell(rc14_working(), 'if deliver_jaiharness_launch_prompt %1; then echo rc=0; else echo rc=1; fi')
+        self.assertIn('rc=1', p.stdout, p.stderr)
+        self.assertEqual(keys, '')
+        self.assertTrue(prompt.exists())
+        p, keys = self.run_shell(fixture('rc14-idle-95'), 'if deliver_jaiharness_launch_prompt %1; then echo rc=0; else echo rc=1; fi',
+                                 screens_after=[fixture('rc14-idle-95'), rc14_working()])
+        self.assertIn('rc=0', p.stdout, p.stderr)
+        self.assertIn(f'send-keys -t %1 -l {text}', keys)
+        self.assertIn('send-keys -t %1 C-m', keys)
+        self.assertFalse(prompt.exists())
+        self.assertTrue((live / 'launch-prompt.jaiharness.delivered').exists())
+
+    def test_launch_prompt_refusal_is_logged_once_per_reason(self):
+        # 2026-11-04 — protocol_version: 1: a refused launch prompt was an invisible wedge; the watcher now
+        # records the gate reason in dispatch.log once per reason (then throttled), and forgets it on delivery.
+        live = self.collab / 'state/live'
+        prompt = live / 'launch-prompt.jaiharness'
+        prompt.write_text('You are jaiharness in the Mercury collaboration. Read /x/STARTUP.md')
+        blocked = live / 'launch-prompt.jaiharness.blocked'
+        log = live / 'dispatch.log'
+
+        def blocked_lines():
+            return [line for line in log.read_text().splitlines() if 'launch-prompt-blocked' in line] if log.exists() else []
+
+        p, keys = self.run_shell(fixture('working-90'), 'deliver_jaiharness_launch_prompt %1 || true; deliver_jaiharness_launch_prompt %1 || true; echo done')
+        self.assertIn('done', p.stdout, p.stderr)
+        self.assertEqual(keys, '')
+        self.assertEqual(len(blocked_lines()), 1, log.read_text() if log.exists() else 'no dispatch.log')
+        self.assertIn('launch-prompt-blocked agent=jaiharness reason=agent-working', blocked_lines()[0])
+        self.assertTrue(blocked.exists())
+        # The same reason stays quiet inside the throttle window; a new reason is logged at once.
+        p, keys = self.run_shell(fixture('working-60'), 'deliver_jaiharness_launch_prompt %1 || true; echo done')
+        self.assertEqual(len(blocked_lines()), 1)
+        p, keys = self.run_shell(fixture('answer-needed-90'), 'deliver_jaiharness_launch_prompt %1 || true; echo done')
+        self.assertEqual(len(blocked_lines()), 2)
+        self.assertIn('reason=agent-attention', blocked_lines()[1])
+        # Chrome drift is named, not hidden: a composer the grammar does not know logs unrecognized-screen-text.
+        p, keys = self.run_shell(fixture('idle-90').replace('─', '-'), 'deliver_jaiharness_launch_prompt %1 || true; echo done')
+        self.assertEqual(len(blocked_lines()), 3)
+        self.assertIn('reason=unrecognized-screen-text', blocked_lines()[2])
+        # Delivery clears the throttle record and the prompt is consumed.
+        p, keys = self.run_shell(fixture('idle-90'), 'if deliver_jaiharness_launch_prompt %1; then echo rc=0; else echo rc=1; fi',
+                                 screens_after=[fixture('idle-90'), fixture('working-90')])
+        self.assertIn('rc=0', p.stdout, p.stderr)
+        self.assertFalse(blocked.exists())
+        self.assertFalse(prompt.exists())
+        self.assertEqual(len(blocked_lines()), 3)
 
     def test_no_delivery_before_launch_prompt(self):
         live = self.collab / 'state/live'

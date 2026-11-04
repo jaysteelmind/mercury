@@ -451,7 +451,12 @@ instruction flag and takes no prompt argument, so the launcher starts it with `-
 `<identity line> <startup prompt>` as ONE line (it submits on Enter) to
 `<COLLAB>/state/live/launch-prompt.jaiharness` (mode 600). The coordinator types it once, as soon as the CLI
 shows `· Ready` with an empty composer, and delivers nothing else to jaiharness before it; later turns carry
-the identity in Mercury's wake files and headers. `--session` in `MERCURY_JAIHARNESS_FLAGS` is refused (a
+the identity in Mercury's wake files and headers. The composer is read by one screen grammar that accepts
+both the two-row status footer of jaiharness rc.11-rc.13 and the one-row footer of rc.14 and later. A refusal
+to type (busy, Operator draft, dialog, or a composer the grammar does not recognize) is recorded in
+`<COLLAB>/state/live/dispatch.log` as `launch-prompt-blocked agent=jaiharness reason=<gate reason>`, once per
+reason and then at most every 60 s (`MERCURY_LAUNCH_PROMPT_BLOCK_LOG_SECONDS`), so a CLI chrome change
+surfaces in the log instead of wedging the launch silently. `--session` in `MERCURY_JAIHARNESS_FLAGS` is refused (a
 reopened conversation keeps its original identity). `MERCURY_IDENTITY_FLAGS=0` removes project identity text while retaining human-only credit
 instructions; `MERCURY_CLAUDE_FLAGS` / `MERCURY_JAIHARNESS_FLAGS` replace only the autonomy
 flags.
