@@ -41,7 +41,8 @@ defined $opt{project} && defined $opt{store} or do { print STDERR "usage: collec
 my $STORE_PL = $ENV{MERCURY_AUDIT_STORE_PL} // "$FindBin::RealBin/store.pl";
 my $LIBDIR = $FindBin::RealBin;
 my $CHUNK = 1 << 20;   # at most this many bytes per capture
-my $PARSER = 'collect-3-jaiharness-2';
+my $FRAME_MAX = 64 << 20;   # the largest single compressed frame the collector will read to find its boundary
+my $PARSER = 'collect-4-jaiharness-3';
 my $T0;
 my $J = JSON::PP->new->utf8->canonical;
 my $JR = JSON::PP->new->utf8;
@@ -73,7 +74,7 @@ my $PKEY = substr(sha256_hex(do { my $b = $COLLAB; utf8::encode($b); $b }), 0, 1
   my ($pd) = open_dir('projects');
   if ($pd && chdir $pd) { my @a = stat '.'; if (($a[2] & 07777) == 0700 && !lstat "$PKEY.json") {
     my $tmp = ".$PKEY.json.$$";
-    if (sysopen(my $f, $tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)) { print {$f} $J->encode({ collab => $COLLAB, inbox => $ENV{MERCURY_INBOX_DIR} // '', jaiharness_home => jaiharness_home() }); close $f and rename $tmp, "$PKEY.json" or unlink $tmp }
+    if (sysopen(my $f, $tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)) { print {$f} $J->encode({ collab => $COLLAB, inbox => $ENV{MERCURY_INBOX_DIR} // '', jaiharness_home => jaiharness_home($COLLAB), jaiharness_homes => [jaiharness_homes($COLLAB)] }); close $f and rename $tmp, "$PKEY.json" or unlink $tmp }
   } }
 }
 # ---- one pass per project ----
@@ -289,12 +290,14 @@ my %CLAUDE_BIND;   # session id → [binding, evidence, launch id]
     }
   }
 }
-jaiharness_rollouts($COLLAB, $STORE, sub {
+my @JH_ROOTS = jaiharness_rollouts($COLLAB, $STORE, sub {   # the handles stay open for the whole pass
   my ($s) = @_;
-  if ($s->{binding}{status} eq 'pending') { push @UNSAFE, "Jaiharness $s->{rel}: opening header incomplete, unsupported, or larger than 64 KiB; deferred"; return }
+  if ($s->{binding}{status} eq 'pending') { push @UNSAFE, "Jaiharness $s->{home}/$s->{rel}: opening header incomplete, unsupported, or larger than 64 KiB; deferred"; return }
+  if ($s->{binding}{status} eq 'unsafe') { push @UNSAFE, "Jaiharness $s->{home}/$s->{rel}: $s->{binding}{why}; it is not collected"; return }
   return unless $s->{binding}{status} eq 'match';
-  push @SRC, { %$s, id => "home=$COLLAB|jaiharness=" . jaiharness_home() . "/sessions/$s->{rel}", ivkey => "jaiharness=$s->{rel}",
-    skind => 'jaiharness-rollout', coverage => 'append-stream', parser => 'jaiharness', mode => 'stream' };
+  push @SRC, { %$s, id => "home=$COLLAB|jaiharness=$s->{home}/sessions/$s->{rel}", ivkey => "jaiharness=$s->{home}/sessions/$s->{rel}",
+    skind => 'jaiharness-rollout', coverage => 'append-stream', parser => 'jaiharness', mode => 'stream',
+    compressed => ($s->{rel} =~ /\.zstd\z/ ? 1 : 0) };
 });
 my %WAKE;   # content digests of Mercury's own deliveries (state/audit/wake-digests, written by the journal)
 if ($AUDIT_SAFE && pin($ROOTH, 'state', 'audit')) { $WAKE{$_} = 1 for grep { /\A[0-9a-f]{64}\z/ } split /\n/, slurp_here('wake-digests') // '' }
@@ -672,15 +675,61 @@ sub committed_jaiharness_calls {
   ref $r eq 'HASH' && ref $r->{calls} eq 'HASH' or fail_pass('the store could not verify committed Jaiharness calls (retried)');
   return $r->{calls};
 }
+sub iso_from_ms {   # native epoch milliseconds → the store's UTC time form
+  my ($ms) = @_; return undef unless defined $ms && !ref $ms && $ms =~ /\A\d{1,15}\z/;
+  my $s = int($ms / 1000); my $frac = $ms % 1000;
+  my @t = gmtime($s);
+  my $iso = sprintf('%04d-%02d-%02dT%02d:%02d:%02d.%03dZ', $t[5] + 1900, $t[4] + 1, $t[3], $t[2], $t[1], $t[0], $frac);
+  return real_time($iso) ? $iso : undef;
+}
+my $ZSTD_OK;
+sub zstd_available {   # the CLI is the only decoder on this host; a missing one is reported, never guessed around
+  return $ZSTD_OK if defined $ZSTD_OK;
+  my $pid = open(my $kid, '-|');
+  return $ZSTD_OK = 0 unless defined $pid;
+  if (!$pid) { open STDIN, '<', '/dev/null'; open STDERR, '>', '/dev/null'; exec 'zstd', '--version'; exit 127 }
+  local $/; my $out = <$kid>; close $kid;
+  return $ZSTD_OK = ($? == 0) ? 1 : 0;
+}
+# Jaiharness native records remain byte-exact in each capture. These events interpret only established
+# fields; unknown records stay unclassified and never duplicate the canonical records.
 sub jaiharness_events {
   my ($s, $chunk, $gen, $from) = @_;
   if (($s->{calls_generation} // '') ne $gen) { $s->{calls} = {}; $s->{calls_generation} = $gen }
+  # The source is a concatenation of independent Zstandard frames; the chunk is frame-aligned, so it
+  # decodes as a whole. The raw bytes stay the compressed ones the store keeps verbatim.
+  my $CAP = 8 << 20;
+  my ($text, $why) = jaiharness_decode($chunk, $CAP);
+  my @skipped;
+  if (!defined $text && $why eq 'oversize') {
+    # A chunk whose decoded text exceeds the cap is decoded frame by frame: the frames that fit are
+    # still interpreted, and one oversized frame is reported instead of stalling the source forever.
+    my ($f) = zstd_frames($chunk);
+    my $acc = '';
+    for my $fr (@$f) {
+      my ($t, $e) = jaiharness_decode(substr($chunk, $fr->[0], $fr->[1] - $fr->[0]), $CAP);
+      if (!defined $t) { push @skipped, [$fr, $e]; next }
+      if (length($acc) + length($t) > $CAP) { push @skipped, [$fr, 'over-cap']; next }
+      $acc .= $t;
+    }
+    $text = $acc;
+  }
+  unless (defined $text) {
+    return [ev(disc => 'part=1', kind => 'health', labels => { component => 'collector', state => 'unsafe', detail => "the compressed session log could not be decoded ($why)" }, summary => 'undecodable session log')];
+  }
   # Fetch all unresolved results in this chunk together. A local hint cannot establish attribution.
   my %missing;
-  for my $line (split /\n/, $chunk) {
-    my $r = eval { $JR->decode($line) }; next unless ref $r eq 'HASH' && ($r->{type} // '') eq 'response_item' && ref $r->{payload} eq 'HASH';
-    my $p = $r->{payload}; next unless ($p->{type} // '') =~ /\A(?:function_call_output|custom_tool_call_output)\z/;
-    my $call = $p->{call_id}; next unless defined $call && !ref $call && $call =~ /\A[A-Za-z0-9_-]{1,256}\z/;
+  for my $line (split /\n/, $text) {
+    my $r = eval { $JR->decode($line) }; next unless ref $r eq 'HASH';
+    my $t = $r->{type} // ''; my $call;
+    if ($t eq 'tool/result') {
+      my $d = $r->{data};
+      $call = $d->{message}{source}{callId} if ref $d eq 'HASH' && ref $d->{message} eq 'HASH' && ref $d->{message}{source} eq 'HASH';
+    } elsif ($t eq 'response_item') {
+      my $p = $r->{payload};
+      $call = $p->{call_id} if ref $p eq 'HASH' && ($p->{type} // '') =~ /\A(?:function_call_output|custom_tool_call_output)\z/;
+    }
+    next unless defined $call && !ref $call && $call =~ /\A[A-Za-z0-9_-]{1,256}\z/;
     $missing{$call} = 1 unless exists $s->{calls}{$call};
   }
   if (keys %missing) {
@@ -703,76 +752,222 @@ sub jaiharness_events {
     return join '', @text;
   };
   my (@out, $n);
-  for my $line (split /\n/, $chunk) {
+  for my $line (split /\n/, $text) {
     ++$n; next unless length $line;
     my $r = eval { $JR->decode($line) };
-    my $ts = ref $r eq 'HASH' && defined $r->{timestamp} && !ref $r->{timestamp} && real_time($r->{timestamp}) ? $r->{timestamp} : undef;
+    # The current format stamps records with epoch milliseconds in "time"; the legacy rollout format
+    # carries an ISO "timestamp" instead. Neither is invented when absent.
+    my $ts = ref $r eq 'HASH' ? iso_from_ms($r->{time}) : undef;
+    $ts = $r->{timestamp} if !defined $ts && ref $r eq 'HASH' && defined $r->{timestamp} && !ref $r->{timestamp} && real_time($r->{timestamp});
     my $disc = "part=$n";
     my $emit = sub { my (%v) = @_; push @out, ev(%ctx, ts => $ts, disc => $disc, actor => 'jaiharness',
       labels => { %labels, %{ delete($v{labels}) || {} } }, %v) };
     my $unknown = sub { $emit->(kind => 'unclassified', summary => 'native Jaiharness record (kept verbatim)', content => $line) };
-    unless (ref $r eq 'HASH' && ($r->{type} // '') eq 'response_item' && ref $r->{payload} eq 'HASH') { $unknown->(); next }
-    my $p = $r->{payload}; my $type = $p->{type} // '';
-    if ($type eq 'message') {
-      my $text = $text_blocks->($p->{content});
-      unless (defined $text && defined $p->{role} && !ref $p->{role}) { $unknown->(); next }
-      my $b = $bytes->($text);
-      if ($p->{role} eq 'user') {
-        my $wake = $WAKE{sha256_hex($b)} || $text =~ /\AMercury wake: read / || $text =~ /\AYou are jaiharness in the Mercury collaboration\./;
-        $emit->(kind => $wake ? 'mercury-wake' : 'agent-input', actor => $wake ? 'mercury' : 'unknown',
-          labels => $wake ? {wake_target => 'jaiharness'} : {}, content => $b, summary => summary($b));
-      } elsif ($p->{role} eq 'developer' || $p->{role} eq 'system') { $emit->(kind => 'startup-doc', content => $b, summary => summary($b)) }
-      elsif ($p->{role} eq 'assistant') {
-        my $analysis = ($p->{channel} // '') eq 'analysis';
-        $emit->(kind => $analysis ? 'agent-reasoning' : 'agent-message', labels => $analysis ? {reasoning_exposure => 'plain'} : {}, content => $b, summary => summary($b));
-      } else { $unknown->() }
+    unless (ref $r eq 'HASH' && defined $r->{type} && !ref $r->{type}) { $unknown->(); next }
+    my $type = $r->{type}; my $d = $r->{data};
+    # Legacy rollout records (session_meta/response_item) are still read: they are the documented
+    # pre-rc.14 format, and unlike the current one they state an exit status for every command.
+    if ($type eq 'response_item') {
+      my $p = ref $r->{payload} eq 'HASH' ? $r->{payload} : undef;
+      unless (ref $p eq 'HASH') { $unknown->(); next }
+      my $pt = $p->{type} // '';
+      if ($pt eq 'message') {
+        my $text = $text_blocks->($p->{content});
+        unless (defined $text && defined $p->{role} && !ref $p->{role}) { $unknown->(); next }
+        my $b = $bytes->($text);
+        if ($p->{role} eq 'user') {
+          my $wake = $WAKE{sha256_hex($b)} || $text =~ /\AMercury wake: read / || $text =~ /\AYou are jaiharness in the Mercury collaboration\./;
+          $emit->(kind => $wake ? 'mercury-wake' : 'agent-input', actor => $wake ? 'mercury' : 'unknown',
+            labels => $wake ? { wake_target => 'jaiharness' } : {}, content => $b, summary => summary($b));
+        } elsif ($p->{role} eq 'developer' || $p->{role} eq 'system') { $emit->(kind => 'startup-doc', content => $b, summary => summary($b)) }
+        elsif ($p->{role} eq 'assistant') {
+          my $analysis = ($p->{channel} // '') eq 'analysis';
+          $emit->(kind => $analysis ? 'agent-reasoning' : 'agent-message', labels => $analysis ? { reasoning_exposure => 'plain' } : {}, content => $b, summary => summary($b));
+        } else { $unknown->() }
+        next;
+      }
+      if ($pt eq 'reasoning') {
+        my $sum = $text_blocks->($p->{summary}); my $plain = $text_blocks->($p->{content});
+        my ($text, $exposure) = defined $sum && length $sum ? ($sum, 'summary') : defined $plain && length $plain ? ($plain, 'plain') :
+          defined $p->{encrypted_content} && !ref $p->{encrypted_content} && length $p->{encrypted_content} ? (undef, 'encrypted') : (undef, undef);
+        unless (defined $exposure) { $unknown->(); next }
+        my $b = defined $text ? $bytes->($text) : undef;
+        $emit->(kind => 'agent-reasoning', labels => { reasoning_exposure => $exposure }, content => $b, summary => defined $b ? summary($b) : 'reasoning (encrypted)');
+        next;
+      }
+      my $call = $p->{call_id};
+      unless (defined $call && !ref $call && $call =~ /\A[A-Za-z0-9_-]{1,256}\z/) { $unknown->(); next }
+      my %links = (call_id => "jaiharness-rollout:$binding->{session}:$call");
+      if ($pt eq 'function_call' || $pt eq 'custom_tool_call') {
+        my $tool = $p->{name}; unless (defined $tool && !ref $tool && length $tool) { $unknown->(); next }
+        my $input = $pt eq 'function_call' ? $p->{arguments} : $p->{input};
+        my $b = !defined $input ? '' : ref $input ? $bytes->(cj($input)) : $bytes->($input);
+        my $args = ref $input eq 'HASH' ? $input : !ref $input && defined $input ? eval { JSON::PP->new->decode($input) } : undef;
+        my ($kind, $body, %derived);
+        if ($tool =~ /\A(?:functions\.)?(?:exec_command|shell_command|shell)\z/ && ref $args eq 'HASH') {
+          my $cmd = $args->{cmd} // $args->{command};
+          if (defined $cmd && !ref $cmd) { ($kind, $body) = ('command', $bytes->($cmd)) }
+          elsif (ref $cmd eq 'ARRAY') { ($kind, $body) = ('command', $bytes->(cj($cmd))) }
+          $derived{cwd} = $args->{workdir} if defined $args->{workdir} && !ref $args->{workdir};
+        } elsif ($tool =~ /\A(?:functions\.)?apply_patch\z/) { ($kind, $body) = ('file-edit', $b) }
+        $s->{calls}{$call} = { tool => $tool, kind => $kind };
+        $disc .= "#call=$call";
+        $emit->(kind => 'tool-call', labels => { tool => $tool }, links => \%links, content => $b, summary => "$tool " . summary($b));
+        if ($kind) { $emit->(disc => "$disc#derived=$kind", kind => $kind, labels => { tool => $tool, %derived }, links => { %links, derived_from => $eid->($disc) }, content => $body, summary => summary($body)) }
+        next;
+      }
+      if ($pt eq 'function_call_output' || $pt eq 'custom_tool_call_output') {
+        my $v = $p->{output}; my $b = !defined $v ? '' : ref $v ? $bytes->(cj($v)) : $bytes->($v);
+        my $call_info = $s->{calls}{$call} // {}; my $tool = $call_info->{tool};
+        $disc .= "#result=$call";
+        $emit->(kind => 'tool-result', actor => 'tool', labels => { tool => $tool }, links => \%links, content => $b, summary => summary($b));
+        if (($call_info->{kind} // '') eq 'command') {
+          my ($code, $out);
+          my $parsed = ref $v eq 'HASH' ? $v : !ref $v && defined $v ? eval { JSON::PP->new->decode($v) } : undef;
+          if (ref $parsed eq 'HASH' && defined $parsed->{exit_code} && !ref $parsed->{exit_code} && $parsed->{exit_code} =~ /\A-?\d{1,9}\z/ && defined $parsed->{output} && !ref $parsed->{output}) { ($code, $out) = ($parsed->{exit_code}, $bytes->($parsed->{output})) }
+          elsif ($b =~ /\AChunk ID: [^\n]*\n.{0,2048}?\nProcess exited with code (-?\d{1,9})\nFinal output:\n(.*)\z/s) { ($code, $out) = ($1, $2) }
+          if (defined $code) { $emit->(disc => "$disc#derived=command-output", kind => 'command-output', actor => 'tool', labels => { tool => $tool, exit_code => $code }, links => { %links, derived_from => $eid->($disc) }, content => $out, summary => summary($out)) }
+        }
+        next;
+      }
+      $unknown->();
       next;
     }
-    if ($type eq 'reasoning') {
-      my $summary = $text_blocks->($p->{summary}); my $plain = $text_blocks->($p->{content});
-      my ($text, $exposure) = defined $summary && length $summary ? ($summary, 'summary') : defined $plain && length $plain ? ($plain, 'plain') :
-        defined $p->{encrypted_content} && !ref $p->{encrypted_content} && length $p->{encrypted_content} ? (undef, 'encrypted') : (undef, undef);
-      unless (defined $exposure) { $unknown->(); next }
-      my $b = defined $text ? $bytes->($text) : undef;
-      $emit->(kind => 'agent-reasoning', labels => {reasoning_exposure => $exposure}, content => $b, summary => defined $b ? summary($b) : 'reasoning (encrypted)');
+    # Structural and streaming records carry no content of their own: the canonical records below hold
+    # it, and the raw bytes are kept verbatim in the store either way.
+    if ($type =~ m{\A(?:turn/(?:start|end)|step/(?:start|end)|workspace/changes|assistant/chunk|(?:text|reasoning|tool-call)-chunks|request/context|session/title(?:-llm-request)?|sandbox/mode|approval/policy|permission/preset)\z}) { next }
+    if ($type eq 'session' || $type eq 'session_meta') {
+      # The immutable header is the one record whose fields are not wrapped in "data"; the legacy
+      # header carries them in "payload" instead.
+      my $h = $type eq 'session_meta' ? $r->{payload} : ref $d eq 'HASH' ? $d : $r;
+      unless (ref $h eq 'HASH' && defined $h->{id} && !ref $h->{id}) { $unknown->(); next }
+      $emit->(kind => 'session-start', content => $line, summary => 'session ' . $h->{id});
       next;
     }
-    my $call = $p->{call_id};
-    unless (defined $call && !ref $call && $call =~ /\A[A-Za-z0-9_-]{1,256}\z/) { $unknown->(); next }
-    my %links = (call_id => "jaiharness-rollout:$binding->{session}:$call");
-    if ($type eq 'function_call' || $type eq 'custom_tool_call') {
-      my $tool = $p->{name}; unless (defined $tool && !ref $tool && length $tool) { $unknown->(); next }
-      my $input = $type eq 'function_call' ? $p->{arguments} : $p->{input};
+    if ($type eq 'request/header') {
+      my $sys = ref $d eq 'HASH' && ref $d->{header} eq 'HASH' ? $d->{header}{system} : undef;
+      unless (defined $sys && !ref $sys) { $unknown->(); next }
+      my $b = $bytes->($sys);
+      $emit->(kind => 'startup-doc', content => $b, summary => summary($b));
+      next;
+    }
+    if ($type eq 'agent/inbox/spliced') {
+      unless (ref $d eq 'HASH' && ref $d->{inserted} eq 'ARRAY') { $unknown->(); next }
+      my $i = 0;
+      for my $it (@{ $d->{inserted} }) {
+        ++$i;
+        next unless ref $it eq 'HASH' && ref $it->{content} eq 'ARRAY';
+        my $src = $it->{source};
+        my $kind = ref $src eq 'HASH' ? ($src->{kind} // '') : '';
+        my $t = $text_blocks->($it->{content});
+        unless (defined $t) { $unknown->(); next }
+        my $b = $bytes->($t);
+        my $sub = "$disc#spliced=$i";
+        if ($kind eq 'user') {
+          # The same rule the Claude collector applies to a bootstrap: a Mercury delivery is a wake,
+          # and only input that is not one is a startup document.
+          my $wake = $WAKE{sha256_hex($b)} || $t =~ /\AMercury wake: read / || $t =~ /\AYou are jaiharness in the Mercury collaboration\./;
+          $emit->(disc => $sub, kind => $wake ? 'mercury-wake' : 'startup-doc', actor => $wake ? 'mercury' : 'jaiharness',
+            labels => $wake ? { wake_target => 'jaiharness' } : {}, content => $b, summary => summary($b));
+        }
+        elsif ($kind eq 'plugin') { $emit->(disc => $sub, kind => 'agent-input', actor => 'unknown', content => $b, summary => summary($b)) }
+        else { $emit->(disc => $sub, kind => 'unclassified', actor => 'unknown', content => $b, summary => summary($b)) }
+      }
+      next;
+    }
+    if ($type eq 'user/message') {
+      unless (ref $d eq 'HASH') { $unknown->(); next }
+      my $t = $text_blocks->($d->{content});
+      unless (defined $t) { $unknown->(); next }
+      my $b = $bytes->($t);
+      my $wake = $WAKE{sha256_hex($b)} || $t =~ /\AMercury wake: read / || $t =~ /\AYou are jaiharness in the Mercury collaboration\./;
+      $emit->(kind => $wake ? 'mercury-wake' : 'agent-input', actor => $wake ? 'mercury' : 'unknown',
+        labels => $wake ? { wake_target => 'jaiharness' } : {}, content => $b, summary => summary($b));
+      next;
+    }
+    if ($type eq 'assistant/message') {
+      my $msg = ref $d eq 'HASH' ? $d->{message} : undef;
+      unless (ref $msg eq 'HASH' && ref $msg->{content} eq 'ARRAY') { $unknown->(); next }
+      my $i = 0;
+      for my $b (@{ $msg->{content} }) {
+        ++$i;
+        next unless ref $b eq 'HASH' && defined $b->{type} && !ref $b->{type};
+        # Tool-call blocks are skipped: the canonical tool/call record carries the same call.
+        next if $b->{type} eq 'tool-call';
+        unless (defined $b->{text} && !ref $b->{text}) { $unknown->(); next }
+        my $body = $bytes->($b->{text});
+        my $sub = "$disc#block=$i";
+        if ($b->{type} eq 'reasoning') { $emit->(disc => $sub, kind => 'agent-reasoning', labels => { reasoning_exposure => 'plain' }, content => $body, summary => summary($body)) }
+        elsif ($b->{type} eq 'text') { $emit->(disc => $sub, kind => 'agent-message', content => $body, summary => summary($body)) }
+        else { $emit->(disc => $sub, kind => 'unclassified', content => $body, summary => summary($body)) }
+      }
+      next;
+    }
+    if ($type eq 'tool/call') {
+      unless (ref $d eq 'HASH') { $unknown->(); next }
+      my $call = $d->{callId}; my $tool = $d->{name};
+      unless (defined $call && !ref $call && $call =~ /\A[A-Za-z0-9_-]{1,256}\z/ && defined $tool && !ref $tool && length $tool) { $unknown->(); next }
+      my $input = $d->{arguments};
       my $b = !defined $input ? '' : ref $input ? $bytes->(cj($input)) : $bytes->($input);
       my $args = ref $input eq 'HASH' ? $input : !ref $input && defined $input ? eval { JSON::PP->new->decode($input) } : undef;
+      my %links = (call_id => "jaiharness-rollout:$binding->{session}:$call");
       my ($kind, $body, %derived);
-      if ($tool =~ /\A(?:functions\.)?(?:exec_command|shell_command|shell)\z/ && ref $args eq 'HASH') {
-        my $cmd = $args->{cmd} // $args->{command};
+      if ($tool eq 'bash' && ref $args eq 'HASH') {
+        my $cmd = $args->{command};
         if (defined $cmd && !ref $cmd) { ($kind, $body) = ('command', $bytes->($cmd)) }
         elsif (ref $cmd eq 'ARRAY') { ($kind, $body) = ('command', $bytes->(cj($cmd))) }
         $derived{cwd} = $args->{workdir} if defined $args->{workdir} && !ref $args->{workdir};
-      } elsif ($tool =~ /\A(?:functions\.)?apply_patch\z/) { ($kind, $body) = ('file-edit', $b) }
+      } elsif ($tool eq 'write' && ref $args eq 'HASH') {
+        my $c = $args->{content};
+        ($kind, $body) = ('file-write', defined $c && !ref $c ? $bytes->($c) : $b);
+        $derived{path} = $args->{file_path} if defined $args->{file_path} && !ref $args->{file_path};
+      } elsif ($tool eq 'edit' && ref $args eq 'HASH') {
+        ($kind, $body) = ('file-edit', $b);
+        $derived{path} = $args->{file_path} if defined $args->{file_path} && !ref $args->{file_path};
+      } elsif ($tool eq 'read' && ref $args eq 'HASH') {
+        ($kind, $body) = ('file-read', $b);
+        $derived{path} = $args->{file_path} if defined $args->{file_path} && !ref $args->{file_path};
+      }
       $s->{calls}{$call} = { tool => $tool, kind => $kind };
       $disc .= "#call=$call";
-      $emit->(kind => 'tool-call', labels => {tool => $tool}, links => \%links, content => $b, summary => "$tool " . summary($b));
-      if ($kind) { $emit->(disc => "$disc#derived=$kind", kind => $kind, labels => {tool => $tool, %derived}, links => {%links, derived_from => $eid->($disc)}, content => $body, summary => summary($body)) }
+      $emit->(kind => 'tool-call', labels => { tool => $tool }, links => \%links, content => $b, summary => "$tool " . summary($b));
+      if ($kind) { $emit->(disc => "$disc#derived=$kind", kind => $kind, labels => { tool => $tool, %derived }, links => { %links, derived_from => $eid->($disc) }, content => $body, summary => summary($body)) }
       next;
     }
-    if ($type eq 'function_call_output' || $type eq 'custom_tool_call_output') {
-      my $v = $p->{output}; my $b = !defined $v ? '' : ref $v ? $bytes->(cj($v)) : $bytes->($v);
+    if ($type eq 'tool/result') {
+      my $msg = ref $d eq 'HASH' ? $d->{message} : undef;
+      unless (ref $msg eq 'HASH' && ref $msg->{content} eq 'ARRAY') { $unknown->(); next }
+      my ($call, @text);
+      for my $b (@{ $msg->{content} }) {
+        next unless ref $b eq 'HASH' && ($b->{type} // '') eq 'tool-result';
+        $call = $b->{toolCallId} unless defined $call;
+        my $t = $text_blocks->($b->{content});
+        push @text, $t if defined $t;
+      }
+      unless (defined $call && !ref $call && $call =~ /\A[A-Za-z0-9_-]{1,256}\z/) { $unknown->(); next }
+      my $b = $bytes->(join '', @text);
       my $call_info = $s->{calls}{$call} // {}; my $tool = $call_info->{tool};
+      my %links = (call_id => "jaiharness-rollout:$binding->{session}:$call");
       $disc .= "#result=$call";
-      $emit->(kind => 'tool-result', actor => 'tool', labels => {tool => $tool}, links => \%links, content => $b, summary => summary($b));
+      $emit->(kind => 'tool-result', actor => 'tool', labels => { tool => $tool }, links => \%links, content => $b, summary => summary($b));
       if (($call_info->{kind} // '') eq 'command') {
-        my ($code, $out);
-        my $parsed = ref $v eq 'HASH' ? $v : !ref $v && defined $v ? eval { JSON::PP->new->decode($v) } : undef;
-        if (ref $parsed eq 'HASH' && defined $parsed->{exit_code} && !ref $parsed->{exit_code} && $parsed->{exit_code} =~ /\A-?\d{1,9}\z/ && defined $parsed->{output} && !ref $parsed->{output}) { ($code, $out) = ($parsed->{exit_code}, $bytes->($parsed->{output})) }
-        elsif ($b =~ /\AChunk ID: [^\n]*\n.{0,2048}?\nProcess exited with code (-?\d{1,9})\nFinal output:\n(.*)\z/s) { ($code, $out) = ($1, $2) }
-        if (defined $code) { $emit->(disc => "$disc#derived=command-output", kind => 'command-output', actor => 'tool', labels => {tool => $tool, exit_code => $code}, links => {%links, derived_from => $eid->($disc)}, content => $out, summary => summary($out)) }
+        # The harness states an exit status only for a non-zero exit; a missing one stays null.
+        my ($code) = $b =~ /\[exit code: (-?\d{1,9})\]\s*\z/;
+        my %l = (tool => $tool);
+        $l{exit_code} = $code if defined $code;
+        $emit->(disc => "$disc#derived=command-output", kind => 'command-output', actor => 'tool', labels => \%l, links => { %links, derived_from => $eid->($disc) }, content => $b, summary => summary($b));
       }
       next;
     }
     $unknown->();
+  }
+  # A frame whose decoded text exceeds the cap is reported, never silently dropped: the raw bytes stay
+  # in the store, and the frames around it are still interpreted.
+  for my $sk (@skipped) {
+    my ($fr, $why) = @$sk;
+    push @out, ev(%ctx, disc => "frame=$fr->[0]-$fr->[1]", kind => 'health',
+      labels => { %labels, component => 'collector', state => 'unsafe', detail => "a compressed frame of " . ($fr->[1] - $fr->[0]) . " bytes was not interpreted ($why); its raw bytes are kept" },
+      summary => 'oversized session frame');
   }
   return \@out;
 }
@@ -820,6 +1015,11 @@ sub do_stream {
     return;
   }
   return unless $st eq 'ok';
+  if ($s->{parser} eq 'jaiharness' && $s->{compressed} && !zstd_available()) {
+    # Fail closed and say so: a missing decoder must never look like an empty session.
+    push @UNSAFE, "$s->{rel}: the zstd CLI is not available, so compressed session logs are not collected";
+    return;
+  }
   if ($s->{parser} eq 'jaiharness') {
     # Recheck the opened source, including same-inode rewrites after enumeration.
     $s->{binding} = jaiharness_admission($fh, $COLLAB);
@@ -874,10 +1074,44 @@ sub do_stream {
 }
 sub read_chunks {   # capture whole lines from $$fromref up to $lim (a range boundary or the end); 1 if it reached $lim
   my ($s, $fh, $fromref, $lim, $size, $gen) = @_; my $from = $$fromref;
+  my $framed = $s->{parser} eq 'jaiharness' && $s->{compressed};   # a compressed source is a concatenation of independent frames
   while ($from < $lim && $USED < $opt{budget} && Time::HiRes::time() - $T0 < $opt{seconds}) {
     my $want = $lim - $from; $want = $CHUNK if $want > $CHUNK;
     my $room = $opt{budget} - $USED; $want = $room if $want > $room;   # the pass budget bounds each chunk too
     my $raw = read_range($fh, $from, $want) // do { $$fromref = $from; return 0 };
+    if ($framed) {
+      # Only a whole frame decodes, so the chunk is cut at the last complete frame boundary.
+      my ($f, $err) = zstd_frames($raw);
+      if (!$err && !@$f && !$USED && $want < $CHUNK && $from + $want < $lim) {   # a budget smaller than one frame: widen to a chunk
+        $want = $lim - $from; $want = $CHUNK if $want > $CHUNK;
+        $raw = read_range($fh, $from, $want) // do { $$fromref = $from; return 0 }; ($f, $err) = zstd_frames($raw);
+      }
+      if ($err) { push @UNSAFE, "$s->{rel}: a compressed frame is malformed ($err); it is not collected"; $$fromref = $from; return 0 }
+      if (!@$f) {
+        if ($from + length($raw) >= $lim && $lim < $size) {
+          # A frame straddles the excluded range boundary. Half a frame cannot be decoded, so the whole
+          # frame is skipped and the collectible bytes it covered are recorded as a gap.
+          capture($s, $gen, $from, '', [ev(disc => "gap=frame-boundary\@$from-$lim", kind => 'gap', labels => { gap_reason => 'unknown', gap_bytes => $lim - $from, detail => "a compressed frame straddles the excluded range boundary at byte $lim; the whole frame is skipped" }, summary => "frame straddling an excluded range: bytes $from-$lim not collected")]);
+          $from = $lim; $$fromref = $from; next;
+        }
+        $$fromref = $from;
+        return 0 if $from + length($raw) >= $lim;   # a partial last frame waits for its completion
+        return 0 if length($raw) < $CHUNK;          # cut by the pass budget: the frame is taken at a later pass
+        # A single frame larger than a chunk: grow the window until its boundary is found, so an
+        # oversized frame is taken whole instead of stalling the source forever.
+        my $cap = $lim - $from; $cap = $FRAME_MAX if $cap > $FRAME_MAX;
+        my $w = $CHUNK * 8; $w = $cap if $w > $cap;
+        while (1) {
+          $raw = read_range($fh, $from, $w) // do { $$fromref = $from; return 0 };
+          ($f, $err) = zstd_frames($raw);
+          last if @$f || $err || $w >= $cap;
+          $w *= 2; $w = $cap if $w > $cap;
+        }
+        if ($err) { push @UNSAFE, "$s->{rel}: a compressed frame is malformed ($err); it is not collected"; $$fromref = $from; return 0 }
+        if (!@$f) { push @UNSAFE, "$s->{rel}: a compressed frame is larger than $cap bytes; it is not collected yet"; $$fromref = $from; return 0 }
+      }
+      $raw = substr($raw, 0, $f->[-1][1]);
+    } else {
     unless ($s->{parser} eq 'failures' || ($from + length($raw) == $lim && $lim < $size)) {   # a range boundary is a hard cut
       my $cut = rindex($raw, "\n");
       if ($cut < 0 && !$USED && $want < $CHUNK && $from + $want < $lim) {   # a budget smaller than one line: widen to a chunk
@@ -889,6 +1123,7 @@ sub read_chunks {   # capture whole lines from $$fromref up to $lim (a range bou
         return 0 if $from + length($raw) >= $lim;   # a partial last line waits for its newline
         return 0 if length($raw) < $CHUNK;          # cut by the pass budget: the line is taken at a later pass
       } else { $raw = substr($raw, 0, $cut + 1) }   # otherwise an over-long line is taken in chunk-sized parts
+    }
     }
     my @pre; my $evs = line_events($s, $raw, \@pre, $gen, $from);
     push @CAP, @pre; capture($s, $gen, $from, $raw, $evs);
@@ -945,15 +1180,21 @@ sub do_whole {   # immutable records and observed snapshots: the whole file, onc
   capture($s, "$dev:$ino:$epoch", 0, $raw, [ev(disc => 'record', kind => $kind, actor => ($s->{mode} eq 'record' ? 'mercury' : 'unknown'), labels => \%l, summary => "$kind $s->{rel}", content => $raw)]);
 }
 
-# round robin over the sources, resumed where the last pass stopped
-my $n = @SRC; my $start = $n ? $STATE->{rr} % $n : 0; my $next = $start;
+# Round robin over the sources, resumed where the last pass stopped. A pass that runs out of budget
+# resumes at the first source it could not read: otherwise the sources after the one that exhausted the
+# budget would never be reached, because every pass would start over at the same place.
+my $n = @SRC; my $start = $n ? $STATE->{rr} % $n : 0; my $next = $start; my $starved;
 for my $k (0 .. $n - 1) {
   last if $opt{observe_only};   # registration establishes metadata evidence, never captures project content
   last if $USED >= $opt{budget} || Time::HiRes::time() - $T0 >= $opt{seconds};
   my $s = $SRC[($start + $k) % $n]; $next = ($start + $k + 1) % $n;
+  my $before = $USED;
   if ($s->{mode} eq 'stream') { do_stream($s) } else { do_whole($s) }
+  # Earlier sources used up the budget and less than one chunk is left, so this source read nothing:
+  # it is the one to resume at. (With no budget used yet, a source that reads nothing is simply caught up.)
+  $starved = ($start + $k) % $n if !defined $starved && $USED > 0 && $USED == $before && $opt{budget} - $USED < $CHUNK;
 }
-$STATE->{rr} = $next;
+$STATE->{rr} = defined $starved ? $starved : $next;
 
 # the known-streams record: the set of this project's streams, kept in the store (one version per change)
 { my %all = map { $_ => 1 } (grep { defined && m{\A(?:state|log)/} } @$KNOWN), keys %NEWSTREAM;

@@ -87,8 +87,14 @@ switch() {   # switch ACTION (disable | enable | status) — everything through 
           $r = $candidate; last;
         }
         next unless $r;
-        local $ENV{JAIHARNESS_HOME} = $r->{jaiharness_home} if defined $r->{jaiharness_home} && !ref $r->{jaiharness_home} && $r->{jaiharness_home} =~ m{\A/};
-        $p{ $r->{collab} } = boundary_snapshot($r->{collab}, $store, (defined $r->{inbox} && !ref $r->{inbox} && length $r->{inbox} ? $r->{inbox} : undef));
+        # The registry stores filesystem bytes; JSON decoding yields characters. Downgrade them back so
+        # they name the same paths (a non-ASCII home or collab would otherwise be double-encoded).
+        my $jh = $r->{jaiharness_home}; utf8::downgrade($jh) if defined $jh && !ref $jh;
+        my $rc = $r->{collab}; utf8::downgrade($rc) if defined $rc && !ref $rc;
+        {
+          local $ENV{JAIHARNESS_HOME} = $jh if defined $jh && $jh =~ m{\A/};
+          $p{ $rc } = boundary_snapshot($rc, $store, (defined $r->{inbox} && !ref $r->{inbox} && length $r->{inbox} ? $r->{inbox} : undef));
+        }
         chdir $root or unsafe("cannot re-enter $store");
       }
       return \%p;
@@ -266,7 +272,10 @@ live_entry() {   # register|unregister COLLAB PID [LAUNCH]: a running coordinato
     chdir $root or exit 3; mkdir "projects", 0700 unless lstat "projects";
     sysopen(my $pd, "projects", O_RDONLY | O_NOFOLLOW | $O_DIRECTORY) or exit 3; my @u = stat $pd; -d _ && $u[4] == $< && ($u[2] & 07777) == 0700 or exit 3; chdir $pd or exit 3;
     my $ptmp = ".$name.$$"; sysopen(my $pf, $ptmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600) or exit 3;
-    print {$pf} JSON::PP->new->ascii->canonical->encode({ collab => $collab, inbox => $inbox // "", jaiharness_home => Cwd::abs_path($ENV{JAIHARNESS_HOME} // "$ENV{HOME}/.jaiharness") // ($ENV{JAIHARNESS_HOME} // "$ENV{HOME}/.jaiharness") }); close $pf or exit 3;
+    # The per-project home the launcher creates is the primary root; the legacy shared home is recorded
+    # only when no per-project home exists yet. The collector derives the full root list from COLLAB.
+    my $jh = -d "$collab/state/jaiharness-home" ? Cwd::abs_path("$collab/state/jaiharness-home") : (Cwd::abs_path($ENV{JAIHARNESS_HOME} // "$ENV{HOME}/.jai") // ($ENV{JAIHARNESS_HOME} // "$ENV{HOME}/.jai"));
+    print {$pf} JSON::PP->new->ascii->canonical->encode({ collab => $collab, inbox => $inbox // "", jaiharness_home => $jh }); close $pf or exit 3;
     rename $ptmp, $name or exit 3;
   ' "$STORE" "$@"
 }

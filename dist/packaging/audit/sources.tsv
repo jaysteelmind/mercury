@@ -1,7 +1,7 @@
 # 2026-10-02 — protocol_version: 1
 # Source inventory of the audit store: source-kind<TAB>coverage<TAB>location<TAB>producer<TAB>notes
 claude-jsonl	append-stream	~/.claude/projects/<dir>/<session>.jsonl (read-only)	Claude Code	admitted only when bound to a Mercury launch (phase 2)
-jaiharness-rollout	append-stream	${JAIHARNESS_HOME:-~/.jaiharness}/sessions/YYYY/MM/DD/rollout-*.jsonl (read-only)	jaiharness	opening Mercury identity binds exactly; matching cwd without identity is labeled heuristic (phase 3)
+jaiharness-rollout	append-stream	<root>/sessions/<project>/<session>/session.jsonl.zstd (read-only; roots in order: $JAI_HOME, <collab>/state/jaiharness-home, $JAIHARNESS_HOME, ~/.jai)	jaiharness	concatenated independent zstd frames; frame-aligned compressed ranges are the append-stream unit; opening Mercury identity binds exactly; matching cwd without identity is labeled heuristic (phase 3)
 mercury-journal	producer-journal	<home>/projects/<id>/state/audit/journal.ndjson	Mercury write sites	wakes, dispatch, baton-ledger, presence, queue, locks, launch and resume intervals (phase 1c)
 mercury-inbox	immutable-record	$MERCURY_INBOX_DIR/<agent>/*.md, default <home>/projects/<id>/state/inbox/<agent>/*.md	Mercury coordinator	full wake and dispatch prompt text, one directory per agent
 dispatch-log	append-stream	<home>/projects/<id>/state/live/dispatch.log	Mercury coordinator	one line per dispatch decision

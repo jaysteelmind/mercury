@@ -1965,8 +1965,9 @@ Nothing is ever uploaded.
 - **Budget:** a byte budget (`--budget`, default 8 MiB, which bounds each chunk too) and a time budget
   (`--seconds`, default 10) for reading sources after authoritative metadata is ready. Metadata
   validation and commit time are additional; a slow metadata read cannot consume every pass before it
-  reaches any source. Work is round robin, resumed at the next pass. A budget smaller than one line
-  still takes one line.
+  reaches any source. Work is round robin, resumed at the next pass; a pass that runs out of budget
+  resumes at the first source it could not read, so a stream that keeps growing cannot starve the
+  sources after it. A budget smaller than one line still takes one line.
 - **Audit off means never collected** (Operator decision), under a boundary contract.
   - **Known projects:** `<store>/projects/` is a persistent registry of every known project, written by
     the coordinator's registration and the collector's first pass.
@@ -2211,62 +2212,98 @@ Coverage in `tests/mercury-audit-claude.test.sh` (28 checks):
 
 ### Audit store: the Jaiharness collector (phase 3)
 
-<!-- 2026-10-29 — protocol_version: 1 -->
-Pending: this section describes the Codex rollout format inherited by the rename. The jaiharness CLI stores
-sessions as `~/.jai/sessions/<cwd>/session-<id>/session.jsonl.zstd`; until a collector for that format
-exists, this collector finds no files and jaiharness conversations have no native audit coverage.
-
-<!-- 2026-10-06 — protocol_version: 1 -->
-The existing supervised collector also reads native Jaiharness rollouts under
-`${JAIHARNESS_HOME:-$HOME/.jaiharness}/sessions/YYYY/MM/DD/rollout-*.jsonl`. JAIHARNESS_HOME must be an absolute path.
+<!-- 2026-11-04 — protocol_version: 1 -->
+The supervised collector reads native Jaiharness sessions. The CLI stores one append-only logical JSONL log
+per session as a concatenation of independent Zstandard frames:
+`<root>/sessions/<project>/<session>/session.jsonl.zstd` (or `session.jsonl` when compression is disabled).
 These files are read-only. This does not launch Jaiharness or upload data.
 
-- **Project selection:** `packaging/audit/jaiharness.pl` supplies one selector to collection and boundary
-  snapshots. It reads at most 64 KiB of the opening header through the first complete user message.
-  An explicit Mercury identity in developer context must name this exact project and collab; conflicting
-  or foreign identities refuse even if cwd matches a shared repository. Without that identity, matching
-  `session_meta.cwd` is labeled `heuristic`, with no claimed launch id. User/tool quotations do not bind a
-  project. Heuristic matching uses the exact repo or collab path: subdirectories and trailing-slash aliases
-  do not match, and two projects sharing that path may both bind the same heuristic rollout.
-  Incomplete or oversized headers defer with health evidence. There is no inode-only binding cache.
-  The opened source is checked again at use, and a source changed during reading is retried before commit.
-- **Private paths:** only the dated session tree is enumerated. Directory/file links, foreign-owned entries
-  and non-regular files below JAIHARNESS_HOME are not followed. Native source identity includes the project
-  and Jaiharness root, preventing cursor reuse between independently bound projects or configured homes.
-- **Inputs and output:** user messages are `agent-input`, or `mercury-wake` when established by a journaled
-  delivery digest or Mercury prompt form. They are never asserted to be human merely because their role
-  is user. Developer/system messages are `startup-doc`; assistant text is `agent-message`, or
-  `agent-reasoning` with `reasoning_exposure=plain` when explicitly in the analysis channel.
-- **Reasoning records:** exposed summary/plain text is retained with its exposure label. An encrypted-only
-  record has no readable text; its opaque native bytes remain raw evidence. Nothing is decrypted or inferred.
-- **Tools:** function and custom calls/results retain their native payloads and namespaced `call_id` links,
-  including when calls and results arrive in separate passes. Known shell calls derive `command` events;
-  apply_patch derives `file-edit`. JavaScript orchestration is not presented as a shell command. A result
-  derives `command-output` with a matching shell call and a recognized native exit-status envelope.
-  A later pass obtains the tool and derived kind from validated committed call evidence through the internal
-  `store.pl jaiharness-calls` lookup, including sealed history; loss of collector or cursor hints does not change
-  the mapping. Lookups require the same source, session and generation, before the result's capture range.
-  Unknown, excluded or prior-generation calls cannot establish attribution. Damaged evidence pauses the
-  pass for retry rather than storing an incomplete mapping. A cold lookup may walk older source captures
-  under the store lock; it creates no new store format, persistent call index or Python dependency.
-- **Unknown records:** metadata, context, compaction, mirror event_msg records, malformed/unsupported items
-  and overlong record fragments remain `unclassified` with byte-exact raw evidence. Mirror messages do not
-  double-count assistant output. Partial final lines wait for completion.
-- **Audit off:** Jaiharness rollouts participate in the same global/environment-off union and writer policy guard.
-  A newly created Mercury project never attests that its independent Jaiharness history began empty. Root
-  observations include project selection, so a later repo attachment cannot inherit another repo's baseline.
-  Registration records the configured Jaiharness home for switch commands run from a different shell.
-  Bound sources use full-prefix hashes; other candidates contribute only dev/inode/size metadata, never
-  their bodies, to boundary snapshots. If such a header becomes eligible later, its unknown-age prefix is
-  conservatively skipped at first observation with a durable gap; later on-period activity resumes.
-  Loss of local hints does not remove those exclusions.
-- **Scope:** active dated rollouts only, not archived_sessions. As with the Claude transcript collector,
-  deletion of a native file does not yet produce a disappeared event. A previously committed copy remains
-  in the store. Task/baton joins and secret flags remain phase 4 work.
+- **Roots:** `packaging/audit/jaiharness.pl` resolves an ordered, deduplicated list of absolute roots:
+  `$JAI_HOME`, `<collab>/state/jaiharness-home` (the per-project home the launcher creates),
+  `$JAIHARNESS_HOME`, then `$HOME/.jai` (the legacy shared home, which still holds this project's earlier
+  sessions). Derivation is deterministic from the collaboration and the environment, so a boundary snapshot
+  taken from a plain shell and a collector pass taken from the coordinator agree without a registry
+  round-trip. Source identity and boundary stream names include the root, so two roots never share a cursor.
+  Only roots that exist at the time of a pass are bound, so the root set changes when a home appears (the
+  first launch creates `<collab>/state/jaiharness-home`) or when `JAI_HOME` is set only in the Jaiharness
+  pane. A newly bound root is treated as of unknown age after an audit-off interval, which fails closed: its
+  earlier bytes are excluded rather than collected.
+- **Encoding:** frames are appended and never rewritten, so a **frame-aligned compressed byte range** is a
+  stable append-stream range and the compressed bytes are the verbatim raw source kept under `raw/`. The
+  cursor is a compressed byte offset on a frame boundary; a chunk is cut at the last complete frame, because
+  half a frame cannot be decoded. A frame larger than the chunk budget widens the read; a frame straddling
+  an audit-off range boundary is skipped whole and recorded as a `gap`. A torn final frame waits for its
+  completion. Decoding shells out to the `zstd` CLI (no Perl or Python binding is installed); a missing
+  decoder, a decode failure or output beyond the cap is reported as `health`/`unsafe` and the source is
+  skipped, never silently dropped and never partially committed. A chunk whose decoded text exceeds the cap
+  is decoded frame by frame instead: the frames that fit are still interpreted, and a frame that alone
+  exceeds the cap is reported as `health`/`unsafe` while the frames around it are collected. `zstd` verifies each frame's content
+  checksum, so a corrupt frame refuses rather than yielding wrong bytes.
+- **Project selection:** one selector supplies collection and boundary snapshots. It reads at most 64 KiB of
+  the decoded opening context through the first complete user message. An explicit Mercury identity in the
+  injected developer context (`agent/inbox/spliced` with `source.kind=user`) must name this exact project and
+  collab; conflicting or foreign identities refuse even if cwd matches a shared repository. Without that
+  identity, a matching `session.cwd` is labeled `heuristic`, with no claimed launch id. A user message may
+  quote an identity, so it never binds a project. Heuristic matching uses the exact repo or collab path:
+  subdirectories and trailing-slash aliases do not match, and two projects sharing that path may both bind
+  the same heuristic session. Incomplete or oversized opening contexts defer with health evidence. There is
+  no inode-only binding cache. The opened source is checked again at use, and a source changed during
+  reading is retried before commit.
+- **Private paths:** only the session tree is enumerated. Directory/file links, foreign-owned entries and
+  non-regular files below a root are not followed.
+- **Inputs and output:** `user/message` records are `agent-input`, or `mercury-wake` when established by a
+  journaled delivery digest or Mercury prompt form. They are never asserted to be human merely because their
+  role is user. The injected developer context is `startup-doc`, as is the `request/header` system prompt;
+  assistant text is `agent-message`, and assistant reasoning blocks are `agent-reasoning` with
+  `reasoning_exposure=plain`.
+- **Tools:** `tool/call` and `tool/result` records retain their native payloads and namespaced `call_id`
+  links, including when calls and results arrive in separate passes. `bash` derives `command`, `write`
+  derives `file-write`, `edit` derives `file-edit`, and `read` derives `file-read`; other tools stay generic
+  tool calls rather than being presented as shell commands. A result derives `command-output` with a
+  matching shell call. The harness states an exit status only for a non-zero exit, so a successful command
+  carries no `exit_code` rather than an invented zero. A later pass obtains the tool and derived kind from
+  validated committed call evidence through the internal `store.pl jaiharness-calls` lookup, including
+  sealed history; loss of collector or cursor hints does not change the mapping. Lookups require the same
+  source, session and generation, before the result's capture range. Unknown, excluded or prior-generation
+  calls cannot establish attribution. Damaged evidence pauses the pass for retry rather than storing an
+  incomplete mapping. A cold lookup may walk older source captures under the store lock; it creates no new
+  store format, persistent call index or Python dependency.
+- **Unknown records:** malformed or unsupported records remain `unclassified` with byte-exact raw evidence.
+  Structural and streaming records (`turn/*`, `step/*`, `workspace/changes`, `assistant/chunk`, the packed
+  `text-chunks`/`reasoning-chunks`/`tool-call-chunks` rows, `request/context`, `session/title*`,
+  `sandbox/mode`, `approval/policy`, `permission/preset`) carry no content of their own and are not emitted:
+  the canonical records hold it, and emitting both would double every message. Tool-call blocks inside
+  `assistant/message` are skipped for the same reason — `tool/call` is canonical. Partial final lines wait
+  for completion.
+- **Audit off:** Jaiharness sessions participate in the same global/environment-off union and writer policy
+  guard. A newly created Mercury project never attests that its independent Jaiharness history began empty.
+  Root observations include project selection, so a later repo attachment cannot inherit another repo's
+  baseline. Registration records the resolved home for switch commands run from a different shell; the
+  registry stores filesystem bytes and is downgraded back to them before it names a path. Bound sources use
+  full-prefix hashes; other candidates contribute only dev/inode/size metadata, never their bodies, to
+  boundary snapshots. If such a header becomes eligible later, its unknown-age prefix is conservatively
+  skipped at first observation with a durable gap; later on-period activity resumes. Loss of local hints
+  does not remove those exclusions.
+- **Scope:** as with the Claude transcript collector, deletion of a native file does not yet produce a
+  disappeared event. A previously committed copy remains in the store. Task/baton joins and secret flags
+  remain phase 4 work.
 
-`tests/mercury-audit-jaiharness.test.sh` exercises native mappings, source isolation, idempotency, partial and
-oversized records, source races, custom homes, strict off boundaries, unknown projects, real project
-creation and repository rebinding. It is included in the package's release gates.
+Coverage in `tests/mercury-audit-jaiharness.test.sh` (98 checks):
+- every documented frame shape, including skippable frames and the 2-, 4- and 8-byte content-size fields,
+  checked against the CLI's own frame count;
+- a frame torn inside its block header, and its completion;
+- a frame whose decoded text exceeds the cap, and the frames around it;
+- a missing `zstd` decoder;
+- the per-project `JAI_HOME` home, an explicit `JAI_HOME`, and distinct identities per home;
+- an uncompressed `session.jsonl`;
+- a frame straddling an audit-off boundary;
+- a spliced Mercury bootstrap classified as a wake;
+- exact, heuristic and foreign binding, Unicode paths, tool mapping, off intervals and the fairness budget.
+
+`tests/mercury-audit-jaiharness.test.sh` writes the real frame format and exercises native mappings, source
+isolation, idempotency, partial and oversized records, source races, custom homes, strict off boundaries,
+unknown projects, real project creation and repository rebinding. It is included in the package's release
+gates.
 
 
 ### Audit store: task attribution (phase 4A)

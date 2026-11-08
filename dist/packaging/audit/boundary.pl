@@ -138,7 +138,7 @@ sub boundary_snapshot {
     # Candidate metadata prevents later header completion/rebinding from admitting unknown-age bytes.
     # Only an admitted project's body is hashed. Other bodies are never read for a boundary.
     my $digest = $s->{binding}{status} eq 'match' ? boundary_tail($fh, $st->[7]) : undef;
-    $snap{streams}{"jaiharness=$s->{rel}"} = "$st->[0]:$st->[1]:$st->[7]:" . ($digest // 'unreadable');
+    $snap{streams}{"jaiharness=$s->{home}/sessions/$s->{rel}"} = "$st->[0]:$st->[1]:$st->[7]:" . ($digest // 'unreadable');
   });
   chdir '/';
   return \%snap;
