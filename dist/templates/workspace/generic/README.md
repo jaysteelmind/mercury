@@ -527,6 +527,18 @@ is adopted with `--adopt-home`. Symi sessions and memory are per project; the sh
 is never touched. A project host outlives its session until the next launch of that project stops it.
 Generic launches only; trusted wrappers keep their own CLI contract.
 
+<!-- 2026-11-16 — protocol_version: 1: the symi pane is selectable under tmux -->
+The symi CLI is a full-screen TUI that asks the terminal for mouse reporting, so under tmux (`mouse on`) every drag
+went to the pane and the Operator could not select or copy the agent's own output. A generic symi pane is launched
+with `--no-mouse` and, because tmux forwards a drag to any pane still on the alternate screen, the pane option
+`alternate-screen off` is set for it: a drag then selects through tmux (or `prefix + [` for the keyboard), and the
+transcript also lands in tmux history where the wheel scrolls it. `PgUp`/`PgDn` still scroll symi itself. Two
+consequences: a copy made with a `copy-pipe-no-clear`/`copy-pipe-and-cancel` binding leaves the pane in copy mode,
+and Mercury sends nothing to a pane in copy mode until `q`/Esc leaves it; and the clipboard depends on the copy
+binding - `set-clipboard on` with a plain copy reaches the terminal through OSC 52, while a binding that pipes to
+`xclip`/`wl-copy` needs that helper installed. `MERCURY_SYMI_PANE_FLAGS` overrides the switches (an explicitly
+empty value passes none). Trusted wrappers get no added switches or pane options.
+
 - `mercury symi check` compares the checkout's committed HEAD with the installed CLI's recorded source
   commit (exit 0 up-to-date, 10 available, 11 source-unavailable, 12 not-installed; no writes).
 - `mercury symi update` builds that HEAD, installs and verifies the sealed archive, switches `current`

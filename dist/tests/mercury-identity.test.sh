@@ -94,7 +94,8 @@ without_credit() { sed '/^MERCURY human-only credit:/d'; }
 # The symi launch prompt written for the launch whose pane commands were captured (its pane env names LIVE_DIR).
 jh_prompt_file() { printf '%s/launch-prompt.symi' "$(pane_argv 2 | assignment MERCURY_LIVE_DIR)"; }
 # jh_check WANT_LINE DIR [FLAG...]: prints `ok` or the first mismatch. The symi pane argv after the launcher is
-# exactly FLAGS (default `cli`) + `--cwd DIR` (no prompt positional); the launch prompt file is mode 600, ONE line (no
+# exactly FLAGS (default `cli`) + Mercury's own pane switches (`--no-mouse`) + `--cwd DIR` (no prompt positional);
+# the launch prompt file is mode 600, ONE line (no
 # CR/LF at all), starts with "WANT_LINE " (or carries no identity line when WANT_LINE is empty), the rest is the
 # startup prompt - the Claude pane's startup prompt with the agent name swapped, newlines folded to spaces - and the
 # human-only credit marker appears exactly once.
@@ -107,8 +108,12 @@ j = rd(j_nul); c = rd(c_nul)
 bins = [i for i, x in enumerate(j) if x.endswith("/symi") and "=" not in x]
 if not bins: fail("no symi launcher in pane argv")
 tail = j[bins[-1]+1:]
-# a project jai home not yet adopted adds `--adopt-home`, always before Mercury's trailing `--cwd DIR`
-if tail not in (flags + ["--cwd", dirp], flags + ["--adopt-home", "--cwd", dirp]): fail("pane-argv-tail=%r want=%r" % (tail, flags + ["--cwd", dirp]))
+# Mercury's own generic pane switches (`--no-mouse`, see the symi pane selectable fix) come after the Operator's
+# flags; a project jai home not yet adopted adds `--adopt-home`; `--cwd DIR` stays last and is never preceded by
+# anything of the Operator's after it.
+switches = ["--no-mouse"]
+want_tails = (flags + switches + ["--cwd", dirp], flags + switches + ["--adopt-home", "--cwd", dirp])
+if tail not in want_tails: fail("pane-argv-tail=%r want=%r" % (tail, want_tails[0]))
 if not os.path.isfile(pf): fail("missing launch prompt %s" % pf)
 mode = stat.S_IMODE(os.stat(pf).st_mode)
 if mode != 0o600: fail("mode=%o" % mode)

@@ -180,6 +180,8 @@ SYMI_BIN=""
 # Autonomy flags injected only for the generic profile (trusted launchers carry their own).
 CLAUDE_FLAGS=""
 SYMI_FLAGS=""
+# Mercury's own switches for the generic symi pane (never appended to a trusted wrapper's flags).
+SYMI_PANE_FLAGS=""
 LAUNCH_PROFILE_KIND=""
 
 # --- Project menu (registry-driven launch) ---------------------------------------------------------
@@ -1311,6 +1313,13 @@ resolve_launch_profile() {
       # so they don't stall on permission/approval prompts. Override with MERCURY_*_FLAGS.
       CLAUDE_FLAGS="${MERCURY_CLAUDE_FLAGS:---dangerously-skip-permissions}"
       SYMI_FLAGS="${MERCURY_SYMI_FLAGS:-cli}"
+      # The symi CLI is a full-screen TUI that asks the terminal for mouse reporting, so under tmux (mouse on)
+      # every drag became a pane event and the Operator could not select the agent's output. `--no-mouse` leaves
+      # selection and wheel translation to the terminal. It is NOT sufficient on its own: tmux 3.6's root
+      # MouseDrag1Pane forwards a drag to any pane with #{alternate_on} whether or not the pane wants the mouse, so
+      # the launcher also turns the alternate screen off for this pane (see the symi pane spawn). Set
+      # MERCURY_SYMI_PANE_FLAGS to change or clear these switches (an explicitly empty value passes none).
+      SYMI_PANE_FLAGS="${MERCURY_SYMI_PANE_FLAGS---no-mouse}"
       ;;
     trusted)
       LAUNCH_PROFILE_KIND=trusted
@@ -2328,7 +2337,16 @@ audit_journal "$COLLAB" mercury-wake --content "$P_CLAUDE" outcome=launch-prompt
 audit_journal "$COLLAB" mercury-wake --content "$P_SYMI" outcome=launch-prompt wake_target=symi
 submit_pane_command "$CLAUDE_PANE" "cd $(quote "$CLAUDE_DIR") && env $SCRUB_ENV MERCURY_AGENT=claude-code $AGENT_ENV$SETTINGS_ENV CLAUDE_CODE_SEND_FEEDBACK=0 CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1 $(quote "$CLAUDE_BIN")$CLAUDE_FLAGS_Q${BIND_CLAUDE_SESSION:+ $BIND_CLAUDE_SESSION}${BIND_FLAGS_CLAUDE:+ $BIND_FLAGS_CLAUDE} $(quote "$P_CLAUDE")"
 mercury_write_symi_launch_prompt
-submit_pane_command "$SYMI_PANE" "cd $(quote "$SYMI_DIR") && env $SCRUB_ENV MERCURY_AGENT=symi $AGENT_ENV$SETTINGS_ENV$SYMI_HOME_ENV $(quote "$SYMI_BIN")$SYMI_FLAGS_Q${BIND_FLAGS_SYMI:+ $BIND_FLAGS_SYMI}"
+# tmux 3.6 binds root MouseDrag1Pane to `send-keys -M` for any pane with #{alternate_on}, #{pane_in_mode} or
+# #{mouse_any_flag}; a TUI on the alternate screen therefore receives every drag and tmux never starts a
+# selection, even when the pane asks for no mouse (`--no-mouse`). Turning the alternate screen off for THIS pane
+# keeps the drag inside tmux (copy mode) and additionally puts the transcript into tmux history where the wheel
+# scrolls it. mercury-live's screen parser reads the same visible and history captures with the option off
+# (checked against the real CLI: "· Ready" still resolves to idle), and trusted wrappers keep their own screen.
+case "$SYMI_PANE_FLAGS" in
+  *--no-mouse*) tmux set-option -p -t "$SYMI_PANE" alternate-screen off 2>/dev/null || true ;;
+esac
+submit_pane_command "$SYMI_PANE" "cd $(quote "$SYMI_DIR") && env $SCRUB_ENV MERCURY_AGENT=symi $AGENT_ENV$SETTINGS_ENV$SYMI_HOME_ENV $(quote "$SYMI_BIN")$SYMI_FLAGS_Q${SYMI_PANE_FLAGS:+ $SYMI_PANE_FLAGS}${BIND_FLAGS_SYMI:+ $BIND_FLAGS_SYMI}"
 # 2026-09-24 — protocol_version: 1: routine peer logs stay in shared records.
 # The local profile may opt into peer-log auto-input; generic installs keep explicit defaults.
 LIVE_CMD="env $SCRUB_ENV MERCURY_PEER_AUTO_INPUT=${MERCURY_PEER_AUTO_INPUT:-0}$SETTINGS_ENV MERCURY_WORKFLOW=$WORKFLOW_ACTIVE MERCURY_HOME=$(quote "$LAUNCH_HOME") MERCURY_COLLAB=$(quote "$COLLAB") MERCURY_LIVE_DIR=$(quote "$LIVE_DIR") MERCURY_SESSION=$(quote "$SESSION") MERCURY_LAUNCH_ID=$(quote "$MERCURY_LAUNCH_ID") MERCURY_PROJECT_ID=$(quote "$PROJECT_ID") MERCURY_PROJECT_NAME=$(quote "${PICKED_NAME:-}") MERCURY_REPO=$(quote "${PICKED_NAME:+$MERCURY_PROJECT_RESOLVED}") MERCURY_CLAUDE_PANE=$(quote "$CLAUDE_PANE") MERCURY_SYMI_PANE=$(quote "$SYMI_PANE") MERCURY_IDENTITY_LINE=$(quote "$IDENTITY_LINE") $(quote "$LIVE_BIN") run"

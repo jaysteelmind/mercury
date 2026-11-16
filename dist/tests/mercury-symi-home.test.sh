@@ -9,7 +9,7 @@
 # home ($SYMI_HOME, else $JAI_HOME, else ~/.symi-jai); a project-local settings file is never replaced. Hermetic: temp HOME,
 # real v2 home, tmux shim, stub symi that logs `host stop` with the SYMI_HOME and JAI_HOME it saw.
 set -uo pipefail
-unset MERCURY_PROJECT MERCURY_REPO MERCURY_COLLAB MERCURY_HOME MERCURY_SOURCE_ROOT MERCURY_LIVE_DIR MERCURY_SESSION MERCURY_LAUNCH_ID MERCURY_IDENTITY_LINE MERCURY_PROJECTS_FILE MERCURY_PROJECT_ID MERCURY_FIRST_CONTACT MERCURY_IMPORT_MODE MERCURY_AGENT MERCURY_APP MERCURY_NEW_PROJECT MERCURY_PROJECT_LABEL MERCURY_SELF JAI_HOME
+unset MERCURY_PROJECT MERCURY_REPO MERCURY_COLLAB MERCURY_HOME MERCURY_SOURCE_ROOT MERCURY_LIVE_DIR MERCURY_SESSION MERCURY_LAUNCH_ID MERCURY_IDENTITY_LINE MERCURY_PROJECTS_FILE MERCURY_PROJECT_ID MERCURY_FIRST_CONTACT MERCURY_IMPORT_MODE MERCURY_AGENT MERCURY_APP MERCURY_NEW_PROJECT MERCURY_PROJECT_LABEL MERCURY_SELF JAI_HOME SYMI_HOME
 ROOT="${MERCURY_SOURCE_ROOT_UNDER_TEST:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)}"
 TEST_SHELL="${MERCURY_TEST_OLDBASH:-bash}"
 case "$TEST_SHELL" in */*) TEST_SHELL="$(cd "$(dirname "$TEST_SHELL")" && pwd)/$(basename "$TEST_SHELL")" ;; esac
@@ -23,7 +23,13 @@ HR="$H/.mercury"; P="$HR/projects"
 SHIM="$WORK/shim"; mkdir -p "$SHIM"
 cat > "$SHIM/tmux" <<'SHIM'
 #!/usr/bin/env bash
-printf '%s\n' "${1:-}" >> "${MTEST_TMUX_CALLS:-/dev/null}"
+# Pane options are recorded whole (their target and value are the evidence); every other call by its verb, so the
+# recorded lines stay single-line even though pane commands carry newlines.
+if [ "${1:-}" = set-option ]; then
+  printf '%s\n' "$*" >> "${MTEST_TMUX_CALLS:-/dev/null}"
+else
+  printf '%s\n' "${1:-}" >> "${MTEST_TMUX_CALLS:-/dev/null}"
+fi
 if [ "${1:-}" = respawn-pane ]; then
   set -- send-keys -t "$4" -l "$(printf '%s\n' "$5" | sed -n '2p')"
 fi
@@ -134,6 +140,32 @@ rm -rf "$JH"; : > "$WORK/j8.calls"
 base env MTEST_TMUX_CALLS="$WORK/j8.calls" "$TEST_SHELL" "$MERC" --select 3 --dry-run > "$WORK/j8.out" 2>&1; rc=$?
 [ "$rc" -eq 0 ] && [ ! -e "$JH" ] && ! grep -q '^symi' "$WORK/j8.calls" \
   && ok J8-dry-run-touches-nothing || no J8-dry-run-touches-nothing "rc=$rc home=$([ -e "$JH" ] && echo present || echo absent) $(grep symi "$WORK/j8.calls" | tr '\n' ' ')"
+
+# ---- J9: the symi pane can be selected with the mouse under tmux ----
+# The symi CLI is a full-screen TUI that asks the terminal for mouse reporting (?1000h), so tmux forwards every
+# drag to the pane. `--no-mouse` alone does NOT make the pane selectable: tmux 3.6's root MouseDrag1Pane tests
+# #{alternate_on} as well, so a TUI still on the alternate screen keeps receiving the drag and tmux never enters
+# copy mode. The launcher pairs the flag with a pane-scoped `alternate-screen off`, which keeps the drag inside
+# tmux and puts the transcript into tmux history. A generic symi pane must carry both; --cwd stays last so the
+# project binding is unchanged.
+launch j9 --select 3; rc=$?
+j9=ok
+pane_argv j9 2 | grep -qx -- --no-mouse || j9=no-mouse-flag
+[ "$(pane_argv j9 2 | tail -n 2 | head -n 1)" = --cwd ] || j9=cwd-not-last
+[ "$(grep -c '^set-option -p -t %[0-9]* alternate-screen off$' "$WORK/j9.calls")" = 1 ] || j9=pane-option
+[ "$rc" -eq 0 ] && [ "$j9" = ok ] && ok J9-symi-pane-selectable \
+  || no J9-symi-pane-selectable "rc=$rc [$j9] argv=$(pane_argv j9 2 | tr '\n' ' ' | cut -c1-160) setopt=$(grep 'alternate-screen' "$WORK/j9.calls" | tr '\n' ' ' | cut -c1-80)"
+
+# ---- J10: a trusted wrapper keeps its own CLI contract: Mercury adds no switches and no pane options ----
+LENV=(MERCURY_PROFILE=trusted MERCURY_TRUSTED_CLAUDE_BIN=/bin/true MERCURY_TRUSTED_SYMI_BIN="$JAI")
+launch j10 --select 3; rc=$?; LENV=()
+[ "$rc" -eq 0 ] && ! pane_argv j10 2 | grep -qx -- --no-mouse && ! grep -q 'alternate-screen' "$WORK/j10.calls" \
+  && ok J10-trusted-wrapper-flags-untouched || no J10-trusted-wrapper-flags-untouched "rc=$rc $(pane_argv j10 2 | tr '\n' ' ' | cut -c1-160)"
+
+# ---- J11: MERCURY_SYMI_PANE_FLAGS opts out (an explicitly empty value passes no switches and no pane option) ----
+LENV=(MERCURY_SYMI_PANE_FLAGS=); launch j11 --select 3; rc=$?; LENV=()
+[ "$rc" -eq 0 ] && ! pane_argv j11 2 | grep -qx -- --no-mouse && ! grep -q 'alternate-screen' "$WORK/j11.calls" \
+  && ok J11-pane-flags-override || no J11-pane-flags-override "rc=$rc $(pane_argv j11 2 | tr '\n' ' ' | cut -c1-160)"
 
 printf '\nsymi-home: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
