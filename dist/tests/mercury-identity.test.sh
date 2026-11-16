@@ -109,8 +109,7 @@ bins = [i for i, x in enumerate(j) if x.endswith("/symi") and "=" not in x]
 if not bins: fail("no symi launcher in pane argv")
 tail = j[bins[-1]+1:]
 # Mercury's own generic pane switches (`--no-mouse`, see the symi pane selectable fix) come after the Operator's
-# flags; a project jai home not yet adopted adds `--adopt-home`; `--cwd DIR` stays last and is never preceded by
-# anything of the Operator's after it.
+# flags; a project jai home not yet adopted adds `--adopt-home`; and `--cwd DIR` stays last, with nothing after it.
 switches = ["--no-mouse"]
 want_tails = (flags + switches + ["--cwd", dirp], flags + switches + ["--adopt-home", "--cwd", dirp])
 if tail not in want_tails: fail("pane-argv-tail=%r want=%r" % (tail, want_tails[0]))

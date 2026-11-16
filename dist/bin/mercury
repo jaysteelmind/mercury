@@ -2340,11 +2340,40 @@ mercury_write_symi_launch_prompt
 # tmux 3.6 binds root MouseDrag1Pane to `send-keys -M` for any pane with #{alternate_on}, #{pane_in_mode} or
 # #{mouse_any_flag}; a TUI on the alternate screen therefore receives every drag and tmux never starts a
 # selection, even when the pane asks for no mouse (`--no-mouse`). Turning the alternate screen off for THIS pane
-# keeps the drag inside tmux (copy mode) and additionally puts the transcript into tmux history where the wheel
-# scrolls it. mercury-live's screen parser reads the same visible and history captures with the option off
-# (checked against the real CLI: "· Ready" still resolves to idle), and trusted wrappers keep their own screen.
+# keeps the drag inside tmux (copy mode). mercury-live's screen parser reads the same visible and history captures
+# with the option off (checked against the real CLI: "· Ready" still resolves to idle), and trusted wrappers keep
+# their own screen.
+# The option does NOT put the transcript into tmux history: the TUI repaints in place, so this pane keeps zero
+# scrollback and the stock wheel binding (`copy-mode -e`) scrolls nothing. The CLI's --no-mouse hands "wheel
+# translation" to the terminal, so Mercury routes this pane's wheel to the scroll keys the CLI documents
+# ("Wheel, Up/Down or Page Up/Down scroll").
+mercury_symi_wheel_translation() { # PANE - route one pane's wheel to the CLI's own scroll keys
+  local pane="$1" spec key name installed original
+  # The marker is a PANE option, so the global binding below is inert for every other pane and dies with this pane.
+  tmux set-option -p -t "$pane" @mercury-wheel 1 2>/dev/null || return 0
+  for spec in WheelUpPane:Up WheelDownPane:Down; do
+    key="${spec%%:*}"; name="${spec##*:}"; original=''
+    installed="$(tmux list-keys -T root "$key" 2>/dev/null || true)"
+    case "$installed" in *@mercury-wheel*) continue ;; esac          # already ours
+    if [ -n "$installed" ]; then
+      # Keep whatever is bound now - tmux's own conditional or the Operator's customisation - as the fallback,
+      # verbatim and unwrapped, so this never replaces a binding's behaviour for any other pane.
+      original="${installed#*"$key" }"
+      if [ -z "$original" ] || [ "$original" = "$installed" ]; then
+        printf 'mercury: cannot read the %s binding; leaving it alone (the symi pane keeps no wheel scrolling)\n' "$key" >&2
+        continue
+      fi
+      tmux bind-key -n "$key" if-shell -F "#{==:#{@mercury-wheel},1}" "send-keys -t = $name" "$original" 2>/dev/null || true
+    else
+      tmux bind-key -n "$key" if-shell -F "#{==:#{@mercury-wheel},1}" "send-keys -t = $name" 2>/dev/null || true
+    fi
+  done
+}
 case "$SYMI_PANE_FLAGS" in
-  *--no-mouse*) tmux set-option -p -t "$SYMI_PANE" alternate-screen off 2>/dev/null || true ;;
+  *--no-mouse*)
+    tmux set-option -p -t "$SYMI_PANE" alternate-screen off 2>/dev/null || true
+    mercury_symi_wheel_translation "$SYMI_PANE"
+    ;;
 esac
 submit_pane_command "$SYMI_PANE" "cd $(quote "$SYMI_DIR") && env $SCRUB_ENV MERCURY_AGENT=symi $AGENT_ENV$SETTINGS_ENV$SYMI_HOME_ENV $(quote "$SYMI_BIN")$SYMI_FLAGS_Q${SYMI_PANE_FLAGS:+ $SYMI_PANE_FLAGS}${BIND_FLAGS_SYMI:+ $BIND_FLAGS_SYMI}"
 # 2026-09-24 — protocol_version: 1: routine peer logs stay in shared records.

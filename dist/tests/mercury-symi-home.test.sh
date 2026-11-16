@@ -23,9 +23,9 @@ HR="$H/.mercury"; P="$HR/projects"
 SHIM="$WORK/shim"; mkdir -p "$SHIM"
 cat > "$SHIM/tmux" <<'SHIM'
 #!/usr/bin/env bash
-# Pane options are recorded whole (their target and value are the evidence); every other call by its verb, so the
-# recorded lines stay single-line even though pane commands carry newlines.
-if [ "${1:-}" = set-option ]; then
+# Pane options and bindings are recorded whole (their target and value are the evidence); every other call by its
+# verb, so the recorded lines stay single-line even though pane commands carry newlines.
+if [ "${1:-}" = set-option ] || [ "${1:-}" = bind-key ]; then
   printf '%s\n' "$*" >> "${MTEST_TMUX_CALLS:-/dev/null}"
 else
   printf '%s\n' "${1:-}" >> "${MTEST_TMUX_CALLS:-/dev/null}"
@@ -39,6 +39,13 @@ case "${1:-}" in
   split-window) echo '%1' ;;
   send-keys) if [ "${4:-}" = -l ]; then printf '%s\n' "$5" >> "${MTEST_SK:-/dev/null}"; fi ;;
   show-environment) exit 1 ;;
+  # The launcher replaces tmux's own wheel conditional only when it is still tmux's; a customised binding must be
+  # left alone, so the shim can present either one.
+  list-keys)
+    case "${MTEST_LIST_KEYS:-stock}:${4:-}" in
+      custom:*) printf 'bind-key -T root %s if-shell -F "#{||:#{alternate_on},#{pane_in_mode},#{mouse_any_flag}}" "send-keys -M" "copy-mode -e ; send-keys -X -N 3 scroll-up"\n' "${4:-}" ;;
+      *:WheelUpPane) printf '%s\n' 'bind-key -T root WheelUpPane if-shell -F "#{||:#{alternate_on},#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M } { copy-mode -e }' ;;
+    esac ;;
   -V) echo 'tmux 3.4' ;;
 esac
 exit 0
@@ -159,13 +166,39 @@ pane_argv j9 2 | grep -qx -- --no-mouse || j9=no-mouse-flag
 # ---- J10: a trusted wrapper keeps its own CLI contract: Mercury adds no switches and no pane options ----
 LENV=(MERCURY_PROFILE=trusted MERCURY_TRUSTED_CLAUDE_BIN=/bin/true MERCURY_TRUSTED_SYMI_BIN="$JAI")
 launch j10 --select 3; rc=$?; LENV=()
-[ "$rc" -eq 0 ] && ! pane_argv j10 2 | grep -qx -- --no-mouse && ! grep -q 'alternate-screen' "$WORK/j10.calls" \
+[ "$rc" -eq 0 ] && ! pane_argv j10 2 | grep -qx -- --no-mouse && ! grep -q 'alternate-screen' "$WORK/j10.calls" && ! grep -q '^bind-key\|@mercury-wheel' "$WORK/j10.calls" \
   && ok J10-trusted-wrapper-flags-untouched || no J10-trusted-wrapper-flags-untouched "rc=$rc $(pane_argv j10 2 | tr '\n' ' ' | cut -c1-160)"
 
 # ---- J11: MERCURY_SYMI_PANE_FLAGS opts out (an explicitly empty value passes no switches and no pane option) ----
 LENV=(MERCURY_SYMI_PANE_FLAGS=); launch j11 --select 3; rc=$?; LENV=()
-[ "$rc" -eq 0 ] && ! pane_argv j11 2 | grep -qx -- --no-mouse && ! grep -q 'alternate-screen' "$WORK/j11.calls" \
+[ "$rc" -eq 0 ] && ! pane_argv j11 2 | grep -qx -- --no-mouse && ! grep -q 'alternate-screen' "$WORK/j11.calls" && ! grep -q '^bind-key\|@mercury-wheel' "$WORK/j11.calls" \
   && ok J11-pane-flags-override || no J11-pane-flags-override "rc=$rc $(pane_argv j11 2 | tr '\n' ' ' | cut -c1-160)"
+
+# ---- J12: the wheel scrolls the transcript of a --no-mouse pane ----
+# --no-mouse hands wheel translation to the terminal, and the alternate screen off leaves the pane with NO tmux
+# scrollback (the TUI repaints in place), so tmux's stock copy-mode wheel scrolls nothing. The launcher marks THIS
+# pane and routes its wheel to the scroll keys the CLI documents, keeping tmux's own conditional for every other
+# pane. Without this the Operator can select but cannot scroll (reported 2026-11-16).
+launch j12 --select 3; rc=$?
+j12=ok
+grep -q '^set-option -p -t %[0-9]* @mercury-wheel 1$' "$WORK/j12.calls" || j12=no-pane-marker
+grep -qF 'bind-key -n WheelUpPane if-shell -F #{==:#{@mercury-wheel},1} send-keys -t = Up' "$WORK/j12.calls" || j12=no-up-binding
+grep -F 'bind-key -n WheelUpPane' "$WORK/j12.calls" | grep -qF 'send-keys -t = Up' || j12=up-not-a-key
+grep -F 'bind-key -n WheelUpPane' "$WORK/j12.calls" | grep -qF 'alternate_on' || j12=fallback-dropped
+grep -F 'bind-key -n WheelDownPane' "$WORK/j12.calls" | grep -qF 'send-keys -t = Down' || j12=no-down-binding
+[ "$rc" -eq 0 ] && [ "$j12" = ok ] && ok J12-wheel-scrolls-a-no-mouse-pane \
+  || no J12-wheel-scrolls-a-no-mouse-pane "rc=$rc [$j12] $(grep -F 'bind-key' "$WORK/j12.calls" | tr '\n' ' ' | cut -c1-200)"
+
+# ---- J13: an Operator's own wheel binding is carried over verbatim, never replaced ----
+# This fixture keeps tmux's own tokens (alternate_on + mouse_any_flag) and changes only the else branch, which is
+# exactly the case a stock-vs-custom heuristic gets wrong: the customisation ("scroll-up 3") must survive inside
+# the fallback so every unmarked pane behaves as the Operator configured.
+LENV=(MTEST_LIST_KEYS=custom); launch j13 --select 3; rc=$?; LENV=()
+j13=ok
+grep -F 'bind-key -n WheelUpPane' "$WORK/j13.calls" | grep -qF 'send-keys -t = Up' || j13=no-translation
+grep -F 'bind-key -n WheelUpPane' "$WORK/j13.calls" | grep -qF 'scroll-up' || j13=customisation-dropped
+[ "$rc" -eq 0 ] && [ "$j13" = ok ] && ok J13-custom-wheel-binding-carried-over \
+  || no J13-custom-wheel-binding-carried-over "rc=$rc [$j13] $(grep -F 'bind-key' "$WORK/j13.calls" | tr '\n' ' ' | cut -c1-260)"
 
 printf '\nsymi-home: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
