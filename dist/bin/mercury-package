@@ -267,18 +267,18 @@ run_leak_scan() {
   local export_dir="$1" leak_file="$2"
   local failures=0 path
   : > "$leak_file"
-  local term_product="s""ymi"
+  # 2026-11-15 — protocol_version: 1: Operator decision: the symi agent (and its default checkout path
+  # ~/projects/symi) ships in this fork, so the product name and its project path are no longer forbidden.
   local term_person_a="jer""ome"
   local term_person_b="nai""doo"
   local term_trusted_a="claude""x"
   local term_trusted_b="jaiharness""x"
   local term_host_a="/""Users/"
   local term_host_b="~/" ; term_host_b="${term_host_b}collab"
-  local term_project="projects/" ; term_project="${term_project}${term_product}"
   local term_remote_a="exe\\.dev"
   local term_remote_b="fly\\.io"
   local forbidden_re
-  forbidden_re="${term_product}|${term_person_a}|${term_person_b}|${term_trusted_a}|${term_trusted_b}|${term_remote_a}|${term_remote_b}|${term_host_a}|${term_host_b}|${term_project}"
+  forbidden_re="${term_person_a}|${term_person_b}|${term_trusted_a}|${term_trusted_b}|${term_remote_a}|${term_remote_b}|${term_host_a}|${term_host_b}"
 
   while IFS= read -r path; do
     if printf '%s\n' "$path" | grep -Eiq "$forbidden_re"; then
@@ -294,7 +294,7 @@ run_leak_scan() {
     esac
   done < <(( cd "$export_dir" && find . -type f -o -type l ) | sed 's#^\./##' | LC_ALL=C sort)
 
-  if grep -RInE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+[-+][0-9]{4} (claude-code|jaiharness): PRESENCE op-prompt:' "$export_dir" >> "$leak_file" 2>/dev/null; then
+  if grep -RInE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+[-+][0-9]{4} (claude-code|symi): PRESENCE op-prompt:' "$export_dir" >> "$leak_file" 2>/dev/null; then
     failures=$((failures + 1))
   fi
   if grep -RInE '^# Mercury (wake inbox|presence|current task|task recall packet)' "$export_dir" >> "$leak_file" 2>/dev/null; then
@@ -338,13 +338,13 @@ run_generic_smoke() {
   mkdir -p "$fake_home/.config/mercury"
   : > "$fake_home/.config/mercury/projects.tsv"   # empty registry = fresh install
   smoke_step check "$smoke_dir/mercury-check.generic.txt" env -u MERCURY_PROFILE -u MERCURY_DEFAULT_PROFILE -u MERCURY_VERIFY_MODE -u MERCURY_DOCTOR_MODE \
-    -u MERCURY_TRUSTED_CLAUDE_BIN -u MERCURY_TRUSTED_JAIHARNESS_BIN -u MERCURY_SOURCE_ROOT \
+    -u MERCURY_TRUSTED_CLAUDE_BIN -u MERCURY_TRUSTED_SYMI_BIN -u MERCURY_SOURCE_ROOT \
     HOME="$fake_home" MERCURY_PROJECTS_FILE="$fake_home/.config/mercury/projects.tsv" \
     MERCURY_PROJECT_BRIEF_DIR="$fake_home/.config/mercury/projects" \
     MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_VERIFY_STRICT_EXPORT=1 MERCURY_HOME="$export_dir" MERCURY_COLLAB="$export_dir" \
     MERCURY_PROJECT="$empty_project" MERCURY_REPO="$empty_project" "$export_dir/bin/mercury" --check || return $?
   smoke_step doctor "$smoke_dir/mercury-doctor.generic.txt" env -u MERCURY_PROFILE -u MERCURY_DEFAULT_PROFILE -u MERCURY_VERIFY_MODE -u MERCURY_DOCTOR_MODE \
-    -u MERCURY_TRUSTED_CLAUDE_BIN -u MERCURY_TRUSTED_JAIHARNESS_BIN -u MERCURY_SOURCE_ROOT \
+    -u MERCURY_TRUSTED_CLAUDE_BIN -u MERCURY_TRUSTED_SYMI_BIN -u MERCURY_SOURCE_ROOT \
     HOME="$fake_home" MERCURY_PROJECTS_FILE="$fake_home/.config/mercury/projects.tsv" \
     MERCURY_PROJECT_BRIEF_DIR="$fake_home/.config/mercury/projects" \
     MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_VERIFY_STRICT_EXPORT=1 MERCURY_HOME="$export_dir" MERCURY_COLLAB="$export_dir" \
@@ -424,7 +424,7 @@ run_generic_smoke() {
   # 2026-09-22 — protocol_version: 1: keep shared-repository isolation in the publication gate.
   # 2026-09-22 — protocol_version: 1: dashboard role control and role-change wakes gate publication.
   # 2026-09-23 — protocol_version: 1: checkpointed dashboard exit gates publication.
-  local setup_tests=(mercury-workspace mercury-install-update mercury-cloud mercury-first-contact mercury-import mercury-package-docs mercury-project-actions mercury-menu-navigation mercury-registration-form mercury-inject-launch mercury-identity mercury-team mercury-team-wake mercury-workflow mercury-panel-state mercury-panel-design mercury-management-pane mercury-role-control mercury-shutdown mercury-shared-repository mercury-transfer mercury-transfer-ssh mercury-audit-contract mercury-audit-store mercury-audit-journal mercury-audit-collect mercury-audit-index mercury-audit-claude mercury-audit-jaiharness mercury-audit-tasks mercury-audit-results mercury-update-progress mercury-package-progress)
+  local setup_tests=(mercury-workspace mercury-install-update mercury-cloud mercury-first-contact mercury-import mercury-package-docs mercury-project-actions mercury-menu-navigation mercury-registration-form mercury-inject-launch mercury-identity mercury-team mercury-team-wake mercury-workflow mercury-panel-state mercury-panel-design mercury-management-pane mercury-role-control mercury-shutdown mercury-shared-repository mercury-transfer mercury-transfer-ssh mercury-audit-contract mercury-audit-store mercury-audit-journal mercury-audit-collect mercury-audit-index mercury-audit-claude mercury-audit-symi mercury-audit-tasks mercury-audit-results mercury-update-progress mercury-package-progress)
   for setup_test in "${setup_tests[@]}"; do
     smoke_step "$setup_test" "$smoke_dir/$setup_test.test.txt" env -u MERCURY_INIT_BIN -u MERCURY_INTAKE_BIN MERCURY_SOURCE_ROOT="$export_dir" MERCURY_SOURCE_ROOT_UNDER_TEST="$export_dir" MERCURY_TELEMETRY_DISABLE=1 \
       bash "$export_dir/tests/$setup_test.test.sh" || return $?

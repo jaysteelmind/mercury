@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Jaiharness-authored S0 oracle: freeze normalized coordination behavior before S1 moves runtime constants.
+# Symi-authored S0 oracle: freeze normalized coordination behavior before S1 moves runtime constants.
 # protocol_version: 1; date: 2026-08-27T21:54:00-0500
 set -uo pipefail
 
@@ -18,7 +18,7 @@ export HOME="$ROOT/home" MERCURY_HOME="$ROOT/collab" MERCURY_COLLAB="$ROOT/colla
 export MERCURY_LIVE_DIR="$ROOT/live" LIVE_DIR="$ROOT/live"
 export HANDOFF_STABLE_SECONDS=0 HANDOFF_STABLE_TRIES=1 PLAN_LOCK_WAIT_SECONDS=0
 mkdir -p "$HOME" "$MERCURY_COLLAB/log" "$MERCURY_COLLAB/plans" "$MERCURY_COLLAB/state/plans" "$LIVE_DIR"
-: > "$MERCURY_COLLAB/log/handoff.claude-code.md"; : > "$MERCURY_COLLAB/log/handoff.jaiharness.md"
+: > "$MERCURY_COLLAB/log/handoff.claude-code.md"; : > "$MERCURY_COLLAB/log/handoff.symi.md"
 
 FUNCS="$ROOT/functions.sh"
 awk 'index($0, "case \"${1:-run}\"")==1 { exit } { print }' "$LIVE_SRC" \
@@ -38,6 +38,7 @@ norm_file() {
     -e "s#${HOME//\#/\\#}#<HOME>#g" \
     -e 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:+-]+[[:space:]]+/TIME /' \
     -e 's/updated: .*/updated: TIME/' \
+    -e 's/\|[0-9]+:([0-9]+)(\s|$)/|N:\1\2/g' \
     -e 's/[0-9]{10,}/N/g' "$1" >> "$TRACE"
 }
 
@@ -50,25 +51,25 @@ baton_reconcile_tick
 cat > "$COLLAB/HANDOFF.md" <<'EOF'
 task_id: trace-task
 from: claude-code
-to: jaiharness
+to: symi
 status: needs-validation
 updated: 2026-01-01T00:00:00Z
 EOF
 section reconcile-active
 baton_reconcile_tick
 norm_file "$LIVE_DIR/dispatch.log"
-sed -E 's/[0-9]{10,}/N/g' "$(baton_ledger_file)" >> "$TRACE"
+sed -E -e 's/\|[0-9]+:([0-9]+)(\s|$)/|N:\1\2/g' -e 's/[0-9]{10,}/N/g' "$(baton_ledger_file)" >> "$TRACE"
 
 # Queue append, flush, cap, and gate/timeout vocabulary.
 section queue-append
-queue_prompt jaiharness 'queued body' - trace-cap handoff
-sed $'s/\t/|/g' "$(queue_file jaiharness)" >> "$TRACE"
+queue_prompt symi 'queued body' - trace-cap handoff
+sed $'s/\t/|/g' "$(queue_file symi)" >> "$TRACE"
 send_prompt_to_agent() { LAST_INBOX_FILE=""; return 0; }
-flush_agent_queue jaiharness >/dev/null
-[ ! -s "$(queue_file jaiharness)" ] && printf 'queue=flushed\n' >> "$TRACE"
+flush_agent_queue symi >/dev/null
+[ ! -s "$(queue_file symi)" ] && printf 'queue=flushed\n' >> "$TRACE"
 section cap-gate-timeout
-dispatch_log 'cap-suppressed agent=jaiharness label=trace transport=handoff'
-dispatch_log 'gate-blocked agent=jaiharness queued=1 for=30s reason=trace'
+dispatch_log 'cap-suppressed agent=symi label=trace transport=handoff'
+dispatch_log 'gate-blocked agent=symi queued=1 for=30s reason=trace'
 mkdir -p "$(plan_lock_dir traceplan)"
 PLAN_LOCK_WAIT_SECONDS=0 acquire_plan_lock traceplan || true
 tail -n 3 "$LIVE_DIR/dispatch.log" | while IFS= read -r line; do printf '%s\n' "${line#*$'\t'}"; done >> "$TRACE"
@@ -82,7 +83,7 @@ autonomy: on
 phase_id: 1
 title: Trace Phase
 implementer: claude-code
-validator: jaiharness
+validator: symi
 acceptance: trace acceptance
 max_revision_rounds: 2
 validation_artifact: reviews/trace.md
@@ -107,12 +108,12 @@ cat > "$COLLAB/HANDOFF.md" <<'EOF'
 plan_id: traceplan
 phase_id: 1
 phase_generation: 2
-from: jaiharness
+from: symi
 to: coordinator
 status: needs-revision
 updated: fixed
 EOF
-printf 'picked traceplan:1:2\n' >> "$COLLAB/log/handoff.jaiharness.md"
+printf 'picked traceplan:1:2\n' >> "$COLLAB/log/handoff.symi.md"
 section walker-revision
 phase_walker_tick
 norm_file "$COLLAB/HANDOFF.md"
@@ -131,12 +132,12 @@ cat > "$COLLAB/HANDOFF.md" <<'EOF'
 plan_id: traceplan
 phase_id: 1
 phase_generation: 4
-from: jaiharness
+from: symi
 to: coordinator
 status: done
 updated: fixed
 EOF
-printf 'picked traceplan:1:4\n' >> "$COLLAB/log/handoff.jaiharness.md"
+printf 'picked traceplan:1:4\n' >> "$COLLAB/log/handoff.symi.md"
 mkdir -p "$COLLAB/reviews"; : > "$COLLAB/reviews/trace.md"
 phase_walker_tick
 section walker-events

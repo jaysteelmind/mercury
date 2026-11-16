@@ -12,7 +12,7 @@ fake_home="$1"; test_path="$2"; shift 2
 [ -d "$fake_home" ] || { printf 'mercury-smoke: missing fake home %s\n' "$fake_home" >&2; exit 2; }
 [ -f "$test_path" ] || { printf 'mercury-smoke: missing test %s\n' "$test_path" >&2; exit 2; }
 exec env -u MERCURY_WORKFLOW -u MERCURY_PROFILE -u MERCURY_DEFAULT_PROFILE -u MERCURY_VERIFY_MODE \
-  -u MERCURY_DOCTOR_MODE -u MERCURY_TRUSTED_CLAUDE_BIN -u MERCURY_TRUSTED_JAIHARNESS_BIN \
+  -u MERCURY_DOCTOR_MODE -u MERCURY_TRUSTED_CLAUDE_BIN -u MERCURY_TRUSTED_SYMI_BIN \
   -u MERCURY_SOURCE_ROOT \
   HOME="$fake_home" MERCURY_PROJECTS_FILE="$fake_home/.config/mercury/projects.tsv" \
   MERCURY_PROJECT_BRIEF_DIR="$fake_home/.config/mercury/projects" \

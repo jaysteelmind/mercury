@@ -19,7 +19,7 @@ def write(p,text,mode=0o644):
 with tempfile.TemporaryDirectory(prefix='mercury-upgrade-real-') as temp:
     w=Path(temp);h=w/'home';h.mkdir();root=h/'.mercury';dist=w/'download';shims=w/'shims';shims.mkdir()
     os.symlink(shell,shims/'bash')
-    for name in ('claude','jaiharness'):write(shims/name,'#!/bin/sh\nexit 0\n',0o755)
+    for name in ('claude','symi'):write(shims/name,'#!/bin/sh\nexit 0\n',0o755)
     write(shims/'tmux','#!/bin/sh\nexec '+shlex.quote(shutil.which('tmux'))+' -S '+shlex.quote(str(w/'tmux.sock'))+' "$@"\n',0o755)
     env=dict(HOME=str(h),USER='upgrade-fixture',PATH=str(shims)+':/usr/bin:/bin',LANG='C',MERCURY_TELEMETRY_DISABLE='1',MERCURY_DISABLE_LOCAL_PROFILE='1')
     def run(args,extra=None,ok=True):
@@ -34,7 +34,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-upgrade-real-') as temp:
     shutil.copy2(source/'tests/fixtures/older-initializers/s3a/mercury-init',seed/'bin/mercury-init')
     run([shell,seed/'bin/mercury-init',root],{'MERCURY_SOURCE_ROOT':str(export),'MERCURY_HOME':str(root),'MERCURY_COLLAB':str(root)})
     original_handoff=(root/'HANDOFF.md').read_bytes()
-    write(root/'notes/jaiharness/checkpoint.md','continue this project\n',0o600)
+    write(root/'notes/symi/checkpoint.md','continue this project\n',0o600)
     before_note=snap(root/'notes')
     projects=[]
     for i in range(12):
@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-upgrade-real-') as temp:
         write(c/'notes/checkpoint.md',f'project {i} next job\n',0o600)
         write(c/'HANDOFF.md',f'Operator job {i}\n')
         write(c/'state/conversations.tsv','historical native binding\n')
-        write(c/'memory/INDEX.jaiharness.md',f'Current checkpoint: `{c}/notes/checkpoint.md`\n')
+        write(c/'memory/INDEX.symi.md',f'Current checkpoint: `{c}/notes/checkpoint.md`\n')
         write(repo/'README.md',f'Project evidence: `{c}/notes/checkpoint.md`\n')
         write(c/'projects/archive/manifest.md','session_id: archive\n')
         os.symlink('notes/checkpoint.md',c/'link')
@@ -57,7 +57,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-upgrade-real-') as temp:
     man=run([export/'bin/mercury-package','inventory',dist/'dist']).stdout
     write(dist/'RELEASE-MANIFEST.tsv',man)
     write(dist/'PROVENANCE.txt','version: v2026.9.20\ninventory_hash: '+hashlib.sha256(man.encode()).hexdigest()+'\n')
-    artifact=root/'artifacts/jaiharness/broken-media-backup-validation.json'
+    artifact=root/'artifacts/symi/broken-media-backup-validation.json'
     write(artifact,'{"private": "retained original"}\n',0o600)
     oracle=artifact.open('rb') # close_fds prevents child tools inheriting this independent oracle.
     artifact.chmod(0)
@@ -67,7 +67,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-upgrade-real-') as temp:
     p=run([shell,dist/'install.sh','--upgrade','--dry-run']);assert snap(h)==before and 'UPGRADE_DRY_RUN PASS' in p.stdout
     print('PASS real-wrapper-dry-run-zero-writes',flush=True)
     p=run([shell,dist/'install.sh','--upgrade']);assert 'UPGRADE COMPLETE' in p.stdout
-    moved=root/'projects/mercury/artifacts/jaiharness'/artifact.name
+    moved=root/'projects/mercury/artifacts/symi'/artifact.name
     assert identity(moved)==original_artifact
     assert oracle.read()==b'{"private": "retained original"}\n'
     print('PASS unreadable-artifact-preserved-without-permission-or-owner-changes',flush=True)
@@ -77,7 +77,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-upgrade-real-') as temp:
         dest=root/'projects'/f'project-{i}';after=snap(dest)
         mapped={('sessions'+k[len('projects'):] if k=='projects' or k.startswith('projects/') else k):v for k,v in old.items()}
         expected_index=f'Current checkpoint: `{dest}/notes/checkpoint.md`\n'
-        mapped['memory/INDEX.jaiharness.md']=(mapped['memory/INDEX.jaiharness.md'][0],hashlib.sha256(expected_index.encode()).hexdigest())
+        mapped['memory/INDEX.symi.md']=(mapped['memory/INDEX.symi.md'][0],hashlib.sha256(expected_index.encode()).hexdigest())
         assert all(after.get(k)==v for k,v in mapped.items()),(i,mapped,after)
         expected_repo=dict(repo_before)
         expected_readme=f'Project evidence: `{dest}/notes/checkpoint.md`\n'
@@ -89,7 +89,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-upgrade-real-') as temp:
     assert current.resolve()!=old_current and (old_current/'bin/mercury').exists()
     recoveries=list((h/'.local/share/mercury').glob('upgrade-*/old-current.txt'))
     assert any(p.read_text().strip()==str(old_current) for p in recoveries)
-    who=run([current/'bin/mercury','whoami'],{'MERCURY_AGENT':'jaiharness','MERCURY_HOME':str(root),'MERCURY_COLLAB':str(root/'projects/project-0'),'MERCURY_PROJECT_ID':'project-0','MERCURY_REPO':str(projects[0][1])}).stdout
+    who=run([current/'bin/mercury','whoami'],{'MERCURY_AGENT':'symi','MERCURY_HOME':str(root),'MERCURY_COLLAB':str(root/'projects/project-0'),'MERCURY_PROJECT_ID':'project-0','MERCURY_REPO':str(projects[0][1])}).stdout
     assert 'record_project_id=project-0\n' in who and 'collab='+str(root/'projects/project-0')+'\n' in who,who
     print('PASS fresh-project-binding',flush=True)
     before=snap(root);installed=current.resolve()

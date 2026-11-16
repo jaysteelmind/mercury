@@ -111,6 +111,9 @@ def write(name, evs, raw_lines=None):
 gf = write('good.ndjson', good)
 rc, out, err = run('validate', gf); check('the golden day file validates', rc == 0, (out, err))
 rc, out, err = run('verify-chain', STORE, DAY, gf); check('the golden day file verifies its chain', rc == 0, (out, err))
+# 2026-11-15: events collected before the jaiharness -> symi rename keep their actor and source kind.
+hf = write('historical.ndjson', chain([mk(1, 'agent-message', 'jaiharness', {}, source={**mk(1, 'check', 'mercury', {})['source'], 'kind': 'jaiharness-rollout'})]))
+rc, out, err = run('validate', hf); check('historical jaiharness events stay valid after the symi rename', rc == 0, (out, err))
 
 # ---- 4. invalid records are rejected ----
 def invalid(name, evs, raw_lines=None, cmd='validate'):
@@ -120,9 +123,9 @@ def invalid(name, evs, raw_lines=None, cmd='validate'):
 def bad(**over): return chain([mk(1, 'mercury-dispatch', 'mercury', {'outcome': 'sent'}, **over)])
 invalid('unregistered kind', bad(kind='made-up'))
 invalid('unregistered actor', bad(actor='someone'))
-invalid('unregistered label', chain([mk(1, 'check', 'jaiharness', {'colour': 'blue'})]))
-invalid('label of the wrong type', chain([mk(1, 'check', 'jaiharness', {'passed': '254'})]))
-invalid('enum label outside its values', chain([mk(1, 'check', 'jaiharness', {'result': 'maybe'})]))
+invalid('unregistered label', chain([mk(1, 'check', 'symi', {'colour': 'blue'})]))
+invalid('label of the wrong type', chain([mk(1, 'check', 'symi', {'passed': '254'})]))
+invalid('enum label outside its values', chain([mk(1, 'check', 'symi', {'result': 'maybe'})]))
 invalid('label not applicable to the kind', chain([mk(1, 'mercury-dispatch', 'mercury', {'suite': 'x'})]))
 e = bad()[0]; del e['task_id']; invalid('a missing envelope key', chain([e]))
 invalid('an extra top-level key', bad(extra='x'))

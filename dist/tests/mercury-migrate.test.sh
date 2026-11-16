@@ -49,7 +49,7 @@ word_after() { awk -v k="$1" 'f{print; exit} $0==k{f=1}'; }
 base() { # HOME-FIXTURE cmd... -> run under a hermetic HOME; the launcher's root is that HOME's default ($HOME/.mercury for a source app)
   local home="$1"; shift
   env -u MERCURY_HOME -u MERCURY_COLLAB -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_SOURCE_ROOT -u MERCURY_PROJECTS_FILE -u TMUX HOME="$home" USER=tester TMPDIR="$WORK/tmp" PATH="$tmuxdir:$PATH" \
-    MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1 MERCURY_CLAUDE_BIN=/bin/true MERCURY_JAIHARNESS_BIN=/bin/true MERCURY_LIVE_BIN=/bin/true MERCURY_ATTACH=0 MERCURY_LAUNCH_CLAIM_WAIT_SECONDS=0 "$@"; }
+    MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1 MERCURY_CLAUDE_BIN=/bin/true MERCURY_SYMI_BIN=/bin/true MERCURY_LIVE_BIN=/bin/true MERCURY_ATTACH=0 MERCURY_LAUNCH_CLAIM_WAIT_SECONDS=0 "$@"; }
 mig() { local h="$1"; shift; base "$h" env MERCURY_HOME="$h/.mercury" MERCURY_COLLAB="$h/.mercury" "$TEST_SHELL" "$MIG" "$@"; }
 mkbrief() { # FILE ID NAME REPO COLLAB CREATED [CREATED_BY]
   printf 'protocol_version: 1\nproject_id: %s\nproject_name: %s\nrepo_dir: %s\ncollab_dir: %s\ncreated: %s\ncreated_by: %s\n\n# Project Brief: %s\n\n## Operator Contract\nlegacy brief body for %s\n\n## First Job\nbuild the %s widget\n' "$2" "$3" "$4" "$5" "$6" "${7:-mercury}" "$3" "$3" "$2" > "$1"; }
@@ -76,8 +76,8 @@ mklegacy() { # H -> fixture under $1
   printf 'drift\n' >> "$H/collabs/alpha/bin/mercury"; ln -s ../HANDOFF.md "$H/collabs/alpha/notes/link"; printf 'secret=1\n' > "$H/collabs/alpha/.env-example"; mkdir -p "$H/collabs/alpha/plans"
   mkdir -p "$H/collabs/alpha/projects/20260903-000000-s3"; printf '# Mercury session archive\nsession_id: 20260903-000000-s3\nproject: Alpha\ncollab: %s\n' "$H/collabs/alpha" > "$H/collabs/alpha/projects/20260903-000000-s3/manifest.md"
   mkdir -p "$H/collabs/alpha/state"; printf '# mercury conversations v1: native_id\tagent\tproject_id\tcollab\tlaunch_id\tcreated\n11111111-2222-4333-8444-555555555555\tclaude-code\talpha\t%s\tL1\t2026-09-01T00:00:00Z\n' "$H/collabs/alpha" > "$H/collabs/alpha/state/conversations.tsv"
-  printf '\nOperator baton: keep this line\n' >> "$H/.mercury/HANDOFF.md"; printf 'log line\n' >> "$H/.mercury/log/handoff.claude-code.md"; printf 'fact pointer\n' >> "$H/.mercury/memory/INDEX.jaiharness.md"; mkdir -p "$H/.mercury/notes/jaiharness"; printf 'note\n' > "$H/.mercury/notes/jaiharness/n.md"
-  mkdir -p "$H/.mercury/state"; printf '# mercury conversations v1: native_id\tagent\tproject_id\tcollab\tlaunch_id\tcreated\n22222222-2222-4333-8444-555555555555\tjaiharness\tmercury\t%s\tL2\t2026-09-02T00:00:00Z\n' "$H/.mercury" > "$H/.mercury/state/conversations.tsv"
+  printf '\nOperator baton: keep this line\n' >> "$H/.mercury/HANDOFF.md"; printf 'log line\n' >> "$H/.mercury/log/handoff.claude-code.md"; printf 'fact pointer\n' >> "$H/.mercury/memory/INDEX.symi.md"; mkdir -p "$H/.mercury/notes/symi"; printf 'note\n' > "$H/.mercury/notes/symi/n.md"
+  mkdir -p "$H/.mercury/state"; printf '# mercury conversations v1: native_id\tagent\tproject_id\tcollab\tlaunch_id\tcreated\n22222222-2222-4333-8444-555555555555\tsymi\tmercury\t%s\tL2\t2026-09-02T00:00:00Z\n' "$H/.mercury" > "$H/.mercury/state/conversations.tsv"
   mkdir -p "$H/.mercury/sessions/20260901-000000-s1" "$H/.mercury/projects/20260902-000000-s2" "$H/.mercury/projects/mercury"
   printf '# Mercury session archive\nsession_id: 20260901-000000-s1\n' > "$H/.mercury/sessions/20260901-000000-s1/manifest.md"
   printf '# Mercury session archive\nsession_id: 20260902-000000-s2\n' > "$H/.mercury/projects/20260902-000000-s2/manifest.md"
@@ -117,8 +117,8 @@ printf '%s' "$out" | grep -q "^DRIFT $H1/collabs/alpha/bin/mercury" && ok M3-dri
 
 # ---- M4: the root: state into the self collab, archives namespaced, unknown left, app untouched, registry retained, marker last ----
 S="$H1/.mercury/projects/mercury"
-grep -q 'Operator baton: keep this line' "$S/HANDOFF.md" && grep -q '^log line$' "$S/log/handoff.claude-code.md" && grep -q '^fact pointer$' "$S/memory/INDEX.jaiharness.md" && [ -f "$S/notes/jaiharness/n.md" ] && [ -f "$S/sessions/20260901-000000-s1/manifest.md" ] && [ -f "$S/sessions/20260902-000000-s2/manifest.md" ] && [ -f "$S/sessions/mercury/manifest.md" ] && grep -q '^project_id: mercury$' "$S/project.md" && ok M4-root-state-and-archives-in-self-collab || no M4-root-state-and-archives-in-self-collab
-[ -f "$H1/.mercury/scratch.txt" ] && [ -f "$H1/.mercury/.hidden-note" ] && [ "$(cksum < "$H1/.mercury/bin/mercury")" = "$rootbin" ] && [ -f "$H1/.mercury/HANDOFF.md" ] && ! grep -q 'Operator baton' "$H1/.mercury/HANDOFF.md" && [ -f "$H1/.mercury/log/handoff.jaiharness.md" ] && ok M4-unknown-left-app-untouched-neutral-root-baseline || no M4-unknown-left-app-untouched-neutral-root-baseline "scratch=$([ -f "$H1/.mercury/scratch.txt" ] && echo y || echo n) roothandoff=$([ -f "$H1/.mercury/HANDOFF.md" ] && echo y || echo n)"
+grep -q 'Operator baton: keep this line' "$S/HANDOFF.md" && grep -q '^log line$' "$S/log/handoff.claude-code.md" && grep -q '^fact pointer$' "$S/memory/INDEX.symi.md" && [ -f "$S/notes/symi/n.md" ] && [ -f "$S/sessions/20260901-000000-s1/manifest.md" ] && [ -f "$S/sessions/20260902-000000-s2/manifest.md" ] && [ -f "$S/sessions/mercury/manifest.md" ] && grep -q '^project_id: mercury$' "$S/project.md" && ok M4-root-state-and-archives-in-self-collab || no M4-root-state-and-archives-in-self-collab
+[ -f "$H1/.mercury/scratch.txt" ] && [ -f "$H1/.mercury/.hidden-note" ] && [ "$(cksum < "$H1/.mercury/bin/mercury")" = "$rootbin" ] && [ -f "$H1/.mercury/HANDOFF.md" ] && ! grep -q 'Operator baton' "$H1/.mercury/HANDOFF.md" && [ -f "$H1/.mercury/log/handoff.symi.md" ] && ok M4-unknown-left-app-untouched-neutral-root-baseline || no M4-unknown-left-app-untouched-neutral-root-baseline "scratch=$([ -f "$H1/.mercury/scratch.txt" ] && echo y || echo n) roothandoff=$([ -f "$H1/.mercury/HANDOFF.md" ] && echo y || echo n)"
 [ ! -e "$H1/.config/mercury/projects.tsv" ] && ls "$H1/.config/mercury/projects.tsv.migrated-"* >/dev/null 2>&1 && [ ! -e "$H1/.config/mercury/projects" ] && ls -d "$H1/.config/mercury/projects.migrated-"* >/dev/null 2>&1 && [ "$(cat "$H1/.mercury/.mercury-home")" = "$(printf 'protocol_version: 1\nlayout: 2')" ] && ok M4-registry-and-briefs-retained-marker-exact || no M4-registry-and-briefs-retained-marker-exact
 J1="$(ls -d "$H1/.mercury/.migrate"/2* | tail -n 1)"; [ "$(cat "$J1/state")" = committed ] && [ "$(grep '^PREP' "$J1/steps.tsv" | tail -n 1 | cut -f6)" = "publish marker" ] && [ "$(tail -n 1 "$J1/steps.tsv" | cut -f1)" = DONE ] && [ "$(cat "$J1/format")" = mercury-migration-v1 ] && ok M4-journal-committed-marker-last || no M4-journal-committed-marker-last "state=$(cat "$J1/state") last=$(grep '^PREP' "$J1/steps.tsv" | tail -n 1 | cut -f6) tail=$(tail -n 1 "$J1/steps.tsv" | cut -f1)"
 out="$(base "$H1" env MERCURY_HOME="$H1/.mercury" MERCURY_COLLAB="$H1/.mercury" "$TEST_SHELL" "$MERC" --check 2>&1)"; rc=$?; [ "$rc" -eq 0 ] && ok M4-check-passes-on-migrated-home || no M4-check-passes-on-migrated-home "rc=$rc $(printf '%s' "$out" | grep -i 'fail\|missing' | head -n 2 | tr '\n' '|' | cut -c1-160)"
@@ -218,7 +218,7 @@ H15="$WORK/h15"; base "$H15" env MERCURY_HOME="$H15/.mercury" MERCURY_COLLAB="$H
 out="$(base "$H15" env MERCURY_HOME="$H15/.mercury" MERCURY_COLLAB="$H15/.mercury" "$TEST_SHELL" "$DOC" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q '^WARN records.layout .*migrate layout --dry-run' && ok M13-doctor-warns-on-legacy-layout || no M13-doctor-warns-on-legacy-layout "rc=$rc $(printf '%s' "$out" | grep 'records.layout' | head -n 1 | cut -c1-160)"
 
-# ==== revision 2 (jaiharness R1-R8): every case below is an explicit assertion of a counterexample jaiharness reproduced ====
+# ==== revision 2 (symi R1-R8): every case below is an explicit assertion of a counterexample symi reproduced ====
 gatefile() { # DIR -> writes a perl gate script at DIR/perl; the gate body comes from stdin (bash), receives "$@" = perl args
   mkdir -p "$1"; { printf '#!/usr/bin/env bash\ndropfd() { case "${MERCURY_TRANSACTION_FD:-}" in [0-9]*) eval "exec ${MERCURY_TRANSACTION_FD}>&-" ;; esac; }   # a gate that outlives the migrator never extends the home lock\n'; cat; } > "$1/perl"; chmod +x "$1/perl"; }
 wait_home_lock() { perl -MFcntl=:flock -e 'for (1..100) { open(my $f, "+<", $ARGV[0]) or exit 0; if (flock($f, LOCK_EX|LOCK_NB)) { exit 0 } close $f; select(undef, undef, undef, 0.1) } exit 1' -- "$1"; }
@@ -280,7 +280,7 @@ SHIM
 chmod +x "$H26/gate-tmux"; mkdir -p "$H26/shim"; cp "$H26/gate-tmux" "$H26/shim/tmux"
 gatefile "$H26/shim" <<'GATE'
 for a in "$@"; do case "$a" in *"migrate retain collab alpha:"*)
-  env -i HOME="$MTEST_HOME" PATH="$MTEST_PATH" USER=tester MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1 MERCURY_CLAUDE_BIN=/bin/true MERCURY_JAIHARNESS_BIN=/bin/true MERCURY_LIVE_BIN=/bin/true MERCURY_ATTACH=0 MERCURY_LAUNCH_CLAIM_WAIT_SECONDS=0 MTEST_TMUX_CALLS="$MTEST_TMUX_CALLS" MTEST_FIX_LIVE="$MTEST_FIX_LIVE" MTEST_ALIVE_PID="$MTEST_ALIVE_PID" "$MTEST_SHELL" "$MTEST_LAUNCHER" --select 3 > "$MTEST_LAUNCH_LOG" 2>&1; printf '%s\n' "$?" > "$MTEST_LAUNCH_RC" ;; esac; done
+  env -i HOME="$MTEST_HOME" PATH="$MTEST_PATH" USER=tester MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1 MERCURY_CLAUDE_BIN=/bin/true MERCURY_SYMI_BIN=/bin/true MERCURY_LIVE_BIN=/bin/true MERCURY_ATTACH=0 MERCURY_LAUNCH_CLAIM_WAIT_SECONDS=0 MTEST_TMUX_CALLS="$MTEST_TMUX_CALLS" MTEST_FIX_LIVE="$MTEST_FIX_LIVE" MTEST_ALIVE_PID="$MTEST_ALIVE_PID" "$MTEST_SHELL" "$MTEST_LAUNCHER" --select 3 > "$MTEST_LAUNCH_LOG" 2>&1; printf '%s\n' "$?" > "$MTEST_LAUNCH_RC" ;; esac; done
 exec /usr/bin/perl "$@"
 GATE
 rm -f "$WORK/tmux26.calls" "$WORK/launch26.log" "$WORK/launch26.rc"
@@ -296,7 +296,7 @@ rm -rf "$H27/collabs/alpha/state/live"
 # Otherwise "migration" in the legacy-home refusal could falsely satisfy the held-lock assertion.
 out="$(mig "$H27" layout --confirm 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ "$(lib "$H27" mercury_home_boundary "$H27/.mercury" 2>&1)" = "" ] && ok R3-admission-controls-use-complete-v2-home || no R3-admission-controls-use-complete-v2-home "rc=$rc $out"
-mkdir -p "$H27/rNew"; perl -MFcntl=:flock,F_SETFD -e 'open(my $f,">>",$ARGV[0]) or die; flock($f,LOCK_EX) or die; fcntl($f,F_SETFD,0) or die; exec(@ARGV[1..$#ARGV])' "$H27/.mercury/.mercury-home.lock" "$TEST_SHELL" -c 'exec "$@"' _ env HOME="$H27" PATH="$tmuxdir:$PATH" TMPDIR="$WORK/tmp" USER=tester MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_CLAUDE_BIN=/bin/true MERCURY_JAIHARNESS_BIN=/bin/true MERCURY_LIVE_BIN=/bin/true MERCURY_LAUNCH_CLAIM_WAIT_SECONDS=0 "$TEST_SHELL" "$MERC" --select 3 > "$WORK/launch27.out" 2>&1; rc=$?
+mkdir -p "$H27/rNew"; perl -MFcntl=:flock,F_SETFD -e 'open(my $f,">>",$ARGV[0]) or die; flock($f,LOCK_EX) or die; fcntl($f,F_SETFD,0) or die; exec(@ARGV[1..$#ARGV])' "$H27/.mercury/.mercury-home.lock" "$TEST_SHELL" -c 'exec "$@"' _ env HOME="$H27" PATH="$tmuxdir:$PATH" TMPDIR="$WORK/tmp" USER=tester MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_CLAUDE_BIN=/bin/true MERCURY_SYMI_BIN=/bin/true MERCURY_LIVE_BIN=/bin/true MERCURY_LAUNCH_CLAIM_WAIT_SECONDS=0 "$TEST_SHELL" "$MERC" --select 3 > "$WORK/launch27.out" 2>&1; rc=$?
 [ "$rc" -ne 0 ] && grep -qi 'home lock\|in progress' "$WORK/launch27.out" && ok R3-launch-refused-while-home-lock-held || no R3-launch-refused-while-home-lock-held "rc=$rc $(tail -n 1 "$WORK/launch27.out" | cut -c1-140)"
 out="$(base "$H27" "$TEST_SHELL" "$MERC" --select 3 2>&1)"; rc=$?; [ "$rc" -eq 0 ] && ok R3-launch-proceeds-when-no-transaction || no R3-launch-proceeds-when-no-transaction "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
 
@@ -337,11 +337,11 @@ rm -f "$H31/collabs/alpha/notes/pipe"; out="$(mig "$H31" layout --dry-run 2>&1)"
 # a source edited between copy and verification is caught: refusal, originals intact, nothing published
 H32="$WORK/h32"; mklegacy "$H32"; pre32="$(snapshot "$H32/collabs/alpha")"
 gatefile "$H32/gate" <<'GATE'
-for a in "$@"; do case "$a" in *"migrate verify copy alpha:"*) printf 'edited during verification\n' >> "$MTEST_SRC/notes/jaiharness/late.md"; printf 'hit\n' > "$MTEST_HIT" ;; esac; done
+for a in "$@"; do case "$a" in *"migrate verify copy alpha:"*) printf 'edited during verification\n' >> "$MTEST_SRC/notes/symi/late.md"; printf 'hit\n' > "$MTEST_HIT" ;; esac; done
 exec /usr/bin/perl "$@"
 GATE
-mkdir -p "$H32/collabs/alpha/notes/jaiharness"; rm -f "$WORK/gate.hit"; out="$(PATH="$H32/gate:$PATH" base "$H32" env MTEST_SRC="$H32/collabs/alpha" MTEST_HIT="$WORK/gate.hit" MERCURY_HOME="$H32/.mercury" MERCURY_COLLAB="$H32/.mercury" "$TEST_SHELL" "$MIG" layout --confirm 2>&1)"; rc=$?
-[ -f "$WORK/gate.hit" ] && [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qi 'verification\|differs' && [ ! -e "$H32/.mercury/.mercury-home" ] && [ -d "$H32/collabs/alpha" ] && grep -q 'edited during verification' "$H32/collabs/alpha/notes/jaiharness/late.md" && ok R6-source-edit-during-verification-refused-originals-intact || no R6-source-edit-during-verification-refused-originals-intact "gate=$([ -f "$WORK/gate.hit" ] && echo hit || echo miss) rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-140)"
+mkdir -p "$H32/collabs/alpha/notes/symi"; rm -f "$WORK/gate.hit"; out="$(PATH="$H32/gate:$PATH" base "$H32" env MTEST_SRC="$H32/collabs/alpha" MTEST_HIT="$WORK/gate.hit" MERCURY_HOME="$H32/.mercury" MERCURY_COLLAB="$H32/.mercury" "$TEST_SHELL" "$MIG" layout --confirm 2>&1)"; rc=$?
+[ -f "$WORK/gate.hit" ] && [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qi 'verification\|differs' && [ ! -e "$H32/.mercury/.mercury-home" ] && [ -d "$H32/collabs/alpha" ] && grep -q 'edited during verification' "$H32/collabs/alpha/notes/symi/late.md" && ok R6-source-edit-during-verification-refused-originals-intact || no R6-source-edit-during-verification-refused-originals-intact "gate=$([ -f "$WORK/gate.hit" ] && echo hit || echo miss) rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-140)"
 out="$(mig "$H32" layout --rollback 2>&1)"; rc=$?; [ "$rc" -eq 0 ] && [ -d "$H32/collabs/alpha" ] && ok R6-rollback-after-verification-refusal-clean || no R6-rollback-after-verification-refusal-clean "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
 
 # ---- R7: an existing legacy workspace is zero-write for init --refresh (the explicit route is migration) ----
@@ -372,7 +372,7 @@ for kind in empty partial; do
   [ "$rc" -ne 0 ] && [ ! -e "$H36/.mercury" ] && [ ! -e "$H36/prefix/current" ] && [ "$(ls -d "$H36"/.mercury-stage.* "$H36"/prefix/versions/* 2>/dev/null | wc -l)" = 0 ] && ok "R8-$kind-initializer-output-fails-install-without-residue" || no "R8-$kind-initializer-output-fails-install-without-residue" "rc=$rc ws=$([ -e "$H36/.mercury" ] && echo present || echo absent) residue=[$(ls -d "$H36"/.mercury-stage.* "$H36"/prefix/versions/* 2>/dev/null | tr '\n' ' ')]"
 done
 
-# ==== revision 3 (jaiharness RC1-RC6) ====
+# ==== revision 3 (symi RC1-RC6) ====
 hold_lock() { # LOCKFILE STOPFILE -> background perl holding LOCK_EX on LOCKFILE until STOPFILE exists; prints its pid
   perl -MFcntl=:flock,O_CREAT,O_RDWR -e 'my ($p,$stop)=@ARGV; sysopen(my $f,$p,O_CREAT|O_RDWR,0600) or die; flock($f,LOCK_EX|LOCK_NB) or die "held"; $|=1; print "held\n"; while (!-e $stop) { select(undef,undef,undef,0.1) }' -- "$1" "$2" > "$WORK/holder.out" 2>&1 & echo $!; for i in 1 2 3 4 5 6 7 8 9 10; do grep -q held "$WORK/holder.out" 2>/dev/null && break; sleep 0.1; done; }
 jdir() { ls -d "$1/.mercury/.migrate"/2* 2>/dev/null | tail -n 1; }
@@ -429,9 +429,9 @@ mkdir -p "$WORK/outside46"; cp "$H46/.mercury/projects/alpha/project.md" "$WORK/
 out="$(mig "$H46" layout --rollback 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ -f "$WORK/outside46/project.md" ] && [ -f "$WORK/saved46/project.md" ] && printf '%s' "$out" | grep -q 'retained' && ok RC3-replaced-record-dir-link-never-traversed || no RC3-replaced-record-dir-link-never-traversed "rc=$rc outside=$([ -f "$WORK/outside46/project.md" ] && echo kept || echo DELETED) $(printf '%s' "$out" | tail -n 1 | cut -c1-160)"
 H47="$WORK/h47"; mklegacy "$H47"; mig "$H47" layout --confirm >/dev/null 2>&1 || no RC3-precondition-confirm-h47
-mkdir -p "$WORK/outside47"; printf 'Operator note\n' > "$WORK/outside47/INDEX.jaiharness.md"; rm -rf "$H47/.mercury/projects/mercury/memory"; ln -s "$WORK/outside47" "$H47/.mercury/projects/mercury/memory"
+mkdir -p "$WORK/outside47"; printf 'Operator note\n' > "$WORK/outside47/INDEX.symi.md"; rm -rf "$H47/.mercury/projects/mercury/memory"; ln -s "$WORK/outside47" "$H47/.mercury/projects/mercury/memory"
 out="$(mig "$H47" layout --rollback 2>&1)"; rc=$?
-[ "$rc" -eq 0 ] && [ "$(cat "$WORK/outside47/INDEX.jaiharness.md")" = "Operator note" ] && [ "$(ls "$WORK/outside47" | wc -l)" = 1 ] && ok RC3-replaced-baseline-parent-link-never-traversed || no RC3-replaced-baseline-parent-link-never-traversed "rc=$rc outside=[$(ls "$WORK/outside47" | tr '\n' ' ')] $(cat "$WORK/outside47/INDEX.jaiharness.md" 2>/dev/null | head -n 1)"
+[ "$rc" -eq 0 ] && [ "$(cat "$WORK/outside47/INDEX.symi.md")" = "Operator note" ] && [ "$(ls "$WORK/outside47" | wc -l)" = 1 ] && ok RC3-replaced-baseline-parent-link-never-traversed || no RC3-replaced-baseline-parent-link-never-traversed "rc=$rc outside=[$(ls "$WORK/outside47" | tr '\n' ' ')] $(cat "$WORK/outside47/INDEX.symi.md" 2>/dev/null | head -n 1)"
 H48="$WORK/h48"; mklegacy "$H48"; mig "$H48" layout --confirm >/dev/null 2>&1 || no RC3-precondition-confirm-h48
 J48="$(jdir "$H48")"; mkdir -p "$WORK/outside48"; mv "$J48/stage" "$WORK/saved48-stage"; ln -s "$WORK/outside48" "$J48/stage"; pre48="$(snapshot "$H48")"
 out="$(mig "$H48" layout --rollback 2>&1)"; rc=$?
@@ -466,7 +466,7 @@ for rid in alpha mercury; do
   out="$(mig "$H51" layout --rollback 2>&1)"; rc=$?; : > "$WORK/stop51"; wait "$hp" 2>/dev/null
   [ "$rc" -ne 0 ] && [ -f "$H51/.mercury/.mercury-home" ] && [ -f "$H51/.mercury/projects/$rid/state/live/launch.lock" ] && [ "$(snap_x "$H51")" = "$pre51" ] && printf '%s' "$out" | grep -qi 'runtime lock held\|launch is in progress' && ok "RC5-held-current-runtime-lock-refuses-rollback-$rid" || no "RC5-held-current-runtime-lock-refuses-rollback-$rid" "rc=$rc marker=$([ -f "$H51/.mercury/.mercury-home" ] && echo y || echo n) $(printf '%s' "$out" | tail -n 1 | cut -c1-140)"
 done
-# jaiharness's production interleaving: a launch admitted (home probe passed) and paused inside its claim step while holding the
+# symi's production interleaving: a launch admitted (home probe passed) and paused inside its claim step while holding the
 # runtime lock; a rollback started meanwhile must refuse; the launch then completes and its record stays in place
 H52="$WORK/h52"; mklegacy "$H52"; rm -rf "$H52/collabs/alpha/state/live"; mig "$H52" layout --confirm >/dev/null 2>&1 || no RC5-precondition-confirm-h52
 mkdir -p "$H52/shim"; cat > "$H52/shim/perl" <<'GATE'
@@ -494,7 +494,7 @@ mkdir -p "$H52/.mercury/projects/alpha/state/live"; printf '%s\n' "$$" > "$H52/.
 out="$(mig "$H52" layout --rollback 2>&1)"; rc=$?; [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qi 'live' && ok RC5-live-migrated-runtime-refuses-rollback || no RC5-live-migrated-runtime-refuses-rollback "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-140)"
 rm -f "$H52/.mercury/projects/alpha/state/live/mercury-live.pid"; out="$(mig "$H52" layout --rollback 2>&1)"; rc=$?; [ "$rc" -eq 0 ] && [ -d "$H52/collabs/alpha" ] && ok RC5-rollback-proceeds-when-nothing-is-live || no RC5-rollback-proceeds-when-nothing-is-live "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-140)"
 
-# ==== revision 4 (jaiharness D1/D2): restoration never clobbers a newer arrival; later empty folders are retained ====
+# ==== revision 4 (symi D1/D2): restoration never clobbers a newer arrival; later empty folders are retained ====
 # D1a: a file arrives at the known recovery name between the free-name check and the restore (gate: the restore perl call)
 H61="$WORK/h61"; mklegacy "$H61"; mig "$H61" layout --confirm >/dev/null 2>&1 || no D1-precondition-confirm
 printf '\nEARLIER_RECORD_EDIT_%s\n' "$U" >> "$H61/.mercury/projects/alpha/project.md"
@@ -515,7 +515,7 @@ GATE
 rm -f "$WORK/gate.hit"; out="$(PATH="$WORK/gate-h62:$PATH" base "$H62" env MTEST_ROOT_HANDOFF="$H62/.mercury/HANDOFF.md" MTEST_LATE="LATE_RESTORE_SENTINEL_$U" MTEST_HIT="$WORK/gate.hit" MERCURY_HOME="$H62/.mercury" MERCURY_COLLAB="$H62/.mercury" "$TEST_SHELL" "$MIG" layout --rollback 2>&1)"; rc=$?
 [ -f "$WORK/gate.hit" ] && [ "$rc" -eq 0 ] && [ "$(cat "$H62/.mercury/HANDOFF.md")" = "LATE_RESTORE_SENTINEL_$U" ] && allbytes "$H62" | grep -q "ORIGINAL_ROOT_HANDOFF_$U" && printf '%s' "$out" | grep -q 'both objects kept' && ok D1-late-arrival-at-original-name-keeps-both-objects || no D1-late-arrival-at-original-name-keeps-both-objects "gate=$([ -f "$WORK/gate.hit" ] && echo hit || echo miss) rc=$rc root=[$(cat "$H62/.mercury/HANDOFF.md" 2>/dev/null | head -n 1)] orig=$(allbytes "$H62" | grep -c "ORIGINAL_ROOT_HANDOFF_$U") $(printf '%s' "$out" | tail -n 1 | cut -c1-160)"
 # D1c: a DIRECTORY restored onto a name where a later directory (with content) appeared: no replacement, both kept
-H63="$WORK/h63"; mklegacy "$H63"; printf 'note in root notes %s\n' "$U" > "$H63/.mercury/notes/jaiharness/n.md"; mig "$H63" layout --confirm >/dev/null 2>&1 || no D1-precondition-confirm-h63
+H63="$WORK/h63"; mklegacy "$H63"; printf 'note in root notes %s\n' "$U" > "$H63/.mercury/notes/symi/n.md"; mig "$H63" layout --confirm >/dev/null 2>&1 || no D1-precondition-confirm-h63
 gatefile "$WORK/gate-h63" <<'GATE'
 last="${!#}"
 for a in "$@"; do case "$a" in *"restore object:"*) [ "$last" != "$MTEST_ROOT_NOTES" ] || [ -e "$last" ] || { mkdir -p "$last"; printf '%s\n' "$MTEST_LATE" > "$last/late.md"; printf 'hit\n' > "$MTEST_HIT"; } ;; esac; done

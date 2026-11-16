@@ -36,7 +36,7 @@ value() { awk -v k="$1=" 'index($0,k)==1{v=substr($0,length(k)+1)} END{print v}'
 for mode in self project new import; do
  case "$mode" in self) sel=2; expected="$HR";; project) sel=3; expected="$WORK/repo";; new) sel=0; expected="";; import) sel=1; expected="";; esac
  cap="$WORK/$mode"; mkdir -p "$cap"; : > "$cap/commands"
- base env CAP="$cap" MERCURY_PROJECT=/stale/shell-repo MERCURY_PROJECT_BRIEF=/stale/shell-brief MERCURY_CLAUDE_BIN=/bin/true MERCURY_JAIHARNESS_BIN=/bin/true MERCURY_LIVE_BIN=/bin/true MERCURY_CLAUDE_FLAGS= MERCURY_JAIHARNESS_FLAGS= MERCURY_ATTACH=0 MERCURY_INITIAL_SEND_SETTLE_SECONDS=0 "$TS" "$ROOT/bin/mercury" --select "$sel" > "$cap/out" 2>&1; rc=$?
+ base env CAP="$cap" MERCURY_PROJECT=/stale/shell-repo MERCURY_PROJECT_BRIEF=/stale/shell-brief MERCURY_CLAUDE_BIN=/bin/true MERCURY_SYMI_BIN=/bin/true MERCURY_LIVE_BIN=/bin/true MERCURY_CLAUDE_FLAGS= MERCURY_SYMI_FLAGS= MERCURY_ATTACH=0 MERCURY_INITIAL_SEND_SETTLE_SECONDS=0 "$TS" "$ROOT/bin/mercury" --select "$sel" > "$cap/out" 2>&1; rc=$?
  [ "$rc" -eq 0 ] && [ "$(wc -l < "$cap/commands" | tr -d ' ')" -eq 4 ] && ok "A1-$mode-launch" || { no "A1-$mode-launch" "rc=$rc $(tail -n 2 "$cap/out")"; continue; }
  i=0
  while IFS= read -r cmd; do
@@ -54,7 +54,7 @@ for mode in self project new import; do
  if ! grep -Eq '^MERCURY_PROJECT=.|^MERCURY_PROJECT_BRIEF=.' "$cap/session" && [ "$(value MERCURY_REPO < "$cap/session")" = "$expected" ]; then ok "A4-$mode-session-no-legacy-values"; else no "A4-$mode-session-no-legacy-values"; fi
  done
 # whoami derives brief from the authoritative record without a deprecated environment alias.
-out="$(base env MERCURY_AGENT=jaiharness MERCURY_HOME="$HR" MERCURY_COLLAB="$HR/projects/alpha" MERCURY_PROJECT_ID=alpha MERCURY_REPO="$WORK/repo" MERCURY_APP="$ROOT" "$TS" "$ROOT/bin/mercury" whoami 2>&1)"; rc=$?
+out="$(base env MERCURY_AGENT=symi MERCURY_HOME="$HR" MERCURY_COLLAB="$HR/projects/alpha" MERCURY_PROJECT_ID=alpha MERCURY_REPO="$WORK/repo" MERCURY_APP="$ROOT" "$TS" "$ROOT/bin/mercury" whoami 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -Fxq "brief=$HR/projects/alpha/project.md" && printf '%s\n' "$out" | grep -Fxq "repo=$WORK/repo" && ok A5-whoami-record-without-alias || no A5-whoami-record-without-alias "rc=$rc $out"
 printf '\nalias-retirement: %s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

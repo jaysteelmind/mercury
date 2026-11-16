@@ -195,7 +195,7 @@ repair_self_record() {
 "; created="$created $d/"
     else kept="$kept $d(late)"; fi
   done
-  for f in HANDOFF.md memory/INDEX.claude-code.md memory/INDEX.jaiharness.md log/handoff.claude-code.md log/handoff.jaiharness.md; do
+  for f in HANDOFF.md memory/INDEX.claude-code.md memory/INDEX.symi.md log/handoff.claude-code.md log/handoff.symi.md; do
     parent="${f%/*}"; [ "$parent" != "$f" ] || parent=""
     if [ -L "$self/$f" ] || [ -e "$self/$f" ]; then kept="$kept $f"; continue; fi
     if [ -n "$parent" ] && { [ -L "$self/$parent" ] || [ ! -d "$self/$parent" ]; }; then kept="$kept $f(parent is a link or not a directory)"; continue; fi
@@ -268,7 +268,7 @@ build_managed_scaffold() {
   copy_bin_scripts "$target" || return 1
   copy_tree "$SOURCE_ROOT/templates" "$target/templates" || return 1
   # Ship the generic self-tests too: GENERIC_SMOKE hard-requires tests/mercury-handoff.test.sh, so a
-  # fresh workspace must carry tests/ to build/export cleanly (jaiharness frozen-revalidation).
+  # fresh workspace must carry tests/ to build/export cleanly (symi frozen-revalidation).
   copy_tree "$SOURCE_ROOT/tests" "$target/tests" || return 1
   # Stage the source-only forensic-capture module tooling (reference ingest server + label registry).
   # These live under packaging/ but are NOT template-sourced, so a refresh (which REMOVEs
@@ -278,7 +278,7 @@ build_managed_scaffold() {
   fi
   # The migration command loads this support file from its application tree.
   copy_file "$SOURCE_ROOT/packaging/migration-references.pl" "$target/packaging/migration-references.pl" || return 1
-  # 2026-10-29 — protocol_version: 1: agent identity migration (codex -> jaiharness).
+  # 2026-10-29 — protocol_version: 1: agent identity migration (codex -> symi).
   copy_file "$SOURCE_ROOT/packaging/agent-rename.pl" "$target/packaging/agent-rename.pl" || return 1
   # 2026-09-24 — protocol_version: 1
   copy_file "$SOURCE_ROOT/packaging/workflow.pl" "$target/packaging/workflow.pl" || return 1
@@ -314,7 +314,7 @@ plan_files() {
   if [ "$state_only" -eq 1 ]; then
     state_template_files | sed 's/^/CREATE /'
     printf 'CREATE %s\n' memory/ log/ notes/ reviews/ artifacts/ tasks/ locks/ HANDOFF.md \
-      memory/INDEX.claude-code.md memory/INDEX.jaiharness.md log/handoff.claude-code.md log/handoff.jaiharness.md
+      memory/INDEX.claude-code.md memory/INDEX.symi.md log/handoff.claude-code.md log/handoff.symi.md
     return 0
   fi
   [ "$refresh" -eq 1 ] && action="REFRESH"

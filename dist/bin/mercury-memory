@@ -219,8 +219,8 @@ sub validate_facts {
       if length($fact->{protocol_version}) && $fact->{protocol_version} ne "1";
     push @$failures, "$fact->{path}: id does not match filename ($fact->{id} != $fact->{file_id})"
       if length($fact->{id}) && $fact->{id} ne $fact->{file_id};
-    push @$failures, "$fact->{path}: author must be claude-code or jaiharness"
-      if length($fact->{author}) && $fact->{author} !~ /^(claude-code|jaiharness)$/;
+    push @$failures, "$fact->{path}: author must be claude-code or symi"
+      if length($fact->{author}) && $fact->{author} !~ /^(claude-code|symi)$/;
   }
   my $id_counts = fact_id_counts();
   for my $id (sort keys %$id_counts) {
@@ -269,7 +269,7 @@ sub validate_legacy_indexes {
   my ($facts, $superseded, $failures) = @_;
   my %indexed_by_agent = (
     "claude-code" => { map { $_ => 1 } read_index_ids("claude-code") },
-    "jaiharness" => { map { $_ => 1 } read_index_ids("jaiharness") },
+    "symi" => { map { $_ => 1 } read_index_ids("symi") },
   );
   for my $agent (sort keys %indexed_by_agent) {
     for my $id (sort keys %{$indexed_by_agent{$agent}}) {
@@ -280,7 +280,7 @@ sub validate_legacy_indexes {
   for my $id (sort keys %$facts) {
     next if exists $superseded->{$id};
     my $author = $facts->{$id}{author};
-    next unless $author eq "claude-code" || $author eq "jaiharness";
+    next unless $author eq "claude-code" || $author eq "symi";
     push @$failures, "active fact $id missing from memory/INDEX.$author.md"
       unless $indexed_by_agent{$author}{$id};
   }
@@ -559,7 +559,7 @@ sub command_recall {
 }
 
 sub command_promote {
-  my $agent = "jaiharness";
+  my $agent = "symi";
   my $type = "implementation";
   my @rest;
   while (@args) {
@@ -569,11 +569,11 @@ sub command_promote {
     else { push @rest, $arg; }
   }
   my $task_id = $rest[0] // die "mercury-memory promote: task_id required\n";
-  die "mercury-memory promote: agent must be jaiharness or claude-code\n" unless $agent =~ /^(jaiharness|claude-code)$/;
+  die "mercury-memory promote: agent must be symi or claude-code\n" unless $agent =~ /^(symi|claude-code)$/;
   my $now = strftime("%Y-%m-%d", localtime);
   my $handoff = -f "$collab/HANDOFF.md" ? slurp("$collab/HANDOFF.md") : "";
   my @log_hits;
-  for my $log ("$collab/log/handoff.jaiharness.md", "$collab/log/handoff.claude-code.md") {
+  for my $log ("$collab/log/handoff.symi.md", "$collab/log/handoff.claude-code.md") {
     next unless -f $log;
     for my $line (split /\n/, slurp($log)) {
       push @log_hits, $line if index($line, $task_id) >= 0;

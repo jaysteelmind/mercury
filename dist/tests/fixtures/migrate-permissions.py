@@ -65,7 +65,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-permissions-') as temp:
         def run(mode):
             return subprocess.run([shell, str(source / 'bin/mercury-migrate'), 'layout', mode],
                                   env=env, capture_output=True, text=True)
-        artifact = root / 'artifacts/jaiharness/broken-media-backup-validation.json'
+        artifact = root / 'artifacts/symi/broken-media-backup-validation.json'
         artifact.parent.mkdir(parents=True)
         payload = b'{"retained": "private original bytes"}\n'
         artifact.write_bytes(payload)
@@ -132,7 +132,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-permissions-') as temp:
                     check('interrupted-after-state-move', p.returncode != 0 and not artifact.exists(), p.stdout + p.stderr)
                     shim.unlink()
                 else:
-                    dest = root / 'projects/mercury/artifacts/jaiharness' / artifact.name
+                    dest = root / 'projects/mercury/artifacts/symi' / artifact.name
                     check('migration-retains-inode-mode-owner-size', p.returncode == 0 and
                           dest.exists() and identity(dest) == original, p.stdout + p.stderr)
                     check('migration-keeps-symlink-target', os.readlink(dest.parent.parent / 'outside-link') == str(blocked))

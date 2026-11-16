@@ -47,7 +47,7 @@ for label,sh in [('source-migration',TEST_SHELL)]:
         for name in ['mercury-resolve.sh','mercury-workspace.sh','mercury-install-state.sh']:
             shutil.copy2(APP/'bin'/name,old/name)
         shutil.copy2(APP/'tests/fixtures/older-initializers/s3a/mercury-init',old/'mercury-init')
-        env={'HOME':str(h),'PATH':'/usr/bin:/bin','TMPDIR':str(tmp),'USER':'mercury-rehearsal','MERCURY_DISABLE_LOCAL_PROFILE':'1','MERCURY_TELEMETRY_DISABLE':'1','MERCURY_SOURCE_ROOT':str(APP),'MERCURY_HOME':str(root),'MERCURY_COLLAB':str(root),'MERCURY_CLAUDE_BIN':'/bin/true','MERCURY_JAIHARNESS_BIN':'/bin/true'}
+        env={'HOME':str(h),'PATH':'/usr/bin:/bin','TMPDIR':str(tmp),'USER':'mercury-rehearsal','MERCURY_DISABLE_LOCAL_PROFILE':'1','MERCURY_TELEMETRY_DISABLE':'1','MERCURY_SOURCE_ROOT':str(APP),'MERCURY_HOME':str(root),'MERCURY_COLLAB':str(root),'MERCURY_CLAUDE_BIN':'/bin/true','MERCURY_SYMI_BIN':'/bin/true'}
         def run(name,args,extra=None):
             start=time.monotonic(); p=subprocess.run([sh,*map(str,args)],env=dict(env,**(extra or {})),text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
             (OUT/f'{label}.{name}.log').write_text(p.stdout)
@@ -58,7 +58,7 @@ for label,sh in [('source-migration',TEST_SHELL)]:
         env.pop('MERCURY_SOURCE_ROOT')
         def write(p,data):
             p.parent.mkdir(parents=True,exist_ok=True); p.write_bytes(data if isinstance(data,bytes) else data.encode())
-        for rel in ['packaging/frozen-repo/install.sh','packaging/frozen-repo/pre-push','.git/retained','local-profile/retained','verification/baseline','unknown-root.txt','.unknown-root','notes/jaiharness/retained','reviews/retained','plans/retained','imports/retained','tasks/BOARD.jaiharness.md']:
+        for rel in ['packaging/frozen-repo/install.sh','packaging/frozen-repo/pre-push','.git/retained','local-profile/retained','verification/baseline','unknown-root.txt','.unknown-root','notes/symi/retained','reviews/retained','plans/retained','imports/retained','tasks/BOARD.symi.md']:
             write(root/rel,'retained '+rel+'\n')
         # The fixture owns these local-only canaries; classify them explicitly so the real
         # packager can compare the source ship-set before/after migration without a stub.
@@ -70,7 +70,7 @@ for label,sh in [('source-migration',TEST_SHELL)]:
         write(root/'artifacts/large/binary',bytes(range(256))*4096)
         os.symlink('../large/binary',root/'artifacts/old-home/data-link')
         for home in [root,c]:
-            write(home/'state/conversations.tsv',f'# mercury conversations v1: native_id\tagent\tproject_id\tcollab\tlaunch_id\tcreated\n11111111-2222-4333-8444-555555555555\tjaiharness\tmercury\t{home}\told\t2026-09-01T00:00:00Z\n')
+            write(home/'state/conversations.tsv',f'# mercury conversations v1: native_id\tagent\tproject_id\tcollab\tlaunch_id\tcreated\n11111111-2222-4333-8444-555555555555\tsymi\tmercury\t{home}\told\t2026-09-01T00:00:00Z\n')
             write(home/'sessions/old-session/manifest.md','# Mercury session archive\nsession_id: old-session\n')
             write(home/'projects/old-project-archive/manifest.md','# Mercury session archive\nsession_id: old-project-archive\n')
             write(home/'notes/empty-canary','content survives\n'); (home/'notes/empty-dir').mkdir()
@@ -196,7 +196,7 @@ for label,sh in [('source-migration',TEST_SHELL)]:
             backups=list(h.glob(extra.name+'.migrated-*'))
             many_ok &= tree(project)==repo_before and all(dest_tree.get(k)==v for k,v in mapped.items())
             many_ok &= len(backups)==1 and tree(backups[0])==collab_before
-            rc,observed,_=run('whoami-'+ident,[command,'whoami'],{'MERCURY_AGENT':'jaiharness','MERCURY_COLLAB':str(dest),'MERCURY_PROJECT_ID':ident,'MERCURY_REPO':str(project)})
+            rc,observed,_=run('whoami-'+ident,[command,'whoami'],{'MERCURY_AGENT':'symi','MERCURY_COLLAB':str(dest),'MERCURY_PROJECT_ID':ident,'MERCURY_REPO':str(project)})
             identity_ok &= rc==0 and f'record_project_id={ident}\n' in observed and f'repo={project}\n' in observed and f'collab={dest}\n' in observed
         check('many-project-files-and-originals-retained',many_ok,f'{len(extras)} additional projects')
         check('many-project-fresh-bindings-resolve',identity_ok)
@@ -229,7 +229,7 @@ for label,sh in [('source-migration',TEST_SHELL)]:
         assert not (root/'projects/alpha/bin').exists() and (root/'projects/alpha/sessions/old-project-archive/manifest.md').exists()
         assert (moved/'sessions/old-project-archive/manifest.md').exists() and (moved/'state/conversations.tsv').read_bytes()==(backups[0]/'state/conversations.tsv').read_bytes().replace(str(c).encode(),str(root).encode())
         rc,out,_=run('v2-launch',[command,'--select','1','--dry-run']); assert rc==0 and f'collab={moved}' in out,out
-        rc,out,_=run('whoami',[command,'whoami'],{'MERCURY_AGENT':'jaiharness','MERCURY_COLLAB':str(moved),'MERCURY_PROJECT_ID':'mercury','MERCURY_REPO':str(root)}); assert rc==0 and str(moved/'project.md') in out,out
+        rc,out,_=run('whoami',[command,'whoami'],{'MERCURY_AGENT':'symi','MERCURY_COLLAB':str(moved),'MERCURY_PROJECT_ID':'mercury','MERCURY_REPO':str(root)}); assert rc==0 and str(moved/'project.md') in out,out
         rc,out,rollback_s=run('rollback',[command,'migrate','layout','--rollback']); assert rc==0,out
         restored=tree(h,root_ex)
         if restored!=before:

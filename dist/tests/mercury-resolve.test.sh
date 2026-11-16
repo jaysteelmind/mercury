@@ -116,7 +116,7 @@ out="$(cd "$WORK" && env -i HOME="$H" PATH="$PATH" bash -c 'source "$1" >/dev/nu
 before_home="$(snapshot "$H")"; before_app="$(snapshot "$APP")"
 base MERCURY_ATTACH=0 "$TEST_SHELL" "$APP/bin/mercury" --select 3 --dry-run >/dev/null 2>&1
 base MERCURY_HOME="$H/.mercury/projects/alpha" MERCURY_COLLAB="$H/.mercury/projects/alpha" "$TEST_SHELL" "$APP/bin/mercury-session" --dry-run archive >/dev/null 2>&1
-base MERCURY_AGENT=jaiharness MERCURY_HOME="$H/.mercury/projects/alpha" MERCURY_COLLAB="$H/.mercury/projects/alpha" "$TEST_SHELL" "$APP/bin/mercury" whoami >/dev/null 2>&1
+base MERCURY_AGENT=symi MERCURY_HOME="$H/.mercury/projects/alpha" MERCURY_COLLAB="$H/.mercury/projects/alpha" "$TEST_SHELL" "$APP/bin/mercury" whoami >/dev/null 2>&1
 { [ "$(snapshot "$H")" = "$before_home" ] && [ "$(snapshot "$APP")" = "$before_app" ]; } && ok R7-resolving-writes-nothing || no R7-resolving-writes-nothing "$(diff <(printf '%s\n' "$before_home") <(snapshot "$H") | head -n 4 | tr '\n' ' ')"
 out="$(base "$TEST_SHELL" "$APP/bin/mercury-recorder" status 2>&1)"
 { ! printf '%s' "$out" | grep -q "$H/collab\|$H/.mercury"; } && ok R7-recorder-stays-unbound-without-binding || no R7-recorder-stays-unbound-without-binding "$(printf '%s' "$out" | head -n 3 | tr '\n' ' ')"
@@ -150,7 +150,7 @@ priv="$(cd "$ROOT" && grep -ln 'MERCURY_HOME:-\${MERCURY_COLLAB\|MERCURY_COLLAB:
 bare="$(cd "$ROOT" && grep -nE '(^|[^A-Za-z_])MERCURY_HOME="\$[A-Za-z_]*"' $CONSUMERS | grep -v 'MERCURY_COLLAB=' | grep -v 'transitional-exception' | tr '\n' ' ')"
 [ -z "$bare" ] && ok R9-grep-gate-no-bare-home-prefix || no R9-grep-gate-no-bare-home-prefix "$(printf '%s' "$bare" | cut -c1-300)"
 
-# ---- R10 (jaiharness R1): the release SOURCE is the explicit HOME root, never the collab; overrides and unbound controls ----
+# ---- R10 (symi R1): the release SOURCE is the explicit HOME root, never the collab; overrides and unbound controls ----
 mkrel() { # DIR NAME [bin-less] -> a fixture source root whose launcher reports which root ran, then stops (exit 23)
   local d="$1" n="$2" binless="${3:-}"; mkdir -p "$d/packaging/frozen-repo" "$d/bin"
   cp "$ROOT/packaging/frozen-repo/install.sh" "$ROOT/packaging/frozen-repo/pre-push" "$d/packaging/frozen-repo/" 2>/dev/null
@@ -174,12 +174,12 @@ mkrel "$RB" B
 out="$(base MERCURY_HOME="$RA" MERCURY_COLLAB="$RB" "$TEST_SHELL" "$ROOT/bin/mercury" release --dry-run --dist "$DIST" 2>&1)"
 printf '%s' "$out" | grep -q 'PKG-STATUS-A' && ! printf '%s' "$out" | grep -q 'PKG-STATUS-B' && ok R10-launcher-release-arm-uses-home-root || no R10-launcher-release-arm-uses-home-root "$(printf '%s' "$out" | grep -o 'PKG-STATUS-[A-C]' | head -n 2 | tr '\n' ' ') $(printf '%s' "$out" | tail -n 1 | cut -c1-100)"
 
-# ---- R11 (jaiharness R2a): doctor --project changes the selected collab/runtime, never the supplied ROOT ----
+# ---- R11 (symi R2a): doctor --project changes the selected collab/runtime, never the supplied ROOT ----
 aout="$(base MERCURY_HOME="$H/.mercury" MERCURY_COLLAB="$H/.mercury/projects/alpha" MERCURY_MEMORY_BIN="$FAKE/bin/mercury-memory" MERCURY_VERIFY_BIN="$FAKE/bin/mercury-verify" "$TEST_SHELL" "$ROOT/bin/mercury-doctor" --project Bravo 2>&1)"
 { [ "$(printf '%s\n' "$aout" | grep -c 'ARM_ROUTED')" -ge 1 ] && [ "$(printf '%s\n' "$aout" | grep 'ARM_ROUTED' | grep -vc "HOME=$H/.mercury COLLAB=$H/.mercury/projects/bravo ")" -eq 0 ] && printf '%s\n' "$aout" | grep -q "collab=$H/.mercury/projects/bravo"; } \
   && ok R11-doctor-project-keeps-root-selects-collab || no R11-doctor-project-keeps-root-selects-collab "$(printf '%s\n' "$aout" | grep 'ARM_ROUTED' | head -n 2 | cut -c1-100 | tr '\n' '|')"
 
-# ---- R12 (jaiharness R2b/c): symlinked entry points of plan, init and the installer resolve their real siblings ----
+# ---- R12 (symi R2b/c): symlinked entry points of plan, init and the installer resolve their real siblings ----
 LINKS2="$WORK/links2"; mkdir -p "$LINKS2"; for t in mercury-plan mercury-init; do ln -s "$APP/bin/$t" "$LINKS2/$t"; done; ln -s "$APP/install.sh" "$LINKS2/install.sh"
 out="$(base MERCURY_HOME="$H/cNew" MERCURY_COLLAB="$H/cNew" "$TEST_SHELL" "$LINKS2/mercury-init" --dry-run 2>&1)"; rc=$?
 { [ "$rc" -eq 0 ] && ! printf '%s' "$out" | grep -q 'No such file' && [ ! -e "$H/cNew" ]; } && ok R12-symlinked-init-finds-sibling-and-templates || no R12-symlinked-init-finds-sibling-and-templates "rc=$rc $(printf '%s' "$out" | head -n 1 | cut -c1-140)"
@@ -191,7 +191,7 @@ printf '%s' "$out" | grep -q 'plan-ctl: no active plan' && ok R12-symlinked-plan
 out="$(base "$TEST_SHELL" "$LINKS2/install.sh" --dry-run 2>&1)"
 { ! printf '%s' "$out" | grep -q 'No such file'; } && ok R12-symlinked-installer-finds-siblings || no R12-symlinked-installer-finds-siblings "$(printf '%s' "$out" | grep 'No such file' | head -n 1 | cut -c1-140)"
 
-# ---- R13 (jaiharness R3): the registration continuity note names THIS session's COLLAB, never the root ----
+# ---- R13 (symi R3): the registration continuity note names THIS session's COLLAB, never the root ----
 mkdir -p "$WORK/rG"
 out="$(base MERCURY_HOME="$H/root" MERCURY_COLLAB="$H/.mercury/projects/alpha" MERCURY_PROJECT="$WORK/rA" MERCURY_REPO="$WORK/rA" "$TEST_SHELL" "$ROOT/bin/mercury" add-project Gamma "$WORK/rG" 2>&1)"; rc=$?
 { [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q "in $H/.mercury/projects/alpha\." && ! printf '%s' "$out" | grep -q "in $H/root\."; } && ok R13-registration-note-names-session-collab || no R13-registration-note-names-session-collab "rc=$rc $(printf '%s' "$out" | grep -o 'Keep this session[^.]*\.' | head -n 1 | cut -c1-140)"

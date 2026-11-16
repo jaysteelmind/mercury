@@ -23,10 +23,10 @@ with tempfile.TemporaryDirectory(prefix='mercury-memory-scope-') as tmp:
     collab = root / 'projects/mercury'
     facts = collab / 'memory/facts'
     facts.mkdir(parents=True)
-    (facts / 'camera-map.md').write_text('protocol_version: 1\nid: camera-map\nauthor: jaiharness\ndate: 2026-09-20\ntype: decision\ntask_id: preserved\ndescription: camco preservation mapping\n\nDo not lose the camera mapping.\n')
+    (facts / 'camera-map.md').write_text('protocol_version: 1\nid: camera-map\nauthor: symi\ndate: 2026-09-20\ntype: decision\ntask_id: preserved\ndescription: camco preservation mapping\n\nDo not lose the camera mapping.\n')
     (root / '.mercury-home').write_text('protocol_version: 1\nlayout: 2\n')
     (root / 'memory').mkdir()
-    (root / 'memory/INDEX.jaiharness.md').write_text('No facts yet.\n')
+    (root / 'memory/INDEX.symi.md').write_text('No facts yet.\n')
     env = dict(HOME=str(h), PATH='/usr/bin:/bin', MERCURY_HOME=str(root), MERCURY_COLLAB=str(root))
     def run(*args, scope=None, unbound=False):
         e = env.copy()

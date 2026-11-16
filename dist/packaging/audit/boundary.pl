@@ -17,7 +17,7 @@ use Digest::SHA ();
 use Fcntl qw(O_RDONLY O_NOFOLLOW O_NONBLOCK SEEK_SET);
 use JSON::PP ();
 use File::Basename ();
-require(File::Basename::dirname(__FILE__) . '/jaiharness.pl');
+require(File::Basename::dirname(__FILE__) . '/symi.pl');
 
 my $B_O_DIRECTORY = eval { Fcntl::O_DIRECTORY() } // 0;
 
@@ -59,7 +59,7 @@ sub claude_dirs {
 sub boundary_roots {
   my ($collab, $inbox) = @_; my $ib = $inbox // "$collab/state/inbox";
   return { (map { ("claude=$_->[0]/" => $_->[1]) } claude_dirs($collab)),
-    'jaiharness=' => jaiharness_root_binding($collab),
+    'symi=' => symi_root_binding($collab),
     'inbox/' => Cwd::abs_path($ib) // $ib };
 }
 # Test membership through the opened directories, not the inbox spelling: an override can name a
@@ -133,12 +133,12 @@ sub boundary_snapshot {
       my $t = boundary_tail($fh, $s[7]); $snap{streams}{"claude=$name/$f"} = "$s[0]:$s[1]:$s[7]:" . ($t // 'unreadable');
     }
   }
-  jaiharness_rollouts($collab, $store, sub {
+  symi_rollouts($collab, $store, sub {
     my ($s, $fh, $st) = @_;
     # Candidate metadata prevents later header completion/rebinding from admitting unknown-age bytes.
     # Only an admitted project's body is hashed. Other bodies are never read for a boundary.
     my $digest = $s->{binding}{status} eq 'match' ? boundary_tail($fh, $st->[7]) : undef;
-    $snap{streams}{"jaiharness=$s->{home}/sessions/$s->{rel}"} = "$st->[0]:$st->[1]:$st->[7]:" . ($digest // 'unreadable');
+    $snap{streams}{"symi=$s->{home}/sessions/$s->{rel}"} = "$st->[0]:$st->[1]:$st->[7]:" . ($digest // 'unreadable');
   });
   chdir '/';
   return \%snap;

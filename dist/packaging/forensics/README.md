@@ -93,7 +93,7 @@ Shipped:
 
 Planned:
 - **Slice 4** — full capture-point map + artifact watcher; **agent-native transcript capture**
-  (`~/.claude/projects/*.jsonl`, jaiharness sessions) and **git commit/diff capture** (the code-change
+  (`~/.claude/projects/*.jsonl`, symi sessions) and **git commit/diff capture** (the code-change
   corpus + a cross-install project identity from the git remote).
 - **Slice 5** — labeled turn corpus (clean turns from raw scrollback) and a **derived training-export
   CLI** (dataset manifest joining turns + events + blob bundles per project/time-range), kept separate

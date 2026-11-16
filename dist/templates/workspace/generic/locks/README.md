@@ -4,7 +4,7 @@ Filename: <task-id>--<area>.lock.md
 Schema (YAML frontmatter):
   protocol_version: 1
   task_id: <id>
-  owner: claude-code | jaiharness
+  owner: claude-code | symi
   created: <ISO-8601>
   expires: <ISO-8601>
   repo: $MERCURY_REPO

@@ -45,9 +45,9 @@ it. Authority and ambition are inputs to scrutiny, not exemptions from it — ac
 it survived attempts to break it, never because of who proposed it or how ambitious it sounds.
 
 ## Engineering ownership when working on Mercury itself
-Operator assignment, 2026-09-18: **Jaiharness is the main engineer; Claude Code is the reviewer.** Jaiharness leads
+Operator assignment, 2026-09-18: **Symi is the main engineer; Claude Code is the reviewer.** Symi leads
 implementation, improvements and fixes, and has final decision authority over review findings and
-technical acceptance. Claude independently reviews and returns findings to Jaiharness. Jaiharness records the
+technical acceptance. Claude independently reviews and returns findings to Symi. Symi records the
 resolution and supporting evidence; the Operator retains authority over scope and permissions.
 Read the Mercury application role section in `$MERCURY_PROTOCOL_DOC` before applying the default
 implementer/reviewer rules. This assignment does not change roles for unrelated projects using Mercury.
@@ -139,7 +139,7 @@ context, not authorization to resume a task.
 `mercury team status` also reports `work_mode` and `active_agent`. Missing mode in older state means
 normal dual-agent collaboration. A single-agent assignment overrides the normal two-agent loop,
 review requirement, historical role assignment and automated HANDOFF continuation until changed.
-The dashboard assignment line offers **Single: Jaiharness**, **Single: Claude** and **Dual agents**.
+The dashboard assignment line offers **Single: Symi**, **Single: Claude** and **Dual agents**.
 The first single choice is the saved lead, or Claude when unassigned. Left/Right selects, y confirms.
 Saved lead/reviewer roles remain intact for the return to dual mode; the mode persists across launches.
 
@@ -219,7 +219,7 @@ approval, identity-setup or pause requirement and grants no new task or publicat
   `$MERCURY_COLLAB/tasks/BOARD.<you>.md`, `$MERCURY_COLLAB/memory/INDEX.<you>.md`,
   `$MERCURY_COLLAB/log/handoff.<you>.md`). Cross-reads OK; cross-writes not.
 - **Default: never mark your own work `done`** — hand off as `needs-validation`; the other agent validates.
-  For Mercury application work, Jaiharness makes the final acceptance decision after review and records
+  For Mercury application work, Symi makes the final acceptance decision after review and records
   findings, disposition and verification under the project role assignment in `$MERCURY_PROTOCOL_DOC`.
 - Before editing a file the other agent might touch, create-and-check a lock under `$MERCURY_COLLAB/locks/`.
 - Private COLLAB records retain agent routing/audit fields, timestamp and `protocol_version: 1`.
@@ -249,7 +249,7 @@ maintenance, documentation or agent coordination terminology.
 
 **Competition exception:** `lead: competition` and `reviewer: unassigned` assign neither project
 role. Claude acts only as the bootstrap registrar: create the requested directory if missing and
-finalize the form with `mercury add-project`. Jaiharness waits for the record to become ready. Registration
+finalize the form with `mercury add-project`. Symi waits for the record to become ready. Registration
 is clerical work, not a lead assignment. Report the paths, then BOTH run `mercury team status` and
 `mercury team guide` and begin independent blind passes of the first real job. Skip the fixed-role
 lead/reviewer instructions below. Interpret all fields and honor hard rules in either mode.
@@ -340,7 +340,7 @@ When the launcher exports `MERCURY_WORKFLOW=1`:
    Operator tasks. Do not create `PRESENCE op-prompt` markers for them.
 2. Record `mercury workflow ready` after orientation. If team status is unassigned and the project
    has a documented standing lead, both agents use `ready --lead <that-agent>`; Mercury itself has
-   Jaiharness as its standing lead. Otherwise Claude coordinates the one startup question without
+   Symi as its standing lead. Otherwise Claude coordinates the one startup question without
    assigning permanent roles. In single mode only the active agent records readiness.
 3. Read `mercury workflow status`. If phase is `loading`, wait for the other required agent.
    When the notice says `ask`, only its named agent runs `mercury workflow ask`. Only on success

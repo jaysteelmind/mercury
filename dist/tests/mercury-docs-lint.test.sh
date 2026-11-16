@@ -14,7 +14,7 @@ pass=0 fail=0
 ok() { printf 'PASS %s\n' "$1"; pass=$((pass+1)); }
 no() { printf 'FAIL %s\n  %s\n' "$1" "${2:-}"; fail=$((fail+1)); }
 T="$ROOT/templates/workspace/generic"
-# an ARRAY, never a word-split string: a supported source/install prefix may contain spaces (jaiharness N1)
+# an ARRAY, never a word-split string: a supported source/install prefix may contain spaces (symi N1)
 DOCS=("$ROOT/STARTUP.md" "$ROOT/PROTOCOL.md" "$ROOT/README.md" "$T/STARTUP.md" "$T/PROTOCOL.md" "$T/README.md" "$ROOT/templates/transfer/TRANSFER-SHEET.md" "$T/locks/README.md" "$T/tasks/README.md")
 for d in "${DOCS[@]}"; do [ -f "$d" ] || no "docs-present" "missing $d"; done
 # L1 legend

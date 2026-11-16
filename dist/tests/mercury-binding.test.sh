@@ -7,7 +7,7 @@
 # 2026-09-18T18:20:56-05:00 — protocol_version: 1: F2 remaining default fixtures.
 # 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
 # 2026-09-18 — protocol_version: 1
-# S4 (20260827-project-home-layout decision 3; task 20260909-easy-updates; reviews/.../jaiharness.s4.blind.md): permanent
+# S4 (20260827-project-home-layout decision 3; task 20260909-easy-updates; reviews/.../symi.s4.blind.md): permanent
 # project binding BEFORE agent launch. In a v2 home, menu 0 / 1 / `mercury new [label]` allocate the project's
 # permanent id, record (`state: provisional`) and state-only collab under the home lock before the first tmux
 # side effect; both agents, the tmux session, the runtime, the coordinator and the identity line bind there;
@@ -57,7 +57,7 @@ chmod +x "$SHIM/tmux"
 base() { # cmd... under the hermetic HOME (the launcher resolves its own tree; bindings never inherited)
   env -u MERCURY_HOME -u MERCURY_COLLAB -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_SOURCE_ROOT -u MERCURY_PROJECTS_FILE -u TMUX -u MERCURY_SESSION -u MERCURY_LIVE_DIR -u MERCURY_LAUNCH_ID \
     HOME="$H" USER=tester TMPDIR="$WORK/tmp" PATH="$SHIM:$PATH" MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1 \
-    MERCURY_CLAUDE_BIN=/bin/true MERCURY_JAIHARNESS_BIN=/bin/true MERCURY_LIVE_BIN=/bin/true MERCURY_ATTACH=0 MERCURY_LAUNCH_CLAIM_WAIT_SECONDS=0 \
+    MERCURY_CLAUDE_BIN=/bin/true MERCURY_SYMI_BIN=/bin/true MERCURY_LIVE_BIN=/bin/true MERCURY_ATTACH=0 MERCURY_LAUNCH_CLAIM_WAIT_SECONDS=0 \
     MERCURY_PROJECTS_FILE="$WORK/no-registry.tsv" MTEST_PROJECTS="$P" "$@"; }
 LENV=()
 launch() { # TAG launcher-args... (extra env in LENV) -> rc; evidence in $WORK/TAG.{calls,sk,env,ns,out}
@@ -68,7 +68,7 @@ launch() { # TAG launcher-args... (extra env in LENV) -> rc; evidence in $WORK/T
 dry() { base "$TEST_SHELL" "$MERC" --select "$1" --dry-run 2>"$WORK/dry.err"; }
 field() { printf '%s\n' "$1" | awk -v k="$2=" 'index($0,k)==1{print substr($0,length(k)+1); exit}'; }
 argv_of() { local cmd="$1"; cmd="${cmd#*&& env }"; eval "set -- $cmd"; printf '%s\n' "$@"; }
-pane_argv() { argv_of "$(sed -n "${2}p" "$WORK/$1.sk")"; }                       # TAG N (1 = claude, 2 = jaiharness)
+pane_argv() { argv_of "$(sed -n "${2}p" "$WORK/$1.sk")"; }                       # TAG N (1 = claude, 2 = symi)
 live_argv() { local cmd; cmd="$(sed -n '3p' "$WORK/$1.sk")"; cmd="${cmd#env }"; eval "set -- $cmd"; printf '%s\n' "$@"; }
 assignment() { awk -v k="$1=" 'index($0,k)==1{print substr($0,length(k)+1); exit}'; }
 pane_env() { pane_argv "$1" "$2" | assignment "$3"; }
@@ -134,7 +134,7 @@ id="$(pane_env b1 1 MERCURY_PROJECT_ID)"; C="$P/$id"
 if [ "$rc" -eq 0 ] && [ -n "$id" ] && is_pid "$id" && [ -f "$C/project.md" ]; then ok B1-launch-binds-permanent-provisional-id; else no B1-launch-binds-permanent-provisional-id "rc=$rc id=[$id] $(tail -n 2 "$WORK/b1.out" | tr '\n' ' ' | cut -c1-200)"; fi
 [ "$(vt "$C")" = 0 ] && [ "$(rf "$C" state)" = provisional ] && [ "$(rf "$C" created_by)" = add-project ] && [ -z "$(rf "$C" repo_dir)" ] && [ -z "$(rf "$C" finalized)" ] && [ "$(rf "$C" project_id)" = "$id" ] \
   && ok B1-record-is-a-valid-provisional-record || no B1-record-is-a-valid-provisional-record "$(cat "$WORK/v.out" 2>/dev/null | head -n 1) state=$(rf "$C" state 2>/dev/null)"
-[ -f "$C/HANDOFF.md" ] && [ -f "$C/memory/INDEX.jaiharness.md" ] && [ -f "$C/memory/INDEX.claude-code.md" ] && [ -f "$C/log/handoff.jaiharness.md" ] && [ -f "$C/log/handoff.claude-code.md" ] && [ ! -e "$C/bin" ] && [ ! -e "$C/STARTUP.md" ] && [ ! -e "$C/templates" ] \
+[ -f "$C/HANDOFF.md" ] && [ -f "$C/memory/INDEX.symi.md" ] && [ -f "$C/memory/INDEX.claude-code.md" ] && [ -f "$C/log/handoff.symi.md" ] && [ -f "$C/log/handoff.claude-code.md" ] && [ ! -e "$C/bin" ] && [ ! -e "$C/STARTUP.md" ] && [ ! -e "$C/templates" ] \
   && ok B1-state-only-baseline-no-app-clone || no B1-state-only-baseline-no-app-clone "$(ls -A "$C" 2>/dev/null | tr '\n' ' ')"
 [ -s "$WORK/b1.calls" ] && first_call_sees b1 "$id" && ok B1-record-exists-before-the-first-tmux-call || no B1-record-exists-before-the-first-tmux-call "first=$(head -n 1 "$WORK/b1.calls" | cut -c1-120)"
 [ "$(pane_env b1 1 MERCURY_COLLAB)" = "$C" ] && [ "$(pane_env b1 2 MERCURY_COLLAB)" = "$C" ] && [ "$(pane_env b1 2 MERCURY_PROJECT_ID)" = "$id" ] \
@@ -200,7 +200,7 @@ out="$(in_pane b1 1 "$TEST_SHELL" "$MERC" add-project "Gamma Project" "$WORK/rNe
 [ "$(vt "$C")" = 0 ] && [ "$(rf "$C" project_id)" = "$id" ] && [ "$(rf "$C" created)" = "$created_before" ] && [ "$(rf "$C" state)" = ready ] && [ "$(rf "$C" project_name)" = "Gamma Project" ] && [ "$(rf "$C" repo_dir)" = "$WORK/rNew" ] && [ -n "$(rf "$C" finalized)" ] && [ "$(rf "$C" created_by)" = add-project ] \
   && ok B5-same-id-created-and-directory-name-repo-state-written || no B5-same-id-created-and-directory-name-repo-state-written "$(head -n 9 "$C/project.md" | tr '\n' '|')"
 [ "$(snap_x "$C")" = "$state_before" ] && [ "$(ids_of)" = "$ids_before" ] && ok B5-logs-memory-ledger-runtime-retained-no-new-record || no B5-logs-memory-ledger-runtime-retained-no-new-record "$(diff <(printf '%s\n' "$state_before") <(snap_x "$C") | head -n 4 | tr '\n' ' ')"
-out="$(dry 4)"; [ "$(field "$out" project_id)" = "$id" ] && [ "$(field "$out" project_name)" = "Gamma Project" ] && [ "$(field "$out" collab)" = "$C" ] && [ "$(field "$out" jaiharness_dir)" = "$WORK/rNew" ] \
+out="$(dry 4)"; [ "$(field "$out" project_id)" = "$id" ] && [ "$(field "$out" project_name)" = "Gamma Project" ] && [ "$(field "$out" collab)" = "$C" ] && [ "$(field "$out" symi_dir)" = "$WORK/rNew" ] \
   && ok B5-finalized-record-selectable-from-menu-at-its-created-position || no B5-finalized-record-selectable-from-menu-at-its-created-position "$(printf '%s' "$out" | grep '^project_id=\|^project_name=' | tr '\n' ' ')"
 out="$(in_pane b1 2 "$TEST_SHELL" "$MERC" whoami 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ "$(field "$out" mode)" = first-contact ] && [ "$(field "$out" project_name)" = "Gamma Project" ] && [ "$(field "$out" repo)" = "$WORK/rNew" ] && [ "$(field "$out" record_state)" = ready ] && [ "$(field "$out" record_project_id)" = "$id" ] \
@@ -226,7 +226,7 @@ out="$(in_pane b7 1 "$TEST_SHELL" "$MERC" add-project "Missing Repo" "$WORK/no-s
 [ "$rc" -eq 2 ] && printf '%s' "$out" | grep -qi 'does not exist' && [ "$(cat "$C7/project.md")" = "$rec_before" ] && [ "$(snapshot "$C7")" = "$full_before" ] && [ "$(rf "$C7" state)" = provisional ] \
   && ok B8-missing-repo-refused-record-byte-identical || no B8-missing-repo-refused-record-byte-identical "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-160)"
 out="$(in_pane b7 2 "$TEST_SHELL" "$MERC" add-project "Seven" "$WORK/rA" 2>&1)"; rc=$?
-[ "$rc" -eq 0 ] && [ "$(rf "$C7" state)" = ready ] && [ "$(rf "$C7" project_name)" = Seven ] && [ "$(rf "$C7" repo_dir)" = "$WORK/rA" ] && [ "$(pane_env b7 2 MERCURY_AGENT)" = jaiharness ] && ok B7-jaiharness-pane-finalizes-shared-repo-bound-record || no B7-jaiharness-pane-finalizes-shared-repo-bound-record "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-160)"
+[ "$rc" -eq 0 ] && [ "$(rf "$C7" state)" = ready ] && [ "$(rf "$C7" project_name)" = Seven ] && [ "$(rf "$C7" repo_dir)" = "$WORK/rA" ] && [ "$(pane_env b7 2 MERCURY_AGENT)" = symi ] && ok B7-symi-pane-finalizes-shared-repo-bound-record || no B7-symi-pane-finalizes-shared-repo-bound-record "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-160)"
 out="$(in_pane b7 1 "$TEST_SHELL" "$MERC" add-project "Seven Again" "$WORK/rDup" 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && printf '%s' "$out" | grep -qi 'already finalized' && printf '%s' "$out" | grep -q 'Seven' && [ ! -e "$P/seven-again" ] && ok B7-claude-pane-refused-after-peer-finalized || no B7-claude-pane-refused-after-peer-finalized "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-160)"
 
@@ -250,12 +250,12 @@ out="$(in_pane b2 2 "$TEST_SHELL" "$MERC" import "$WORK/d-imp.md" 2>&1)"; rc=$?
 ids_before="$(ids_of)"
 out="$(base "$TEST_SHELL" "$MERC" add-project "Plain New" "$WORK/rPlain" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ -f "$P/plain-new/project.md" ] && [ "$(rf "$P/plain-new" state)" = ready ] && ok B10-unbound-add-project-creates-a-new-project || no B10-unbound-add-project-creates-a-new-project "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
-out="$(base env MERCURY_AGENT=jaiharness MERCURY_HOME="$HR" MERCURY_COLLAB="$P/alpha" MERCURY_PROJECT_ID=alpha MERCURY_PROJECT="$WORK/rA" MERCURY_REPO="$WORK/rA" "$TEST_SHELL" "$MERC" add-project "From Alpha" "$WORK/rAlpha" 2>&1)"; rc=$?
+out="$(base env MERCURY_AGENT=symi MERCURY_HOME="$HR" MERCURY_COLLAB="$P/alpha" MERCURY_PROJECT_ID=alpha MERCURY_PROJECT="$WORK/rA" MERCURY_REPO="$WORK/rA" "$TEST_SHELL" "$MERC" add-project "From Alpha" "$WORK/rAlpha" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ -f "$P/from-alpha/project.md" ] && printf '%s' "$out" | grep -q "in $P/alpha\." && [ "$(rf "$P/alpha" project_name)" = Alpha ] && ok B10-ready-project-session-still-registers-a-new-project-with-note || no B10-ready-project-session-still-registers-a-new-project-with-note "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-140)"
 launch b10 --select 0; id10="$(pane_env b10 1 MERCURY_PROJECT_ID)"; C10="$P/$id10"; rec_before="$(cat "$C10/project.md")"
 out="$(base env MERCURY_HOME="$HR" MERCURY_COLLAB="$C10" MERCURY_PROJECT_ID="$id10" MERCURY_FIRST_CONTACT=1 "$TEST_SHELL" "$MERC" add-project "Stale Shell" "$WORK/rStale" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ -f "$P/stale-shell/project.md" ] && [ "$(cat "$C10/project.md")" = "$rec_before" ] && ok B10-stale-exports-without-the-pane-marker-never-finalize || no B10-stale-exports-without-the-pane-marker-never-finalize "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-140)"
-out="$(base env MERCURY_AGENT=jaiharness MERCURY_HOME="$HR" MERCURY_COLLAB="$P/mercury" MERCURY_PROJECT_ID=bootstrap MERCURY_FIRST_CONTACT=1 "$TEST_SHELL" "$MERC" add-project "Boot Legacy" "$WORK/rRes" 2>&1)"; rc=$?
+out="$(base env MERCURY_AGENT=symi MERCURY_HOME="$HR" MERCURY_COLLAB="$P/mercury" MERCURY_PROJECT_ID=bootstrap MERCURY_FIRST_CONTACT=1 "$TEST_SHELL" "$MERC" add-project "Boot Legacy" "$WORK/rRes" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ -f "$P/boot-legacy/project.md" ] && [ "$(rf "$P/mercury" project_id)" = mercury ] && ok B10-bootstrap-binding-registers-ordinarily || no B10-bootstrap-binding-registers-ordinarily "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-140)"
 
 # ---- B11: the explicit routes: `add-project --provisional [label]` allocates; `--finalize <id>` finalizes from any shell ----
@@ -288,7 +288,7 @@ mercury_test_legacy_app "$ROOT" "$LEGACY_APP" || exit 2
 LEGACY_INIT="$LEGACY_APP/bin/mercury-init"
 env -u MERCURY_HOME -u MERCURY_COLLAB HOME="$HL" MERCURY_HOME="$LC" MERCURY_COLLAB="$LC" "$LEGACY_INIT" >/dev/null 2>&1
 printf '# mercury projects\nLegacy Alpha\t%s\t%s\t\n' "$HL/cA" "$WORK/rA" > "$HL/.config/mercury/projects.tsv"; env -u MERCURY_HOME -u MERCURY_COLLAB HOME="$HL" MERCURY_HOME="$HL/cA" MERCURY_COLLAB="$HL/cA" "$LEGACY_INIT" >/dev/null 2>&1
-legacy() { env -u MERCURY_HOME -u MERCURY_COLLAB -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_SOURCE_ROOT -u TMUX -u MERCURY_SESSION -u MERCURY_LIVE_DIR -u MERCURY_LAUNCH_ID HOME="$HL" USER=tester TMPDIR="$WORK/tmp" PATH="$SHIM:$PATH" MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1 MERCURY_CLAUDE_BIN=/bin/true MERCURY_JAIHARNESS_BIN=/bin/true MERCURY_LIVE_BIN=/bin/true MERCURY_ATTACH=0 MERCURY_LAUNCH_CLAIM_WAIT_SECONDS=0 MERCURY_PROJECTS_FILE="$HL/.config/mercury/projects.tsv" MTEST_PROJECTS="$LC/projects" "$@"; }
+legacy() { env -u MERCURY_HOME -u MERCURY_COLLAB -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_SOURCE_ROOT -u TMUX -u MERCURY_SESSION -u MERCURY_LIVE_DIR -u MERCURY_LAUNCH_ID HOME="$HL" USER=tester TMPDIR="$WORK/tmp" PATH="$SHIM:$PATH" MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1 MERCURY_CLAUDE_BIN=/bin/true MERCURY_SYMI_BIN=/bin/true MERCURY_LIVE_BIN=/bin/true MERCURY_ATTACH=0 MERCURY_LAUNCH_CLAIM_WAIT_SECONDS=0 MERCURY_PROJECTS_FILE="$HL/.config/mercury/projects.tsv" MTEST_PROJECTS="$LC/projects" "$@"; }
 before="$(snapshot "$HL")"
 out="$(legacy "$TEST_SHELL" "$MERC" --select 0 --dry-run 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && printf '%s' "$out" | grep -q 'mercury migrate layout --dry-run' && [ "$(snapshot "$HL")" = "$before" ] && ok B12-legacy-dry-run-routes-to-migration || no B12-legacy-dry-run-routes-to-migration "$out"
@@ -359,9 +359,9 @@ if command -v tmux >/dev/null 2>&1; then
   tm() { env $UNSET_MERCURY "$REAL_TMUX" -S "$SOCK" -f /dev/null "$@"; }
   rlaunch() { env $UNSET_MERCURY -u TMUX -u TMUX_PANE LC_ALL=C LANG=C HOME="$RH" USER=tester TMPDIR="$RT/tmp" SHELL=/bin/bash PATH="$RH/.local/bin:$PATH" \
     MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1 MERCURY_PROJECTS_FILE="$RT/none.tsv" \
-    MERCURY_CLAUDE_BIN="$RT/agent" MERCURY_JAIHARNESS_BIN="$RT/agent" MERCURY_LIVE_BIN="$RT/agent" MERCURY_ATTACH=0 MERCURY_LAUNCH_CLAIM_WAIT_SECONDS=1 "$TEST_SHELL" "$MERC" "$@"; }
-  wait_caps() { local w=0; while [ "$w" -lt 200 ]; do [ -f "$RT/cap/claude-code.env" ] && [ -f "$RT/cap/jaiharness.env" ] && [ -f "$RT/cap/live.env" ] && return 0; sleep 0.05; w=$((w+1)); done; return 1; }
-  # jaiharness: poison a pre-existing server; provisional launches must mask both aliases in new windows too.
+    MERCURY_CLAUDE_BIN="$RT/agent" MERCURY_SYMI_BIN="$RT/agent" MERCURY_LIVE_BIN="$RT/agent" MERCURY_ATTACH=0 MERCURY_LAUNCH_CLAIM_WAIT_SECONDS=1 "$TEST_SHELL" "$MERC" "$@"; }
+  wait_caps() { local w=0; while [ "$w" -lt 200 ]; do [ -f "$RT/cap/claude-code.env" ] && [ -f "$RT/cap/symi.env" ] && [ -f "$RT/cap/live.env" ] && return 0; sleep 0.05; w=$((w+1)); done; return 1; }
+  # symi: poison a pre-existing server; provisional launches must mask both aliases in new windows too.
   tm new-session -d -s unrelated 'sleep 60'
   tm set-option -g default-shell /bin/bash
   tm set-environment -g MERCURY_PROJECT /stale/server-repo
@@ -370,7 +370,7 @@ if command -v tmux >/dev/null 2>&1; then
   rid="$(sed -n 's/^mercury: new project id=\([^ ]*\).*/\1/p' "$RT/launch.log" | head -n 1)"; RC="$RHR/projects/$rid"
   if [ "$rc" -eq 0 ] && [ -n "$rid" ] && wait_caps; then
     grep -qx "MERCURY_COLLAB=$RC" "$RT/cap/claude-code.env" && grep -qx "MERCURY_PROJECT_ID=$rid" "$RT/cap/claude-code.env" && grep -qx 'MERCURY_FIRST_CONTACT=1' "$RT/cap/claude-code.env" && ! grep -q '^MERCURY_PROJECT=' "$RT/cap/claude-code.env" \
-      && grep -qx "MERCURY_COLLAB=$RC" "$RT/cap/jaiharness.env" && grep -qx "MERCURY_COLLAB=$RC" "$RT/cap/live.env" && grep -qx "MERCURY_LIVE_DIR=$RC/state/live" "$RT/cap/live.env" \
+      && grep -qx "MERCURY_COLLAB=$RC" "$RT/cap/symi.env" && grep -qx "MERCURY_COLLAB=$RC" "$RT/cap/live.env" && grep -qx "MERCURY_LIVE_DIR=$RC/state/live" "$RT/cap/live.env" \
       && ok B20-real-tmux-panes-and-coordinator-bound-to-permanent-collab || no B20-real-tmux-panes-and-coordinator-bound-to-permanent-collab "$(grep 'MERCURY_COLLAB\|MERCURY_PROJECT_ID' "$RT/cap/claude-code.env" "$RT/cap/live.env" | tr '\n' ' ' | cut -c1-240)"
     [ "$(tm show-environment -t "=mercury-$rid" MERCURY_COLLAB 2>/dev/null)" = "MERCURY_COLLAB=$RC" ] && [ "$(tm show-environment -t "=mercury-$rid" MERCURY_PROJECT_ID 2>/dev/null)" = "MERCURY_PROJECT_ID=$rid" ] \
       && [ "$(tm display -p -t "=mercury-$rid:agents.0" '#{pane_current_path}' 2>/dev/null)" = "$RC" ] \
@@ -379,12 +379,12 @@ if command -v tmux >/dev/null 2>&1; then
     w=0; while [ ! -f "$RT/cap/window.env" ] && [ "$w" -lt 100 ]; do sleep 0.05; w=$((w+1)); done
     if [ -f "$RT/cap/window.env" ] && grep -Fxq "MERCURY_COLLAB=$RC" "$RT/cap/window.env" && grep -Fxq "MERCURY_PROJECT_ID=$rid" "$RT/cap/window.env" &&
        ! grep -Eq '^MERCURY_(PROJECT|PROJECT_BRIEF|REPO)=.+' "$RT/cap/window.env" &&
-       ! grep -Eq '^MERCURY_(PROJECT|PROJECT_BRIEF)=' "$RT/cap/claude-code.env" "$RT/cap/jaiharness.env" "$RT/cap/live.env" &&
+       ! grep -Eq '^MERCURY_(PROJECT|PROJECT_BRIEF)=' "$RT/cap/claude-code.env" "$RT/cap/symi.env" "$RT/cap/live.env" &&
        [ "$(tm show-environment -g MERCURY_PROJECT)" = 'MERCURY_PROJECT=/stale/server-repo' ] &&
        [ "$(tm show-environment -g MERCURY_PROJECT_BRIEF)" = 'MERCURY_PROJECT_BRIEF=/stale/server-brief' ]; then
       ok B20-provisional-new-window-masks-aliases-and-preserves-server
     else no B20-provisional-new-window-masks-aliases-and-preserves-server "$(cat "$RT/cap/window.env" 2>/dev/null)"; fi
-    penv=(); while IFS= read -r l; do penv+=("$l"); done < "$RT/cap/jaiharness.env"
+    penv=(); while IFS= read -r l; do penv+=("$l"); done < "$RT/cap/symi.env"
     out="$(env $UNSET_MERCURY HOME="$RH" USER=tester TMPDIR="$RT/tmp" PATH="$RH/.local/bin:$PATH" MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1 MERCURY_PROJECTS_FILE="$RT/none.tsv" ${penv[@]+"${penv[@]}"} "$TEST_SHELL" "$MERC" add-project "Real Twenty" "$RT/repo" 2>&1)"; rc=$?
     who="$(env $UNSET_MERCURY HOME="$RH" USER=tester TMPDIR="$RT/tmp" PATH="$RH/.local/bin:$PATH" MERCURY_DISABLE_LOCAL_PROFILE=1 ${penv[@]+"${penv[@]}"} "$TEST_SHELL" "$MERC" whoami 2>&1)"
     [ "$rc" -eq 0 ] && [ "$(rf "$RC" state)" = ready ] && [ "$(rf "$RC" project_name)" = "Real Twenty" ] && [ "$(field "$who" record_state)" = ready ] && [ "$(field "$who" repo)" = "$RT/repo" ] && tm has-session -t "=mercury-$rid" 2>/dev/null \
@@ -395,7 +395,7 @@ else
   printf 'SKIP B20-real-tmux (no tmux on PATH)\n'
 fi
 
-# ---- B21 (jaiharness R1): a NEW project has no prior native conversation - a native --resume/--fork-session in
+# ---- B21 (symi R1): a NEW project has no prior native conversation - a native --resume/--fork-session in
 # MERCURY_CLAUDE_FLAGS is refused BEFORE the allocation and before any tmux call, even when the planned generated id
 # collides with an existing record whose ledger knows the id (the allocated id would differ); a returning project's
 # same-record resume still proceeds; the bare collision path still allocates the -2 id ----
@@ -423,7 +423,7 @@ LENV=("MERCURY_CLAUDE_FLAGS=--resume $U2"); launch b21h --select 3; rc2=$?; LENV
 [ "$rc" -eq 0 ] && [ "$rc2" -eq 0 ] && pane_argv b21h 1 | grep -qx -- "$U2" && [ "$(pane_env b21h 1 MERCURY_PROJECT_ID)" = alpha ] \
   && ok B21-returning-project-same-record-resume-still-proceeds || no B21-returning-project-same-record-resume-still-proceeds "rc=$rc rc2=$rc2 $(tail -n 1 "$WORK/b21h.out" | cut -c1-140)"
 
-# ---- B22-B25 (jaiharness R2): a failed record publication after the dossier copy was placed restores the collab byte-for-byte
+# ---- B22-B25 (symi R2): a failed record publication after the dossier copy was placed restores the collab byte-for-byte
 # (only the transaction's own unchanged addition is removed) so a retry succeeds; an identical leftover copy is reused
 # (plan and confirm agree); a different existing copy is a conflict for plan AND confirm, never overwritten ----
 PSHIM="$WORK/perlshim"; mkdir -p "$PSHIM"; printf '#!/usr/bin/env bash\ncase "${2:-}" in *"mercury: finalize:"*) : > "${MTEST_GATE_HIT:?}"; exit 73 ;; esac\nexec %s "$@"\n' "$(command -v perl)" > "$PSHIM/perl"; chmod +x "$PSHIM/perl"
@@ -461,7 +461,7 @@ out2="$(in_pane b26 2 "$TEST_SHELL" "$MERC" import "$WORK/d-26.md" 2>&1)"; rc2=$
 [ -f "$WORK/gate26" ] && [ "$rc" -ne 0 ] && [ "$rc2" -eq 0 ] && [ "$(rf "$C26" state)" = ready ] && [ "$(rf "$C26" project_id)" = "$id26" ] && cmp -s "$C26/imports/$id26-dossier.md" "$WORK/d-26.md" \
   && ok B26-bound-session-failed-import-retries-from-the-peer-pane || no B26-bound-session-failed-import-retries-from-the-peer-pane "rc=$rc rc2=$rc2 $(printf '%s' "$out2" | tail -n 1 | cut -c1-140)"
 
-# ---- B27/B28 (jaiharness RC1): an edit or a replacement of the public dossier copy that arrives at the moment the publication
+# ---- B27/B28 (symi RC1): an edit or a replacement of the public dossier copy that arrives at the moment the publication
 # fails is never lost - nothing ever checks-then-deletes that public name; the changed copy is retained, the retry reports it
 # as a conflict (plan and confirm alike) and a moved-away copy lets the retry proceed ----
 LSHIM="$WORK/lateshim"; mkdir -p "$LSHIM"

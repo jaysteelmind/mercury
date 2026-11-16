@@ -424,7 +424,7 @@ check_queue_file() {
 
 check_queues() {
   local agent file lock age
-  for agent in claude-code jaiharness; do
+  for agent in claude-code symi; do
     file="$LIVE_DIR/queued-$agent.prompts"
     if [ -e "$file" ]; then
       check_queue_file "$agent" "$file"
@@ -481,7 +481,7 @@ BATON_EOF
       ;;
   esac
   case "$to" in
-    claude-code|jaiharness) ;;
+    claude-code|symi) ;;
     *)
       emit PASS baton.delivery "baton addressed to=$to (not an agent)"
       return
@@ -679,38 +679,46 @@ check_launch_deps() {
   fi
 }
 
-# 2026-10-29 — protocol_version: 1: the jaiharness CLI and its configured model server.
+# 2026-10-29 — protocol_version: 1: the symi CLI and its configured model server.
 # Static and cheap: the version comes from the installed CLI and the model check only lists the
-# server's models (no generation). `mercury jaiharness model` runs a real one-line request.
-check_jaiharness() {
-  local version settings endpoint model body
-  if ! command -v jaiharness >/dev/null 2>&1; then
-    emit WARN deps.jaiharness "not found on PATH — 'mercury' runs the jaiharness CLI in its second pane; install it, then 'mercury jaiharness check'"
+# server's models (no generation). `mercury symi model` runs a real one-line request.
+check_symi() {
+  local version settings endpoint model sized body
+  if ! command -v symi >/dev/null 2>&1; then
+    emit WARN deps.symi "not found on PATH — 'mercury' runs the symi CLI in its second pane; install it, then 'mercury symi check'"
     return 0
   fi
-  version="$(jaiharness --version 2>/dev/null | head -n 1)" || version=""
-  emit PASS deps.jaiharness "found=$(command -v jaiharness) version=${version:-unknown}"
-  settings="${JAI_HOME:-$HOME/.jai}/settings.yaml"
-  [ -f "$settings" ] || { emit WARN jaiharness.model "no $settings — select a provider and model with 'jaiharness setup'"; return 0; }
+  version="$(symi --version 2>/dev/null | head -n 1)" || version=""
+  emit PASS deps.symi "found=$(command -v symi) version=${version:-unknown}"
+  settings="${SYMI_HOME:-${JAI_HOME:-$HOME/.symi-jai}}/settings.yaml"
+  [ -f "$settings" ] || { emit WARN symi.model "no $settings — configure a provider and model in symi web Settings"; return 0; }
   # agent-default-model names provider+model; llm-pi-ai.providers.<provider>.baseURL is its endpoint.
-  read -r endpoint model < <(perl -ne '
+  read -r endpoint model sized < <(perl -ne '
     s/\s+#.*$//; s/\s+$//; next unless length;
     my ($ind) = /^( *)/; $ind = length $ind;
     if ($ind == 0) { ($top) = /^([^:]+):/; $prov = ""; next }
     if ($top eq "agent-default-model") { $dp = $1 if /^\s+provider:\s*["\x27]?([^"\x27]+)/; $dm = $1 if /^\s+model:\s*["\x27]?([^"\x27]+)/ }
-    if ($top eq "llm-pi-ai") { $prov = $1 if $ind == 4 && /^\s+([^:\s]+):\s*$/; $url{$prov} = $1 if $ind == 6 && /^\s+baseURL:\s*["\x27]?([^"\x27\s]+)/ }
-    END { print(($dp && $url{$dp} ? $url{$dp} : "-"), " ", ($dm // "-"), "\n") }
-  ' "$settings" 2>/dev/null || printf -- '- -\n')
+    if ($top eq "llm-pi-ai") { $prov = $1 if $ind == 4 && /^\s+([^:\s]+):\s*$/; $url{$prov} = $1 if $ind == 6 && /^\s+baseURL:\s*["\x27]?([^"\x27\s]+)/;
+      # Output capacity is never guessed for a hand-declared model: without maxTokens on the model (or the
+      # route defaultMaxTokens) the route fails configuration and every send reports NO_ADAPTER.
+      $cur = $1 if $ind == 8 && /^\s+- id:\s*["\x27]?([^"\x27\s]+)/;
+      $max{"$prov\t$cur"} = 1 if $ind == 10 && /^\s+maxTokens:\s*\d/; $max{"$prov\t*"} = 1 if $ind == 6 && /^\s+defaultMaxTokens:\s*\d/ }
+    END { print(($dp && $url{$dp} ? $url{$dp} : "-"), " ", ($dm // "-"), " ", (($dp && ($max{"$dp\t$dm"} || $max{"$dp\t*"})) ? 1 : 0), "\n") }
+  ' "$settings" 2>/dev/null || printf -- '- - 0\n')
   if [ "${endpoint:--}" = - ] || [ "${model:--}" = - ]; then
-    emit WARN jaiharness.model "no default model endpoint in $settings — select one with 'jaiharness setup'"
+    emit WARN symi.model "no default model endpoint in $settings — configure one in symi web Settings"
     return 0
   fi
-  if ! body="$(curl -fsS --max-time "${MERCURY_JAIHARNESS_MODEL_TIMEOUT:-5}" "${endpoint%/}/models" 2>/dev/null)"; then
-    emit WARN jaiharness.model "model server unreachable endpoint=$endpoint model=$model — start or reconnect the server, then 'mercury jaiharness model'"
+  if [ "${sized:-0}" != 1 ]; then
+    emit WARN symi.model "endpoint=$endpoint model=$model declares no maxTokens (nor the route defaultMaxTokens) in $settings — symi refuses the route and every send fails with NO_ADAPTER; add maxTokens to the model entry"
+    return 0
+  fi
+  if ! body="$(curl -fsS --max-time "${MERCURY_SYMI_MODEL_TIMEOUT:-5}" "${endpoint%/}/models" 2>/dev/null)"; then
+    emit WARN symi.model "model server unreachable endpoint=$endpoint model=$model — start or reconnect the server, then 'mercury symi model'"
   elif printf '%s' "$body" | grep -Fq "\"$model\""; then
-    emit PASS jaiharness.model "endpoint=$endpoint model=$model listed"
+    emit PASS symi.model "endpoint=$endpoint model=$model listed"
   else
-    emit WARN jaiharness.model "endpoint=$endpoint does not list model=$model"
+    emit WARN symi.model "endpoint=$endpoint does not list model=$model"
   fi
 }
 
@@ -737,7 +745,7 @@ check_command_on_path() {
 
 check_environment() {
   check_launch_deps
-  check_jaiharness
+  check_symi
   check_command_on_path
 }
 

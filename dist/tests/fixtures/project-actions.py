@@ -10,7 +10,7 @@ def check(name,ok,detail=''):
 with tempfile.TemporaryDirectory(prefix='mercury-actions-') as temp:
  h=Path(temp);home=h/'.mercury';repo=h/'repository';repo.mkdir();(repo/'precious').write_bytes(b'preserve\x00exactly')
  tools=h/'tools';tools.mkdir()
- for name,body in [('tmux','exit 1'),('claude','exit 0'),('jaiharness','exit 0')]:
+ for name,body in [('tmux','exit 1'),('claude','exit 0'),('symi','exit 0')]:
   p=tools/name;p.write_text('#!/bin/sh\n'+body+'\n');p.chmod(0o755)
  env=dict(HOME=temp,PATH=str(tools)+':/usr/bin:/bin',SHELL='/bin/bash',LANG='C.UTF-8',TERM='xterm-256color',MERCURY_DISABLE_LOCAL_PROFILE='1',MERCURY_TELEMETRY_DISABLE='1')
  def run(*args,extra=None,cwd=None):return subprocess.run(['bash',str(src/'bin/mercury'),*args],env={**env,**(extra or {})},capture_output=True,text=True,timeout=20,cwd=cwd)

@@ -27,7 +27,7 @@ def tree(root):
 with tempfile.TemporaryDirectory(prefix='mercury-ssh-') as temp:
     t = Path(temp); user = subprocess.run(['id', '-un'], capture_output=True, text=True).stdout.strip()
     tools = t / 'tools'; tools.mkdir()
-    for name in ('tmux', 'claude', 'jaiharness'):
+    for name in ('tmux', 'claude', 'symi'):
         p = tools / name; p.write_text('#!/bin/sh\nexit 97\n'); p.chmod(0o755)
     if os.environ.get('MERCURY_TEST_OLDBASH'): (tools / 'bash').symlink_to(os.environ['MERCURY_TEST_OLDBASH'])
     bash = str(tools / 'bash') if (tools / 'bash').exists() else 'bash'
@@ -643,7 +643,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-ssh-') as temp:
         # ---- launcher integration: menu Import -> another Mercury computer | dossier; menu-time responder ----
         noag = t / 'tools-noagents'; noag.mkdir()
         for entry in tools.iterdir():
-            if entry.name not in ('claude', 'jaiharness'): (noag / entry.name).symlink_to(entry)
+            if entry.name not in ('claude', 'symi'): (noag / entry.name).symlink_to(entry)
         def silent(port, wait=1.0):
             q = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); q.settimeout(wait); q.sendto(b'MERCURY-DISCOVER 1 probe1234'.ljust(512), ('127.0.0.1', port))
             try: q.recvfrom(2048); got = True
@@ -698,7 +698,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-ssh-') as temp:
             for entry in noag.iterdir():
                 if entry.name != 'tmux': (slow / entry.name).symlink_to(os.readlink(entry) if entry.is_symlink() else entry)
             (slow / 'tmux').write_text('#!/bin/sh\nsleep 20\nexit 97\n'); (slow / 'tmux').chmod(0o755)
-            term = Term(extra_env={**launcher, 'PATH': str(slow) + ':/usr/bin:/bin', 'MERCURY_CLAUDE_BIN': '/bin/true', 'MERCURY_JAIHARNESS_BIN': '/bin/true'})
+            term = Term(extra_env={**launcher, 'PATH': str(slow) + ':/usr/bin:/bin', 'MERCURY_CLAUDE_BIN': '/bin/true', 'MERCURY_SYMI_BIN': '/bin/true'})
             term.until('Number [')
             check('menu answers before a project is opened', wait_reply(pb))
             term.send(b'3\r'); time.sleep(3)
@@ -724,7 +724,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-ssh-') as temp:
         for operation in ('install', 'replace'):
             pid = 'audit-f5-' + operation; dest_repo = homes['bob'] / 'projects' / pid; dest_collab = bh / 'projects' / pid
             audit_store = t / ('audit-store-' + operation); claude_home = t / ('claude-home-' + operation); external_inbox = t / ('inbox-' + operation)
-            (external_inbox / 'jaiharness').mkdir(parents=True)
+            (external_inbox / 'symi').mkdir(parents=True)
             bindings = dict(MERCURY_AUDIT_STORE=str(audit_store), CLAUDE_CONFIG_DIR=str(claude_home), MERCURY_INBOX_DIR=str(external_inbox))
             def aud(*args):
                 r = mercury('bob', 'audit', *args, extra=bindings); assert r.returncode == 0, (r.stdout, r.stderr); return r
@@ -743,7 +743,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-ssh-') as temp:
                 r = mercury('bob', 'add-project', pid, str(dest_repo), extra=dict(bindings, MERCURY_AUDIT_STORE=str(t / 'previous-project-store'))); assert r.returncode == 0, r.stderr
             tr(dest_repo, 'older', 'F5-PRIOR-' + operation); aud('disable')
             secrets = ['F5-SSH-SECRET-' + operation + '-' + part for part in ('new', 'append', 'collab', 'inbox')]
-            tr(dest_repo, 'off', secrets[0]); tr(dest_repo, 'older', secrets[1]); tr(dest_collab, 'collab-old', secrets[2]); (external_inbox / 'jaiharness/old.md').write_text(secrets[3] + '\n')
+            tr(dest_repo, 'off', secrets[0]); tr(dest_repo, 'older', secrets[1]); tr(dest_collab, 'collab-old', secrets[2]); (external_inbox / 'symi/old.md').write_text(secrets[3] + '\n')
             aud('enable')
             w = Worker(**bindings)
             try:

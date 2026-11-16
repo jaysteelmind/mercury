@@ -9,7 +9,7 @@ pass=0 fail=0
 ok() { printf 'PASS %s\n' "$1"; pass=$((pass+1)); }
 no() { printf 'FAIL %s %s\n' "$1" "${2:-}"; fail=$((fail+1)); }
 snapshot() { (cd "$1" && find . -print | LC_ALL=C sort | while IFS= read -r p; do printf '%s ' "$p"; if [ -L "$p" ]; then readlink "$p"; elif [ -f "$p" ]; then cksum < "$p"; else echo directory; fi; done) | cksum; }
-base() { env -i HOME="$H" PATH="$H/.local/bin:$PATH" TMPDIR="$WORK/tmp" USER=tester MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1 MERCURY_ATTACH=0 MERCURY_CLAUDE_BIN=/bin/true MERCURY_JAIHARNESS_BIN=/bin/true MERCURY_LIVE_BIN=/bin/true MERCURY_INIT_BIN="$H/.local/bin/init-probe" CALLS="$WORK/calls" "$@"; }
+base() { env -i HOME="$H" PATH="$H/.local/bin:$PATH" TMPDIR="$WORK/tmp" USER=tester MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1 MERCURY_ATTACH=0 MERCURY_CLAUDE_BIN=/bin/true MERCURY_SYMI_BIN=/bin/true MERCURY_LIVE_BIN=/bin/true MERCURY_INIT_BIN="$H/.local/bin/init-probe" CALLS="$WORK/calls" "$@"; }
 for kind in missing legacy file broken-link; do
  H="$WORK/$kind home"; mkdir -p "$H/.local/bin"
  for stub in tmux init-probe; do printf '#!/usr/bin/env bash\nprintf "CHILD %%s\\n" "$0 $*" >> "$CALLS"\nexit 99\n' > "$H/.local/bin/$stub"; chmod +x "$H/.local/bin/$stub"; done

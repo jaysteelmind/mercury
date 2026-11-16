@@ -3,23 +3,23 @@
 # 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric menu selector alignment.
 # 2026-09-18 — protocol_version: 1: record-based operational fixtures
 # 2026-09-18 — protocol_version: 1: S6b shared-default fixture/documentation alignment.
-# 2026-09-11 — protocol_version: 1 (revision 2 after jaiharness.s2.validation.md B1-B4)
+# 2026-09-11 — protocol_version: 1 (revision 2 after symi.s2.validation.md B1-B4)
 # S2 persistent project identity (20260827-project-home-layout S2, continued under 20260909-easy-updates):
 # the launcher gives both agents ONE identity line (Claude every turn through `--append-system-prompt`, composed
-# AFTER the Operator's own append text and never replacing it; jaiharness, whose CLI has no instruction flag, at
-# the head of a private one-line launch prompt <collab>/state/live/launch-prompt.jaiharness that the coordinator
+# AFTER the Operator's own append text and never replacing it; symi, whose CLI has no instruction flag, at
+# the head of a private one-line launch prompt <collab>/state/live/launch-prompt.symi that the coordinator
 # types, while its pane gets only the Operator's flags + `--cwd <repo>`); the same line reaches the coordinator (LIVE_CMD), the pane
 # environments and the headers of wake files / current-task.md / recall packet FILES; `mercury memory`
 # delegates; Claude conversations are minted (`--session-id`) and recorded per collab so a native
-# `--resume` of a conversation not recorded for this project is refused, as is a jaiharness `--session`; a
-# jaiharness question takeover is never typed into by the coordinator; `mercury whoami` reads the mutable
+# `--resume` of a conversation not recorded for this project is refused, as is a symi `--session`; a
+# symi question takeover is never typed into by the coordinator; `mercury whoami` reads the mutable
 # project record at use time under immutable-binding validation.
 # Hermetic: temp HOME, workspaces scaffolded by the real initializer, a tmux SHIM and agent STUBS on the
 # tool's own PATH, the coordinator function region sourced like the FSM suites. Never this host's runtime,
-# never a real jaiharness CLI.
+# never a real symi CLI.
 set -uo pipefail
 unset MERCURY_PROJECT MERCURY_REPO MERCURY_COLLAB MERCURY_HOME MERCURY_IDENTITY_LINE MERCURY_IDENTITY_FLAGS \
-  MERCURY_CLAUDE_FLAGS MERCURY_JAIHARNESS_FLAGS MERCURY_CLAUDE_BIN MERCURY_JAIHARNESS_BIN MERCURY_PROJECT_ID
+  MERCURY_CLAUDE_FLAGS MERCURY_SYMI_FLAGS MERCURY_CLAUDE_BIN MERCURY_SYMI_BIN MERCURY_PROJECT_ID
 ROOT="${MERCURY_SOURCE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 MERC="$ROOT/bin/mercury"; LIVE_SRC="${MERCURY_LIVE_SRC:-$ROOT/bin/mercury-live}"
 MEM="${MERCURY_MEMORY_BIN:-$ROOT/bin/mercury-memory}"; SESS="$ROOT/bin/mercury-session"
@@ -42,7 +42,7 @@ done
 : > "$REG"
 
 SELF="$H/.mercury/projects/mercury"   # 2026-09-18 — protocol_version: 1: unified default
-TLOG="$WORK/tmux.log"; TENV="$WORK/tmux.env"; TSK="$WORK/sendkeys.log"; CXLOG="$WORK/jaiharness-calls.log"
+TLOG="$WORK/tmux.log"; TENV="$WORK/tmux.env"; TSK="$WORK/sendkeys.log"; CXLOG="$WORK/symi-calls.log"
 # tmux shim: records calls, the exported MERCURY_* names at new-session time, and send-keys payloads
 cat > "$H/.local/bin/tmux" <<'SHIM'
 #!/usr/bin/env bash
@@ -62,50 +62,50 @@ esac
 exit 0
 SHIM
 chmod +x "$H/.local/bin/tmux"
-# jaiharness stub: the launcher never runs the CLI itself (the pane does, under the tmux shim, which never
+# symi stub: the launcher never runs the CLI itself (the pane does, under the tmux shim, which never
 # executes it) - except `host stop` for the project's own jai home; any call is logged with its argv, one element
 # per line, and its cwd.
-mkdir -p "$WORK/stubs"; JAIHARNESS_STUB="$WORK/stubs/jaiharness"
-cat > "$JAIHARNESS_STUB" <<'STUB'
+mkdir -p "$WORK/stubs"; SYMI_STUB="$WORK/stubs/symi"
+cat > "$SYMI_STUB" <<'STUB'
 #!/usr/bin/env bash
-{ printf 'JAIHARNESS %s\n' "$*"; printf 'CWD:%s\n' "$PWD"; for a in "$@"; do printf 'ARG:%s\n' "$a"; done; } >> "${MTEST_JAIHARNESS_LOG:-/dev/null}"
+{ printf 'SYMI %s\n' "$*"; printf 'CWD:%s\n' "$PWD"; for a in "$@"; do printf 'ARG:%s\n' "$a"; done; } >> "${MTEST_SYMI_LOG:-/dev/null}"
 exit 0
 STUB
-chmod +x "$JAIHARNESS_STUB"
+chmod +x "$SYMI_STUB"
 run() { env -u MERCURY_SESSION -u MERCURY_LIVE_DIR -u MERCURY_LAUNCH_ID -u TMUX \
   HOME="$H" USER=tester TMPDIR="$WORK/tmp" PATH="$H/.local/bin:$PATH" MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" \
   MERCURY_INIT_BIN="$ROOT/bin/mercury-init" MERCURY_LIVE_BIN="$ROOT/bin/mercury-live" MERCURY_PROJECTS_FILE="$REG" \
-  MERCURY_CLAUDE_BIN="${MERCURY_CLAUDE_BIN:-/bin/true}" MERCURY_JAIHARNESS_BIN="${MERCURY_JAIHARNESS_BIN:-$JAIHARNESS_STUB}" MERCURY_ATTACH=0 MERCURY_LAUNCH_CLAIM_WAIT_SECONDS=0 \
-  MTEST_TMUX_LOG="$TLOG" MTEST_TMUX_ENV="$TENV" MTEST_SK="$TSK" MTEST_SK_NUL="$TSK.nul" MTEST_JAIHARNESS_LOG="$CXLOG" "$TEST_SHELL" "$@"; }
+  MERCURY_CLAUDE_BIN="${MERCURY_CLAUDE_BIN:-/bin/true}" MERCURY_SYMI_BIN="${MERCURY_SYMI_BIN:-$SYMI_STUB}" MERCURY_ATTACH=0 MERCURY_LAUNCH_CLAIM_WAIT_SECONDS=0 \
+  MTEST_TMUX_LOG="$TLOG" MTEST_TMUX_ENV="$TENV" MTEST_SK="$TSK" MTEST_SK_NUL="$TSK.nul" MTEST_SYMI_LOG="$CXLOG" "$TEST_SHELL" "$@"; }
 reset_logs() { : > "$TLOG"; : > "$TENV"; : > "$TSK"; : > "$TSK.nul"; : > "$CXLOG"; }
-# NUL-safe decode of pane command N (1 = claude, 2 = jaiharness): the exact argv the pane shell would execute,
+# NUL-safe decode of pane command N (1 = claude, 2 = symi): the exact argv the pane shell would execute,
 # one element per NUL record (newlines are data)
 pane_argv0() { local cmd; cmd="$(python3 -c 'import sys; print(open(sys.argv[1],"rb").read().decode().split("\0")[int(sys.argv[2])-1], end="")' "$TSK.nul" "$1")"; cmd="${cmd#*&& env }"; eval "set -- $cmd"; printf '%s\0' "$@"; }
 # The pane command is `cd <dir> && env <words...>`; the words are %q-quoted for the pane shell, so evaluate
 # them exactly as that shell would and print one argv word per line.
 argv_of() { local cmd="$1"; cmd="${cmd#*&& env }"; eval "set -- $cmd"; printf '%s\n' "$@"; }
-pane_argv() { argv_of "$(sed -n "${1}p" "$TSK")"; }                 # 1 = claude, 2 = jaiharness
+pane_argv() { argv_of "$(sed -n "${1}p" "$TSK")"; }                 # 1 = claude, 2 = symi
 live_argv() { local cmd; cmd="$(sed -n '3p' "$TSK")"; cmd="${cmd#env }"; eval "set -- $cmd"; printf '%s\n' "$@"; }
 word_after() { awk -v f="$1" 'hit{print; exit} $0==f{hit=1}'; }      # FIRST value after a flag word
 last_word_after() { awk -v f="$1" 'hit{v=$0; hit=0} $0==f{hit=1} END{print v}'; }   # LAST value (the effective one)
 assignment() { awk -v k="$1=" 'index($0,k)==1{print substr($0,length(k)+1); exit}'; }
 # Identity assertions below ignore the independently tested trailing credit policy.
 without_credit() { sed '/^MERCURY human-only credit:/d'; }
-# The jaiharness launch prompt written for the launch whose pane commands were captured (its pane env names LIVE_DIR).
-jh_prompt_file() { printf '%s/launch-prompt.jaiharness' "$(pane_argv 2 | assignment MERCURY_LIVE_DIR)"; }
-# jh_check WANT_LINE DIR [FLAG...]: prints `ok` or the first mismatch. The jaiharness pane argv after the launcher is
-# exactly FLAGS (default `tui`) + `--cwd DIR` (no prompt positional); the launch prompt file is mode 600, ONE line (no
+# The symi launch prompt written for the launch whose pane commands were captured (its pane env names LIVE_DIR).
+jh_prompt_file() { printf '%s/launch-prompt.symi' "$(pane_argv 2 | assignment MERCURY_LIVE_DIR)"; }
+# jh_check WANT_LINE DIR [FLAG...]: prints `ok` or the first mismatch. The symi pane argv after the launcher is
+# exactly FLAGS (default `cli`) + `--cwd DIR` (no prompt positional); the launch prompt file is mode 600, ONE line (no
 # CR/LF at all), starts with "WANT_LINE " (or carries no identity line when WANT_LINE is empty), the rest is the
 # startup prompt - the Claude pane's startup prompt with the agent name swapped, newlines folded to spaces - and the
 # human-only credit marker appears exactly once.
 cat > "$WORK/jh_check.py" <<'PY'
 import sys, os, stat
-want, dirp, pf, c_nul, j_nul = sys.argv[1:6]; flags = sys.argv[6:] or ["tui"]
+want, dirp, pf, c_nul, j_nul = sys.argv[1:6]; flags = sys.argv[6:] or ["cli"]
 def fail(m): print(m); sys.exit(0)
 rd = lambda f: open(f, "rb").read().decode().split("\0")[:-1]
 j = rd(j_nul); c = rd(c_nul)
-bins = [i for i, x in enumerate(j) if x.endswith("/jaiharness") and "=" not in x]
-if not bins: fail("no jaiharness launcher in pane argv")
+bins = [i for i, x in enumerate(j) if x.endswith("/symi") and "=" not in x]
+if not bins: fail("no symi launcher in pane argv")
 tail = j[bins[-1]+1:]
 # a project jai home not yet adopted adds `--adopt-home`, always before Mercury's trailing `--cwd DIR`
 if tail not in (flags + ["--cwd", dirp], flags + ["--adopt-home", "--cwd", dirp]): fail("pane-argv-tail=%r want=%r" % (tail, flags + ["--cwd", dirp]))
@@ -121,8 +121,8 @@ else:
     if "MERCURY identity:" in text: fail("identity present with kill switch")
     rest = text
 if not c: fail("no claude pane argv")
-exp = c[-1].replace("You are claude-code in the Mercury collaboration.", "You are jaiharness in the Mercury collaboration.", 1).replace("\n", " ").replace("\r", " ")
-if not rest.startswith("You are jaiharness in the Mercury collaboration. Read "): fail("startup head=%r" % rest[:120])
+exp = c[-1].replace("You are claude-code in the Mercury collaboration.", "You are symi in the Mercury collaboration.", 1).replace("\n", " ").replace("\r", " ")
+if not rest.startswith("You are symi in the Mercury collaboration. Read "): fail("startup head=%r" % rest[:120])
 if rest != exp: fail("startup prompt differs: got=%r want=%r" % (rest[-120:], exp[-120:]))
 n = text.count("MERCURY human-only credit:")
 if n != 1: fail("credit-marker-count=%d" % n)
@@ -142,7 +142,7 @@ expected_line() { # DRYRUN-REPORT LAUNCH_ID
   [ "$(field "$rep" first_contact)" = 1 ] && mode=first-contact
   [ "$(field "$rep" import_mode)" = 1 ] && mode=import
   name="$(field "$rep" project_name)"; [ -n "$name" ] || name='(not yet registered)'
-  repo="$(field "$rep" jaiharness_dir)"; case "$mode" in first-contact|import) repo='(none)' ;; esac; [ -n "$repo" ] || repo='(none)'
+  repo="$(field "$rep" symi_dir)"; case "$mode" in first-contact|import) repo='(none)' ;; esac; [ -n "$repo" ] || repo='(none)'
   pid="$(field "$rep" project_id)"; collab="$(field "$rep" collab)"; app="$(field "$rep" app)"; session="$(field "$rep" session)"
   record='(none)'; [ "$pid" != bootstrap ] && [ -f "$collab/project.md" ] && record="$collab/project.md"
   printf 'MERCURY identity: project_id=%s mode=%s collab=%s app=%s session=%s launch_id=%s record=%s launch_name=%s launch_repo=%s - project name and repo come from the record at use time (mercury whoami); read %s/HANDOFF.md before acting; write only your own shards.' \
@@ -172,7 +172,7 @@ if kind=="claude":
     ok=ok and s.get("env",{}).get("CLAUDE_CODE_SEND_FEEDBACK")=="0" and s.get("env",{}).get("CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY")=="1"
     ok=ok and "DISABLE_FEEDBACK_COMMAND" not in s.get("env",{})
     ok=ok and marker in last("--append-system-prompt") and marker in a[-1]
-elif kind=="jaiharness":
+elif kind=="symi":
     # expected = the launch prompt file: credit exactly once there, never in the pane argv (no prompt positional)
     p=pathlib.Path(expected); text=p.read_text() if p.is_file() else ""
     ok=text.count(marker)==1 and "Continue authorized work" in text and "\n" not in text and p.stat().st_mode & 0o777 == 0o600
@@ -196,11 +196,11 @@ for sel in 2 3 0 1; do
   reset_logs; run "$MERC" --select "$sel" >"$WORK/credit-launch.out" 2>&1; rc=$?
   [ "$rc" -eq 0 ] && ok "credit-selection-$sel-continues" || no "credit-selection-$sel-continues" "rc=$rc"
   credit_check "selection-$sel-claude" 1 claude
-  credit_check "selection-$sel-jaiharness" 2 jaiharness "$(jh_prompt_file)"
+  credit_check "selection-$sel-symi" 2 symi "$(jh_prompt_file)"
 done
 reset_logs; MERCURY_IDENTITY_FLAGS=0 run "$MERC" --select 3 >"$WORK/credit-off.out" 2>&1
 credit_check identity-off-claude 1 claude
-credit_check identity-off-jaiharness 2 jaiharness "$(jh_prompt_file)"
+credit_check identity-off-symi 2 symi "$(jh_prompt_file)"
 settings=$'{"env":{"CLAUDE_CODE_SEND_FEEDBACK":"1","CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY":"0","CREDIT_FIXTURE":"literal $HOME `command`\\nline café"},"permissions":{"allow":["Read"]},"attribution":{"commit":"AI credit","pr":"AI footer"}}'
 printf '%s\n' "$settings" > "$WORK/rA/credit settings.json"
 for flags in "--settings '$settings'" '--settings "credit settings.json"' '--settings="credit settings.json"'; do
@@ -225,7 +225,7 @@ credit_check resume-current-prompt 1 fallback
 printf 'Legacy fixture: stamp every write with your agent name.\n' > "$H/.mercury/projects/alpha/STARTUP.md"
 reset_logs; run "$MERC" --select 3 >/dev/null 2>&1
 credit_check legacy-doc-claude 1 claude
-credit_check legacy-doc-jaiharness 2 jaiharness "$(jh_prompt_file)"
+credit_check legacy-doc-symi 2 symi "$(jh_prompt_file)"
 rm "$H/.mercury/projects/alpha/STARTUP.md"
 docs="$(python3 - "$ROOT" <<'PY'
 from pathlib import Path
@@ -245,13 +245,13 @@ r=Path(sys.argv[1]); paths=[]
 for d in ['bin','templates','tests','packaging']:
  paths.extend(p for p in (r/d).rglob('*') if p.is_file() and 'older-initializers' not in p.parts)
 paths.extend(r/n for n in ['install.sh','STARTUP.md','PROTOCOL.md','README.md'] if (r/n).is_file())
-signature=re.compile(r'(?:jaiharness|claude-code)\s*(?:—|-|at)\s*20\d\d-\d\d-\d\d|author:\s*(?:jaiharness|claude-code)',re.I)
+signature=re.compile(r'(?:symi|claude-code)\s*(?:—|-|at)\s*20\d\d-\d\d-\d\d|author:\s*(?:symi|claude-code)',re.I)
 for p in paths:
  try: lines=p.read_text().splitlines()
  except UnicodeError: continue
  for i,line in enumerate(lines,1):
   if line.lstrip().startswith(('#','<!--')) and signature.search(line): print(f'{p}:{i}')
-  if p.suffix=='.md' and re.match(r'author:\s*(?:jaiharness|claude-code)\s*$',line,re.I): print(f'{p}:{i}')
+  if p.suffix=='.md' and re.match(r'author:\s*(?:symi|claude-code)\s*$',line,re.I): print(f'{p}:{i}')
 PY
 )"
 [ -z "$signatures" ] && ok credit-no-maintained-product-signatures || no credit-no-maintained-product-signatures "$signatures"
@@ -269,8 +269,8 @@ for sel in 2 3 0 1; do
   want="$(expected_line "$rep" "$(launch_id_of)")"
   cl="$(pane_argv 1 | last_word_after --append-system-prompt)"
   [ "$cl" = "$want" ] && ok "S2-1-$tag-claude-append-system-prompt" || no "S2-1-$tag-claude-append-system-prompt" "got=[$cl] want=[$want]"
-  jh="$(jh_check "$want" "$(field "$rep" jaiharness_dir)")"
-  [ "$jh" = ok ] && ok "S2-1-$tag-jaiharness-cwd-and-launch-prompt" || no "S2-1-$tag-jaiharness-cwd-and-launch-prompt" "$jh"
+  jh="$(jh_check "$want" "$(field "$rep" symi_dir)")"
+  [ "$jh" = ok ] && ok "S2-1-$tag-symi-cwd-and-launch-prompt" || no "S2-1-$tag-symi-cwd-and-launch-prompt" "$jh"
   [ "$(live_argv | assignment MERCURY_IDENTITY_LINE)" = "$want" ] && ok "S2-1-$tag-live-cmd-carries-line" || no "S2-1-$tag-live-cmd-carries-line" "$(sed -n 3p "$TSK" | cut -c1-200)"
   { [ "$(pane_argv 1 | assignment MERCURY_IDENTITY_LINE)" = "$want" ] && [ "$(pane_argv 2 | assignment MERCURY_IDENTITY_LINE)" = "$want" ]; } \
     && ok "S2-1-$tag-pane-env-carries-line" || no "S2-1-$tag-pane-env-carries-line"
@@ -279,7 +279,7 @@ for sel in 2 3 0 1; do
 done
 unset MERCURY_PROJECT_LABEL
 reset_logs; run "$MERC" --select 3 >/dev/null 2>&1
-! grep '^JAIHARNESS ' "$CXLOG" | grep -vqx 'JAIHARNESS host stop' && [ -s "$TSK" ] && ok S2-1-launcher-never-runs-jaiharness-itself || no S2-1-launcher-never-runs-jaiharness-itself "$(head -n 3 "$CXLOG")"
+! grep '^SYMI ' "$CXLOG" | grep -vqx 'SYMI host stop' && [ -s "$TSK" ] && ok S2-1-launcher-never-runs-symi-itself || no S2-1-launcher-never-runs-symi-itself "$(head -n 3 "$CXLOG")"
 reset_logs; MERCURY_IDENTITY_LINE='STALE inherited line' run "$MERC" --select 3 >/dev/null 2>&1
 rep="$(dry 3)"; want="$(expected_line "$rep" "$(launch_id_of)")"
 { [ "$(pane_argv 1 | last_word_after --append-system-prompt)" = "$want" ] && ! grep -q 'STALE inherited' "$TSK" && ! grep -q '^MERCURY_IDENTITY_LINE$' "$TENV"; } \
@@ -287,23 +287,23 @@ rep="$(dry 3)"; want="$(expected_line "$rep" "$(launch_id_of)")"
 
 # ---- S2-2: kill switch; explicit autonomy-flag overrides keep the identity; the launch phrase is intact ----
 reset_logs; MERCURY_IDENTITY_FLAGS=0 run "$MERC" --select 3 >/dev/null 2>&1
-jh="$(jh_check "" "$(field "$(dry 3)" jaiharness_dir)")"
+jh="$(jh_check "" "$(field "$(dry 3)" symi_dir)")"
 { ! pane_argv 1 | grep -q '^MERCURY identity:'; } && [ "$jh" = ok ] \
   && ok S2-2-kill-switch-removes-identity-only || no S2-2-kill-switch-removes-identity-only "$jh"
 [ "$(live_argv | assignment MERCURY_IDENTITY_LINE)" = "" ] && ok S2-2-kill-switch-empty-live-line || no S2-2-kill-switch-empty-live-line
-reset_logs; MERCURY_CLAUDE_FLAGS='--model fixture-model' MERCURY_JAIHARNESS_FLAGS='tui --model fixture-model' run "$MERC" --select 3 >/dev/null 2>&1
+reset_logs; MERCURY_CLAUDE_FLAGS='--model fixture-model' MERCURY_SYMI_FLAGS='cli --model fixture-model' run "$MERC" --select 3 >/dev/null 2>&1
 rep="$(dry 3)"; want="$(expected_line "$rep" "$(launch_id_of)")"
 { pane_argv 1 | grep -q '^--model$' && [ "$(pane_argv 1 | last_word_after --append-system-prompt)" = "$want" ] && ! pane_argv 1 | grep -q 'dangerously-skip-permissions'; } \
   && ok S2-2-claude-override-keeps-identity || no S2-2-claude-override-keeps-identity "$(sed -n 1p "$TSK" | cut -c1-220)"
-jh="$(jh_check "$want" "$(field "$rep" jaiharness_dir)" tui --model fixture-model)"
-[ "$jh" = ok ] && ok S2-2-jaiharness-override-keeps-identity || no S2-2-jaiharness-override-keeps-identity "$jh"
+jh="$(jh_check "$want" "$(field "$rep" symi_dir)" cli --model fixture-model)"
+[ "$jh" = ok ] && ok S2-2-symi-override-keeps-identity || no S2-2-symi-override-keeps-identity "$jh"
 reset_logs; run "$MERC" --select 3 >/dev/null 2>&1
 rep="$(dry 3)"; want="$(expected_line "$rep" "$(launch_id_of)")"
 lastc="$(pane_argv 1 | tail -n 1)"; lastx="$(cat "$(jh_prompt_file)" 2>/dev/null)"; lastx="${lastx#"$want "}"
 case "$lastc" in "You are claude-code in the Mercury collaboration. Read "*" in full and follow it before doing anything else."*) c_ok=1 ;; *) c_ok=0 ;; esac
-case "$lastx" in "You are jaiharness in the Mercury collaboration. Read "*" in full and follow it before doing anything else."*) x_ok=1 ;; *) x_ok=0 ;; esac
-[ "$(pane_argv 2 | tail -n 1)" = "$(field "$rep" jaiharness_dir)" ] || x_ok=0   # no prompt positional in the pane argv
-[ "$c_ok" = 1 ] && [ "$x_ok" = 1 ] && ok S2-2-launch-phrase-intact-and-last || no S2-2-launch-phrase-intact-and-last "claude=[$lastc] jaiharness=[$(printf '%s' "$lastx" | cut -c1-160)]"
+case "$lastx" in "You are symi in the Mercury collaboration. Read "*" in full and follow it before doing anything else."*) x_ok=1 ;; *) x_ok=0 ;; esac
+[ "$(pane_argv 2 | tail -n 1)" = "$(field "$rep" symi_dir)" ] || x_ok=0   # no prompt positional in the pane argv
+[ "$c_ok" = 1 ] && [ "$x_ok" = 1 ] && ok S2-2-launch-phrase-intact-and-last || no S2-2-launch-phrase-intact-and-last "claude=[$lastc] symi=[$(printf '%s' "$lastx" | cut -c1-160)]"
 
 # ---- S2-3: the Operator's own Claude instructions are preserved and Mercury's line is appended ONCE ----
 # (B1) the Operator's own --append-system-prompt for Claude is preserved the same way
@@ -320,11 +320,11 @@ FUNCS="$WORK/live-functions.sh"
 awk 'index($0, "case \"${1:-run}\"")==1 { exit } { print }' "$LIVE_SRC" | sed 's/^set -euo pipefail/# neutralized for hermetic sourcing/' > "$FUNCS"
 hdr_out="$( cd "$WORK" && env -i HOME="$H" PATH="$PATH" MERCURY_HOME="$H/.mercury/projects/alpha" MERCURY_COLLAB="$H/.mercury/projects/alpha" MERCURY_LIVE_DIR="$WORK/live" \
   MERCURY_MEMORY_BIN="$MEM" MERCURY_MEMORY_RECALL_ON_TASK=1 MERCURY_IDENTITY_LINE="$LINE" bash -c '
-    set -u; source "$1" >/dev/null 2>&1; mkdir -p "$LIVE_DIR" "$COLLAB/state/inbox/jaiharness"
+    set -u; source "$1" >/dev/null 2>&1; mkdir -p "$LIVE_DIR" "$COLLAB/state/inbox/symi"
     m_emit() { :; }
-    f="$(write_inbox_prompt_file jaiharness fixture-label "wake body" handoff -)"; printf "INBOX %s\n" "$f"
-    printf "task_id: fx\nfrom: claude-code\nto: jaiharness\nstatus: ready\nupdated: 2026-01-01T00:00:00Z\n" > "$COLLAB/HANDOFF.md"
-    c="$(write_task_brief claude-code jaiharness "fixture summary" presence 0 1:2)"; printf "TASK %s\n" "$c"
+    f="$(write_inbox_prompt_file symi fixture-label "wake body" handoff -)"; printf "INBOX %s\n" "$f"
+    printf "task_id: fx\nfrom: claude-code\nto: symi\nstatus: ready\nupdated: 2026-01-01T00:00:00Z\n" > "$COLLAB/HANDOFF.md"
+    c="$(write_task_brief claude-code symi "fixture summary" presence 0 1:2)"; printf "TASK %s\n" "$c"
   ' _ "$FUNCS" 2>&1)"
 inbox="$(printf '%s\n' "$hdr_out" | sed -n 's/^INBOX //p')"; task="$(printf '%s\n' "$hdr_out" | sed -n 's/^TASK //p')"
 { [ -f "$inbox" ] && grep -Fxq "identity: $LINE" "$inbox" && grep -q '^## Instruction$' "$inbox"; } && ok S2-4-wake-file-carries-identity-header || no S2-4-wake-file-carries-identity-header "$hdr_out"
@@ -336,7 +336,7 @@ last="$(printf '%s\n' "$mout" | tail -n 1)"
 { [ -f "$last" ] && grep -Fxq "identity: $LINE" "$last" && ! printf '%s\n' "$mout" | grep -q '^identity:'; } && ok S2-4-memory-stdout-last-line-is-path || no S2-4-memory-stdout-last-line-is-path "$(printf '%s' "$mout" | tail -n 3)"
 hdr2="$( cd "$WORK" && env -i HOME="$H" PATH="$PATH" MERCURY_HOME="$H/.mercury/projects/bravo" MERCURY_COLLAB="$H/.mercury/projects/bravo" MERCURY_LIVE_DIR="$WORK/live2" MERCURY_MEMORY_RECALL_ON_TASK=0 bash -c '
     set -u; source "$1" >/dev/null 2>&1; mkdir -p "$LIVE_DIR"; m_emit() { :; }
-    f="$(write_inbox_prompt_file jaiharness l "b" handoff -)"; grep -c "^identity:" "$f"' _ "$FUNCS" 2>&1)"
+    f="$(write_inbox_prompt_file symi l "b" handoff -)"; grep -c "^identity:" "$f"' _ "$FUNCS" 2>&1)"
 [ "$hdr2" = 0 ] && ok S2-4-no-env-no-header || no S2-4-no-env-no-header "$hdr2"
 
 # ---- S2-7: `mercury memory <verb>` delegates to the app tree's mercury-memory (T30e route pin) ----
@@ -353,13 +353,13 @@ done
 
 # ---- S2-9a: Mercury archive restore (Tier A) refuses another project id / collab unless --rebind ----
 SENV=(HOME="$H" MERCURY_HOME="$H/.mercury/projects/alpha" MERCURY_COLLAB="$H/.mercury/projects/alpha" MERCURY_LIVE_DIR="$WORK/live9" MERCURY_DOCTOR_BIN=/bin/true MERCURY_MEMORY_BIN="$MEM")
-mkdir -p "$WORK/live9"; printf 'task_id: fx9\nfrom: claude-code\nto: jaiharness\nstatus: ready\nupdated: 2026-01-01T00:00:00Z\n' > "$H/.mercury/projects/alpha/HANDOFF.md"
+mkdir -p "$WORK/live9"; printf 'task_id: fx9\nfrom: claude-code\nto: symi\nstatus: ready\nupdated: 2026-01-01T00:00:00Z\n' > "$H/.mercury/projects/alpha/HANDOFF.md"
 aout="$(env "${SENV[@]}" MERCURY_PROJECT_ID=p-alpha "$TEST_SHELL" "$SESS" archive --name guard 2>&1)"; rc=$?
 sid="$(ls -1 "$H/.mercury/projects/alpha/sessions" 2>/dev/null | grep -- '-guard$' | head -n 1)"; man="$H/.mercury/projects/alpha/sessions/$sid/manifest.md"
 { [ "$rc" -eq 0 ] && [ -f "$man" ] && grep -q '^project_id: p-alpha$' "$man" && grep -q "^collab: $H/.mercury/projects/alpha$" "$man"; } \
   && ok S2-9a-archive-records-project-id-and-collab || no S2-9a-archive-records-project-id-and-collab "rc=$rc sid=[$sid]"
 if [ -n "$sid" ]; then
-  printf 'task_id: fx9b\nfrom: claude-code\nto: jaiharness\nstatus: ready\nupdated: 2026-01-01T00:00:00Z\n' > "$H/.mercury/projects/alpha/HANDOFF.md"
+  printf 'task_id: fx9b\nfrom: claude-code\nto: symi\nstatus: ready\nupdated: 2026-01-01T00:00:00Z\n' > "$H/.mercury/projects/alpha/HANDOFF.md"
   env "${SENV[@]}" MERCURY_PROJECT_ID=p-alpha "$TEST_SHELL" "$SESS" --dry-run restore "$sid" >/dev/null 2>&1; rc_same=$?
   out_other="$(env "${SENV[@]}" MERCURY_PROJECT_ID=p-other "$TEST_SHELL" "$SESS" --dry-run restore "$sid" 2>&1)"; rc_other=$?
   env "${SENV[@]}" MERCURY_PROJECT_ID=p-other "$TEST_SHELL" "$SESS" --dry-run restore "$sid" --rebind >/dev/null 2>&1; rc_rebind=$?
@@ -383,7 +383,7 @@ reset_logs; run "$MERC" --select 3 >/dev/null 2>&1; rep="$(dry 3)"; pid="$(field
 mint="$(pane_argv 1 | word_after --session-id)"; lid="$(launch_id_of)"
 { printf '%s' "$mint" | grep -Eq "$UUID_RE" && [ -f "$CONV" ] && awk -F'\t' -v i="$mint" -v p="$pid" -v c="$H/.mercury/projects/alpha" -v l="$lid" '$1==i && $2=="claude-code" && $3==p && $4==c && $5==l {f=1} END{exit f?0:1}' "$CONV"; } \
   && ok S2-9b-claude-conversation-minted-and-recorded || no S2-9b-claude-conversation-minted-and-recorded "mint=[$mint] $(cat "$CONV" 2>/dev/null | tail -n 2)"
-{ ! pane_argv 2 | grep -q '^--session-id$'; } && ok S2-9b-jaiharness-pane-not-given-claude-flag || no S2-9b-jaiharness-pane-not-given-claude-flag
+{ ! pane_argv 2 | grep -q '^--session-id$'; } && ok S2-9b-symi-pane-not-given-claude-flag || no S2-9b-symi-pane-not-given-claude-flag
 reset_logs; run "$MERC" --select 3 >/dev/null 2>&1; mint2="$(pane_argv 1 | word_after --session-id)"
 [ -n "$mint2" ] && [ "$mint2" != "$mint" ] && ok S2-9b-every-launch-mints-a-new-conversation || no S2-9b-every-launch-mints-a-new-conversation "$mint / $mint2"
 # same project: a recorded conversation resumes (no second mint; the resume flag is forwarded)
@@ -395,13 +395,13 @@ reset_logs; run "$MERC" --select 4 >/dev/null 2>&1; mintB="$(pane_argv 1 | word_
 reset_logs; out="$(MERCURY_CLAUDE_FLAGS="--resume $mintB" run "$MERC" --select 3 2>&1)"; rc=$?
 { [ "$rc" -eq 2 ] && [ ! -s "$TLOG" ] && printf '%s' "$out" | grep -q "$mintB" && printf '%s' "$out" | grep -qi 'not recorded'; } \
   && ok S2-9b-resume-other-project-refused-before-tmux || no S2-9b-resume-other-project-refused-before-tmux "rc=$rc tmux=$(wc -l < "$TLOG") $(printf '%s' "$out" | tail -n 2 | tr '\n' ' ')"
-# unknown id, interactive picker, --continue/-c, and a jaiharness --session: refused; legacy collab without records: refused
+# unknown id, interactive picker, --continue/-c, and a symi --session: refused; legacy collab without records: refused
 for spec in "unknown|--resume 11111111-2222-4333-8444-555555555555" "picker|--resume" "picker-short|-r" "continue|--continue" "continue-short|-c"; do
   reset_logs; out="$(MERCURY_CLAUDE_FLAGS="${spec#*|}" run "$MERC" --select 3 2>&1)"; rc=$?
   [ "$rc" -eq 2 ] && [ ! -s "$TLOG" ] && ok "S2-9b-native-resume-${spec%%|*}-refused" || no "S2-9b-native-resume-${spec%%|*}-refused" "rc=$rc tmux=$(wc -l < "$TLOG") $(printf '%s' "$out" | tail -n 1)"
 done
-reset_logs; out="$(MERCURY_JAIHARNESS_FLAGS='--session abc' run "$MERC" --select 3 2>&1)"; rc=$?
-[ "$rc" -eq 2 ] && [ ! -s "$TLOG" ] && printf '%s' "$out" | grep -qi 'jaiharness' && printf '%s' "$out" | grep -q -- "'--session'" && ok S2-9b-jaiharness-native-session-refused || no S2-9b-jaiharness-native-session-refused "rc=$rc $(printf '%s' "$out" | tail -n 1)"
+reset_logs; out="$(MERCURY_SYMI_FLAGS='--session abc' run "$MERC" --select 3 2>&1)"; rc=$?
+[ "$rc" -eq 2 ] && [ ! -s "$TLOG" ] && printf '%s' "$out" | grep -qi 'symi' && printf '%s' "$out" | grep -q -- "'--session'" && ok S2-9b-symi-native-session-refused || no S2-9b-symi-native-session-refused "rc=$rc $(printf '%s' "$out" | tail -n 1)"
 mv "$CONV" "$CONV.parked"; reset_logs; out="$(MERCURY_CLAUDE_FLAGS="--resume $mint" run "$MERC" --select 3 2>&1)"; rc=$?; mv "$CONV.parked" "$CONV"
 [ "$rc" -eq 2 ] && [ ! -s "$TLOG" ] && printf '%s' "$out" | grep -qi 'not recorded' && ok S2-9b-legacy-collab-without-records-refused || no S2-9b-legacy-collab-without-records-refused "rc=$rc"
 # an Operator-supplied --session-id is honoured and recorded (no second mint); the kill switch does not disable provenance
@@ -413,8 +413,8 @@ pane_argv 1 | word_after --session-id | grep -Eq "$UUID_RE" && ok S2-9b-kill-swi
 reset_logs; out="$(MERCURY_IDENTITY_FLAGS=0 MERCURY_CLAUDE_FLAGS="--resume $mintB" run "$MERC" --select 3 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && [ ! -s "$TLOG" ] && ok S2-9b-kill-switch-keeps-resume-guard || no S2-9b-kill-switch-keeps-resume-guard "rc=$rc"
 
-# ---- S2-11 (B3): the coordinator never types into a jaiharness question takeover; a ready CLI is dispatched ----
-DIALOG="$FIXTURES/jaiharness-tui-answer-needed-90.ansi"; READY_SCREEN="$FIXTURES/jaiharness-tui-idle-90.ansi"
+# ---- S2-11 (B3): the coordinator never types into a symi question takeover; a ready CLI is dispatched ----
+DIALOG="$FIXTURES/symi-tui-answer-needed-90.ansi"; READY_SCREEN="$FIXTURES/symi-tui-idle-90.ansi"
 if [ -f "$DIALOG" ]; then
   gate_out="$( cd "$WORK" && env -i HOME="$H" PATH="$PATH" MERCURY_HOME="$H/.mercury/projects/bravo" MERCURY_COLLAB="$H/.mercury/projects/bravo" MERCURY_LIVE_DIR="$WORK/live11" \
     MTEST_DIALOG="$DIALOG" MTEST_READY="$READY_SCREEN" bash -c '
@@ -425,17 +425,17 @@ if [ -f "$DIALOG" ]; then
       resolve_agent_pane() { printf "fixture-pane\n"; }
       reserve_auto_send() { return 0; }
       submit_text_to_agent() { printf "SUBMIT %s\n" "$*" >> "$SENDLOG"; }
-      ensure_jaiharness_generated_prompt_submitted() { return 0; }
+      ensure_symi_generated_prompt_submitted() { return 0; }
       m_emit() { :; }
-      HANDOFF_AUTO_INPUT=1; PRESENCE_AUTO_INPUT=1; PEER_AUTO_INPUT=1; PRESENCE_TRIGGER_AUTO_INPUT=1; AUTO_INPUT=1; JAIHARNESS_SUBMIT_VERIFY_SECONDS=0
-      pane_ready_for_auto_input fixture-pane jaiharness; printf "ready=%s\n" "$?"
-      pane_looks_busy fixture-pane jaiharness; printf "busy=%s\n" "$?"
+      HANDOFF_AUTO_INPUT=1; PRESENCE_AUTO_INPUT=1; PEER_AUTO_INPUT=1; PRESENCE_TRIGGER_AUTO_INPUT=1; AUTO_INPUT=1; SYMI_SUBMIT_VERIFY_SECONDS=0
+      pane_ready_for_auto_input fixture-pane symi; printf "ready=%s\n" "$?"
+      pane_looks_busy fixture-pane symi; printf "busy=%s\n" "$?"
       for transport in handoff presence presence-trigger peer default; do
-        : > "$SENDLOG"; send_prompt_to_agent jaiharness "fixture payload" gate-review test-cap - "$transport" >/dev/null 2>&1; rc=$?
+        : > "$SENDLOG"; send_prompt_to_agent symi "fixture payload" gate-review test-cap - "$transport" >/dev/null 2>&1; rc=$?
         printf "dialog transport=%s rc=%s sends=%s\n" "$transport" "$rc" "$(wc -l < "$SENDLOG" | tr -d " ")"
       done
       CAPTURE="$MTEST_READY"; : > "$SENDLOG"
-      send_prompt_to_agent jaiharness "fixture payload" gate-review test-cap - handoff >/dev/null 2>&1; rc=$?
+      send_prompt_to_agent symi "fixture payload" gate-review test-cap - handoff >/dev/null 2>&1; rc=$?
       printf "ready-control rc=%s sends=%s\n" "$rc" "$(wc -l < "$SENDLOG" | tr -d " ")"
     ' _ "$FUNCS" 2>&1)"
   printf '%s\n' "$gate_out" | grep -q '^ready=1$' && printf '%s\n' "$gate_out" | grep -q '^busy=0$' && ok S2-11-question-takeover-not-ready-and-busy || no S2-11-question-takeover-not-ready-and-busy "$(printf '%s' "$gate_out" | head -n 2 | tr '\n' ' ')"
@@ -449,7 +449,7 @@ fi
 # Legacy bound-session diagnostics remain readable even though new launches require migration.
 LEG="$WORK/legacy-bound"; mkdir -p "$LEG"
 printf 'protocol_version: 1\nproject_name: Historical\nrepo_dir: %s\ncollab_dir: %s\n\n# Historical record\n' "$WORK/rA" "$LEG" > "$LEG/project.md"
-out="$(env -u MERCURY_FIRST_CONTACT -u MERCURY_IMPORT_MODE -u MERCURY_SELF HOME="$H" MERCURY_AGENT=jaiharness MERCURY_HOME="$LEG" MERCURY_COLLAB="$LEG" MERCURY_PROJECT_ID=historical MERCURY_PROJECT_NAME=LaunchName MERCURY_REPO="$WORK/rA" "$TEST_SHELL" "$MERC" whoami 2>&1)"; rc=$?
+out="$(env -u MERCURY_FIRST_CONTACT -u MERCURY_IMPORT_MODE -u MERCURY_SELF HOME="$H" MERCURY_AGENT=symi MERCURY_HOME="$LEG" MERCURY_COLLAB="$LEG" MERCURY_PROJECT_ID=historical MERCURY_PROJECT_NAME=LaunchName MERCURY_REPO="$WORK/rA" "$TEST_SHELL" "$MERC" whoami 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q '^record_source=record-legacy$' && printf '%s' "$out" | grep -q '^project_name=Historical$' && ok S2-12-legacy-bound-record-remains-readable || no S2-12-legacy-bound-record-remains-readable "rc=$rc $out"
 
 # ---- S2-12 (B4): `mercury whoami` reads the mutable project record at use time under immutable-binding validation ----
@@ -457,7 +457,7 @@ mkdir -p "$WORK/rFresh1" "$WORK/rFresh2"
 run "$MERC" add-project Original "$WORK/rFresh1" >"$WORK/reg.out" 2>&1; rc=$?
 REC="$H/.mercury/projects/original/project.md"
 if [ "$rc" -eq 0 ] && [ -f "$REC" ]; then
-  wenv=(MERCURY_AGENT=jaiharness MERCURY_HOME="$H/.mercury" MERCURY_COLLAB="$H/.mercury/projects/original" MERCURY_PROJECT="$WORK/rFresh1" MERCURY_REPO="$WORK/rFresh1" MERCURY_PROJECT_NAME=Original MERCURY_PROJECT_ID=original MERCURY_IDENTITY_LINE=LINE)
+  wenv=(MERCURY_AGENT=symi MERCURY_HOME="$H/.mercury" MERCURY_COLLAB="$H/.mercury/projects/original" MERCURY_PROJECT="$WORK/rFresh1" MERCURY_REPO="$WORK/rFresh1" MERCURY_PROJECT_NAME=Original MERCURY_PROJECT_ID=original MERCURY_IDENTITY_LINE=LINE)
   wrun() { env -u MERCURY_SESSION HOME="$H" MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" "${wenv[@]}" "$TEST_SHELL" "$MERC" whoami; }
   out="$(wrun 2>&1)"; rc=$?
   { [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -q '^project_name=Original$' && printf '%s\n' "$out" | grep -q "^repo=$WORK/rFresh1$" && printf '%s\n' "$out" | grep -q "^record=$REC$" && printf '%s\n' "$out" | grep -q '^record_source=record$'; } \
@@ -500,24 +500,24 @@ import sys; a=sys.stdin.buffer.read().decode().split("\0")[:-1]
 vals=[a[i+1] for i,x in enumerate(a[:-1]) if x=="--append-system-prompt"]
 print("n=%d first_ok=%s last_ok=%s" % (len(vals), vals[0]=="FIRST-LINE\nSECOND-LINE" if vals else False, vals[-1].startswith("FIRST-LINE\nSECOND-LINE\nMERCURY identity: ") if vals else False))')"
 { [ "$rc" -eq 0 ] && [ "$ml" = "n=2 first_ok=True last_ok=True" ]; } && ok S2-13-multiline-flag-value-is-one-argument-everywhere || no S2-13-multiline-flag-value-is-one-argument-everywhere "rc=$rc $ml"
-# the Operator's jaiharness flags reach the pane argv verbatim (a quoted value with a space or a NEWLINE is ONE
+# the Operator's symi flags reach the pane argv verbatim (a quoted value with a space or a NEWLINE is ONE
 # argument), in order, before Mercury's own trailing `--cwd <repo>`
-reset_logs; MERCURY_JAIHARNESS_FLAGS=$'tui --profile "fixture profile" --title "LINE-A\nLINE-B" --search' run "$MERC" --select 3 >/dev/null 2>&1; rc=$?
+reset_logs; MERCURY_SYMI_FLAGS=$'cli --profile "fixture profile" --title "LINE-A\nLINE-B" --search' run "$MERC" --select 3 >/dev/null 2>&1; rc=$?
 rep="$(dry 3)"; want="$(expected_line "$rep" "$(launch_id_of)")"
-jh="$(jh_check "$want" "$(field "$rep" jaiharness_dir)" tui --profile 'fixture profile' --title $'LINE-A\nLINE-B' --search)"
-[ "$rc" -eq 0 ] && [ "$jh" = ok ] && ok S2-13-jaiharness-pane-argv-carries-flags-verbatim || no S2-13-jaiharness-pane-argv-carries-flags-verbatim "rc=$rc $jh"
+jh="$(jh_check "$want" "$(field "$rep" symi_dir)" cli --profile 'fixture profile' --title $'LINE-A\nLINE-B' --search)"
+[ "$rc" -eq 0 ] && [ "$jh" = ok ] && ok S2-13-symi-pane-argv-carries-flags-verbatim || no S2-13-symi-pane-argv-carries-flags-verbatim "rc=$rc $jh"
 # shell expansion syntax cannot be interpreted identically by the launcher and the pane shell without evaluating
 # the Operator s text twice: such flags are REFUSED before any side effect with guidance (never silently changed)
-for spec in 'dollar|tui --title "$HOME"' 'backtick|tui --title "`id`"' 'tilde|tui --add-dir ~/repo' 'unbalanced|tui --title "open'; do
-  reset_logs; out="$(MERCURY_JAIHARNESS_FLAGS="${spec#*|}" run "$MERC" --select 3 2>&1)"; rc=$?
-  { [ "$rc" -eq 2 ] && [ ! -s "$TLOG" ] && [ ! -s "$CXLOG" ] && printf '%s' "$out" | grep -q 'MERCURY_JAIHARNESS_FLAGS'; } && ok "S2-13-${spec%%|*}-in-flags-refused-before-side-effects" || no "S2-13-${spec%%|*}-in-flags-refused-before-side-effects" "rc=$rc tmux=$(wc -l < "$TLOG") jaiharness=$(wc -l < "$CXLOG") $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
+for spec in 'dollar|cli --title "$HOME"' 'backtick|cli --title "`id`"' 'tilde|cli --add-dir ~/repo' 'unbalanced|cli --title "open'; do
+  reset_logs; out="$(MERCURY_SYMI_FLAGS="${spec#*|}" run "$MERC" --select 3 2>&1)"; rc=$?
+  { [ "$rc" -eq 2 ] && [ ! -s "$TLOG" ] && [ ! -s "$CXLOG" ] && printf '%s' "$out" | grep -q 'MERCURY_SYMI_FLAGS'; } && ok "S2-13-${spec%%|*}-in-flags-refused-before-side-effects" || no "S2-13-${spec%%|*}-in-flags-refused-before-side-effects" "rc=$rc tmux=$(wc -l < "$TLOG") symi=$(wc -l < "$CXLOG") $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
 done
 reset_logs; out="$(MERCURY_CLAUDE_FLAGS='--append-system-prompt "$HOME"' run "$MERC" --select 3 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && [ ! -s "$TLOG" ] && printf '%s' "$out" | grep -q 'MERCURY_CLAUDE_FLAGS' && ok S2-13-dollar-in-claude-flags-refused || no S2-13-dollar-in-claude-flags-refused "rc=$rc"
 # a literal dollar sign the Operator escaped for the pane shell is fine: it is one argument with the literal character
-reset_logs; MERCURY_JAIHARNESS_FLAGS="tui --title 'costs \\\$5'" run "$MERC" --select 3 >/dev/null 2>&1; rc=$?
+reset_logs; MERCURY_SYMI_FLAGS="cli --title 'costs \\\$5'" run "$MERC" --select 3 >/dev/null 2>&1; rc=$?
 rep="$(dry 3)"; want="$(expected_line "$rep" "$(launch_id_of)")"
-jh="$(jh_check "$want" "$(field "$rep" jaiharness_dir)" tui --title 'costs \$5')"
+jh="$(jh_check "$want" "$(field "$rep" symi_dir)" cli --title 'costs \$5')"
 [ "$rc" -eq 0 ] && [ "$jh" = ok ] && ok S2-13-escaped-literal-dollar-accepted || no S2-13-escaped-literal-dollar-accepted "rc=$rc $jh"
 
 # ---- S2-14 (R2): every supported native history entry is checked at the launcher; the ledger validates the whole binding ----
@@ -526,16 +526,16 @@ for spec in "attached-short-unknown-fork|-r11111111-1111-4111-8111-111111111111 
   reset_logs; out="$(MERCURY_CLAUDE_FLAGS="${spec#*|}" run "$MERC" --select 3 2>&1)"; rc=$?
   [ "$rc" -eq 2 ] && [ ! -s "$TLOG" ] && ok "S2-14-claude-${spec%%|*}-refused-before-tmux" || no "S2-14-claude-${spec%%|*}-refused-before-tmux" "rc=$rc tmux=$(wc -l < "$TLOG") $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
 done
-for spec in "session-equals|--session=abc" "session-after-flags|tui --session abc" "session-after-option-value|tui --model fixture --session=abc"; do
-  reset_logs; out="$(MERCURY_JAIHARNESS_FLAGS="${spec#*|}" run "$MERC" --select 3 2>&1)"; rc=$?
-  [ "$rc" -eq 2 ] && [ ! -s "$TLOG" ] && printf '%s' "$out" | grep -q -- "'--session'" && ok "S2-14-jaiharness-${spec%%|*}-refused-before-tmux" || no "S2-14-jaiharness-${spec%%|*}-refused-before-tmux" "rc=$rc tmux=$(wc -l < "$TLOG") $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
+for spec in "session-equals|--session=abc" "session-after-flags|cli --session abc" "session-after-option-value|cli --model fixture --session=abc"; do
+  reset_logs; out="$(MERCURY_SYMI_FLAGS="${spec#*|}" run "$MERC" --select 3 2>&1)"; rc=$?
+  [ "$rc" -eq 2 ] && [ ! -s "$TLOG" ] && printf '%s' "$out" | grep -q -- "'--session'" && ok "S2-14-symi-${spec%%|*}-refused-before-tmux" || no "S2-14-symi-${spec%%|*}-refused-before-tmux" "rc=$rc tmux=$(wc -l < "$TLOG") $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
 done
-# ordinary jaiharness flags launch (positive control for the --session guard)
-reset_logs; out="$(MERCURY_JAIHARNESS_FLAGS='tui' run "$MERC" --select 3 2>&1)"; rc=$?
-rep="$(dry 3)"; jh="$(jh_check "$(expected_line "$rep" "$(launch_id_of)")" "$(field "$rep" jaiharness_dir)" tui)"
-[ "$rc" -eq 0 ] && [ "$jh" = ok ] && ok S2-14-jaiharness-ordinary-flags-launch || no S2-14-jaiharness-ordinary-flags-launch "rc=$rc $jh $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
+# ordinary symi flags launch (positive control for the --session guard)
+reset_logs; out="$(MERCURY_SYMI_FLAGS='cli' run "$MERC" --select 3 2>&1)"; rc=$?
+rep="$(dry 3)"; jh="$(jh_check "$(expected_line "$rep" "$(launch_id_of)")" "$(field "$rep" symi_dir)" cli)"
+[ "$rc" -eq 0 ] && [ "$jh" = ok ] && ok S2-14-symi-ordinary-flags-launch || no S2-14-symi-ordinary-flags-launch "rc=$rc $jh $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
 # option VALUES that merely spell a native verb are not entries (positional context, not word scanning)
-reset_logs; MERCURY_JAIHARNESS_FLAGS='tui --model resume --title fork' MERCURY_CLAUDE_FLAGS='--append-system-prompt resume --name fork' run "$MERC" --select 3 >/dev/null 2>&1; rc=$?
+reset_logs; MERCURY_SYMI_FLAGS='cli --model resume --title fork' MERCURY_CLAUDE_FLAGS='--append-system-prompt resume --name fork' run "$MERC" --select 3 >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 0 ] && [ "$(wc -l < "$TSK")" -ge 3 ] && ok S2-14-verbs-as-option-values-are-not-entries || no S2-14-verbs-as-option-values-are-not-entries "rc=$rc"
 # recorded id, attached short form and --resume=<id> forms; a recorded resume with --fork-session is a same-project fork
 for spec in "attached-short-recorded|-r$rec_id" "resume-eq-recorded|--resume=$rec_id"; do
@@ -557,8 +557,8 @@ reset_logs; out="$(MERCURY_CLAUDE_FLAGS="--resume $fid" run "$MERC" --select 3 2
 [ "$rc" -eq 0 ] && [ "$(pane_argv 1 | word_after --resume)" = "$fid" ] && ok S2-14-same-binding-row-positive-control || no S2-14-same-binding-row-positive-control "rc=$rc"
 mv "$CONV.keep" "$CONV"
 
-# ---- S2-15: every launch rewrites the jaiharness launch prompt and clears a stale delivery marker ----
-LP="$H/.mercury/projects/alpha/state/live/launch-prompt.jaiharness"; mkdir -p "${LP%/*}"
+# ---- S2-15: every launch rewrites the symi launch prompt and clears a stale delivery marker ----
+LP="$H/.mercury/projects/alpha/state/live/launch-prompt.symi"; mkdir -p "${LP%/*}"
 printf 'STALE prompt\n' > "$LP"; printf 'stale\n' > "$LP.delivered"
 reset_logs; run "$MERC" --select 3 >/dev/null 2>&1; rc=$?
 { [ "$rc" -eq 0 ] && [ "$(jh_prompt_file)" = "$LP" ] && [ ! -e "$LP.delivered" ] && ! grep -q STALE "$LP" && [ -z "$(ls -A "${LP%/*}" | grep '^\.launch-prompt\.')" ]; } \

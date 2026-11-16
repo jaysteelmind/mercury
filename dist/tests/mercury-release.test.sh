@@ -455,7 +455,7 @@ for guard_case in ignored install.sh PROVENANCE.txt RELEASE-MANIFEST.tsv git-hoo
     fi
     ln -s "$external" "$GD/$guard_case"
     run git -C "$GD" add -A
-    run git -C "$GD" commit -qm 'jaiharness: destination symlink fixture'
+    run git -C "$GD" commit -qm 'symi: destination symlink fixture'
     if [ -f "$external" ]; then external_hash="$(sha "$external")"; fi
   fi
   gh="$(run git -C "$GD" rev-parse HEAD)"; gi="$(run git -C "$GD" write-tree)"

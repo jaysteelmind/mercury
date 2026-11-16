@@ -29,7 +29,7 @@ use POSIX qw(strftime);
 use Time::HiRes ();
 use Time::Local qw(timegm);
 require "$FindBin::RealBin/audit.pl";
-require "$FindBin::RealBin/jaiharness.pl";
+require "$FindBin::RealBin/symi.pl";
 
 my %opt = (budget => 8 << 20, seconds => 10);
 while (@ARGV) {
@@ -42,7 +42,7 @@ my $STORE_PL = $ENV{MERCURY_AUDIT_STORE_PL} // "$FindBin::RealBin/store.pl";
 my $LIBDIR = $FindBin::RealBin;
 my $CHUNK = 1 << 20;   # at most this many bytes per capture
 my $FRAME_MAX = 64 << 20;   # the largest single compressed frame the collector will read to find its boundary
-my $PARSER = 'collect-4-jaiharness-3';
+my $PARSER = 'collect-4-symi-3';
 my $T0;
 my $J = JSON::PP->new->utf8->canonical;
 my $JR = JSON::PP->new->utf8;
@@ -74,7 +74,7 @@ my $PKEY = substr(sha256_hex(do { my $b = $COLLAB; utf8::encode($b); $b }), 0, 1
   my ($pd) = open_dir('projects');
   if ($pd && chdir $pd) { my @a = stat '.'; if (($a[2] & 07777) == 0700 && !lstat "$PKEY.json") {
     my $tmp = ".$PKEY.json.$$";
-    if (sysopen(my $f, $tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)) { print {$f} $J->encode({ collab => $COLLAB, inbox => $ENV{MERCURY_INBOX_DIR} // '', jaiharness_home => jaiharness_home($COLLAB), jaiharness_homes => [jaiharness_homes($COLLAB)] }); close $f and rename $tmp, "$PKEY.json" or unlink $tmp }
+    if (sysopen(my $f, $tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)) { print {$f} $J->encode({ collab => $COLLAB, inbox => $ENV{MERCURY_INBOX_DIR} // '', symi_home => symi_home($COLLAB), symi_homes => [symi_homes($COLLAB)] }); close $f and rename $tmp, "$PKEY.json" or unlink $tmp }
   } }
 }
 # ---- one pass per project ----
@@ -290,13 +290,13 @@ my %CLAUDE_BIND;   # session id → [binding, evidence, launch id]
     }
   }
 }
-my @JH_ROOTS = jaiharness_rollouts($COLLAB, $STORE, sub {   # the handles stay open for the whole pass
+my @JH_ROOTS = symi_rollouts($COLLAB, $STORE, sub {   # the handles stay open for the whole pass
   my ($s) = @_;
-  if ($s->{binding}{status} eq 'pending') { push @UNSAFE, "Jaiharness $s->{home}/$s->{rel}: opening header incomplete, unsupported, or larger than 64 KiB; deferred"; return }
-  if ($s->{binding}{status} eq 'unsafe') { push @UNSAFE, "Jaiharness $s->{home}/$s->{rel}: $s->{binding}{why}; it is not collected"; return }
+  if ($s->{binding}{status} eq 'pending') { push @UNSAFE, "Symi $s->{home}/$s->{rel}: opening header incomplete, unsupported, or larger than 64 KiB; deferred"; return }
+  if ($s->{binding}{status} eq 'unsafe') { push @UNSAFE, "Symi $s->{home}/$s->{rel}: $s->{binding}{why}; it is not collected"; return }
   return unless $s->{binding}{status} eq 'match';
-  push @SRC, { %$s, id => "home=$COLLAB|jaiharness=$s->{home}/sessions/$s->{rel}", ivkey => "jaiharness=$s->{home}/sessions/$s->{rel}",
-    skind => 'jaiharness-rollout', coverage => 'append-stream', parser => 'jaiharness', mode => 'stream',
+  push @SRC, { %$s, id => "home=$COLLAB|symi=$s->{home}/sessions/$s->{rel}", ivkey => "symi=$s->{home}/sessions/$s->{rel}",
+    skind => 'symi-rollout', coverage => 'append-stream', parser => 'symi', mode => 'stream',
     compressed => ($s->{rel} =~ /\.zstd\z/ ? 1 : 0) };
 });
 my %WAKE;   # content digests of Mercury's own deliveries (state/audit/wake-digests, written by the journal)
@@ -607,7 +607,7 @@ sub claude_events {
     if ($type eq 'user' && defined $cont && !ref $cont) {   # a prompt: the Operator's, Mercury's, or other input
       my $b = $cont; utf8::encode($b); my $d = sha256_hex($b);
       my $human = ref $r->{origin} eq 'HASH' && ($r->{origin}{kind} // '') eq 'human' && ($r->{promptSource} // '') =~ /\A(?:typed|suggestion_accepted)\z/;
-      my $mercury = $WAKE{$d} || $cont =~ /\AMercury wake: read / || $cont =~ /\AYou are (?:claude-code|jaiharness) in the Mercury collaboration\./;
+      my $mercury = $WAKE{$d} || $cont =~ /\AMercury wake: read / || $cont =~ /\AYou are (?:claude-code|symi) in the Mercury collaboration\./;
       my ($kind, $actor, $why) = $mercury ? ('mercury-wake', 'mercury', 'delivered by Mercury (journal digest or Mercury prompt form)')
         : $human ? ('operator-prompt', 'operator', 'the transcript records human typed input (origin human) that is not a Mercury delivery')
         : ('agent-input', 'unknown', 'input whose origin is not established as the Operator or Mercury');
@@ -661,18 +661,18 @@ sub claude_events {
   }
   return \@out;
 }
-# Jaiharness native records remain byte-exact in each capture. These events interpret only established fields;
+# Symi native records remain byte-exact in each capture. These events interpret only established fields;
 # unknown/mirror records stay unclassified and do not duplicate the canonical response items.
-sub committed_jaiharness_calls {
+sub committed_symi_calls {
   my ($s, $gen, $from, $ids) = @_;
   my $in = File::Temp->new(UNLINK => 1); binmode $in;
   print {$in} $J->encode({ identity => $s->{id}, generation => $gen, before => $from, session_id => $s->{binding}{session}, call_ids => $ids });
-  close $in or fail_pass('cannot prepare the committed Jaiharness call lookup');
-  my $pid = open(my $kid, '-|') // fail_pass('cannot start the committed Jaiharness call lookup');
-  if (!$pid) { open STDIN, '<', $in->filename or exit 1; exec 'perl', $STORE_PL, 'jaiharness-calls', $STORE; exit 1 }
+  close $in or fail_pass('cannot prepare the committed Symi call lookup');
+  my $pid = open(my $kid, '-|') // fail_pass('cannot start the committed Symi call lookup');
+  if (!$pid) { open STDIN, '<', $in->filename or exit 1; exec 'perl', $STORE_PL, 'symi-calls', $STORE; exit 1 }
   local $/; my $out = <$kid>; close $kid;
   my $r = !$? ? eval { $JR->decode($out // '') } : undef;
-  ref $r eq 'HASH' && ref $r->{calls} eq 'HASH' or fail_pass('the store could not verify committed Jaiharness calls (retried)');
+  ref $r eq 'HASH' && ref $r->{calls} eq 'HASH' or fail_pass('the store could not verify committed Symi calls (retried)');
   return $r->{calls};
 }
 sub iso_from_ms {   # native epoch milliseconds → the store's UTC time form
@@ -691,15 +691,15 @@ sub zstd_available {   # the CLI is the only decoder on this host; a missing one
   local $/; my $out = <$kid>; close $kid;
   return $ZSTD_OK = ($? == 0) ? 1 : 0;
 }
-# Jaiharness native records remain byte-exact in each capture. These events interpret only established
+# Symi native records remain byte-exact in each capture. These events interpret only established
 # fields; unknown records stay unclassified and never duplicate the canonical records.
-sub jaiharness_events {
+sub symi_events {
   my ($s, $chunk, $gen, $from) = @_;
   if (($s->{calls_generation} // '') ne $gen) { $s->{calls} = {}; $s->{calls_generation} = $gen }
   # The source is a concatenation of independent Zstandard frames; the chunk is frame-aligned, so it
   # decodes as a whole. The raw bytes stay the compressed ones the store keeps verbatim.
   my $CAP = 8 << 20;
-  my ($text, $why) = jaiharness_decode($chunk, $CAP);
+  my ($text, $why) = symi_decode($chunk, $CAP);
   my @skipped;
   if (!defined $text && $why eq 'oversize') {
     # A chunk whose decoded text exceeds the cap is decoded frame by frame: the frames that fit are
@@ -707,7 +707,7 @@ sub jaiharness_events {
     my ($f) = zstd_frames($chunk);
     my $acc = '';
     for my $fr (@$f) {
-      my ($t, $e) = jaiharness_decode(substr($chunk, $fr->[0], $fr->[1] - $fr->[0]), $CAP);
+      my ($t, $e) = symi_decode(substr($chunk, $fr->[0], $fr->[1] - $fr->[0]), $CAP);
       if (!defined $t) { push @skipped, [$fr, $e]; next }
       if (length($acc) + length($t) > $CAP) { push @skipped, [$fr, 'over-cap']; next }
       $acc .= $t;
@@ -733,7 +733,7 @@ sub jaiharness_events {
     $missing{$call} = 1 unless exists $s->{calls}{$call};
   }
   if (keys %missing) {
-    my $known = committed_jaiharness_calls($s, $gen, $from, [sort keys %missing]);
+    my $known = committed_symi_calls($s, $gen, $from, [sort keys %missing]);
     $s->{calls}{$_} = $known->{$_} // {} for keys %missing;
   }
   my $binding = $s->{binding};
@@ -760,9 +760,9 @@ sub jaiharness_events {
     my $ts = ref $r eq 'HASH' ? iso_from_ms($r->{time}) : undef;
     $ts = $r->{timestamp} if !defined $ts && ref $r eq 'HASH' && defined $r->{timestamp} && !ref $r->{timestamp} && real_time($r->{timestamp});
     my $disc = "part=$n";
-    my $emit = sub { my (%v) = @_; push @out, ev(%ctx, ts => $ts, disc => $disc, actor => 'jaiharness',
+    my $emit = sub { my (%v) = @_; push @out, ev(%ctx, ts => $ts, disc => $disc, actor => 'symi',
       labels => { %labels, %{ delete($v{labels}) || {} } }, %v) };
-    my $unknown = sub { $emit->(kind => 'unclassified', summary => 'native Jaiharness record (kept verbatim)', content => $line) };
+    my $unknown = sub { $emit->(kind => 'unclassified', summary => 'native Symi record (kept verbatim)', content => $line) };
     unless (ref $r eq 'HASH' && defined $r->{type} && !ref $r->{type}) { $unknown->(); next }
     my $type = $r->{type}; my $d = $r->{data};
     # Legacy rollout records (session_meta/response_item) are still read: they are the documented
@@ -776,9 +776,9 @@ sub jaiharness_events {
         unless (defined $text && defined $p->{role} && !ref $p->{role}) { $unknown->(); next }
         my $b = $bytes->($text);
         if ($p->{role} eq 'user') {
-          my $wake = $WAKE{sha256_hex($b)} || $text =~ /\AMercury wake: read / || $text =~ /\AYou are jaiharness in the Mercury collaboration\./;
+          my $wake = $WAKE{sha256_hex($b)} || $text =~ /\AMercury wake: read / || $text =~ /\AYou are symi in the Mercury collaboration\./;
           $emit->(kind => $wake ? 'mercury-wake' : 'agent-input', actor => $wake ? 'mercury' : 'unknown',
-            labels => $wake ? { wake_target => 'jaiharness' } : {}, content => $b, summary => summary($b));
+            labels => $wake ? { wake_target => 'symi' } : {}, content => $b, summary => summary($b));
         } elsif ($p->{role} eq 'developer' || $p->{role} eq 'system') { $emit->(kind => 'startup-doc', content => $b, summary => summary($b)) }
         elsif ($p->{role} eq 'assistant') {
           my $analysis = ($p->{channel} // '') eq 'analysis';
@@ -797,7 +797,7 @@ sub jaiharness_events {
       }
       my $call = $p->{call_id};
       unless (defined $call && !ref $call && $call =~ /\A[A-Za-z0-9_-]{1,256}\z/) { $unknown->(); next }
-      my %links = (call_id => "jaiharness-rollout:$binding->{session}:$call");
+      my %links = (call_id => "symi-rollout:$binding->{session}:$call");
       if ($pt eq 'function_call' || $pt eq 'custom_tool_call') {
         my $tool = $p->{name}; unless (defined $tool && !ref $tool && length $tool) { $unknown->(); next }
         my $input = $pt eq 'function_call' ? $p->{arguments} : $p->{input};
@@ -866,9 +866,9 @@ sub jaiharness_events {
         if ($kind eq 'user') {
           # The same rule the Claude collector applies to a bootstrap: a Mercury delivery is a wake,
           # and only input that is not one is a startup document.
-          my $wake = $WAKE{sha256_hex($b)} || $t =~ /\AMercury wake: read / || $t =~ /\AYou are jaiharness in the Mercury collaboration\./;
-          $emit->(disc => $sub, kind => $wake ? 'mercury-wake' : 'startup-doc', actor => $wake ? 'mercury' : 'jaiharness',
-            labels => $wake ? { wake_target => 'jaiharness' } : {}, content => $b, summary => summary($b));
+          my $wake = $WAKE{sha256_hex($b)} || $t =~ /\AMercury wake: read / || $t =~ /\AYou are symi in the Mercury collaboration\./;
+          $emit->(disc => $sub, kind => $wake ? 'mercury-wake' : 'startup-doc', actor => $wake ? 'mercury' : 'symi',
+            labels => $wake ? { wake_target => 'symi' } : {}, content => $b, summary => summary($b));
         }
         elsif ($kind eq 'plugin') { $emit->(disc => $sub, kind => 'agent-input', actor => 'unknown', content => $b, summary => summary($b)) }
         else { $emit->(disc => $sub, kind => 'unclassified', actor => 'unknown', content => $b, summary => summary($b)) }
@@ -880,9 +880,9 @@ sub jaiharness_events {
       my $t = $text_blocks->($d->{content});
       unless (defined $t) { $unknown->(); next }
       my $b = $bytes->($t);
-      my $wake = $WAKE{sha256_hex($b)} || $t =~ /\AMercury wake: read / || $t =~ /\AYou are jaiharness in the Mercury collaboration\./;
+      my $wake = $WAKE{sha256_hex($b)} || $t =~ /\AMercury wake: read / || $t =~ /\AYou are symi in the Mercury collaboration\./;
       $emit->(kind => $wake ? 'mercury-wake' : 'agent-input', actor => $wake ? 'mercury' : 'unknown',
-        labels => $wake ? { wake_target => 'jaiharness' } : {}, content => $b, summary => summary($b));
+        labels => $wake ? { wake_target => 'symi' } : {}, content => $b, summary => summary($b));
       next;
     }
     if ($type eq 'assistant/message') {
@@ -910,7 +910,7 @@ sub jaiharness_events {
       my $input = $d->{arguments};
       my $b = !defined $input ? '' : ref $input ? $bytes->(cj($input)) : $bytes->($input);
       my $args = ref $input eq 'HASH' ? $input : !ref $input && defined $input ? eval { JSON::PP->new->decode($input) } : undef;
-      my %links = (call_id => "jaiharness-rollout:$binding->{session}:$call");
+      my %links = (call_id => "symi-rollout:$binding->{session}:$call");
       my ($kind, $body, %derived);
       if ($tool eq 'bash' && ref $args eq 'HASH') {
         my $cmd = $args->{command};
@@ -947,7 +947,7 @@ sub jaiharness_events {
       unless (defined $call && !ref $call && $call =~ /\A[A-Za-z0-9_-]{1,256}\z/) { $unknown->(); next }
       my $b = $bytes->(join '', @text);
       my $call_info = $s->{calls}{$call} // {}; my $tool = $call_info->{tool};
-      my %links = (call_id => "jaiharness-rollout:$binding->{session}:$call");
+      my %links = (call_id => "symi-rollout:$binding->{session}:$call");
       $disc .= "#result=$call";
       $emit->(kind => 'tool-result', actor => 'tool', labels => { tool => $tool }, links => \%links, content => $b, summary => summary($b));
       if (($call_info->{kind} // '') eq 'command') {
@@ -974,7 +974,7 @@ sub jaiharness_events {
 sub line_events {
   my ($s, $chunk, $pre, $gen, $from) = @_;
   return claude_events($s, $chunk, $gen, $from) if $s->{parser} eq 'claude';
-  return jaiharness_events($s, $chunk, $gen, $from) if $s->{parser} eq 'jaiharness';
+  return symi_events($s, $chunk, $gen, $from) if $s->{parser} eq 'symi';
   if ($s->{parser} eq 'panes') { return [ev(disc => 'part=1', kind => 'pane-raw', actor => 'unknown', labels => { bytes => length $chunk }, summary => 'pane output', content => $chunk)] }
   if ($s->{parser} eq 'failures') {
     return [ev(disc => 'part=1', kind => 'gap', labels => { gap_reason => 'store-unwritable', detail => length($chunk) . ' journal write(s) failed in this interval (their records are missing)' }, summary => 'journal write failures'),
@@ -986,7 +986,7 @@ sub line_events {
     if ($s->{parser} eq 'journal') { push @out, journal_events($line, $n, $pre) }
     elsif ($s->{parser} eq 'dispatch') { my ($msg) = $line =~ /\A[^\t]*\t(.*)\z/s; my ($tok) = ($msg // $line) =~ /\A(\S+)/; push @out, ev(disc => "part=$n", kind => 'mercury-dispatch', labels => { outcome => $tok }, summary => summary($msg // $line), content => $line) }
     elsif ($s->{parser} eq 'plan') { push @out, ev(disc => "part=$n", kind => 'mercury-dispatch', labels => { outcome => 'plan' }, summary => summary($line), content => $line) }
-    elsif ($s->{parser} eq 'handoff') { my $a = $s->{agent} // ''; push @out, ev(disc => "part=$n", kind => 'handoff', actor => ($a =~ /\A(?:claude-code|jaiharness)\z/ ? $a : 'unknown'), labels => { path => $s->{rel} }, summary => summary($line), content => $line) }
+    elsif ($s->{parser} eq 'handoff') { my $a = $s->{agent} // ''; push @out, ev(disc => "part=$n", kind => 'handoff', actor => ($a =~ /\A(?:claude-code|symi)\z/ ? $a : 'unknown'), labels => { path => $s->{rel} }, summary => summary($line), content => $line) }
     elsif ($s->{parser} eq 'switches') {
       my $r = switch_record($line); my ($act, $ts) = $r ? ($r->{action}, $r->{ts_ms}) : ();
       if ($r) {
@@ -1015,14 +1015,14 @@ sub do_stream {
     return;
   }
   return unless $st eq 'ok';
-  if ($s->{parser} eq 'jaiharness' && $s->{compressed} && !zstd_available()) {
+  if ($s->{parser} eq 'symi' && $s->{compressed} && !zstd_available()) {
     # Fail closed and say so: a missing decoder must never look like an empty session.
     push @UNSAFE, "$s->{rel}: the zstd CLI is not available, so compressed session logs are not collected";
     return;
   }
-  if ($s->{parser} eq 'jaiharness') {
+  if ($s->{parser} eq 'symi') {
     # Recheck the opened source, including same-inode rewrites after enumeration.
-    $s->{binding} = jaiharness_admission($fh, $COLLAB);
+    $s->{binding} = symi_admission($fh, $COLLAB);
     return unless $s->{binding}{status} eq 'match';
     $s->{calls} = {};
   }
@@ -1049,7 +1049,7 @@ sub do_stream {
       }
     }
   }
-  my $content = $s->{parser} =~ /\A(?:dispatch|panes|plan|handoff|claude|jaiharness)\z/;   # project content; never the store's or Mercury's own audit files
+  my $content = $s->{parser} =~ /\A(?:dispatch|panes|plan|handoff|claude|symi)\z/;   # project content; never the store's or Mercury's own audit files
   my @rg = $content ? sort { $a->[1] <=> $b->[1] } grep { defined } map { stream_range($fh, $dev, $ino, $size, @$_) } @{ $STREAM_IV{ $s->{ivkey} // $s->{rel} } || [] } : ();
   my $gen = "$dev:$ino:$epoch";
   while (1) {
@@ -1063,9 +1063,9 @@ sub do_stream {
     }
     last unless read_chunks($s, $fh, \$from, $lim, $size, $gen) && $from >= $lim && $lim < $size && @rg;
   }
-  if ($s->{parser} eq 'jaiharness') {
-    pause_at('after-jaiharness-read');
-    my @after = Time::HiRes::stat($fh); my $binding = jaiharness_admission($fh, $COLLAB);
+  if ($s->{parser} eq 'symi') {
+    pause_at('after-symi-read');
+    my @after = Time::HiRes::stat($fh); my $binding = symi_admission($fh, $COLLAB);
     unless (join('/', @after[0,1,7,9,10]) eq join('/', @stt[0,1,7,9,10]) &&
         $binding->{status} eq 'match' && $binding->{fingerprint} eq $s->{binding}{fingerprint}) {
       splice @CAP, $cap_start; $USED = $used_start; delete $NEWHINT{"stream:$s->{id}"};
@@ -1074,7 +1074,7 @@ sub do_stream {
 }
 sub read_chunks {   # capture whole lines from $$fromref up to $lim (a range boundary or the end); 1 if it reached $lim
   my ($s, $fh, $fromref, $lim, $size, $gen) = @_; my $from = $$fromref;
-  my $framed = $s->{parser} eq 'jaiharness' && $s->{compressed};   # a compressed source is a concatenation of independent frames
+  my $framed = $s->{parser} eq 'symi' && $s->{compressed};   # a compressed source is a concatenation of independent frames
   while ($from < $lim && $USED < $opt{budget} && Time::HiRes::time() - $T0 < $opt{seconds}) {
     my $want = $lim - $from; $want = $CHUNK if $want > $CHUNK;
     my $room = $opt{budget} - $USED; $want = $room if $want > $room;   # the pass budget bounds each chunk too

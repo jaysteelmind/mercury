@@ -1,0 +1,45 @@
+
+
+[1m[38;2;255;255;255m ▀█▄             █      █ █  █ █ █   █[0m
+[1m[38;2;255;255;255m████      ████   ▀▀▀▀█   █   █   █   █[0m
+[1m[38;2;255;255;255m          ▀█▄        █   █   █   █   █[0m
+[1m[38;2;255;255;255m    ▄███    ▀    ▀▀▀▀▀   ▀   ▀   ▀ ▀▀▀▀▀
+   ▀▀ ██[0m
+[1m[38;2;255;255;255mWelcome to SYMI CLI[0m
+[38;2;233;239;255mYou are on version 2026.12.87 · Update status unavailable[39m
+[38;2;255;255;255m4Minds MOE[39m
+[38;2;233;239;255m/tmp/symi-probe-ws[39m
+[38;2;233;239;255mNew session · Local workspace[39m
+
+[38;2;233;239;255m/models change model · /work view activity[39m
+
+[1m[36m[48;2;38;38;38m› You[0m[38;2;230;230;230m[48;2;38;38;38m
+[2m  [0m[38;2;230;230;230m[48;2;38;38;38mReply with the single word pong.
+
+[2m[39m[49mContext added · Symi runtime context[0m
+[2mContext added · skill-catalog[0m
+
+[2m── [1m[38;2;196;122;131mWorked for 5s[39m ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[0;1m[38;2;196;122;131mSymi[0m
+pong
+
+[1m[36m[48;2;38;38;38m› You[0m[38;2;230;230;230m[48;2;38;38;38m
+[2m  [0m[38;2;230;230;230m[48;2;38;38;38mCount slowly from 1 to 40, one number per line, and explain each number's significance in one sentence.
+
+[2m[39m[49mContext added · user-memory[0m
+
+[1m[38;2;196;122;131mSymi[0m
+1 — The first counting number, the unit from which all whole numbers are built.
+2 — The smallest and only even prime, and the base of binary, the source of every digital system.
+3 — The first odd prime, and the minimum number of points needed to define a plane.
+4 — The first composite number, written as 2², and the number of dimensions in everyday spacetime.
+5 — The number of Platonic solids, of fingers on a typical hand, and half of base
+
+[2m── [1m[38;2;196;122;131mCancelled after 2s[39m ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+[0m[33mEsc · Cancelled[39m
+[38;2;196;122;131m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[7m[39m [0m
+[38;2;196;122;131m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[38;2;255;255;255m4Minds MOE[2m[39m · /tmp/symi-probe-ws · ~26.3K / 1M · [1m[33mEsc · Cancelled[0m
+

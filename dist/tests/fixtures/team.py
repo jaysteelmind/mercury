@@ -19,8 +19,8 @@ with tempfile.TemporaryDirectory(prefix='mercury-team-') as tmp:
     h = Path(tmp)
     env = dict(HOME=tmp, PATH='/usr/bin:/bin', SHELL='/bin/bash',
                MERCURY_DISABLE_LOCAL_PROFILE='1', MERCURY_TELEMETRY_DISABLE='1',
-               MERCURY_CLAUDE_BIN='/bin/true', MERCURY_JAIHARNESS_BIN='/bin/true')
-    def run(*args, agent='jaiharness', data=None, extra=None):
+               MERCURY_CLAUDE_BIN='/bin/true', MERCURY_SYMI_BIN='/bin/true')
+    def run(*args, agent='symi', data=None, extra=None):
         return subprocess.run(['bash', str(src/'bin/mercury'), *args], text=True,
             input=data, capture_output=True, env={**env, 'MERCURY_AGENT':agent, **(extra or {})}, cwd=h, timeout=30)
     p = run('init', str(h/'.mercury'))
@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-team-') as tmp:
     check('initial competition unassigned and read-only', s['phase']=='submissions' and s['lead']=='unassigned' and s['revision']==0 and not (c/'state/team.json').exists())
     p = team('guide')
     check('guide names rubric and first real task', p.returncode==0 and req['first_job'] in p.stdout and 'completeness' in p.stdout and 'Operator' in p.stdout, p.stderr)
-    paper = h/'paper.md'; paper.write_text('SECRET JAIHARNESS SOLUTION: concrete patch and failure-seeking tests.')
+    paper = h/'paper.md'; paper.write_text('SECRET SYMI SOLUTION: concrete patch and failure-seeking tests.')
     p = team('submit', str(paper))
     check('first blind submission accepted', p.returncode==0, p.stderr)
     check('status hides blind content', 'SECRET' not in team('status').stdout)
@@ -59,26 +59,26 @@ with tempfile.TemporaryDirectory(prefix='mercury-team-') as tmp:
     check('submission cannot be revised', team('submit', str(paper)).returncode!=0 and (c/'state/team.json').read_bytes()==before)
     criteria = ['understanding','correctness','completeness','verification','maintainability']
     def ballot(winner):
-        return {a:{k:dict(score=(5 if a==winner else 3), evidence=f'{a} {k}: specific observed evidence.') for k in criteria} for a in ['jaiharness','claude-code']}
-    score = h/'score.json'; score.write_text(json.dumps(ballot('jaiharness')))
+        return {a:{k:dict(score=(5 if a==winner else 3), evidence=f'{a} {k}: specific observed evidence.') for k in criteria} for a in ['symi','claude-code']}
+    score = h/'score.json'; score.write_text(json.dumps(ballot('symi')))
     check('score before both submissions refused', team('score',str(score)).returncode!=0)
     paper.write_text('SECRET CLAUDE SOLUTION: independent complete proposal.')
     check('other agent commits independently', team('submit',str(paper),agent='claude-code').returncode==0)
     p = team('reveal')
-    check('both submissions released together', 'SECRET JAIHARNESS' in p.stdout and 'SECRET CLAUDE' in p.stdout and p.returncode==0)
-    bad = ballot('jaiharness'); bad['jaiharness']['correctness']['score']=6
+    check('both submissions released together', 'SECRET SYMI' in p.stdout and 'SECRET CLAUDE' in p.stdout and p.returncode==0)
+    bad = ballot('symi'); bad['symi']['correctness']['score']=6
     score.write_text(json.dumps(bad))
     check('rubric out of range rejected', team('score',str(score)).returncode!=0)
-    bad = ballot('jaiharness'); bad['jaiharness']['correctness']['evidence']=''
+    bad = ballot('symi'); bad['symi']['correctness']['evidence']=''
     score.write_text(json.dumps(bad))
     check('scores need evidence', team('score',str(score)).returncode!=0)
-    score.write_text(json.dumps(ballot('jaiharness')))
+    score.write_text(json.dumps(ballot('symi')))
     check('first independent score accepted', team('score',str(score)).returncode==0)
     check('early ballot hidden from counterpart', 'specific observed evidence' not in team('reveal',agent='claude-code').stdout)
     check('same agent cannot replace score', team('score',str(score)).returncode!=0)
     check('second agreeing score forms team', team('score',str(score),agent='claude-code').returncode==0)
     s = status()
-    check('consensus sets correct permanent roles', s['phase']=='formed' and s['lead']=='jaiharness' and s['reviewer']=='claude-code')
+    check('consensus sets correct permanent roles', s['phase']=='formed' and s['lead']=='symi' and s['reviewer']=='claude-code')
     check('state private and record context untouched', (c/'state/team.json').stat().st_mode & 0o777 == 0o600 and (c/'project.md').read_bytes()==original)
     check('completed competition never reopens', team('submit',str(paper)).returncode!=0)
     check('stale role change refuses', team('set','claude-code','--expect-revision','0','--operator-request','Swap roles').returncode!=0)
@@ -88,7 +88,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-team-') as tmp:
     check('reassignment retains both submissions and scores', len(stored['submissions'])==2 and len(stored['scores'])==2 and 'Please swap' in stored['history'][-1]['reason'])
     check('foreign project binding refused', team('status',extra={'MERCURY_PROJECT_ID':'foreign'}).returncode!=0)
     saved=(c/'state/team.json').read_bytes()
-    corrupt=json.loads(saved); corrupt['scores']['jaiharness']['totals']['jaiharness']=100
+    corrupt=json.loads(saved); corrupt['scores']['symi']['totals']['symi']=100
     (c/'state/team.json').write_text(json.dumps(corrupt))
     check('corrupt scores refuse rather than restart',team('status').returncode!=0)
     (c/'state/team.json').write_bytes(saved)
@@ -99,15 +99,15 @@ with tempfile.TemporaryDirectory(prefix='mercury-team-') as tmp:
         return team('mode',value,'--expect-revision',str(status()['revision']),'--operator-request','Use this assignment for a quick task.')
     p=mode('single');s=status()
     check('single mode defaults to the recorded lead',p.returncode==0 and s['work_mode']=='single' and s['active_agent']=='claude-code',p.stderr)
-    check('single mode retains lead and reviewer',s['lead']=='claude-code' and s['reviewer']=='jaiharness')
+    check('single mode retains lead and reviewer',s['lead']=='claude-code' and s['reviewer']=='symi')
     before=(c/'state/team.json').read_bytes()
-    check('stale mode change refuses without writes',team('mode','jaiharness','--expect-revision','0','--operator-request','switch').returncode!=0 and (c/'state/team.json').read_bytes()==before)
+    check('stale mode change refuses without writes',team('mode','symi','--expect-revision','0','--operator-request','switch').returncode!=0 and (c/'state/team.json').read_bytes()==before)
     check('mode requires actual Operator text',team('mode','dual','--expect-revision',str(s['revision']),'--operator-request',' ').returncode!=0)
-    p=mode('jaiharness');s=status();check('reviewer can work alone without changing saved roles',p.returncode==0 and s['active_agent']=='jaiharness' and s['lead']=='claude-code')
-    p=mode('dual');s=status();check('dual mode restores the saved role pair',p.returncode==0 and s['work_mode']=='dual' and s['active_agent']=='unassigned' and s['reviewer']=='jaiharness')
-    data=json.loads((c/'state/team.json').read_text());check('mode audit records selected agent and preserves competition',data['history'][-2]['active_agent']=='jaiharness' and len(data['submissions'])==2 and len(data['scores'])==2)
+    p=mode('symi');s=status();check('reviewer can work alone without changing saved roles',p.returncode==0 and s['active_agent']=='symi' and s['lead']=='claude-code')
+    p=mode('dual');s=status();check('dual mode restores the saved role pair',p.returncode==0 and s['work_mode']=='dual' and s['active_agent']=='unassigned' and s['reviewer']=='symi')
+    data=json.loads((c/'state/team.json').read_text());check('mode audit records selected agent and preserves competition',data['history'][-2]['active_agent']=='symi' and len(data['submissions'])==2 and len(data['scores'])==2)
     saved=(c/'state/team.json').read_bytes()
-    for values in [dict(work_mode='single',active_agent='invalid'),dict(work_mode='dual',active_agent='jaiharness'),dict(work_mode='invalid'),dict(work_mode=None),dict(work_mode='single',active_agent='jaiharness',mode_revision=0)]:
+    for values in [dict(work_mode='single',active_agent='invalid'),dict(work_mode='dual',active_agent='symi'),dict(work_mode='invalid'),dict(work_mode=None),dict(work_mode='single',active_agent='symi',mode_revision=0)]:
         data=json.loads(saved);data.update(values);(c/'state/team.json').write_text(json.dumps(data));check('invalid operational mode fails closed '+str(values),team('status').returncode!=0)
     (c/'state/team.json').write_bytes(saved)
     team('set','unassigned','--expect-revision',str(status()['revision']),'--operator-request','Clear roles.')
@@ -127,7 +127,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-team-') as tmp:
         if kind=='race':
             def concurrent(command,file):
                 processes=[subprocess.Popen(['bash',str(src/'bin/mercury'),'team',command,str(file)],
-                    env={**env,'MERCURY_AGENT':a},cwd=h,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True) for a in ['jaiharness','claude-code']]
+                    env={**env,'MERCURY_AGENT':a},cwd=h,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True) for a in ['symi','claude-code']]
                 for proc in processes:
                     out,err=proc.communicate(timeout=30)
                     check('concurrent '+command+' succeeds',proc.returncode==0,err)
@@ -137,16 +137,16 @@ with tempfile.TemporaryDirectory(prefix='mercury-team-') as tmp:
             check('concurrent commits retain both agents and correct result',status()['lead']=='claude-code' and status()['revision']==4)
             continue
         if kind!='override':
-            for a in ['jaiharness','claude-code']:
+            for a in ['symi','claude-code']:
                 check(kind+' submit '+a,team('submit',str(paper),agent=a).returncode==0)
-                b=ballot('jaiharness' if a=='jaiharness' else 'claude-code')
-                if kind=='tie': b['claude-code']=b['jaiharness']
+                b=ballot('symi' if a=='symi' else 'claude-code')
+                if kind=='tie': b['claude-code']=b['symi']
                 (h/(a+'.json')).write_text(json.dumps(b))
-            for a in ['jaiharness','claude-code']:
+            for a in ['symi','claude-code']:
                 check(kind+' score '+a,team('score',str(h/(a+'.json')),agent=a).returncode==0)
             s=status(); check(kind+' requires Operator',s['phase']=='awaiting-operator' and s['lead']=='unassigned')
-            check('unexplained decision refuses',team('decide','jaiharness').returncode!=0)
-            p=team('decide','jaiharness','--expect-revision',str(s['revision']),'--operator-request','I choose Jaiharness after reading both evaluations.')
+            check('unexplained decision refuses',team('decide','symi').returncode!=0)
+            p=team('decide','symi','--expect-revision',str(s['revision']),'--operator-request','I choose Symi after reading both evaluations.')
         else:
             p=team('set','claude-code','--expect-revision','0','--operator-request','Skip the contest; Claude leads.')
         check(kind+' Operator decision accepted',p.returncode==0 and status()['phase']=='formed',p.stderr)

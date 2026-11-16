@@ -259,7 +259,7 @@ def review_blocks(text):
 
 def review_rows(e, text, attribution):
     path = e['labels'].get('path', '')
-    path_author = re.search(r'/(jaiharness|claude-code)[._-]', path)
+    path_author = re.search(r'/(symi|claude-code)[._-]', path)
     author = path_author[1] if path_author else None
     rows = []
     def add(kind, data, tag):

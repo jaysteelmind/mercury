@@ -87,7 +87,7 @@ printf 'protocol_version: 1\nproject_id: mercury\n' > "$rec/project.md"
 live_writer() {  # what a running session writes continuously: runtime state and its own log shard
   while :; do
     printf 'pane line\n' >> "$rec/state/live/panes.log"
-    printf 'jaiharness: working\n' >> "$rec/log/handoff.jaiharness.md"
+    printf 'symi: working\n' >> "$rec/log/handoff.symi.md"
     sleep 0.05
   done
 }

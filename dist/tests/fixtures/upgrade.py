@@ -109,7 +109,7 @@ echo 'INSTALL PASS'
     rc,out=run('--home',str(app))
     check('source-overlap-refused-before-install',rc!=0 and 'outside' in out,out)
     rc,out=run('--unknown'); check('unknown-argument-zero-writes',rc!=0 and snap(home)==before,out)
-    rc,out=run(extra={'MERCURY_AGENT':'jaiharness'}); check('active-agent-zero-writes',rc!=0 and snap(home)==before,out)
+    rc,out=run(extra={'MERCURY_AGENT':'symi'}); check('active-agent-zero-writes',rc!=0 and snap(home)==before,out)
     # A live coordinator in a v2 project must be caught even though rows-only migration is a no-op.
     pid=root/'projects/project-a/state/live/mercury-live.pid'; write(pid,str(os.getpid())+'\n',0o600)
     before=snap(home); rc,out=run(); check('live-project-refused-before-install',rc!=0 and snap(home)==before,out)

@@ -59,12 +59,12 @@ collaboration records for routing, review and audit.
 
 This changes attribution only. Authorized tasks, review handoffs and autonomous continuation keep
 working; no new approval, Git identity setup or publication gate is introduced. Native Claude launches
-disable commit/PR attribution, while Jaiharness receives the rule in its composed instructions. Startup
+disable commit/PR attribution, while Symi receives the rule in its composed instructions. Startup
 prompts also carry it for resumed sessions and older project documents. Personal settings are preserved.
 
 ## Development ownership of the Mercury application
-As directed by the Operator on 2026-09-18, **Jaiharness is Mercury's main engineer** and owns development,
-improvements, fixes and technical delivery. **Claude Code is the independent reviewer.** Jaiharness has the
+As directed by the Operator on 2026-09-18, **Symi is Mercury's main engineer** and owns development,
+improvements, fixes and technical delivery. **Claude Code is the independent reviewer.** Symi has the
 final decision on review findings and technical acceptance, records the rationale and verification,
 and implements the resulting changes. Claude reviews rather than taking the implementation baton
 unless explicitly assigned a bounded change. The Operator retains scope and permission decisions.
@@ -446,22 +446,22 @@ record at use time (mercury whoami); ...` — immutable anchors plus the record 
 repo are labelled as such because the project RECORD is the source of truth for those mutable fields.
 Both agents receive it after the Operator's own instructions: Claude Code every turn as the LAST
 `--append-system-prompt` (an `--append-system-prompt` of your own in `MERCURY_CLAUDE_FLAGS` is kept as the
-first part); jaiharness at the head of its launch prompt. The jaiharness CLI (`jaiharness tui`) has no
+first part); symi at the head of its launch prompt. The symi CLI (`symi cli`) has no
 instruction flag and takes no prompt argument, so the launcher starts it with `--cwd <repo>` and writes
 `<identity line> <startup prompt>` as ONE line (it submits on Enter) to
-`<COLLAB>/state/live/launch-prompt.jaiharness` (mode 600). The coordinator types it once, as soon as the CLI
-shows `· Ready` with an empty composer, and delivers nothing else to jaiharness before it; later turns carry
+`<COLLAB>/state/live/launch-prompt.symi` (mode 600). The coordinator types it once, as soon as the CLI
+shows `· Ready` with an empty composer, and delivers nothing else to symi before it; later turns carry
 the identity in Mercury's wake files and headers. The composer is read by one screen grammar that accepts
-both the two-row status footer of jaiharness rc.11-rc.13 and the one-row footer of rc.14 and later. A refusal
+both the two-row status footer of jai rc.11-rc.13 and the one-row footer of rc.14 and later (symi 2026.12.x). A refusal
 to type (busy, Operator draft, dialog, or a composer the grammar does not recognize) is recorded in
-`<COLLAB>/state/live/dispatch.log` as `launch-prompt-blocked agent=jaiharness reason=<gate reason>`, once per
+`<COLLAB>/state/live/dispatch.log` as `launch-prompt-blocked agent=symi reason=<gate reason>`, once per
 reason and then at most every 60 s (`MERCURY_LAUNCH_PROMPT_BLOCK_LOG_SECONDS`), so a CLI chrome change
-surfaces in the log instead of wedging the launch silently. `--session` in `MERCURY_JAIHARNESS_FLAGS` is refused (a
+surfaces in the log instead of wedging the launch silently. `--session` in `MERCURY_SYMI_FLAGS` is refused (a
 reopened conversation keeps its original identity). `MERCURY_IDENTITY_FLAGS=0` removes project identity text while retaining human-only credit
-instructions; `MERCURY_CLAUDE_FLAGS` / `MERCURY_JAIHARNESS_FLAGS` replace only the autonomy
+instructions; `MERCURY_CLAUDE_FLAGS` / `MERCURY_SYMI_FLAGS` replace only the autonomy
 flags.
 
-Launch flags have ONE interpretation. `MERCURY_CLAUDE_FLAGS` / `MERCURY_JAIHARNESS_FLAGS` are split once by the
+Launch flags have ONE interpretation. `MERCURY_CLAUDE_FLAGS` / `MERCURY_SYMI_FLAGS` are split once by the
 launcher under POSIX quoting rules (single quotes literal; double quotes and backslashes honoured, a backslash-newline outside single
 quotes is a removed line continuation and a trailing backslash is kept, as bash does; a quoted value may
 contain newlines) and the resulting words are what the pane command and the
@@ -488,49 +488,61 @@ ledger records that id for the selected project AND this collab; a same-binding 
 so the fork can be resumed later; `--session-id` with `--resume` but without `--fork-session` is refused
 (Claude's own rule). An id recorded for another project or collab, conflicting ledger rows, an unknown or
 pre-S2 id, the interactive picker (`--resume`/`-r` without an id), `--continue`/`-c`, `--from-pr`,
-`--teleport`, `--cloud`, and jaiharness's `--session` (reopening an existing conversation) are refused before any tmux
+`--teleport`, `--cloud`, and symi's `--session` (reopening an existing conversation) are refused before any tmux
 work. An Operator-supplied `--session-id` on a fresh launch is honoured and recorded. This is distinct from `mercury resume <archive-id>`, which restores a
 parked Mercury archive (Tier A) and refuses an archive parked under another project id or collab unless
 `--rebind` is given.
 
 Native dialogs. Claude Code asks once per working directory to trust it; the Operator answers in the pane
-and the CLI persists its own decision — Mercury never writes that configuration. The jaiharness CLI runs with
+and the CLI persists its own decision — Mercury never writes that configuration. The symi CLI runs with
 Full access by default; when it does stop for an approval or a question (`Approval needed` / `Answer needed`
 in its footer, usually with a question box over the composer) the coordinator neither types into it nor
-sends Esc, and the Operator answers in the pane (fixture tests/fixtures/jaiharness-tui-answer-needed-90.ansi).
-An idle Esc opens the jaiharness session picker, so Mercury interrupts jaiharness only while its footer shows
+sends Esc, and the Operator answers in the pane (fixture tests/fixtures/symi-tui-answer-needed-90.ansi).
+An idle Esc opens the symi session picker, so Mercury interrupts symi only while its footer shows
 `Esc cancel`.
 
-## The jaiharness CLI
+## The symi CLI
 <!-- 2026-10-29 — protocol_version: 1 -->
-The second pane runs the jaiharness terminal CLI (`jaiharness tui`, also `jaicli`) against the model
-configured in `~/.jai/settings.yaml`. jaiharness is published separately through its installer script,
-which pins one release and verifies its archive.
+<!-- 2026-11-15 — protocol_version: 1: symi replaces jaiharness, built from a local checkout -->
+The second pane runs the symi terminal CLI (`symi cli`), the Symi distribution of the Jai Host and CLI,
+against the model configured in `~/.symi-jai/settings.yaml` (`SYMI_HOME`). symi is built from a local
+checkout of its repository (default `~/projects/symi`, `MERCURY_SYMI_SOURCE`) with the pinned build tools
+(Node 22.23.2, pnpm 10.23.0 for the checkout, pnpm 11.7.0 for the Jai build, a C compiler, make and
+`musl-gcc`). The product build seals an archive; Mercury installs it with the product's own verifying
+installer into `~/.local/share/symi/versions/<version>-<commit>/` next to the Node it was built for,
+points `current` at it and links `~/.local/bin/symi`. A hand-declared model must declare `maxTokens`
+(or its route `defaultMaxTokens`): symi never guesses output capacity, refuses such a route, and every
+send then fails with `NO_ADAPTER`. Restart the host (`symi host stop`) after editing provider settings.
 
 <!-- 2026-10-30 — protocol_version: 1: per-project jai home -->
-jai serves every TUI of one home from one long-lived host, and the model's shell commands inherit that host's
-environment, not the pane's. So each project gets its own home, `<COLLAB>/state/jaiharness-home` (mode 700),
-and the pane runs with `JAI_HOME` set to it. While holding the project's runtime claim, the launcher stops
-that home's host (`jaiharness host stop`); the TUI then starts a fresh host carrying this launch's binding,
-so `mercury` commands run by jaiharness act as jaiharness on this launch. A launch whose host cannot be
-stopped is refused before any tmux session exists. The base home's `settings.yaml` (`$JAI_HOME`, else
-`~/.jai`) is linked in, so model and provider settings stay shared; a project-local settings file is kept.
-A new home is adopted with `--adopt-home`. Jaiharness sessions and memory are per project; the shared
-`~/.jai` host is never touched. A project host outlives its session until the next launch of that project
-stops it. Generic launches only; trusted wrappers keep their own CLI contract.
+jai serves every CLI of one home from one long-lived host (`symi cli` starts it on loopback when the home
+has none), and the model's shell commands inherit that host's environment, not the pane's. So each project
+gets its own home, `<COLLAB>/state/symi-home` (mode 700), and the pane runs with `SYMI_HOME` (and the equal
+`JAI_HOME`) set to it. While holding the project's runtime claim, the launcher stops that home's host
+(`symi host stop`); the CLI then starts a fresh host carrying this launch's binding, so `mercury` commands
+run by symi act as symi on this launch. A launch whose host cannot be stopped is refused before any tmux
+session exists. The base home's `settings.yaml` (`$SYMI_HOME`, else `$JAI_HOME`, else `~/.symi-jai`) is
+linked in, so model and provider settings stay shared; a project-local settings file is kept. A new home
+is adopted with `--adopt-home`. Symi sessions and memory are per project; the shared `~/.symi-jai` host
+is never touched. A project host outlives its session until the next launch of that project stops it.
+Generic launches only; trusted wrappers keep their own CLI contract.
 
-- `mercury jaiharness check` compares the published release with the installed CLI (exit 0 up-to-date,
-  10 available, 11 fetch-failed, 3 unverifiable, 12 not-installed; no writes).
-- `mercury jaiharness update` installs a different published release, verifies the new version and prunes;
-  it defers (exit 13) while a jaiharness CLI is running unless `--force`. A host left on the replaced
-  version is stopped when no CLI uses it. `MERCURY_JAIHARNESS_CHANNEL` overrides the installer URL.
-- `mercury jaiharness prune [--keep N] [--dry-run]` removes stopped version directories (~1 GB each),
+- `mercury symi check` compares the checkout's committed HEAD with the installed CLI's recorded source
+  commit (exit 0 up-to-date, 10 available, 11 source-unavailable, 12 not-installed; no writes).
+- `mercury symi update` builds that HEAD, installs and verifies the sealed archive, switches `current`
+  and prunes; it defers (exit 13) while a symi CLI is running unless `--force`. A host left on the
+  replaced version is stopped when no CLI uses it. A failed build leaves the installed version in place.
+- `mercury symi prune [--keep N] [--dry-run]` removes stopped version directories (~1.2 GB each),
   keeping the current one, the newest N-1 others (default 2 total) and any version a process still runs.
-- `mercury jaiharness model` asks the default model for a one-word reply. `mercury doctor` reports the CLI
-  version (`deps.jaiharness`) and whether the configured endpoint lists the model (`jaiharness.model`).
-- `mercury migrate agents --dry-run|--confirm|--rollback` renames a collaboration's former `codex` agent
-  identity to `jaiharness` (shards, inbox, team/workflow/registration values, HANDOFF routing) with a
-  journal under `.migrate/`; history text is kept. Run it with no Mercury session open.
+- `mercury symi model` asks the default model for a one-word reply through a headless profile in a
+  private scratch home that links the settings (the default home's running host refuses a second
+  profile). `mercury doctor` reports the CLI version (`deps.symi`) and whether the configured endpoint
+  lists the model and declares its output capacity (`symi.model`).
+- `mercury migrate agents --dry-run|--confirm|--rollback` renames a collaboration's retired `codex` or
+  `jaiharness` agent identity to `symi` (shards, inbox, team/workflow/registration values, HANDOFF
+  routing) with a journal under `.migrate/`; history text is kept. Run it with no Mercury session open.
+  Audit events already collected under the `jaiharness` actor stay valid; new sessions are collected
+  from the symi homes only.
 
 ## Launcher project menu
 <!-- 2026-09-21 — protocol_version: 1: arrow and numeric menu selection -->
@@ -576,7 +588,7 @@ values never pick a project; `--select <n>` and `MERCURY_PROJECT_SELECT=<n>` are
   Optional context includes investigation notes,
   files or folders to find, one or more links, descriptions, and special instructions saved as hard
   project rules. Their formatting or availability does not block registration. The agents interpret
-  the information and preserve the original text in the project brief. Choose Claude Code or Jaiharness
+  the information and preserve the original text in the project brief. Choose Claude Code or Symi
   as lead; the other agent is the reviewer. Or choose **Competition** to leave both roles unassigned
   while they independently tackle and evaluate the first real task.
   **Cybersecurity project** defaults to **No**, which explicitly records that the project is not
@@ -906,7 +918,7 @@ does and the full agent/Operator I/O — for permanent history and as a future t
 
 <!-- 2026-09-22 — protocol_version: 1: read-only engineering dashboard -->
 <!-- 2026-09-22T19:04:49-05:00 — protocol_version: 1: dashboard row navigation and role control -->
-Claude Code and Jaiharness occupy the top left and right panes. Below them, the dashboard sits on
+Claude Code and Symi occupy the top left and right panes. Below them, the dashboard sits on
 the left and live coordination logs on the right. The dashboard uses the project name and
 hostname as its headline, with burnt-orange **powered by MERCURY** branding. It shows the
 repository and local Git status when space allows, current task and next actor, team roles,
@@ -942,7 +954,7 @@ footer. Select the dashboard pane, then use Up/Down to move one line at a time. 
 has a bright cyan background, and its line has a softer highlight. Brackets around the selected number
 also identify it in terminals without colour. Left/Right steps through that line's options, and **y** applies. Esc leaves
 without changing anything; moving to another row discards an unapplied choice. Rows without options
-say so. The team row cycles Jaiharness leads, Claude leads, and unassigned. Applying records your change
+say so. The team row cycles Symi leads, Claude leads, and unassigned. Applying records your change
 through `mercury team set` with an expected revision, so a change made elsewhere in the meantime is
 refused rather than overwritten, and the history names the Operator. The coordinator then prompts
 both agents with their new roles. Choosing the current assignment changes nothing.
@@ -957,7 +969,7 @@ the background on launch and every five minutes. **unknown** means it could not 
 release status, for example while offline or without a configured channel. Narrow panes shorten the
 branding to keep the version and status visible; very small panes prioritize the version. This status
 uses Mercury's update repository and branch, independently of the project you are working on.
-The agent assignment line (line 5 in the full layout) also offers **Single: Jaiharness**, **Single: Claude**
+The agent assignment line (line 5 in the full layout) also offers **Single: Symi**, **Single: Claude**
 and **Dual agents**, alongside its lead/reviewer choices. Use Up/Down to highlight it, Left/Right to
 select an option, and **y** to confirm. The first single choice uses the saved lead, or Claude when
 unassigned. Single mode labels the selected agent **SOLO** and the other **STAND BY**. The active agent
@@ -1017,7 +1029,7 @@ basic colour, 256-colour, truecolour, Unicode and ASCII fallbacks are supported.
 automatically; the layout of the surrounding tmux panes is unchanged.
 
 New sessions give the bottom dashboard and log panes eight lines, leaving the remaining height
-for Claude Code and Jaiharness. Very short terminals use fewer bottom lines to keep the agent panes larger.
+for Claude Code and Symi. Very short terminals use fewer bottom lines to keep the agent panes larger.
 You can resize the panes at any time; attaching to an existing session preserves its layout.
 
 ## Requirements & sizing
@@ -1028,8 +1040,8 @@ You can resize the panes at any time; attaching to an existing session preserves
 - `bash` 3.2+ — macOS stock `/bin/bash` 3.2.57 works (the launch path is verified under a real
   bash 3.2.57; pre-4.4 bash fatals on empty-array expansion under `set -u`, so launch-path scripts
   guard those expansions — see the T21 suite family).
-- The two agent CLIs on PATH: `claude` and `jaiharness` (override with `MERCURY_CLAUDE_BIN` /
-  `MERCURY_JAIHARNESS_BIN`).
+- The two agent CLIs on PATH: `claude` and `symi` (override with `MERCURY_CLAUDE_BIN` /
+  `MERCURY_SYMI_BIN`).
 - Set `MERCURY_LIVE_PERCENT` to override the eight-line default with a percentage of the window.
 
 ## Troubleshooting
@@ -1045,7 +1057,7 @@ You can resize the panes at any time; attaching to an existing session preserves
 <!-- 2026-09-12T00:10:29-05:00 — protocol_version: 1: repair rollback recovery-path contract -->
 
 ## Competition and changing the team
-Menu **0** offers Claude lead, Jaiharness lead, or **Competition** in the agent selector (Space/arrows).
+Menu **0** offers Claude lead, Symi lead, or **Competition** in the agent selector (Space/arrows).
 Competition leaves both roles unassigned. Mercury guides independent blind passes of the first real
 task, holds both submissions until both are committed, and then guides independent scoring of both
 solutions. The shared rubric covers understanding, correctness, completeness, verification and

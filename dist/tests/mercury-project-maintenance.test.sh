@@ -15,7 +15,7 @@ ok(){ printf 'PASS %s\n' "$1"; pass=$((pass+1)); }
 no(){ printf 'FAIL %s\n  %s\n' "$1" "${2:-}"; fail=$((fail+1)); }
 run(){ env -i HOME="$H" PATH="$WORK/shim:$PATH" MERCURY_HOME="$R" MERCURY_COLLAB="$C" "$@" "$TEST_SHELL" "$ROOT/bin/mercury-project" set example repo "$H/new"; }
 # A valid bound pane is evidence of the current binding even without a coordinator pid.
-out="$(run MERCURY_AGENT=jaiharness MERCURY_LAUNCH_ID=fixture MERCURY_SESSION=custom 2>&1)"; rc=$?
+out="$(run MERCURY_AGENT=symi MERCURY_LAUNCH_ID=fixture MERCURY_SESSION=custom 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && cmp -s "$C/project.md" "$WORK/original" && ok M1-bound-pane-refused || no M1-bound-pane-refused "rc=$rc $out"
 cp "$WORK/original" "$C/project.md"
 cat > "$WORK/shim/tmux" <<'SH'

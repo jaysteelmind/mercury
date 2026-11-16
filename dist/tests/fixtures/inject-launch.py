@@ -30,7 +30,7 @@ time.sleep(600)
 ''')
  script('launch-only-dep','#!/bin/sh\necho client-path-found\n')
  live=script('live','#!/bin/sh\necho COORDINATOR_STARTED\nexec sleep 600\n')
- env.update(MERCURY_CLAUDE_BIN=agent,MERCURY_JAIHARNESS_BIN=agent,MERCURY_LIVE_BIN=live)
+ env.update(MERCURY_CLAUDE_BIN=agent,MERCURY_SYMI_BIN=agent,MERCURY_LIVE_BIN=live)
  def run(*args):return subprocess.run(args,env=env,cwd=h,capture_output=True,text=True,timeout=20)
  def tx(*args):
   p=run(str(tools/'tmux'),*args);assert p.returncode==0,p.stderr;return p.stdout
@@ -61,12 +61,12 @@ time.sleep(600)
    read_until(proc,master,b'Number [');os.write(master,b'0\r');read_until(proc,master,b'INJECT')
    for value in ['New project '+role,str(h/('new repo '+role)),'Investigate and implement the first real task.','','','']:
     os.write(master,b'\x1b[200~'+value.encode()+b'\x1b[201~\t')
-   if role=='jaiharness':
+   if role=='symi':
     os.write(master,b' \t')
     for value in [purpose_name,purpose_intent]:
      os.write(master,b'\x1b[200~'+value.encode()+b'\x1b[201~\t')
    else:os.write(master,b'\t')
-   os.write(master,b' '*{'claude-code':0,'jaiharness':1,'competition':2}[role]+b'\t\r')
+   os.write(master,b' '*{'claude-code':0,'symi':1,'competition':2}[role]+b'\t\r')
    data=b'';end=time.monotonic()+25
    while proc.poll() is None and time.monotonic()<end:
     if select.select([master],[],[],.05)[0]:data+=os.read(master,65536)
@@ -76,35 +76,35 @@ time.sleep(600)
    os.close(master);os.close(slave)
  try:
   p=run(str(src/'bin/mercury-init'),str(h/'.mercury'));assert p.returncode==0,p.stderr
-  for shell,delay,role in [('/bin/bash',0,'jaiharness'),('/bin/bash',2,'claude-code'),('/usr/bin/zsh',2,'competition')]:
+  for shell,delay,role in [('/bin/bash',0,'symi'),('/bin/bash',2,'claude-code'),('/usr/bin/zsh',2,'competition')]:
    if not Path(shell).exists():continue
    config.write_text('set -g default-shell '+shell+'\n')
    (h/'.bash_profile').write_text('sleep '+str(delay)+'\n')
    (h/'.zshrc').write_text('sleep '+str(delay)+'\n')
-   for name in ['claude-code','jaiharness']:(h/(name+'.json')).unlink(missing_ok=True)
+   for name in ['claude-code','symi']:(h/(name+'.json')).unlink(missing_ok=True)
    # Existing tmux servers can have an older PATH than the shell running Mercury.
    p=subprocess.run([tmux,'-S',str(sock),'-f',str(config),'new-session','-d','-s','unrelated','sleep 600'],env={**env,'PATH':'/usr/bin:/bin'},capture_output=True,text=True)
    assert p.returncode==0,p.stderr
    inject(role)
    end=time.monotonic()+8
-   while time.monotonic()<end and not all((h/(n+'.json')).exists() for n in ['claude-code','jaiharness']):time.sleep(.1)
+   while time.monotonic()<end and not all((h/(n+'.json')).exists() for n in ['claude-code','symi']):time.sleep(.1)
    panes=tx('list-panes','-a','-F','#{pane_id} #{pane_title}')
    captures='\n'.join(line+'\n'+tx('capture-pane','-p','-t',line.split()[0]) for line in panes.splitlines())
    outdir=os.environ.get('MERCURY_INJECT_EVIDENCE_DIR')
    if outdir:
     Path(outdir).mkdir(parents=True,exist_ok=True);(Path(outdir)/(role+'-panes.txt')).write_text(captures)
-   check('both agents actually start '+role,all((h/(n+'.json')).exists() for n in ['claude-code','jaiharness']),captures)
-   for name in ['claude-code','jaiharness']:
+   check('both agents actually start '+role,all((h/(n+'.json')).exists() for n in ['claude-code','symi']),captures)
+   for name in ['claude-code','symi']:
     data=json.loads((h/(name+'.json')).read_text());prompt=data['argv'][-1]
-    if name=='jaiharness':
-     # The jaiharness CLI takes no prompt argument; its launch prompt waits in the new project's live dir.
-     check('jaiharness pane gets no prompt argument '+role,data['argv'][-2]=='--cwd',data['argv'])
-     files=sorted((h/'.mercury/projects').glob('*/state/live/launch-prompt.jaiharness*'),key=lambda f:f.stat().st_mtime)
+    if name=='symi':
+     # The symi CLI takes no prompt argument; its launch prompt waits in the new project's live dir.
+     check('symi pane gets no prompt argument '+role,data['argv'][-2]=='--cwd',data['argv'])
+     files=sorted((h/'.mercury/projects').glob('*/state/live/launch-prompt.symi*'),key=lambda f:f.stat().st_mtime)
      prompt=files[-1].read_text().rstrip('\n') if files else ''
     ending=('optional context.' if name=='claude-code' else 'phase changes.') if role=='competition' else ('alongside it.' if name==role else 'ownership.')
     context,separator,credit=prompt.rpartition(' MERCURY human-only credit: ')
     check('complete registration prompt '+role+'/'+name,'state/registration.json' in context and ending+' Project Purpose' in context and context.endswith('does not override applicable safeguards. '),prompt)
-    if role=='jaiharness':
+    if role=='symi':
      check('both agents receive literal Yes purpose '+role+'/'+name,'Cybersecurity project: Yes' in context and json.dumps(purpose_name,ensure_ascii=False) in context and json.dumps(purpose_intent,ensure_ascii=False) in context and 'not authorization' in context,prompt)
     else:check('both agents receive explicit No purpose '+role+'/'+name,'not cybersecurity-related' in context and 'not authorization' in context,prompt)
     check('purpose shell syntax stays inert '+role+'/'+name,not (h/'SHOULD_NOT_EXIST').exists())
@@ -112,7 +112,7 @@ time.sleep(600)
     check('agent bound to provisional workspace '+role+'/'+name,data['cwd']==data['collab'] and (Path(data['collab'])/'state/registration.json').is_file(),data)
     check('launcher PATH reaches agent '+role+'/'+name,data['dependency']=='client-path-found',data)
    check('unrelated tmux session and server PATH preserved '+role,run(str(tools/'tmux'),'has-session','-t','=unrelated').returncode==0 and tx('show-environment','-g','PATH').strip()=='PATH=/usr/bin:/bin')
-   pane=next(line.split()[0] for line in panes.splitlines() if line.endswith(' jaiharness'))
+   pane=next(line.split()[0] for line in panes.splitlines() if line.endswith(' symi'))
    tx('send-keys','-t',pane,'C-c')
    end=time.monotonic()+8
    while time.monotonic()<end:

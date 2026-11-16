@@ -667,7 +667,7 @@ class WorkerTests(AuditFixture):
     def test_initialized_home_has_working_cloud_command_without_enrollment(self):
         home=self.root/'initialized'
         env=dict(self.env,XDG_CONFIG_HOME=str(self.root/'config'),XDG_DATA_HOME=str(self.root/'data'),
-                 MERCURY_TELEMETRY_DISABLE='1',MERCURY_CLAUDE_BIN='/bin/true',MERCURY_JAIHARNESS_BIN='/bin/true')
+                 MERCURY_TELEMETRY_DISABLE='1',MERCURY_CLAUDE_BIN='/bin/true',MERCURY_SYMI_BIN='/bin/true')
         result=subprocess.run([str(SOURCE/'bin/mercury'),'init',str(home)],env=env,capture_output=True)
         self.assertEqual(result.returncode,0,result.stderr.decode())
         result=subprocess.run([str(home/'bin/mercury'),'cloud','status'],env=env,capture_output=True)

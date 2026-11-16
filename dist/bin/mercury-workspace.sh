@@ -34,7 +34,7 @@ mercury_workspace_baseline() {
   mkdir -p "$target/memory" "$target/log" "$target/notes" "$target/reviews" \
     "$target/artifacts" "$target/tasks" "$target/locks"
   [ -e "$target/HANDOFF.md" ] || mercury_write_clean_handoff "$target/HANDOFF.md" "$repo" "$collab" mercury-init
-  for agent in claude-code jaiharness; do
+  for agent in claude-code symi; do
     if [ ! -e "$target/memory/INDEX.$agent.md" ]; then
       printf '# Memory index — %s\nprotocol_version: 1\ngenerated_by: mercury-init\nupdated: %s\n\nNo facts yet.\n' \
         "$agent" "$ts" > "$target/memory/INDEX.$agent.md"
@@ -74,7 +74,7 @@ mercury_baseline_nofollow() { # DIR REPO COLLAB
   if [ ! -L "$target/HANDOFF.md" ] && [ ! -e "$target/HANDOFF.md" ]; then
     mercury_write_clean_handoff "$target/HANDOFF.md" "$repo" "$collab" mercury-init || return 1; printf 'f\tHANDOFF.md\n'
   fi
-  for agent in claude-code jaiharness; do
+  for agent in claude-code symi; do
     for f in "memory/INDEX.$agent.md" "log/handoff.$agent.md"; do
       parent="${f%/*}"
       [ -d "$target/$parent" ] && [ ! -L "$target/$parent" ] || continue

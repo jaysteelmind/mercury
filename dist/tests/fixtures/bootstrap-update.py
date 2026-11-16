@@ -6,7 +6,7 @@ assert script.is_file(), 'root update.sh must exist'
 with tempfile.TemporaryDirectory(prefix='mercury-bootstrap-test-') as tmp:
     w=Path(tmp); h=w/'home'; h.mkdir(); root=h/'.mercury'; root.mkdir()
     (h/'.local/bin').mkdir(parents=True)
-    for agent in ('claude','jaiharness'):
+    for agent in ('claude','symi'):
         (h/'.local/bin'/agent).symlink_to('/bin/true')
     recovery=h/'mercury-recovery-20260919-one-command'
     shutil.copytree(bundle,recovery,ignore=shutil.ignore_patterns('upgrade-state.json','before.json','*.log','*.lock','HANDOFF.before-resume.md'))
@@ -23,10 +23,10 @@ with tempfile.TemporaryDirectory(prefix='mercury-bootstrap-test-') as tmp:
     assert p.returncode==0,p.stdout+p.stderr
     shutil.copytree(recovery/'app',root,dirs_exist_ok=True)
     shutil.copy2(script,root/'update.sh')
-    checkpoint='notes/jaiharness/20260919-restart-continuation.md'
+    checkpoint='notes/symi/20260919-restart-continuation.md'
     (root/checkpoint).parent.mkdir(parents=True,exist_ok=True)
     (root/checkpoint).write_bytes((recovery/'AGENT-CONTINUATION.md').read_bytes())
-    for agent in ('jaiharness','claude-code'):
+    for agent in ('symi','claude-code'):
         (root/f'memory/INDEX.{agent}.md').write_text(checkpoint+'\n')
     baton=(recovery/'HANDOFF.after-restart.md').read_text().replace('/home/ice/.mercury',str(root))
     (recovery/'HANDOFF.after-restart.md').write_text(baton)

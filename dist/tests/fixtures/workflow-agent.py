@@ -4,8 +4,8 @@ import json, os, re, select, subprocess, sys, tty
 from pathlib import Path
 a=os.environ['MERCURY_AGENT'];c=Path(os.environ['HOME'])/a;c.mkdir(exist_ok=True)
 (c/'env').write_text(json.dumps(dict(os.environ)))
-# The jaiharness CLI takes no prompt argument: its bootstrap is the first message typed into it.
-jai=a=='jaiharness'
+# The symi CLI takes no prompt argument: its bootstrap is the first message typed into it.
+jai=a=='symi'
 if not jai:(c/'bootstrap').write_text('\n'.join(sys.argv[1:]))
 def jai_screen(state,right):
     # Like the real CLI, rules span the pane (minus its two-column margin) so they never wrap.

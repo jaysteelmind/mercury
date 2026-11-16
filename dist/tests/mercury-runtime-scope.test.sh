@@ -61,7 +61,7 @@ chmod +x "$H/.local/bin/tmux"
 run() { env -u MERCURY_SESSION -u MERCURY_LIVE_DIR -u MERCURY_LAUNCH_ID -u TMUX \
   HOME="$H" USER=tester TMPDIR="$WORK/tmp" PATH="$H/.local/bin:$PATH" MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" \
   MERCURY_INIT_BIN="$ROOT/bin/mercury-init" MERCURY_LIVE_BIN="$ROOT/bin/mercury-live" MERCURY_PROJECTS_FILE="$REG" \
-  MERCURY_CLAUDE_BIN=/bin/true MERCURY_JAIHARNESS_BIN=/bin/true MERCURY_ATTACH=1 \
+  MERCURY_CLAUDE_BIN=/bin/true MERCURY_SYMI_BIN=/bin/true MERCURY_ATTACH=1 \
   MTEST_TMUX_LOG="$TLOG" MTEST_TMUX_ENV="$TENV" MTEST_SK="$TSK" "$TEST_SHELL" "$@"; }
 reset_logs() { : > "$TLOG"; : > "$TENV"; : > "$TSK"; }
 
@@ -181,14 +181,14 @@ env -u MERCURY_LIVE_DIR HOME="$H" USER=tester TMPDIR="$WORK/tmp" MERCURY_HOME="$
 grep -q '^state/live/$' "$ROOT/.gitignore" && grep -q '^state/live/$' "$ROOT/templates/workspace/generic/.gitignore" && ok S1-9-gitignore-state-live-lockstep || no S1-9-gitignore "$(grep -n 'state/' "$ROOT/.gitignore" | tr '\n' ' ')"
 grep -q "^local-state	prefix	state/" "$ROOT/packaging/manifest.tsv" && ok S1-9-manifest-keeps-state-local || no S1-9-manifest
 
-# ===== S1 revision (jaiharness.s1.validation.md B1-B3): identity uniqueness + ownership before attach, complete
+# ===== S1 revision (symi.s1.validation.md B1-B3): identity uniqueness + ownership before attach, complete
 # session/pane context with explicit settings propagation, atomic runtime reservation. Shim v2 answers
 # show-environment from $MTEST_SESENV_DIR/<session>, can gate new-session, fail splits, and fake a coordinator.
 chmod +x "$H/.local/bin/tmux"
 runi() { env -u MERCURY_LIVE_DIR -u MERCURY_LAUNCH_ID -u TMUX \
   HOME="$H" USER=tester TMPDIR="$WORK/tmp" PATH="$H/.local/bin:$PATH" MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" \
   MERCURY_INIT_BIN="$ROOT/bin/mercury-init" MERCURY_LIVE_BIN="$ROOT/bin/mercury-live" MERCURY_PROJECTS_FILE="$REG" \
-  MERCURY_CLAUDE_BIN=/bin/true MERCURY_JAIHARNESS_BIN=/bin/true MERCURY_ATTACH=1 MERCURY_LAUNCH_CLAIM_WAIT_SECONDS=1 \
+  MERCURY_CLAUDE_BIN=/bin/true MERCURY_SYMI_BIN=/bin/true MERCURY_ATTACH=1 MERCURY_LAUNCH_CLAIM_WAIT_SECONDS=1 \
   MTEST_TMUX_LOG="$TLOG" MTEST_TMUX_ENV="$TENV" MTEST_SK="$TSK" "$TEST_SHELL" "$@"; }
 rm -rf "$SELF/state/live" "$P/alpha-beta/state/live" "$P/bravo/state/live"
 # --- B1: inherited MERCURY_SESSION never overrides an explicit selection; ownership gates every attach
@@ -262,7 +262,7 @@ rm -rf "$SELF/state/live"
 # failed setup: only the launch's own resources are cleaned (its tmux session, its reservation, its session file)
 reset_logs; MTEST_SPLIT_FAIL=yes runi "$MERC" --select 2 >/dev/null 2>&1; rc=$?
 [ "$rc" -ne 0 ] && grep -q 'KILL kill-session -t =mercury-mercury' "$TLOG" && [ ! -e "$SELF/state/live/launch.claim" ] && [ ! -e "$SELF/state/live/session" ] && ok RB3-failed-setup-cleans-only-own-resources || no RB3-cleanup "rc=$rc $(grep KILL "$TLOG" | head -1) $(ls -a "$SELF/state/live" 2>/dev/null | tr '\n' ' ')"
-# RB3a (jaiharness.s1.revalidation.md): the runtime is rechecked AFTER the reservation is acquired. A (alternate)
+# RB3a (symi.s1.revalidation.md): the runtime is rechecked AFTER the reservation is acquired. A (alternate)
 # is gated right before its acquisition step (after its pid preflight and inspection); B (self) reserves,
 # launches, its coordinator claims the pid file, B releases; A resumes: it must refuse, preserve B's
 # session/pid, and release only its own claim. A perl shim on the tool's own PATH pauses the `acquire` step.
@@ -285,7 +285,7 @@ MTEST_FAKE_COORD_PID=$fakeB runi "$MERC" --select 2 > "$WORK/rb3a2-second.log" 2
 [ "$arc" -ne 0 ] && [ "$(cat "$SELF/state/live/session" 2>/dev/null)" = mercury-mercury ] && [ "$(cat "$SELF/state/live/mercury-live.pid" 2>/dev/null)" = "$fakeB" ] && ok RB3a-stale-reclaim-rechecks-live-runtime || no RB3a-stale-recheck "brc=$brc arc=$arc session=$(cat "$SELF/state/live/session" 2>/dev/null) $(tail -1 "$WORK/rb3a2-first.log")"
 kill $fakeB 2>/dev/null; wait $fakeB 2>/dev/null; rm -rf "$SELF/state/live"
 
-# RSR (jaiharness.s1.round3-validation.md): concurrent stale-claim reclaimers. A reads a dead claim and is paused
+# RSR (symi.s1.round3-validation.md): concurrent stale-claim reclaimers. A reads a dead claim and is paused
 # inside its `rm` of a .../launch.claim path (rm shim on the tool's PATH); B reclaims, acquires its own live
 # claim and is paused at new-session; A resumes: it must NOT remove B's live claim and must refuse; B completes.
 seed_stale() { rm -rf "$SELF/state/live"; mkdir -p "$SELF/state/live/launch.claim"; printf 'session: stale\npid: 99999999\nlaunch_id: l-dead\n' > "$SELF/state/live/launch.claim/claim"; }
@@ -333,14 +333,14 @@ if command -v tmux >/dev/null 2>&1; then
   tm() { env $UNSET_MERCURY "$REAL_TMUX" -S "$SOCK" -f /dev/null "$@"; }
   rlaunch() { env $UNSET_MERCURY -u TMUX -u TMUX_PANE LC_ALL=C LANG=C HOME="$RH" USER=tester TMPDIR="$RT/tmp" SHELL=/bin/bash PATH="$RH/.local/bin:$PATH" \
     MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1 MERCURY_SOURCE_ROOT="$ROOT" MERCURY_INIT_BIN="$ROOT/bin/mercury-init" MERCURY_PROJECTS_FILE="$RH/.config/mercury/projects.tsv" \
-    MERCURY_CLAUDE_BIN="$RT/agent" MERCURY_JAIHARNESS_BIN="$RT/agent" MERCURY_LIVE_BIN="$RT/agent" MERCURY_ATTACH=0 MERCURY_LAUNCH_CLAIM_WAIT_SECONDS=1 \
+    MERCURY_CLAUDE_BIN="$RT/agent" MERCURY_SYMI_BIN="$RT/agent" MERCURY_LIVE_BIN="$RT/agent" MERCURY_ATTACH=0 MERCURY_LAUNCH_CLAIM_WAIT_SECONDS=1 \
     MERCURY_FORENSICS=0 MERCURY_LIVE_POLL_SECONDS=7 "$TEST_SHELL" "$MERC" "$@"; }
-  wait_caps() { local w=0; while [ "$w" -lt 200 ]; do [ -f "$RT/cap/claude-code.env" ] && [ -f "$RT/cap/jaiharness.env" ] && [ -f "$RT/cap/live.env" ] && return 0; sleep 0.05; w=$((w+1)); done; return 1; }
+  wait_caps() { local w=0; while [ "$w" -lt 200 ]; do [ -f "$RT/cap/claude-code.env" ] && [ -f "$RT/cap/symi.env" ] && [ -f "$RT/cap/live.env" ] && return 0; sleep 0.05; w=$((w+1)); done; return 1; }
   # a pre-existing server holding stale bindings from an older first-contact / import session
   env $UNSET_MERCURY MERCURY_FIRST_CONTACT=1 MERCURY_IMPORT_MODE=1 MERCURY_PROJECT=/stale/repo MERCURY_PROJECT_BRIEF=/stale/brief "$REAL_TMUX" -S "$SOCK" -f /dev/null new-session -d -s unrelated -c "$RT" 'sleep 60'
   rlaunch --select 3 > "$RT/launch-alpha.log" 2>&1; rc=$?
   if [ "$rc" -eq 0 ] && wait_caps; then
-    ! grep -q '^MERCURY_FIRST_CONTACT=.' "$RT/cap/claude-code.env" && ! grep -q '^MERCURY_IMPORT_MODE=.' "$RT/cap/claude-code.env" && ! grep -q '^MERCURY_FIRST_CONTACT=.' "$RT/cap/jaiharness.env" && grep -q "^MERCURY_REPO=$RT/repo$" "$RT/cap/claude-code.env" && grep -q "^MERCURY_REPO=$RT/repo$" "$RT/cap/jaiharness.env" && ! grep -Eq "^MERCURY_PROJECT=|^MERCURY_PROJECT_BRIEF=" "$RT/cap/claude-code.env" "$RT/cap/jaiharness.env" && ok RB2-stale-server-modes-do-not-reach-agents || no RB2-agents "$(grep -E 'FIRST_CONTACT|IMPORT_MODE|^MERCURY_PROJECT=' "$RT/cap/claude-code.env" | tr '\n' ' ')"
+    ! grep -q '^MERCURY_FIRST_CONTACT=.' "$RT/cap/claude-code.env" && ! grep -q '^MERCURY_IMPORT_MODE=.' "$RT/cap/claude-code.env" && ! grep -q '^MERCURY_FIRST_CONTACT=.' "$RT/cap/symi.env" && grep -q "^MERCURY_REPO=$RT/repo$" "$RT/cap/claude-code.env" && grep -q "^MERCURY_REPO=$RT/repo$" "$RT/cap/symi.env" && ! grep -Eq "^MERCURY_PROJECT=|^MERCURY_PROJECT_BRIEF=" "$RT/cap/claude-code.env" "$RT/cap/symi.env" && ok RB2-stale-server-modes-do-not-reach-agents || no RB2-agents "$(grep -E 'FIRST_CONTACT|IMPORT_MODE|^MERCURY_PROJECT=' "$RT/cap/claude-code.env" | tr '\n' ' ')"
     grep -q '^MERCURY_FORENSICS=0$' "$RT/cap/live.env" && grep -q '^MERCURY_LIVE_POLL_SECONDS=7$' "$RT/cap/live.env" && grep -q "^MERCURY_LIVE_DIR=$RH/.mercury/projects/alpha/state/live$" "$RT/cap/live.env" && ok RB2-explicit-settings-reach-coordinator || no RB2-settings "$(grep -E 'FORENSICS|POLL|LIVE_DIR' "$RT/cap/live.env" | tr '\n' ' ')"
     tm new-window -d -t '=mercury-alpha' -n ctx "env | grep '^MERCURY_' | LC_ALL=C sort > '$RT/cap/.window.tmp' && mv -f '$RT/cap/.window.tmp' '$RT/cap/window.env'; sleep 5"; w=0; while [ ! -f "$RT/cap/window.env" ] && [ "$w" -lt 100 ]; do sleep 0.05; w=$((w+1)); done
     grep -q "^MERCURY_REPO=$RT/repo$" "$RT/cap/window.env" && ! grep -q '^MERCURY_FIRST_CONTACT=.' "$RT/cap/window.env" && ! grep -q '^MERCURY_IMPORT_MODE=.' "$RT/cap/window.env" && grep -q '^MERCURY_PROJECT_ID=alpha$' "$RT/cap/window.env" && ! grep -Eq "^MERCURY_PROJECT=.|^MERCURY_PROJECT_BRIEF=." "$RT/cap/window.env" && ok RB2-new-window-carries-selected-project-context || no RB2-window "$(grep -E 'PROJECT|FIRST|IMPORT' "$RT/cap/window.env" | tr '\n' ' ')"
@@ -348,10 +348,10 @@ if command -v tmux >/dev/null 2>&1; then
     # provisional on the same contaminated server: no stale repo, no stale import flag, first contact intact
     rm -f "$RT/cap"/*.env; rlaunch --select 0 > "$RT/launch-boot.log" 2>&1; rc=$?
     if [ "$rc" -eq 0 ] && wait_caps; then
-      ! grep -q '^MERCURY_PROJECT=.' "$RT/cap/claude-code.env" && ! grep -q '^MERCURY_IMPORT_MODE=.' "$RT/cap/claude-code.env" && grep -q '^MERCURY_FIRST_CONTACT=1$' "$RT/cap/claude-code.env" && grep -q '^MERCURY_PROJECT_ID=p-'  "$RT/cap/jaiharness.env" && ok RB2-provisional-on-contaminated-server-clean || no RB2-boot "$(grep -E 'PROJECT|IMPORT|FIRST' "$RT/cap/claude-code.env" | tr '\n' ' ')"
+      ! grep -q '^MERCURY_PROJECT=.' "$RT/cap/claude-code.env" && ! grep -q '^MERCURY_IMPORT_MODE=.' "$RT/cap/claude-code.env" && grep -q '^MERCURY_FIRST_CONTACT=1$' "$RT/cap/claude-code.env" && grep -q '^MERCURY_PROJECT_ID=p-'  "$RT/cap/symi.env" && ok RB2-provisional-on-contaminated-server-clean || no RB2-boot "$(grep -E 'PROJECT|IMPORT|FIRST' "$RT/cap/claude-code.env" | tr '\n' ' ')"
     else no RB2-boot-launch "rc=$rc $(tail -2 "$RT/launch-boot.log")"; fi
   else no RB2-alpha-launch "rc=$rc $(tail -3 "$RT/launch-alpha.log")"; fi
-  # RB3b (jaiharness.s1.revalidation.md): A (Alpha, --session shared) gated at its new-session after its has-session
+  # RB3b (symi.s1.revalidation.md): A (Alpha, --session shared) gated at its new-session after its has-session
   # check; B (Bravo, --session shared) completes; A resumes into 'duplicate session' and must exit non-zero
   # WITHOUT killing B's session or touching its binding; then an OWNED partial setup is still cleaned up.
   GATE2="$RT/ns-gate"; RESUME2="$RT/ns-resume"; rm -f "$GATE2" "$RESUME2"

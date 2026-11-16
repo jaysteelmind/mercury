@@ -53,7 +53,7 @@ autonomy: on
 phase_id: 1
 title: First
 implementer: claude-code
-validator: jaiharness
+validator: symi
 acceptance: phase 1 acceptance
 max_revision_rounds: $2
 ${3:+validation_artifact: $3}
@@ -61,7 +61,7 @@ ${3:+validation_artifact: $3}
 phase_id: 2
 title: Second
 implementer: claude-code
-validator: jaiharness
+validator: symi
 acceptance: phase 2 acceptance
 max_revision_rounds: $2
 EOF
@@ -90,7 +90,7 @@ updated: 2026-07-03T00:00:0$RANDOM
 EOF
 }
 mark(){ printf 'agent line: %s\n' "$2" >> "$COLLAB/log/handoff.$1.md"; }
-reset() { rm -rf "$COLLAB/state/plans" "$COLLAB/state/active-plan" "$COLLAB/HANDOFF.md" "$COLLAB/log"; mkdir -p "$COLLAB/state/plans" "$COLLAB/log"; : > "$COLLAB/log/handoff.claude-code.md"; : > "$COLLAB/log/handoff.jaiharness.md"; rm -f "$TMPL/baton-ledger"; }
+reset() { rm -rf "$COLLAB/state/plans" "$COLLAB/state/active-plan" "$COLLAB/HANDOFF.md" "$COLLAB/log"; mkdir -p "$COLLAB/state/plans" "$COLLAB/log"; : > "$COLLAB/log/handoff.claude-code.md"; : > "$COLLAB/log/handoff.symi.md"; rm -f "$TMPL/baton-ledger"; }
 
 # ================= I-fresh (F4): fresh install — every mutating verb writes NOTHING ==================
 reset; rm -rf "$COLLAB/state"
@@ -148,9 +148,9 @@ has "$(events)" "manual-advance-blocked" && ok "B-malformed-event" || bad "B-mal
 # ================= C. resume from operator-review moves the phase OUT of operator-review =============
 reset; writeplan demo 1; pl start demo >/dev/null; tick   # p1 impl gen1 (max_rounds=1)
 agent_txn claude-code coordinator needs-validation demo 1 1; mark claude-code "demo:1:1"; tick  # awaiting-validation gen2
-agent_txn jaiharness coordinator needs-revision demo 1 2; mark jaiharness "demo:1:2"; tick   # round1 -> re-impl gen3
+agent_txn symi coordinator needs-revision demo 1 2; mark symi "demo:1:2"; tick   # round1 -> re-impl gen3
 agent_txn claude-code coordinator needs-validation demo 1 3; mark claude-code "demo:1:3"; tick  # awaiting-validation gen4
-agent_txn jaiharness coordinator needs-revision demo 1 4; mark jaiharness "demo:1:4"; tick   # round2 > max=1 -> operator-review
+agent_txn symi coordinator needs-revision demo 1 4; mark symi "demo:1:4"; tick   # round2 > max=1 -> operator-review
 [ "$(pstatus)" = "operator-review" ] && ok "C-reaches-operator-review" || bad "C-operator-review ($(pstatus))"
 has "$(pl resume)" "PLAN_RESUMED" && ok "C-resume-operator-review-ok" || bad "C-resume-or"
 { [ "$(pstatus)" = "started" ] && [ "$(pstate 1)" = "dispatch-pending" ] && [ "$(prounds 1)" = "0" ]; } && ok "C-resume-or-fresh-budget" || bad "C-resume-or (status=$(pstatus) p1=$(pstate 1) rounds=$(prounds 1))"
@@ -161,7 +161,7 @@ tick
 # ================= D3-strand (C6): a stranded `pending` active phase self-heals (not skipped) ========
 reset; writeplan demo 2; pl start demo >/dev/null; tick
 agent_txn claude-code coordinator needs-validation demo 1 1; mark claude-code "demo:1:1"; tick  # awaiting-validation
-agent_txn jaiharness coordinator done demo 1 2; mark jaiharness "demo:1:2"; tick   # -> advance to phase2, p2 impl-dispatched
+agent_txn symi coordinator done demo 1 2; mark symi "demo:1:2"; tick   # -> advance to phase2, p2 impl-dispatched
 # Simulate a seed-after-flip crash: meta.active=2 but delete the phase-2 row (reads as pending)
 awk -F'\t' 'BEGIN{OFS="\t"} $1!=2{print}' "$(sf)" > "$(sf).x" && mv "$(sf).x" "$(sf)"
 [ "$(pstate 2)" = "" ] && ok "D3-strand-setup" || bad "D3-strand-setup (p2=$(pstate 2))"
@@ -231,7 +231,7 @@ else
   ok "F-stress-opt-in-skipped (set MERCURY_STRESS=1 for the concurrent race; single-writer LOGIC is covered deterministically)"
 fi
 
-# F-leaked-rlock (jaiharness slice-4 blocker): a LEAKED $lock.reclaim alongside a STALE main lock must NOT spin
+# F-leaked-rlock (symi slice-4 blocker): a LEAKED $lock.reclaim alongside a STALE main lock must NOT spin
 # forever. With an AGED (provably-leaked) reclaim lock, acquire self-heals: removes it, reclaims the stale
 # main lock, and ACQUIRES within a bounded time. (Falsify: the old `continue`-past-timeout stale branch
 # hangs — the subprocess never terminates.)
@@ -297,11 +297,11 @@ has "$dout" "baton.lost" && bad "G-doctor-still-flags-lost" || ok "G-doctor-not-
 # state-dir path drift OR a column-order drift breaks this. Engine lock-path is durable $COLLAB (G-lockpath).
 reset; writeplan demo 2
 [ "$(plan_state_dir)" = "$COLLAB/state/plans" ] && ok "H-schema-engine-statedir-collab" || bad "H-schema-engine-statedir ($(plan_state_dir))"
-upsert_state demo started 2 2 awaiting-validation 3 validation 1 jaiharness "" 7
+upsert_state demo started 2 2 awaiting-validation 3 validation 1 symi "" 7
 printf 'demo\n' > "$COLLAB/state/active-plan"
 sout="$(pl status)"
 has "$sout" "state=awaiting-validation" && ok "H-schema-cli-reads-engine-state" || bad "H-schema-cli-read ($sout)"
-{ has "$sout" "gen=3" && has "$sout" "round=1/2" && has "$sout" "role=validation" && has "$sout" "actor=jaiharness" && has "$sout" "phase=2/2"; } \
+{ has "$sout" "gen=3" && has "$sout" "round=1/2" && has "$sout" "role=validation" && has "$sout" "actor=symi" && has "$sout" "phase=2/2"; } \
   && ok "H-schema-column-order-parity" || bad "H-schema-columns ($sout)"
 
 # ================= real-state immutability =====

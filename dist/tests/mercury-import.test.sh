@@ -17,7 +17,7 @@ for candidate in /usr/bin/true /bin/true "$TRUE"; do
   [ -n "$candidate" ] && [ -x "$candidate" ] && { TRUE_EXEC="$candidate"; break; }
 done
 [ -n "$TRUE_EXEC" ] || TRUE_EXEC="$TRUE"
-export MERCURY_CLAUDE_BIN="${MERCURY_CLAUDE_BIN:-$TRUE_EXEC}" MERCURY_JAIHARNESS_BIN="${MERCURY_JAIHARNESS_BIN:-$TRUE_EXEC}"
+export MERCURY_CLAUDE_BIN="${MERCURY_CLAUDE_BIN:-$TRUE_EXEC}" MERCURY_SYMI_BIN="${MERCURY_SYMI_BIN:-$TRUE_EXEC}"
 pass=0 fail=0 skipn=0
 ok() { printf 'PASS %s\n' "$1"; pass=$((pass+1)); }
 no() { printf 'FAIL %s\n  %s\n' "$1" "${2:-}"; fail=$((fail+1)); }

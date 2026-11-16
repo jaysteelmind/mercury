@@ -51,15 +51,15 @@ log_shard() { printf '%s/log/handoff.%s.md\n' "$COLLAB" "$1"; }
 # Realistic task ids (long date-slugs, as in production) — pickup proof is a substring match, so the
 # test uses ids that cannot spuriously collide, documenting the real usage contract.
 TID="20260703-alpha-plan"
-printf 'old\n' > "$(log_shard jaiharness)"; base=$(line_count "$(log_shard jaiharness)")
-baton_picked_up "$TID|c|jaiharness|needs-validation|t|h" jaiharness "$base" && bad "pickup-false-positive" || ok "pickup-none-before-line"
-printf 'jaiharness: PRESENCE working on %s now\n' "$TID" >> "$(log_shard jaiharness)"
-baton_picked_up "$TID|c|jaiharness|needs-validation|t|h" jaiharness "$base" && ok "pickup-after-baseline" || bad "pickup-after-baseline"
-: > "$(log_shard jaiharness)"; printf 'a\n' > "$(log_shard jaiharness)"; printf 'jaiharness: touched 20260703-beta-plan\n' >> "$(log_shard jaiharness)"
-baton_picked_up "$TID|c|jaiharness|needs-validation|t|h" jaiharness 1 && bad "other-task-pickup" || ok "other-task-not-pickup"
+printf 'old\n' > "$(log_shard symi)"; base=$(line_count "$(log_shard symi)")
+baton_picked_up "$TID|c|symi|needs-validation|t|h" symi "$base" && bad "pickup-false-positive" || ok "pickup-none-before-line"
+printf 'symi: PRESENCE working on %s now\n' "$TID" >> "$(log_shard symi)"
+baton_picked_up "$TID|c|symi|needs-validation|t|h" symi "$base" && ok "pickup-after-baseline" || bad "pickup-after-baseline"
+: > "$(log_shard symi)"; printf 'a\n' > "$(log_shard symi)"; printf 'symi: touched 20260703-beta-plan\n' >> "$(log_shard symi)"
+baton_picked_up "$TID|c|symi|needs-validation|t|h" symi 1 && bad "other-task-pickup" || ok "other-task-not-pickup"
 
-write_baton_ledger "fpA|c|jaiharness|ready|t|h" jaiharness 2 123 5 sent; read_baton_ledger
-{ [ "$L_FP" = "fpA|c|jaiharness|ready|t|h" ] && [ "$L_ATTEMPTS" = 2 ] && [ "$L_STATE" = sent ]; } && ok "ledger-roundtrip" || bad "ledger-roundtrip"
+write_baton_ledger "fpA|c|symi|ready|t|h" symi 2 123 5 sent; read_baton_ledger
+{ [ "$L_FP" = "fpA|c|symi|ready|t|h" ] && [ "$L_ATTEMPTS" = 2 ] && [ "$L_STATE" = sent ]; } && ok "ledger-roundtrip" || bad "ledger-roundtrip"
 clear_baton_ledger; read_baton_ledger && bad "clear-ledger" || ok "clear-ledger"
 
 dispatch_log "shipped-test-marker"; grep -q "shipped-test-marker" "$LIVE_DIR/dispatch.log" && ok "dispatch-log-durable" || bad "dispatch-log-durable"
@@ -73,16 +73,16 @@ for att in 0 1 2 3 4 5 6; do s=$att; [ $s -gt 4 ] && s=4; bo=$((45*(1<<s))); [ $
 { [ $mono -eq 1 ] && [ $bnd -eq 1 ] && [ $prev -eq 600 ]; } && ok "backoff-bounded-monotonic" || bad "backoff"
 
 # stale-lock-no-hang
-QUEUE_LOCK_STALE_SECONDS=1; mkdir -p "$(queue_lock_dir jaiharness)"; touch -t 202001010000 "$(queue_lock_dir jaiharness)" 2>/dev/null || true
-t0=$(date +%s); ( queue_prompt jaiharness "x" "-" "" default ); t1=$(date +%s)
+QUEUE_LOCK_STALE_SECONDS=1; mkdir -p "$(queue_lock_dir symi)"; touch -t 202001010000 "$(queue_lock_dir symi)" 2>/dev/null || true
+t0=$(date +%s); ( queue_prompt symi "x" "-" "" default ); t1=$(date +%s)
 [ $((t1-t0)) -le 8 ] && ok "stale-lock-no-hang" || bad "stale-lock HUNG $((t1-t0))s"
 
-# FRESH-INSTALL IDLE PROOF (LOAD-BEARING, jaiharness F2): actually RUN a reconcile tick with no HANDOFF, no
+# FRESH-INSTALL IDLE PROOF (LOAD-BEARING, symi F2): actually RUN a reconcile tick with no HANDOFF, no
 # plan, empty registry, empty ledger, and assert it dispatched NOTHING. This exercises the real
 # reconciler code path, so a future bug that dispatches on empty state fails HERE.
 clear_baton_ledger
 rm -f "$COLLAB/HANDOFF.md" "$LIVE_DIR/dispatch.log"
-: > "$COLLAB/log/handoff.claude-code.md"; : > "$COLLAB/log/handoff.jaiharness.md"
+: > "$COLLAB/log/handoff.claude-code.md"; : > "$COLLAB/log/handoff.symi.md"
 AUTO_HANDOFF=1 baton_reconcile_tick
 { [ ! -f "$LIVE_DIR/dispatch.log" ] || [ ! -s "$LIVE_DIR/dispatch.log" ]; } && ok "idle-tick-no-dispatch" || { printf 'DISPATCH ON EMPTY: %s\n' "$(cat "$LIVE_DIR/dispatch.log")"; bad "idle-tick-dispatched"; }
 [ ! -f "$(baton_ledger_file)" ] && ok "idle-tick-no-ledger" || bad "idle-tick-wrote-ledger"
@@ -93,7 +93,7 @@ cat > "$COLLAB/HANDOFF.md" <<HDF
 ## Current baton
 task_id: 20260703-idleproof
 from: claude-code
-to: jaiharness
+to: symi
 status: needs-validation
 updated: 2026-07-03T00:00:00Z
 HDF
@@ -110,16 +110,16 @@ E=$'\033'
 RAW_REAL="13:43:18 [claude-code] ${E}[48;5;237m${E}[38;5;239m❯ ${E}[38;5;231mi want to check something carefully${E}[39m"
 RAW_HINT="19:25:20 [claude-code] ❯ ${E}[2mTry \"edit <filepath> to...\"${E}[22m"
 RAW_GHOST="20:03:45 [claude-code] ❯ ${E}[2mi${E}[5Gtested${E}[12Git${E}[22m"
-RAW_HIST="13:53:58 [jaiharness] ${E}[39;49m${E}[K${E}[1m${E}[2m› ${E}[22m${E}[22mrun the suites again please"
-RAW_JAIHARNESS="13:40:00 [jaiharness] › fix the walker bug please"
+RAW_HIST="13:53:58 [symi] ${E}[39;49m${E}[K${E}[1m${E}[2m› ${E}[22m${E}[22mrun the suites again please"
+RAW_SYMI="13:40:00 [symi] › fix the walker bug please"
 t_strip() { printf '%s\n' "$1" | strip_ansi; }
 is_presence_trigger_line claude-code "$(t_strip "$RAW_REAL")" "$RAW_REAL" && ok "trigger-real-submission" || bad "trigger-real-submission-rejected"
 is_presence_trigger_line claude-code "$(t_strip "$RAW_HINT")" "$RAW_HINT" && bad "trigger-dim-hint-accepted" || ok "trigger-dim-hint-rejected"
 is_presence_trigger_line claude-code "$(t_strip "$RAW_GHOST")" "$RAW_GHOST" && bad "trigger-dim-ghost-accepted" || ok "trigger-dim-ghost-rejected"
-is_presence_trigger_line jaiharness "$(t_strip "$RAW_HIST")" "$RAW_HIST" && bad "trigger-history-redraw-accepted" || ok "trigger-history-redraw-rejected"
-# The jaiharness CLI echoes no prompt glyph; its Operator prompts reach presence only through agent markers.
-is_presence_trigger_line jaiharness "$(t_strip "$RAW_JAIHARNESS")" "$RAW_JAIHARNESS" && bad "trigger-jaiharness-transcript-accepted" || ok "trigger-jaiharness-transcript-ignored"
-is_mercury_generated_input "You are jaiharness in the Mercury collaboration. Read /tmp/x/STARTUP.md in full and follow it before doing anything else." \
+is_presence_trigger_line symi "$(t_strip "$RAW_HIST")" "$RAW_HIST" && bad "trigger-history-redraw-accepted" || ok "trigger-history-redraw-rejected"
+# The symi CLI echoes no prompt glyph; its Operator prompts reach presence only through agent markers.
+is_presence_trigger_line symi "$(t_strip "$RAW_SYMI")" "$RAW_SYMI" && bad "trigger-symi-transcript-accepted" || ok "trigger-symi-transcript-ignored"
+is_mercury_generated_input "You are symi in the Mercury collaboration. Read /tmp/x/STARTUP.md in full and follow it before doing anything else." \
   && ok "launch-prompt-is-generated-input" || bad "launch-prompt-not-generated-input"
 
 # Startup resume clamp: panes.log is cumulative across sessions while the saved offset dies with the

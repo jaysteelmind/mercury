@@ -8,7 +8,7 @@ glyph = '❯' if agent == 'claude-code' else '›'
 modefile = control/'mode'; seen = ''; draft = ''
 old = termios.tcgetattr(0); tty.setraw(0)
 def jai_screen(mode):
-    # The jaiharness CLI: composer between two pane-wide rules, a model row and the activity footer.
+    # The symi CLI: composer between two pane-wide rules, a model row and the activity footer.
     rule = '─'*max(8, os.get_terminal_size(0).columns-2)
     busy = mode.startswith('busy')
     state = 'Working…' if busy else 'Ready'
@@ -19,7 +19,7 @@ def jai_screen(mode):
 def display(mode, reset=True):
     global draft
     if reset: draft = 'Operator draft' if mode in ['draft','busy-draft'] else ''
-    if agent == 'jaiharness':
+    if agent == 'symi':
         sys.stdout.write('\x1b[2J\x1b[H'+jai_screen(mode));sys.stdout.flush();return
     tail = '\r\n? for shortcuts' if agent == 'claude-code' else '\r\ngpt-test ready'
     if mode.startswith('busy'): tail = '\r\nWorking (1s · esc to interrupt)'
@@ -52,7 +52,7 @@ try:
                 if (control/'after-escape').exists():
                     mode=(control/'after-escape').read_text().strip()
                     modefile.write_text(mode);seen=mode;display(mode)
-            elif char == '\x15' and agent != 'jaiharness': draft = ''; redraw = True
+            elif char == '\x15' and agent != 'symi': draft = ''; redraw = True
             elif char == '\x05': pass
             elif char in '\r\n':
                 text=draft;draft=''
@@ -66,7 +66,7 @@ try:
                 if mode == 'silent': continue
                 if not command(prompt, 'begin'): continue
                 (control/'began').write_text('received and accepted\n')
-                sys.stdout.write('\x1b[2J\x1b[H'+(jai_screen('busy') if agent == 'jaiharness' else 'Working (1s · esc to interrupt)'));sys.stdout.flush()
+                sys.stdout.write('\x1b[2J\x1b[H'+(jai_screen('busy') if agent == 'symi' else 'Working (1s · esc to interrupt)'));sys.stdout.flush()
                 if mode != 'auto': continue
                 request = re.search(r'request_id: ((?:exit|docs)-[^,\s]+)',prompt)[1]
                 launch = os.environ['MERCURY_LAUNCH_ID']

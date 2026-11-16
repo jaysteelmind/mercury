@@ -22,14 +22,14 @@ instructions and file headers is the binding of record (`mercury whoami`).
 The Operator may assign fixed roles per project. When the selected project is the Mercury application itself,
 the Operator's 2026-09-18 assignment
 supersedes the default role selection and review-decision rules below:
-- **Jaiharness is the main engineer:** owns technical direction, implementation, improvements, fixes and
-  delivery sequencing. Jaiharness has final decision authority over review findings and technical acceptance,
+- **Symi is the main engineer:** owns technical direction, implementation, improvements, fixes and
+  delivery sequencing. Symi has final decision authority over review findings and technical acceptance,
   subject to the Operator's instructions.
 - **Claude Code is the reviewer:** independently challenges designs, runs failure-seeking verification,
-  and reports findings with evidence. Claude does not take over implementation unless Jaiharness delegates
+  and reports findings with evidence. Claude does not take over implementation unless Symi delegates
   a bounded change or the Operator reassigns it.
-- Jaiharness requests Claude's review and records each finding as accepted, rejected or deferred, with its
-  evidence and rationale. Claude returns the review to Jaiharness; Jaiharness makes and records the final decision.
+- Symi requests Claude's review and records each finding as accepted, rejected or deferred, with its
+  evidence and rationale. Claude returns the review to Symi; Symi makes and records the final decision.
   Review recommendations do not require consensus or automatic escalation merely because the agents
   disagree. Operator decisions on scope, permissions and product priorities remain with the Operator.
 - Product work is tests-first. Completion requires the applicable verification and a recorded review
@@ -125,7 +125,7 @@ retained. Completed competitions never restart automatically on a later launch.
 
 ## Single-agent work mode
 The Operator may temporarily choose one active agent through the dashboard assignment line or
-`mercury team mode single|jaiharness|claude-code|dual --expect-revision N --operator-request 'actual instruction'`.
+`mercury team mode single|symi|claude-code|dual --expect-revision N --operator-request 'actual instruction'`.
 The initial single choice is the saved lead, or Claude if unassigned; explicit agent choices override
 that default. `work_mode` and `active_agent` in team status govern this exception. Saved permanent
 lead/reviewer roles and competition evidence remain intact, and the mode persists until changed.
@@ -160,8 +160,8 @@ The Mercury application role assignment above takes precedence where it differs 
 7. Validator tries to BREAK it: re-derive risks, write/run failure-seeking tests, re-run verification
    rather than trusting "tests pass"; tests must fail against the broken behavior. ONLY the
    validator/Operator may set status=done; the implementer sets needs-validation and hands off
-   (never self-done by default). For Mercury application work, Claude returns review findings to Jaiharness;
-   Jaiharness may set done only after recording the findings and each disposition with verification. Until
+   (never self-done by default). For Mercury application work, Claude returns review findings to Symi;
+   Symi may set done only after recording the findings and each disposition with verification. Until
    that review record exists, acceptance remains pending review. Validator may recommend needs-revision.
 8. Not done while known blocking issues remain. Log non-blocking deferrals with rationale. Capture
    reasoning (rejected alternatives + why) into $MERCURY_COLLAB/memory/.
@@ -189,7 +189,7 @@ task_id. Never delete/rewrite another agent's entry; supersede via a NEW file wi
 ONLY your own $MERCURY_COLLAB/memory/INDEX.<agent>.md shard; never edit the other agent's shard.
 
 ## Handoff
-For Mercury application implementation, a self-addressed Jaiharness in-progress baton records implementation
+For Mercury application implementation, a self-addressed Symi in-progress baton records implementation
 ownership. Claude reviews an explicit durable review request in its own files. In workflow mode use
 `workflow review` to schedule it and `workflow return` for both passing and revision outcomes.
 A log-only peer request does not schedule a review. The requesting owner records final disposition
@@ -205,7 +205,7 @@ external edits. Required legacy fields:
 protocol_version, task_id, from, to, repo, working_tree, branch, task, status, claimed_files,
 acceptance_criteria, artifacts, verification, baseline, blocked_reason (when blocked), next, updated.
 Legacy states: ready->in-progress->needs-validation|blocked|needs-revision; needs-validation->done|
-needs-revision (validator/Operator, or Jaiharness under the Mercury application assignment above, may set done); needs-revision->ready|in-progress;
+needs-revision (validator/Operator, or Symi under the Mercury application assignment above, may set done); needs-revision->ready|in-progress;
 blocked->ready|done after resolution/Operator. Log history only in $MERCURY_COLLAB/log/handoff.<agent>.md.
 
 ## Guardrails

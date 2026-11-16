@@ -33,11 +33,11 @@ CALL = '. "$1"; shift; audit_journal "$@"'
 # ---- the record ----
 c1 = tmp / 'c1'; c1.mkdir()
 text = 'héllo "quoted"\n\ttab \\ back\x01ctl'
-rc, out, err = sh(CALL, lib, c1, 'mercury-wake', '--content', text, 'wake_target=jaiharness', 'fingerprint=12:34', MERCURY_LAUNCH_ID='l-1', MERCURY_SESSION_ID='s-1', MERCURY_TASK_ID='t-1', MERCURY_AGENT='mercury')
+rc, out, err = sh(CALL, lib, c1, 'mercury-wake', '--content', text, 'wake_target=symi', 'fingerprint=12:34', MERCURY_LAUNCH_ID='l-1', MERCURY_SESSION_ID='s-1', MERCURY_TASK_ID='t-1', MERCURY_AGENT='mercury')
 rs = records(c1)
 check('one call appends exactly one record', rc == 0 and out == '' and len(rs) == 1, (rc, out, err, rs))
 r = rs[0]
-check('the record carries its kind, labels, context and full content', r['kind'] == 'mercury-wake' and r['schema'] == 'mjournal-v1' and r['labels'] == {'fingerprint': '12:34', 'wake_target': 'jaiharness'}
+check('the record carries its kind, labels, context and full content', r['kind'] == 'mercury-wake' and r['schema'] == 'mjournal-v1' and r['labels'] == {'fingerprint': '12:34', 'wake_target': 'symi'}
       and (r['launch_id'], r['session_id'], r['task_id'], r['agent']) == ('l-1', 's-1', 't-1', 'mercury') and r['content'] == text, r)
 check('the content digest and size are recorded', r['content_sha256'] == hashlib.sha256(text.encode()).hexdigest() and r['content_bytes'] == len(text.encode()), r)
 line = journal(c1).read_bytes().decode().splitlines()[0]
@@ -137,31 +137,31 @@ region = tmp / 'region'; region.mkdir()
 live = (src / 'bin/mercury-live').read_text()
 funcs = live[:live.index('case "${1:-run}"')].replace('set -euo pipefail', '# neutralized for hermetic sourcing', 1)
 (region / 'live-functions.sh').write_text(funcs); shutil.copy(lib, region / 'mercury-audit-journal.sh')
-collab = tmp / 'proj'; (collab / 'state/live').mkdir(parents=True); (collab / 'state/inbox/jaiharness').mkdir(parents=True)
+collab = tmp / 'proj'; (collab / 'state/live').mkdir(parents=True); (collab / 'state/inbox/symi').mkdir(parents=True)
 def site(body, **kw):
     pre = 'set -u; source "$1" >/dev/null 2>&1; m_emit() { :; }; mkdir -p "$LIVE_DIR"\n'
     return subprocess.run(['bash', '-c', pre + body, '_', str(region / 'live-functions.sh')], capture_output=True, text=True,
                           env=env(MERCURY_HOME=str(collab), MERCURY_COLLAB=str(collab), MERCURY_LIVE_DIR=str(collab / 'state/live'), MERCURY_AUDIT_STORE=str(tmp / 'site-store'), **kw), timeout=60)
 def new_records(n0): return records(collab)[n0:]
-n0 = len(records(collab)); p = site('f="$(write_inbox_prompt_file jaiharness fixture-label "the full wake body" handoff 9:9)"; printf "%s" "$f"')
+n0 = len(records(collab)); p = site('f="$(write_inbox_prompt_file symi fixture-label "the full wake body" handoff 9:9)"; printf "%s" "$f"')
 rs = new_records(n0)
 check('an inbox wake file journals one mercury-wake record with the full prompt', p.returncode == 0 and len(rs) == 1 and rs[0]['kind'] == 'mercury-wake' and rs[0]['content'] == 'the full wake body'
-      and rs[0]['labels'] == {'cap_key': 'handoff', 'fingerprint': '9:9', 'label': 'fixture-label', 'outcome': 'inbox-written', 'path': p.stdout, 'wake_target': 'jaiharness'}, (p.stdout, p.stderr, rs))
+      and rs[0]['labels'] == {'cap_key': 'handoff', 'fingerprint': '9:9', 'label': 'fixture-label', 'outcome': 'inbox-written', 'path': p.stdout, 'wake_target': 'symi'}, (p.stdout, p.stderr, rs))
 check('the inbox function still returns only the file name', p.stdout.endswith('.md') and Path(p.stdout).is_file(), p.stdout)
-n0 = len(records(collab)); p = site('dispatch_log "edge-dispatched target=jaiharness fp=1:2"')
+n0 = len(records(collab)); p = site('dispatch_log "edge-dispatched target=symi fp=1:2"')
 rs = new_records(n0)
-check('a dispatch decision journals one mercury-dispatch record', len(rs) == 1 and rs[0]['kind'] == 'mercury-dispatch' and rs[0]['content'] == 'edge-dispatched target=jaiharness fp=1:2' and rs[0]['labels'] == {'outcome': 'edge-dispatched'}, rs)
-check('dispatch.log itself is unchanged in form', (collab / 'state/live/dispatch.log').read_text().rstrip('\n').endswith('\tedge-dispatched target=jaiharness fp=1:2'))
-n0 = len(records(collab)); p = site('write_baton_ledger 1:2 jaiharness 1 100 5 armed; write_baton_ledger 1:2 jaiharness 2 200 5 sent; clear_baton_ledger')
+check('a dispatch decision journals one mercury-dispatch record', len(rs) == 1 and rs[0]['kind'] == 'mercury-dispatch' and rs[0]['content'] == 'edge-dispatched target=symi fp=1:2' and rs[0]['labels'] == {'outcome': 'edge-dispatched'}, rs)
+check('dispatch.log itself is unchanged in form', (collab / 'state/live/dispatch.log').read_text().rstrip('\n').endswith('\tedge-dispatched target=symi fp=1:2'))
+n0 = len(records(collab)); p = site('write_baton_ledger 1:2 symi 1 100 5 armed; write_baton_ledger 1:2 symi 2 200 5 sent; clear_baton_ledger')
 rs = new_records(n0)
 check('baton-ledger writes journal the prior and the new row', [r['labels'].get('outcome') for r in rs] == ['ledger-armed', 'ledger-sent', 'ledger-cleared']
-      and rs[0]['content'] == 'prior: \nnew: 1:2\tjaiharness\t1\t100\t5\tarmed' and rs[1]['content'] == 'prior: 1:2\tjaiharness\t1\t100\t5\tarmed\nnew: 1:2\tjaiharness\t2\t200\t5\tsent'
-      and rs[2]['content'] == 'prior: 1:2\tjaiharness\t2\t200\t5\tsent\nnew: (cleared)', [r['content'] for r in rs])
-(collab / 'HANDOFF.md').write_text('task_id: fx\nfrom: claude-code\nto: jaiharness\nstatus: ready\nupdated: 2026-01-01T00:00:00Z\n')
-n0 = len(records(collab)); p = site('write_presence_brief claude-code jaiharness "a summary" presence 0 7:7 yes')
+      and rs[0]['content'] == 'prior: \nnew: 1:2\tsymi\t1\t100\t5\tarmed' and rs[1]['content'] == 'prior: 1:2\tsymi\t1\t100\t5\tarmed\nnew: 1:2\tsymi\t2\t200\t5\tsent'
+      and rs[2]['content'] == 'prior: 1:2\tsymi\t2\t200\t5\tsent\nnew: (cleared)', [r['content'] for r in rs])
+(collab / 'HANDOFF.md').write_text('task_id: fx\nfrom: claude-code\nto: symi\nstatus: ready\nupdated: 2026-01-01T00:00:00Z\n')
+n0 = len(records(collab)); p = site('write_presence_brief claude-code symi "a summary" presence 0 7:7 yes')
 rs = new_records(n0)
 check('a presence brief journals one presence record with the brief in full', len(rs) == 1 and rs[0]['kind'] == 'presence' and 'summary: a summary' in rs[0]['content'] and rs[0]['labels']['fingerprint'] == '7:7', (p.stderr, rs))
-n0 = len(records(collab)); p = site('queue_prompt jaiharness "queued body" 3:3 handoff handoff')
+n0 = len(records(collab)); p = site('queue_prompt symi "queued body" 3:3 handoff handoff')
 rs = new_records(n0)
 check('queueing a prompt journals one queue record (queued) with the prompt', p.returncode == 0 and len(rs) == 1 and rs[0]['kind'] == 'queue' and rs[0]['labels']['queue_action'] == 'queued' and rs[0]['content'] == 'queued body', (p.stderr, rs))
 check('the per-tick queue lock is not journaled', not any(r['kind'] == 'lock' for r in rs), rs)
@@ -180,7 +180,7 @@ n0 = len(records(collab)); p = site('dispatch_log "x"', MERCURY_AUDIT='0')
 check('with MERCURY_AUDIT=0 the write sites journal nothing', not new_records(n0), new_records(n0))
 for r in records(collab): assert canon(r) == canon(json.loads(canon(r)))
 check('every journal record written by the sites is a complete JSON object', all(set(r) >= {'schema', 'kind', 'ts', 'labels', 'content'} for r in records(collab)))
-# ==== revision r1: jaiharness J1-J6 ====
+# ==== revision r1: symi J1-J6 ====
 import signal
 def bounded(args, extra=None, timeout=12):
     t0 = time.monotonic(); p = subprocess.Popen([str(a) for a in args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env(**(extra or {})), start_new_session=True)
@@ -276,21 +276,21 @@ for name, cap, transport, wf, over, want in [
     ('delivered', 'handoff', 'handoff', 1, 'send_prompt_to_agent() { LAST_INBOX_FILE=""; return 0; };', ('drained', 'delivered'))]:
     c = tmp / ('j5-' + name.replace(' ', '-')); (c / 'state/live').mkdir(parents=True)
     wfs = 'workflow_enabled() { return %d; };' % wf
-    p = qsite(c, wfs + ' queue_prompt jaiharness "queued body" 3:3 ' + cap + ' ' + transport); assert p.returncode == 0, p.stderr
+    p = qsite(c, wfs + ' queue_prompt symi "queued body" 3:3 ' + cap + ' ' + transport); assert p.returncode == 0, p.stderr
     n = len(records(c))
     p = qsite(c, 'shutdown_active() { return 1; }; ' + wfs + ' current_actionable_handoff_targets() { return 1; }; queued_handoff_changed() { return 1; }; ' + over
-              + ' flush_agent_queue jaiharness; printf "remaining=%s" "$(wc -c < "$(queue_file jaiharness)")"')
+              + ' flush_agent_queue symi; printf "remaining=%s" "$(wc -c < "$(queue_file symi)")"')
     rs = [r for r in records(c)[n:] if r['kind'] == 'queue']
     check('J5 a queue removal (%s) is recorded exactly once with its reason and item' % name, 'remaining=0' in p.stdout and len(rs) == 1
           and (rs[0]['labels']['queue_action'], rs[0]['labels']['outcome']) == want and rs[0]['labels']['fingerprint'] == '3:3' and rs[0]['content'] == '3:3\t' + cap + '\t' + transport + '\tqueued body', (p.stdout, p.stderr, rs))
 c = tmp / 'j5-replace'; (c / 'state/live').mkdir(parents=True)
-qsite(c, 'workflow_enabled() { return 1; }; queue_prompt jaiharness "team one" 1:1 team:1:review default; queue_prompt jaiharness "team two" 2:2 team:1:review default')
+qsite(c, 'workflow_enabled() { return 1; }; queue_prompt symi "team one" 1:1 team:1:review default; queue_prompt symi "team two" 2:2 team:1:review default')
 rs = [r for r in records(c) if r['kind'] == 'queue']
 check('J5 a coalescing enqueue records the replaced item as dropped (replaced) and the new one as queued', [(r['labels']['queue_action'], r['labels'].get('outcome')) for r in rs] == [('queued', None), ('dropped', 'replaced'), ('queued', None)]
       and rs[1]['content'] == '1:1\tteam:1:review\tdefault\tteam one', [(r['labels'], r['content']) for r in rs])
 # J6: presence briefs are recorded byte for byte
-c = tmp / 'j6'; (c / 'state/live').mkdir(parents=True); (c / 'HANDOFF.md').write_text('task_id: fx\nfrom: claude-code\nto: jaiharness\nstatus: ready\nupdated: fx\n')
-p = qsite(c, 'write_presence_brief claude-code jaiharness "synthetic summary" presence 0 7:7 yes; presence_file claude-code')
+c = tmp / 'j6'; (c / 'state/live').mkdir(parents=True); (c / 'HANDOFF.md').write_text('task_id: fx\nfrom: claude-code\nto: symi\nstatus: ready\nupdated: fx\n')
+p = qsite(c, 'write_presence_brief claude-code symi "synthetic summary" presence 0 7:7 yes; presence_file claude-code')
 f = Path(p.stdout.strip()); r = ([x for x in records(c) if x['kind'] == 'presence'] or [{'content': '', 'content_sha256': ''}])[-1]
 check('J6 a presence brief is recorded byte for byte, final newline included', f.read_bytes() == r['content'].encode() and r['content_sha256'] == hashlib.sha256(f.read_bytes()).hexdigest(), (len(f.read_bytes()), len(r['content'].encode())))
 # r1 survivors: a crash-torn tail, a failing switch-log write, and a symlinked store reached without init
@@ -323,7 +323,7 @@ time.sleep(0.5)
 bounded(['bash', '-c', STRICT, '_', lib, c, 'mercury-dispatch', '--content', 'fast one']); slow.wait(timeout=20)
 raw = journal(c).read_bytes()
 check('J3 a second producer waits for an append in progress: two whole lines, no blank line', raw.count(b'\n') == 2 and sorted(json.loads(l)['content'] for l in raw.splitlines()) == ['fast one', 'slow one'], raw[:200])
-# ==== revision r2: jaiharness J4-R1, J5-R1, J7, J8 ====
+# ==== revision r2: symi J4-R1, J5-R1, J7, J8 ====
 import fcntl
 # J4-R1: only complete, valid switch-history records are authority; torn ones are kept, terminated and reported
 (mods / 'ShortSwitchLog.pm').write_text(r"""package ShortSwitchLog; use strict; use warnings; my $done = 0;
@@ -358,15 +358,15 @@ rc, out, err, timed, dt = bounded([audit_bin, 'disable'], {'MERCURY_AUDIT_STORE'
 check('J4-R1 after a crash-torn history line, disable records a complete transition', rc == 0 and (st / 'DISABLED').is_file() and sw_valid(st) == ['disable', 'enable', 'disable'], (rc, out, err, sw_lines(st)))
 # J5-R1: empty queue fields keep their place
 c = tmp / 'j5r1'; (c / 'state/live').mkdir(parents=True)
-qsite(c, 'workflow_enabled() { return 1; }; queue_prompt jaiharness "queued body"')   # defaults: fingerprint -, empty cap key, transport default
+qsite(c, 'workflow_enabled() { return 1; }; queue_prompt symi "queued body"')   # defaults: fingerprint -, empty cap key, transport default
 n = len(records(c))
 p = qsite(c, 'shutdown_active() { return 1; }; workflow_enabled() { return 1; }; current_actionable_handoff_targets() { return 1; }; queued_handoff_changed() { return 1; }; '
-          'send_prompt_to_agent() { LAST_INBOX_FILE=""; return 0; }; flush_agent_queue jaiharness')
+          'send_prompt_to_agent() { LAST_INBOX_FILE=""; return 0; }; flush_agent_queue symi')
 rs = [r for r in records(c)[n:] if r['kind'] == 'queue']
 check('J5-R1 an empty cap key stays empty in the removal labels; the prompt stays whole', len(rs) == 1 and rs[0]['labels']['fingerprint'] == '-' and rs[0]['labels']['cap_key'] == ''
       and rs[0]['labels']['transport'] == 'default' and rs[0]['content'] == '-\t\tdefault\tqueued body', rs)
 c = tmp / 'j5r1-tabs'; (c / 'state/live').mkdir(parents=True)
-qsite(c, 'workflow_enabled() { return 0; }; queue_prompt jaiharness "body\twith tab" 4:4 "" handoff; queue_prompt jaiharness "second" 4:4 "" handoff')
+qsite(c, 'workflow_enabled() { return 0; }; queue_prompt symi "body\twith tab" 4:4 "" handoff; queue_prompt symi "second" 4:4 "" handoff')
 rs = [r for r in records(c) if r['kind'] == 'queue']
 check('J5-R1 a coalesced entry with an empty cap key and a tab in its prompt keeps every field', [(r['labels']['queue_action'], r['labels'].get('outcome')) for r in rs] == [('queued', None), ('dropped', 'replaced'), ('queued', None)]
       and rs[1]['labels']['cap_key'] == '' and rs[1]['labels']['transport'] == 'handoff' and rs[1]['content'] == '4:4\t\thandoff\tbody\twith tab', [(r['labels'], r['content']) for r in rs])
@@ -396,7 +396,7 @@ check('J8 under a held journal lock the caller continues before the deadline', r
 check('J8 the lost capture is recorded durably as a failure for the collector', failures(c) == 1 and [r['content'] for r in jrows(c)] == ['seed'], (failures(c), jrows(c)))
 bounded(['bash', '-c', STRICT, '_', lib, c, 'mercury-dispatch', '--content', 'later'])
 check('J8 after the lock is released, capture continues', [r['content'] for r in jrows(c)] == ['seed', 'later'], jrows(c))
-# ==== revision r3: jaiharness J4-R2 — recovered history is made durable before the switch changes ====
+# ==== revision r3: symi J4-R2 — recovered history is made durable before the switch changes ====
 (mods / 'FailHistorySync.pm').write_text(r"""package FailHistorySync; use strict; use warnings; use IO::Handle; no warnings 'redefine'; my $orig = \&IO::Handle::sync;
 *IO::Handle::sync = sub { my ($h) = @_; my $p = readlink('/proc/self/fd/' . fileno($h)) // '';
   if ($p =~ m{/switches[.]ndjson$}) { open my $l, '>>', $ENV{SYNC_LOG} or die; print {$l} "sync\n"; close $l;
@@ -421,7 +421,7 @@ rc, out, err, timed, dt = bounded([audit_bin, 'enable'], ex)
 check('J4-R2 an enable whose history cannot be synced fails and stays off', rc != 0 and (st / 'DISABLED').is_file(), (rc, err))
 rc, out, err, timed, dt = bounded([audit_bin, 'enable'], ex)
 check('J4-R2 the retried enable syncs the recovered history, then turns capture on', rc == 0 and not (st / 'DISABLED').exists() and syncs(slog) >= 2, (rc, out, err, syncs(slog)))
-# ==== revision r4: jaiharness J4-R3 — the history's directory entry is durable before the switch changes ====
+# ==== revision r4: symi J4-R3 — the history's directory entry is durable before the switch changes ====
 (mods / 'TraceSync.pm').write_text(r"""package TraceSync; use strict; use warnings; use IO::Handle; no warnings 'redefine'; my $orig = \&IO::Handle::sync; my %n;
 *IO::Handle::sync = sub { my ($h) = @_; my $p = readlink('/proc/self/fd/' . fileno($h)) // ''; my $what = $p =~ m{/switches[.]ndjson$} ? 'file' : $p eq $ENV{STORE_DIR} ? 'dir' : 'other';
   my $marker = -e "$ENV{STORE_DIR}/DISABLED" ? 1 : 0; open my $l, '>>', $ENV{SYNC_TRACE} or die; print {$l} "$what $marker\n"; close $l;

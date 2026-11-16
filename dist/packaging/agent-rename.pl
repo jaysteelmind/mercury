@@ -1,5 +1,6 @@
 #!/usr/bin/env perl
 # 2026-10-29 — protocol_version: 1: rename the codex agent identity to jaiharness in existing collaborations.
+# 2026-11-15 — protocol_version: 1: the retired identities (codex, jaiharness) are renamed to symi.
 # Usage: agent-rename.pl ROOT dry-run|confirm|rollback --project DIR ...
 # Agent-owned shards and inbox move to the new name; exact agent values (and keys) in the team, workflow
 # and registration state and the HANDOFF routing fields are rewritten. Free text, logs, notes, memory
@@ -13,7 +14,10 @@ use File::Copy qw(copy);
 use File::Path qw(make_path remove_tree);
 use POSIX qw(strftime);
 
-my ($OLD, $NEW) = ('codex', 'jaiharness');
+my @OLD = ('codex', 'jaiharness');   # retired agent identities, oldest first
+my $NEW = 'symi';
+my %OLD = map { $_ => 1 } @OLD;
+my $OLDRE = join '|', map { quotemeta } @OLD;
 my ($root, $action, @rest) = @ARGV;
 die "usage: agent-rename.pl ROOT dry-run|confirm|rollback --project DIR ...\n"
   unless defined $action && $action =~ /\A(?:dry-run|confirm|rollback)\z/;
@@ -32,9 +36,9 @@ sub spew {
 
 sub rename_value {
   my $x = shift;
-  if (ref $x eq 'HASH') { return { map { (($_ eq $OLD ? $NEW : $_) => rename_value($x->{$_})) } keys %$x } }
+  if (ref $x eq 'HASH') { return { map { (($OLD{$_} ? $NEW : $_) => rename_value($x->{$_})) } keys %$x } }
   if (ref $x eq 'ARRAY') { return [ map { rename_value($_) } @$x ] }
-  return (defined $x && !ref $x && $x eq $OLD) ? $NEW : $x;
+  return (defined $x && !ref $x && $OLD{$x}) ? $NEW : $x;
 }
 
 # Exactly what mercury-init writes for a new agent shard, or an empty directory.
@@ -52,17 +56,21 @@ sub neutral {
 sub plan_for {
   my $d = shift;
   my @plan;
-  my @moves = ("memory/INDEX.$OLD.md", "log/handoff.$OLD.md", "tasks/BOARD.$OLD.md", "notes/$OLD", "artifacts/$OLD", "state/inbox/$OLD");
+  my @moves = map { ("memory/INDEX.$_.md", "log/handoff.$_.md", "tasks/BOARD.$_.md", "notes/$_", "artifacts/$_", "state/inbox/$_") } @OLD;
   if (opendir my $rh, "$d/reviews") {
     for my $task (sort grep { !/\A\./ } readdir $rh) {
       opendir my $th, "$d/reviews/$task" or next;
-      push @moves, map { "reviews/$task/$_" } sort grep { /\A\Q$OLD\E\./ } readdir $th;
+      push @moves, map { "reviews/$task/$_" } sort grep { /\A(?:$OLDRE)\./ } readdir $th;
     }
   }
+  my %target;
   for my $rel (@moves) {
     next unless -e "$d/$rel" || -l "$d/$rel";
     die "refusing: $d/$rel is a symbolic link\n" if -l "$d/$rel";
-    (my $to = $rel) =~ s/(\A|\/|\.)\Q$OLD\E(?=\.|\/|\z)/$1$NEW/g;
+    (my $to = $rel) =~ s/(\A|\/|\.)(?:$OLDRE)(?=\.|\/|\z)/$1$NEW/g;
+    # Two retired identities with state in one collaboration would merge into one shard; refuse instead.
+    die "refusing: both $d/$target{$to} and $d/$rel would become $d/$to\n" if exists $target{$to};
+    $target{$to} = $rel;
     if (-e "$d/$to" || -l "$d/$to") {
       # A newer Mercury may already have generated an untouched neutral shard or an empty directory.
       die "refusing: both $d/$rel and $d/$to exist\n" unless neutral("$d/$to");
@@ -80,11 +88,11 @@ sub plan_for {
   }
   if (-f "$d/HANDOFF.md" && !-l "$d/HANDOFF.md") {
     my $raw = slurp("$d/HANDOFF.md");
-    (my $out = $raw) =~ s/^((?:from|to|updated_by):[ \t]*)\Q$OLD\E[ \t]*$/$1$NEW/mg;
+    (my $out = $raw) =~ s/^((?:from|to|updated_by):[ \t]*)(?:$OLDRE)[ \t]*$/$1$NEW/mg;
     push @plan, ['rewrite', 'HANDOFF.md', $out] if $out ne $raw;
   }
   if (opendir my $lh, "$d/state/live") {
-    push @plan, map { ['remove', "state/live/$_"] } sort grep { /(?:\A|[-.])\Q$OLD\E(?:[-.]|\z)/ && -f "$d/state/live/$_" && !-l "$d/state/live/$_" } readdir $lh;
+    push @plan, map { ['remove', "state/live/$_"] } sort grep { /(?:\A|[-.])(?:$OLDRE)(?:[-.]|\z)/ && -f "$d/state/live/$_" && !-l "$d/state/live/$_" } readdir $lh;
   }
   return @plan;
 }
@@ -112,7 +120,7 @@ if ($action eq 'rollback') {
 my @all;
 for my $d (@projects) { push @all, map { [$_->[0], $d, @$_[1 .. $#$_]] } plan_for($d) }
 for my $p (@all) { say_ "PLAN $p->[0] $p->[1]/$p->[2]" . ($p->[0] eq 'move' ? " -> $p->[3]" : '') }
-if (!@all) { say_ "NOTHING to migrate (no $OLD agent state)"; say_ uc($action eq 'dry-run' ? 'DRY_RUN' : 'CONFIRM') . " PASS writes=0"; exit 0 }
+if (!@all) { say_ "NOTHING to migrate (no @OLD agent state)"; say_ uc($action eq 'dry-run' ? 'DRY_RUN' : 'CONFIRM') . " PASS writes=0"; exit 0 }
 if ($action eq 'dry-run') { say_ "DRY_RUN PASS writes=0 planned=" . scalar(@all); exit 0 }
 
 my $j = "$root/.migrate/agents-" . strftime('%Y%m%dT%H%M%SZ', gmtime) . "-$$";

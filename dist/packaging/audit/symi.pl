@@ -1,7 +1,7 @@
 # 2026-11-04 — protocol_version: 1
-# Shared, read-only Jaiharness source selection for collection and audit-off boundaries.
+# Shared, read-only Symi source selection for collection and audit-off boundaries.
 #
-# The jaiharness CLI stores one append-only logical JSONL log per session as a concatenation of
+# The symi CLI stores one append-only logical JSONL log per session as a concatenation of
 # independent Zstandard frames: <root>/sessions/<project>/<session>/session.jsonl.zstd (or
 # session.jsonl when compression is disabled). Frames are appended and never rewritten, so a
 # frame-aligned compressed byte range is a stable append-stream range and the compressed bytes are
@@ -18,13 +18,14 @@ my $ZSTD_MAGIC = "\x28\xb5\x2f\xfd";
 # Every root that may hold this project's sessions, in precedence order, deduplicated by real path.
 # Derivation is deterministic from COLLAB and the environment, so a boundary snapshot taken from a
 # plain shell and a collector pass taken from the coordinator agree without a registry round-trip.
-sub jaiharness_homes {
+sub symi_homes {
   my ($collab) = @_;
   my @cand;
+  # symi exports both SYMI_HOME and JAI_HOME (equal) to its Host; either names the running home.
+  push @cand, $ENV{SYMI_HOME} if defined $ENV{SYMI_HOME} && $ENV{SYMI_HOME} =~ m{\A/};
   push @cand, $ENV{JAI_HOME} if defined $ENV{JAI_HOME} && $ENV{JAI_HOME} =~ m{\A/};
-  push @cand, "$collab/state/jaiharness-home" if defined $collab && length $collab;
-  push @cand, $ENV{JAIHARNESS_HOME} if defined $ENV{JAIHARNESS_HOME} && $ENV{JAIHARNESS_HOME} =~ m{\A/};
-  push @cand, (($ENV{HOME} // '/nonexistent') . '/.jai');
+  push @cand, "$collab/state/symi-home" if defined $collab && length $collab;
+  push @cand, (($ENV{HOME} // '/nonexistent') . '/.symi-jai');
   my (%seen, @out);
   for my $p (@cand) {
     next if $p =~ /[\x00-\x1f\x7f]/;
@@ -39,14 +40,14 @@ sub jaiharness_homes {
   }
   return @out;
 }
-sub jaiharness_home {   # the primary root (registry and single-root callers)
+sub symi_home {   # the primary root (registry and single-root callers)
   my ($collab) = @_;
-  my @h = jaiharness_homes($collab);
-  return @h ? $h[0] : '/nonexistent/invalid-jaiharness-home';
+  my @h = symi_homes($collab);
+  return @h ? $h[0] : '/nonexistent/invalid-symi-home';
 }
-sub jaiharness_root_binding {
+sub symi_root_binding {
   my ($collab) = @_;
-  return JSON::PP->new->canonical->encode({ roots => [jaiharness_homes($collab)], paths => [claude_project_paths($collab)] });
+  return JSON::PP->new->canonical->encode({ roots => [symi_homes($collab)], paths => [claude_project_paths($collab)] });
 }
 
 # Complete Zstandard frames in $bytes, as [start, end) pairs. Stops at the first incomplete frame:
@@ -103,7 +104,7 @@ sub zstd_frames {
 
 # Decompress a frame-aligned chunk. Returns ($text, undef) or (undef, reason). The zstd CLI verifies
 # each frame's content checksum, so a corrupt frame refuses instead of yielding wrong bytes.
-sub jaiharness_decode {
+sub symi_decode {
   my ($bytes, $cap, $truncate_ok) = @_;
   return ($bytes, undef) unless length $bytes && substr($bytes, 0, 4) eq $ZSTD_MAGIC;
   # The compressed bytes reach the decoder over a pipe, so session content never touches a temporary
@@ -147,7 +148,7 @@ sub jaiharness_decode {
   return ($out, undef);
 }
 
-sub jaiharness_admission {
+sub symi_admission {
   my ($fh, $collab) = @_;
   my ($project) = $collab =~ m{([^/]+)\z};
   defined sysseek($fh, 0, SEEK_SET) or return { status => 'pending' };
@@ -163,7 +164,7 @@ sub jaiharness_admission {
     return { status => 'pending' } unless @$f;
     # The bound is on the decoded opening context, not on compressed bytes: a frame's ratio varies.
     my $why;
-    ($text, $why) = jaiharness_decode(substr($head, 0, $f->[-1][1]), $limit, 1);
+    ($text, $why) = symi_decode(substr($head, 0, $f->[-1][1]), $limit, 1);
     # A missing decoder is not an incomplete header: say which one it is, so the health record is true.
     return { status => 'unsafe', why => 'the zstd CLI is not available, so the compressed session log cannot be decoded' } if !defined $text && ($why // '') eq 'no-zstd';
     return { status => 'pending' } unless defined $text;
@@ -244,13 +245,13 @@ sub jaiharness_admission {
   return { status => 'match', binding => $binding, evidence => $why, launch => $launch, session => $meta->{id}, fingerprint => $fp };
 }
 
-sub jaiharness_rollouts {
+sub symi_rollouts {
   # Returns the directory handles it opened: a visited source is opened through its root, so the caller
   # must keep them alive for as long as it uses the visited entries.
   my ($collab, $store, $visit) = @_;
   my @keep;
   # Every root is an explicitly selected tree; all components below it are pinned without following links.
-  for my $home_path (jaiharness_homes($collab)) {
+  for my $home_path (symi_homes($collab)) {
     sysopen(my $home, $home_path, O_RDONLY | $CX_DIRECTORY) or next;
     my @h = stat $home; next unless -d _ && $h[4] == $<;
     my @ss = defined $store ? stat($store) : ();
@@ -275,7 +276,7 @@ sub jaiharness_rollouts {
         } elsif (-f _ && ($name =~ /\Arollout-[^\/]+\.jsonl\z/ || $name =~ /\Asession\.jsonl(?:\.zstd)?\z/)) {
           sysopen(my $fh, $name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or next;
           my @s = stat $fh; next unless -f _ && $s[4] == $<;
-          my $binding = jaiharness_admission($fh, $collab);
+          my $binding = symi_admission($fh, $collab);
           $visit->({ root => $root, rel => $path, home => $home_path, binding => $binding }, $fh, \@s);
         }
       }

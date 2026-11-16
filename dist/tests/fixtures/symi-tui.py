@@ -1,10 +1,12 @@
-"""jaiharness CLI (jaiharness tui) screen grammar for the coordinator.
+"""symi CLI (symi cli) screen grammar for the coordinator.
 
-Fixtures jaiharness-tui-*.ansi are tmux capture-pane -e captures of the real CLI
-(0.1.0-rc.11 at 160, 90 and 60 columns; rc14-* from 0.1.0-rc.14 at 95 columns),
+Fixtures symi-tui-*.ansi are tmux capture-pane -e captures of the real CLI
+(jai 0.1.0-rc.11 at 160, 90 and 60 columns; rc14-* from jai 0.1.0-rc.14 at 95 columns;
+s2612-* from symi 2026.12.87 (jai 529f2e8) at 160, 90 and 60 columns, effort-* with the reasoning
+effort item ("<model> · High · <cwd> ...") at 120 columns, 2026-11-15),
 with the workspace path and account name replaced. rc.11-rc.13 draw two status
 rows under the composer (model row, then "<title> · <state>   /work · /session");
-rc.14 draws ONE row ("<model> · <cwd> · <context> · <state>[ · Esc cancel]").
+rc.14 and symi 2026.12.x draw ONE row ("<model> · <cwd> · <context> · <state>[ · Esc cancel]").
 Variants marked synthetic below edit one footer item of a real capture to a
 state rendered by packages/client/cli/src/terminal/views.tsx (activity footer).
 Only tmux I/O is stubbed; readiness, draft, interrupt and launch delivery run
@@ -22,12 +24,14 @@ SHELL = os.environ.get('MERCURY_TEST_SHELL', '/bin/bash')
 
 
 def fixture(name):
-    return (ROOT / f'tests/fixtures/jaiharness-tui-{name}.ansi').read_text()
+    return (ROOT / f'tests/fixtures/symi-tui-{name}.ansi').read_text()
 
 
-IDLE = ['idle-160', 'idle-90', 'idle-60', 'done-160', 'cancelled-90', 'rc14-idle-95']
-WORKING = ['working-160', 'working-90', 'working-60']
-DRAFTS = ['draft-160', 'draft-wrapped-160', 'rc14-draft-95']
+SYMI = [f's2612-{s}-{w}' for s in ('idle', 'cancelled') for w in (160, 90, 60)] + ['s2612-effort-idle-120']
+IDLE = ['idle-160', 'idle-90', 'idle-60', 'done-160', 'cancelled-90', 'rc14-idle-95'] + SYMI
+SYMI_WORKING = [f's2612-working-{w}' for w in (160, 90, 60)] + ['s2612-effort-working-120']
+WORKING = ['working-160', 'working-90', 'working-60'] + SYMI_WORKING
+DRAFTS = ['draft-160', 'draft-wrapped-160', 'rc14-draft-95'] + [f's2612-draft-{w}' for w in (160, 90, 60)]
 
 
 def rc14_working():
@@ -41,9 +45,9 @@ def replace_footer(screen, old, new):
     return head + new + tail
 
 
-class JaiharnessTui(unittest.TestCase):
+class SymiTui(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='mercury-jaiharness-tui-')
+        self.tmp = tempfile.TemporaryDirectory(prefix='mercury-symi-tui-')
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name)
         self.collab = self.home / '.mercury/projects/test'
@@ -56,8 +60,8 @@ class JaiharnessTui(unittest.TestCase):
                         MERCURY_PROJECT_ID='test', MERCURY_SESSION='fixture',
                         MERCURY_WORKFLOW='0', MERCURY_AUDIT='0', MERCURY_FORENSICS='0',
                         MERCURY_TELEMETRY_DISABLE='1', MERCURY_DISABLE_LOCAL_PROFILE='1',
-                        JAIHARNESS_SUBMIT_VERIFY_SECONDS='0', JAIHARNESS_SUBMIT_RETRY_SECONDS='0',
-                        JAIHARNESS_SUBMIT_SETTLE_SECONDS='0')
+                        SYMI_SUBMIT_VERIFY_SECONDS='0', SYMI_SUBMIT_RETRY_SECONDS='0',
+                        SYMI_SUBMIT_SETTLE_SECONDS='0')
 
     def run_shell(self, screen, body, screens_after=None):
         (self.home / 'screen').write_text(screen)
@@ -85,7 +89,7 @@ tmux() {
 
     def ready(self, screen, expected=''):
         p, keys = self.run_shell(screen, f'''
-if pane_ready_for_auto_input %1 jaiharness submission {expected!r}; then rc=0; else rc=1; fi
+if pane_ready_for_auto_input %1 symi submission {expected!r}; then rc=0; else rc=1; fi
 printf '%s %s\\n' "$rc" "$PANE_READY_REASON"
 ''')
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -94,7 +98,7 @@ printf '%s %s\\n' "$rc" "$PANE_READY_REASON"
 
     def interruptible(self, screen):
         p, keys = self.run_shell(screen, '''
-if pane_shutdown_interruptible %1 jaiharness; then echo yes; else echo no; fi
+if pane_shutdown_interruptible %1 symi; then echo yes; else echo no; fi
 ''')
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(keys, '')
@@ -114,6 +118,22 @@ if pane_shutdown_interruptible %1 jaiharness; then echo yes; else echo no; fi
         for name in DRAFTS:
             with self.subTest(name):
                 self.assertEqual(self.ready(fixture(name)), ['1', 'operator-draft'])
+
+    def test_symi_screens_interrupt_only_while_working(self):
+        for name in SYMI_WORKING:
+            with self.subTest(name):
+                self.assertEqual(self.interruptible(fixture(name)), 'yes')
+        for name in SYMI:
+            with self.subTest(name):
+                self.assertEqual(self.interruptible(fixture(name)), 'no')
+
+    def test_symi_draft_text_is_read_between_the_rules(self):
+        for w in (90, 60):
+            with self.subTest(w):
+                p, keys = self.run_shell(fixture(f's2612-draft-{w}'), 'symi_pane_state %1')
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual(p.stdout.rstrip('\n'), 'idle\tWrite a 300 word essay about rivers.')
+                self.assertEqual(keys, '')
 
     def test_question_takeover_needs_operator(self):
         self.assertEqual(self.ready(fixture('answer-needed-90')), ['1', 'agent-attention'])
@@ -136,7 +156,7 @@ if pane_shutdown_interruptible %1 jaiharness; then echo yes; else echo no; fi
                 self.assertEqual(self.ready(screen)[1], reason)
 
     def test_rc14_one_row_footer_states(self):
-        # 2026-11-04 — protocol_version: 1: jaiharness rc.14 merged the model row and the state row into one
+        # 2026-11-04 — protocol_version: 1: symi rc.14 merged the model row and the state row into one
         # footer row; alerts and hints follow the state inline (" · "), nothing is right-aligned any more.
         idle = fixture('rc14-idle-95')
         cases = {
@@ -158,7 +178,7 @@ if pane_shutdown_interruptible %1 jaiharness; then echo yes; else echo no; fi
         self.assertEqual(self.ready(fixture('idle-90')), ['0', 'idle'])
 
     def test_rc14_draft_text_is_read_between_the_rules(self):
-        p, keys = self.run_shell(fixture('rc14-draft-95'), 'jaiharness_pane_state %1')
+        p, keys = self.run_shell(fixture('rc14-draft-95'), 'symi_pane_state %1')
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(p.stdout.rstrip('\n'), 'idle\tmercury fixture draft: not submitted')
         self.assertEqual(keys, '')
@@ -194,8 +214,8 @@ if pane_shutdown_interruptible %1 jaiharness; then echo yes; else echo no; fi
         wake = 'Mercury wake: read /home/operator/inbox/1.md'
         drafted = replace_footer(idle, '\x1b[7m \x1b[0m', wake + '\x1b[7m \x1b[0m')
         p, keys = self.run_shell(drafted, '''
-if pane_has_generated_prompt_draft %1 jaiharness; then echo draft; fi
-if ensure_jaiharness_generated_prompt_submitted %1; then echo submitted; else echo stuck; fi
+if pane_has_generated_prompt_draft %1 symi; then echo draft; fi
+if ensure_symi_generated_prompt_submitted %1; then echo submitted; else echo stuck; fi
 ''', screens_after=[idle])
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(p.stdout.split(), ['draft', 'submitted'])
@@ -203,84 +223,84 @@ if ensure_jaiharness_generated_prompt_submitted %1; then echo submitted; else ec
 
     def test_operator_draft_is_not_generated(self):
         p, keys = self.run_shell(fixture('draft-160'), '''
-if pane_has_generated_prompt_draft %1 jaiharness; then echo draft; else echo none; fi
+if pane_has_generated_prompt_draft %1 symi; then echo draft; else echo none; fi
 ''')
         self.assertEqual(p.stdout.strip(), 'none')
         self.assertEqual(keys, '')
 
     def test_launch_prompt_delivered_once_when_ready(self):
         live = self.collab / 'state/live'
-        prompt = live / 'launch-prompt.jaiharness'
-        text = 'MERCURY identity: project_id=test. You are jaiharness in the Mercury collaboration. Read /x/STARTUP.md in full.'
+        prompt = live / 'launch-prompt.symi'
+        text = 'MERCURY identity: project_id=test. You are symi in the Mercury collaboration. Read /x/STARTUP.md in full.'
         prompt.write_text(text)
         os.chmod(prompt, 0o600)
         # Not ready yet: nothing typed, prompt kept.
-        p, keys = self.run_shell(fixture('working-90'), 'if deliver_jaiharness_launch_prompt %1; then echo rc=0; else echo rc=1; fi')
+        p, keys = self.run_shell(fixture('working-90'), 'if deliver_symi_launch_prompt %1; then echo rc=0; else echo rc=1; fi')
         self.assertIn('rc=1', p.stdout, p.stderr)
         self.assertEqual(keys, '')
         self.assertTrue(prompt.exists())
         # Ready: typed literally, submitted, then consumed.
-        p, keys = self.run_shell(fixture('idle-90'), 'if deliver_jaiharness_launch_prompt %1; then echo rc=0; else echo rc=1; fi',
+        p, keys = self.run_shell(fixture('idle-90'), 'if deliver_symi_launch_prompt %1; then echo rc=0; else echo rc=1; fi',
                                  screens_after=[fixture('idle-90'), fixture('working-90')])
         self.assertIn('rc=0', p.stdout, p.stderr)
         self.assertIn(f'send-keys -t %1 -l {text}', keys)
         self.assertIn('send-keys -t %1 C-m', keys)
         self.assertFalse(prompt.exists())
-        self.assertTrue((live / 'launch-prompt.jaiharness.delivered').exists())
+        self.assertTrue((live / 'launch-prompt.symi.delivered').exists())
         # Second call is a no-op.
         (self.home / 'keys').unlink()
-        p, keys = self.run_shell(fixture('idle-90'), 'if deliver_jaiharness_launch_prompt %1; then echo rc=0; else echo rc=1; fi')
+        p, keys = self.run_shell(fixture('idle-90'), 'if deliver_symi_launch_prompt %1; then echo rc=0; else echo rc=1; fi')
         self.assertIn('rc=0', p.stdout)
         self.assertEqual(keys, '')
 
     def test_launch_prompt_delivered_to_rc14_composer(self):
         # 2026-11-04 — protocol_version: 1: the one-row footer must not wedge the launch prompt.
         live = self.collab / 'state/live'
-        prompt = live / 'launch-prompt.jaiharness'
-        text = 'MERCURY identity: project_id=test. You are jaiharness in the Mercury collaboration. Read /x/STARTUP.md in full.'
+        prompt = live / 'launch-prompt.symi'
+        text = 'MERCURY identity: project_id=test. You are symi in the Mercury collaboration. Read /x/STARTUP.md in full.'
         prompt.write_text(text)
-        p, keys = self.run_shell(rc14_working(), 'if deliver_jaiharness_launch_prompt %1; then echo rc=0; else echo rc=1; fi')
+        p, keys = self.run_shell(rc14_working(), 'if deliver_symi_launch_prompt %1; then echo rc=0; else echo rc=1; fi')
         self.assertIn('rc=1', p.stdout, p.stderr)
         self.assertEqual(keys, '')
         self.assertTrue(prompt.exists())
-        p, keys = self.run_shell(fixture('rc14-idle-95'), 'if deliver_jaiharness_launch_prompt %1; then echo rc=0; else echo rc=1; fi',
+        p, keys = self.run_shell(fixture('rc14-idle-95'), 'if deliver_symi_launch_prompt %1; then echo rc=0; else echo rc=1; fi',
                                  screens_after=[fixture('rc14-idle-95'), rc14_working()])
         self.assertIn('rc=0', p.stdout, p.stderr)
         self.assertIn(f'send-keys -t %1 -l {text}', keys)
         self.assertIn('send-keys -t %1 C-m', keys)
         self.assertFalse(prompt.exists())
-        self.assertTrue((live / 'launch-prompt.jaiharness.delivered').exists())
+        self.assertTrue((live / 'launch-prompt.symi.delivered').exists())
 
     def test_launch_prompt_refusal_is_logged_once_per_reason(self):
         # 2026-11-04 — protocol_version: 1: a refused launch prompt was an invisible wedge; the watcher now
         # records the gate reason in dispatch.log once per reason (then throttled), and forgets it on delivery.
         live = self.collab / 'state/live'
-        prompt = live / 'launch-prompt.jaiharness'
-        prompt.write_text('You are jaiharness in the Mercury collaboration. Read /x/STARTUP.md')
-        blocked = live / 'launch-prompt.jaiharness.blocked'
+        prompt = live / 'launch-prompt.symi'
+        prompt.write_text('You are symi in the Mercury collaboration. Read /x/STARTUP.md')
+        blocked = live / 'launch-prompt.symi.blocked'
         log = live / 'dispatch.log'
 
         def blocked_lines():
             return [line for line in log.read_text().splitlines() if 'launch-prompt-blocked' in line] if log.exists() else []
 
-        p, keys = self.run_shell(fixture('working-90'), 'deliver_jaiharness_launch_prompt %1 || true; deliver_jaiharness_launch_prompt %1 || true; echo done')
+        p, keys = self.run_shell(fixture('working-90'), 'deliver_symi_launch_prompt %1 || true; deliver_symi_launch_prompt %1 || true; echo done')
         self.assertIn('done', p.stdout, p.stderr)
         self.assertEqual(keys, '')
         self.assertEqual(len(blocked_lines()), 1, log.read_text() if log.exists() else 'no dispatch.log')
-        self.assertIn('launch-prompt-blocked agent=jaiharness reason=agent-working', blocked_lines()[0])
+        self.assertIn('launch-prompt-blocked agent=symi reason=agent-working', blocked_lines()[0])
         self.assertTrue(blocked.exists())
         # The same reason stays quiet inside the throttle window; a new reason is logged at once.
-        p, keys = self.run_shell(fixture('working-60'), 'deliver_jaiharness_launch_prompt %1 || true; echo done')
+        p, keys = self.run_shell(fixture('working-60'), 'deliver_symi_launch_prompt %1 || true; echo done')
         self.assertEqual(len(blocked_lines()), 1)
-        p, keys = self.run_shell(fixture('answer-needed-90'), 'deliver_jaiharness_launch_prompt %1 || true; echo done')
+        p, keys = self.run_shell(fixture('answer-needed-90'), 'deliver_symi_launch_prompt %1 || true; echo done')
         self.assertEqual(len(blocked_lines()), 2)
         self.assertIn('reason=agent-attention', blocked_lines()[1])
         # Chrome drift is named, not hidden: a composer the grammar does not know logs unrecognized-screen-text.
-        p, keys = self.run_shell(fixture('idle-90').replace('─', '-'), 'deliver_jaiharness_launch_prompt %1 || true; echo done')
+        p, keys = self.run_shell(fixture('idle-90').replace('─', '-'), 'deliver_symi_launch_prompt %1 || true; echo done')
         self.assertEqual(len(blocked_lines()), 3)
         self.assertIn('reason=unrecognized-screen-text', blocked_lines()[2])
         # Delivery clears the throttle record and the prompt is consumed.
-        p, keys = self.run_shell(fixture('idle-90'), 'if deliver_jaiharness_launch_prompt %1; then echo rc=0; else echo rc=1; fi',
+        p, keys = self.run_shell(fixture('idle-90'), 'if deliver_symi_launch_prompt %1; then echo rc=0; else echo rc=1; fi',
                                  screens_after=[fixture('idle-90'), fixture('working-90')])
         self.assertIn('rc=0', p.stdout, p.stderr)
         self.assertFalse(blocked.exists())
@@ -289,13 +309,13 @@ if pane_has_generated_prompt_draft %1 jaiharness; then echo draft; else echo non
 
     def test_no_delivery_before_launch_prompt(self):
         live = self.collab / 'state/live'
-        (live / 'launch-prompt.jaiharness').write_text('You are jaiharness in the Mercury collaboration. Read /x/STARTUP.md')
+        (live / 'launch-prompt.symi').write_text('You are symi in the Mercury collaboration. Read /x/STARTUP.md')
         p, keys = self.run_shell(fixture('idle-90'), '''
-if send_prompt_to_agent jaiharness fixture-label "Mercury wake: read /x" fixture-key "" handoff; then echo rc=0; else echo rc=$?; fi
+if send_prompt_to_agent symi fixture-label "Mercury wake: read /x" fixture-key "" handoff; then echo rc=0; else echo rc=$?; fi
 ''')
         self.assertIn('rc=2', p.stdout, p.stderr)
         self.assertEqual(keys, '')
-        self.assertFalse((live / 'input-jaiharness.lock').exists())
+        self.assertFalse((live / 'input-symi.lock').exists())
 
 
 if __name__ == '__main__':

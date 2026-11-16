@@ -22,7 +22,7 @@ def weighted(text):
  return False
 with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
  home=Path(temp); sock=home/'tmux'; repo=home/'sparkdev';repo.mkdir()
- env=dict(HOME=temp,PATH='/usr/bin:/bin',SHELL='/bin/bash',LANG='C.UTF-8',TERM='xterm-256color',COLORTERM='truecolor',MERCURY_DISABLE_LOCAL_PROFILE='1',MERCURY_TELEMETRY_DISABLE='1',MERCURY_CLAUDE_BIN='/bin/true',MERCURY_JAIHARNESS_BIN='/bin/true')
+ env=dict(HOME=temp,PATH='/usr/bin:/bin',SHELL='/bin/bash',LANG='C.UTF-8',TERM='xterm-256color',COLORTERM='truecolor',MERCURY_DISABLE_LOCAL_PROFILE='1',MERCURY_TELEMETRY_DISABLE='1',MERCURY_CLAUDE_BIN='/bin/true',MERCURY_SYMI_BIN='/bin/true')
  def run(*args,extra=None): return subprocess.run(args,env={**env,**(extra or {})},capture_output=True,text=True,timeout=15)
  def tx(*args):
   p=run('tmux','-S',str(sock),'-f','/dev/null',*args);assert p.returncode==0,p.stderr;return p.stdout
@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   p=run(str(src/'bin/mercury-init'),str(home/'.mercury'));assert p.returncode==0,p.stderr
   p=run(str(src/'bin/mercury'),'add-project','Sparkdev',str(repo));assert p.returncode==0,p.stderr
   collab=home/'.mercury/projects/sparkdev'; record=collab/'project.md';handoff=collab/'HANDOFF.md'
-  handoff.write_text('protocol_version: 1\ntask_id: optimize\nfrom: jaiharness\nto: claude-code\nstatus: needs-validation\ntask: Compare kernel scheduling approaches\n')
+  handoff.write_text('protocol_version: 1\ntask_id: optimize\nfrom: symi\nto: claude-code\nstatus: needs-validation\ntask: Compare kernel scheduling approaches\n')
   files=[record,handoff]; before={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
   command=shlex.join([str(src/'bin/mercury-panel'),str(collab),'sparkdev'])
   tx('new-session','-d','-s','dashboard','-x','94','-y','18',command)
@@ -87,7 +87,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   tx('resize-window','-t','dashboard','-x','44','-y','14')
   check('narrow pane splits fields that do not fit',wait(lambda:'CHECKS NOT RECORDED' in shot() and 'REVIEW PENDING' in shot() and not together(shot(),'CHECKS','REVIEW')),shot())
   narrow=shot()
-  check('narrow pane retains both complete agent health labels',all(together(narrow,a,'UNASSIGNED','NOT OBSERVED') for a in ('JAI','CLAUDE')),narrow)
+  check('narrow pane retains both complete agent health labels',all(together(narrow,a,'UNASSIGNED','NOT OBSERVED') for a in ('SYMI','CLAUDE')),narrow)
   check('narrow pane keeps handoff and fits terminal',all(s in narrow for s in ('HANDOFF','AWAITING PICKUP','powered by MERCURY')) and len(frame(narrow))<=14 and all(cells(s)<=44 for s in narrow.splitlines()),narrow)
   tx('send-keys','-t','%0','Up','Up')
   check('batched Up keys use the visible numbered layout after hints change',wait(lambda:selected(shot())==[len(frame(shot()))-1]),shot())
@@ -104,11 +104,11 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   tx('resize-window','-t','dashboard','-x','94','-y','18')
   check('widening keeps the small header and clears rows below footer',wait(lambda:len(frame(shot()))==8 and frame(shot())[1].startswith('│  2  REPO ') and together(shot(),'CHECKS','REVIEW')),shot())
   tx('resize-window','-t','dashboard','-x','94','-y','10')
-  check('ten-row pane keeps small identity and complete status',wait(lambda:len(frame(shot()))==8 and 'Sparkdev' in shot() and all(label in shot() for label in ('JAI','CLAUDE','HANDOFF','CHECKS','REVIEW','powered by MERCURY'))),shot())
+  check('ten-row pane keeps small identity and complete status',wait(lambda:len(frame(shot()))==8 and 'Sparkdev' in shot() and all(label in shot() for label in ('SYMI','CLAUDE','HANDOFF','CHECKS','REVIEW','powered by MERCURY'))),shot())
   tx('resize-window','-t','dashboard','-x','94','-y','9')
-  check('shorter pane retains complete status',wait(lambda:len(frame(shot()))==8 and all(label in shot() for label in ('JAI','CLAUDE','HANDOFF','CHECKS','REVIEW'))),shot())
+  check('shorter pane retains complete status',wait(lambda:len(frame(shot()))==8 and all(label in shot() for label in ('SYMI','CLAUDE','HANDOFF','CHECKS','REVIEW'))),shot())
   tx('resize-window','-t','dashboard','-x','94','-y','8')
-  check('eight-row wide pane retains team, handoff and evidence',wait(lambda:all(x in shot() for x in ('JAI','CLAUDE','HANDOFF','CHECKS','REVIEW','powered by MERCURY')) and len(frame(shot()))==8),shot())
+  check('eight-row wide pane retains team, handoff and evidence',wait(lambda:all(x in shot() for x in ('SYMI','CLAUDE','HANDOFF','CHECKS','REVIEW','powered by MERCURY')) and len(frame(shot()))==8),shot())
   tx('resize-window','-t','dashboard','-x','40','-y','7')
   check('compact dashboard retains headline, signature and host',wait(lambda:'Sparkdev' in shot() and 'powered by MERCURY' in shot() and socket.gethostname() in shot()),shot())
   compact=shot(); check('compact dashboard stays within seven rows',len(compact.splitlines())==7 and all(cells(s)<=40 for s in compact.splitlines()),compact)
@@ -159,7 +159,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   # A stalled collector leaves the UI responsive and cannot advertise old green health as fresh.
   app=home/'stalled-app';(app/'bin').mkdir(parents=True);(app/'packaging').mkdir()
   shutil.copy2(src/'bin/mercury-panel',app/'bin/mercury-panel')
-  snapshot={'protocol_version':1,'project_id':'sparkdev','name':'Sparkdev','repo':str(repo),'task':'Collecting diagnostics','stage':'WORK IN PROGRESS','next':'Jaiharness','coordinator':{'label':'RUNNING','tone':'green'},'agents':{},'roles':{},'checks':{'label':'NOT RECORDED','tone':'muted'},'review':{'label':'PENDING','tone':'amber'},'attention':{'label':'NO ACTION REQUESTED','tone':'muted','detail':''},'git':{'label':'NO GIT','tone':'muted','branch':''}}
+  snapshot={'protocol_version':1,'project_id':'sparkdev','name':'Sparkdev','repo':str(repo),'task':'Collecting diagnostics','stage':'WORK IN PROGRESS','next':'Symi','coordinator':{'label':'RUNNING','tone':'green'},'agents':{},'roles':{},'checks':{'label':'NOT RECORDED','tone':'muted'},'review':{'label':'PENDING','tone':'amber'},'attention':{'label':'NO ACTION REQUESTED','tone':'muted','detail':''},'git':{'label':'NO GIT','tone':'muted','branch':''}}
   import json
   snapshot['mercury_update']={'current':'v2.0','latest':'v2.0','label':'ok','tone':'green','checked_at':int(time.time())}
   payload=json.dumps(snapshot)

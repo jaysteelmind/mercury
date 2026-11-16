@@ -1,0 +1,226 @@
+#!/usr/bin/env bash
+# 2026-11-15 — protocol_version: 1: symi CLI built from the Operator's local checkout.
+# symi (the Symi distribution of the Jai Host and CLI) is built from a local git checkout, not from a
+# published package: the product build seals a verified archive, and Mercury installs that archive
+# into its own version directory with the pinned Node it was built for. Each installed version is
+# ~1.2 GB, so Mercury installs only when the checkout's committed HEAD differs from the installed one
+# and prunes stopped versions afterwards. Provider/model settings live in ~/.symi-jai (SYMI_HOME).
+set -euo pipefail
+
+SOURCE="${MERCURY_SYMI_SOURCE:-$HOME/projects/symi}"
+PREFIX="${MERCURY_SYMI_PREFIX:-$HOME/.local/share/symi}"
+BIN_LINK="${MERCURY_SYMI_BIN_LINK:-$HOME/.local/bin/symi}"
+TOOLS="${MERCURY_SYMI_TOOLS:-$HOME/.local/opt}"
+NODE_DIR="${MERCURY_SYMI_NODE_DIR:-$TOOLS/node-v22.23.2-linux-x64}"
+PNPM_ROOT_DIR="${MERCURY_SYMI_PNPM_ROOT:-$TOOLS/pnpm-10.23.0}"     # the checkout's own developer tools
+PNPM_BUILD_DIR="${MERCURY_SYMI_PNPM_BUILD:-$TOOLS/pnpm-11.7.0}"   # the pinned Jai source build
+TIMEOUT="${MERCURY_SYMI_TIMEOUT:-3600}"
+
+usage() {
+  cat <<'EOF'
+usage: mercury symi check
+       mercury symi update [--force]
+       mercury symi prune [--keep N] [--dry-run]
+       mercury symi model
+
+check    compare the local checkout's committed HEAD with the installed CLI; exit 0 up-to-date,
+         10 available, 11 source-unavailable, 12 not-installed (no writes)
+update   build the checkout's HEAD, install the sealed archive, verify the new version, then prune;
+         exit 13 (deferred) while a symi CLI is running unless --force
+prune    remove stopped version directories, keeping the current one, the newest N-1 others
+         (default N=2) and any version a running process uses
+model    ask the configured default model for one short reply (headless, private scratch home)
+
+MERCURY_SYMI_SOURCE overrides the checkout (default ~/projects/symi); MERCURY_SYMI_PREFIX the install root.
+EOF
+}
+
+report() { printf 'SYMI_%s\n' "$*"; }
+
+installed_version() {
+  command -v symi >/dev/null 2>&1 || return 1
+  symi --version 2>/dev/null | head -n 1 | tr -d '[:space:]'
+}
+
+current_target() {
+  [ -L "$PREFIX/current" ] || return 1
+  readlink -f "$PREFIX/current"
+}
+
+installed_commit() {   # the source commit recorded by the install, or nothing
+  local dir
+  dir="$(current_target)" || return 1
+  [ -f "$dir/source.json" ] || return 1
+  perl -MJSON::PP -0ne 'my $j = eval { decode_json($_) } or exit 1; print $j->{commit} // "" ' "$dir/source.json"
+}
+
+source_state() {   # sets SRC_COMMIT SRC_VERSION SRC_DIRTY; returns 11 when the checkout is unusable
+  SRC_COMMIT="" SRC_VERSION="" SRC_DIRTY=0
+  [ -d "$SOURCE" ] || return 11
+  SRC_COMMIT="$(git -C "$SOURCE" rev-parse --verify HEAD 2>/dev/null)" || return 11
+  SRC_VERSION="$(git -C "$SOURCE" show HEAD:package.json 2>/dev/null | perl -MJSON::PP -0ne 'my $j = eval { decode_json($_) } or exit 1; print $j->{version} // ""')" || return 11
+  [[ "$SRC_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 11
+  [ -z "$(git -C "$SOURCE" status --porcelain --untracked-files=no 2>/dev/null)" ] || SRC_DIRTY=1
+  return 0
+}
+
+# Version directories in use by this account's processes (host or CLI), one path per line.
+running_versions() {
+  ps -u "$(id -u)" -o args= 2>/dev/null | grep -oE "$PREFIX/versions/[^/ ]+" | sort -u || true
+}
+
+cli_running() {
+  ps -u "$(id -u)" -o args= 2>/dev/null | grep -E "$PREFIX/versions/[^ ]+/symi\.mjs cli( |$)" >/dev/null
+}
+
+check_release() {  # sets INSTALLED INSTALLED_COMMIT and the source state; returns the check exit code
+  INSTALLED="" INSTALLED_COMMIT=""
+  source_state || return 11
+  INSTALLED="$(installed_version)" || return 12
+  [ -n "$INSTALLED" ] || return 12
+  INSTALLED_COMMIT="$(installed_commit || true)"
+  [ "$INSTALLED_COMMIT" = "$SRC_COMMIT" ] && return 0
+  return 10
+}
+
+result_name() {
+  case "$1" in 0) echo up-to-date ;; 10) echo available ;; 11) echo source-unavailable ;; 12) echo not-installed ;; *) echo error ;; esac
+}
+
+cmd_check() {
+  local rc=0
+  check_release || rc=$?
+  report "CHECK source=$SOURCE installed=${INSTALLED:-none} installed_commit=${INSTALLED_COMMIT:-none} source_commit=${SRC_COMMIT:-unknown} source_version=${SRC_VERSION:-unknown} dirty=${SRC_DIRTY:-0} result=$(result_name "$rc")"
+  return "$rc"
+}
+
+cmd_prune() {
+  local keep=2 dry=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --keep) [ $# -ge 2 ] && [[ "$2" =~ ^[1-9][0-9]*$ ]] || { usage >&2; return 2; }; keep="$2"; shift 2 ;;
+      --dry-run) dry=1; shift ;;
+      *) usage >&2; return 2 ;;
+    esac
+  done
+  local current running dir kept=1 removed=0
+  current="$(current_target)" || { echo "mercury symi: no current installation under $PREFIX" >&2; return 12; }
+  running="$(running_versions)"
+  # Newest first; only real directories directly under versions/ (never a link).
+  while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
+    [ "$dir" = "$current" ] && continue
+    if printf '%s\n' "$running" | grep -Fxq "$dir"; then report "PRUNE keep=$dir reason=running"; continue; fi
+    if [ "$kept" -lt "$keep" ]; then kept=$((kept + 1)); report "PRUNE keep=$dir reason=previous"; continue; fi
+    if [ "$dry" -eq 1 ]; then report "PRUNE would-remove=$dir"; else rm -rf -- "$dir"; report "PRUNE removed=$dir"; fi
+    removed=$((removed + 1))
+  done < <(find "$PREFIX/versions" -mindepth 1 -maxdepth 1 -type d ! -type l -printf '%T@ %p\n' 2>/dev/null | sort -rn | cut -d' ' -f2-)
+  report "PRUNE current=$current removed=$removed dry_run=$dry"
+}
+
+# Build the checkout's HEAD and install the sealed archive as $1 (a new directory). The product build
+# verifies its own pinned package manager and lockfile; installation re-verifies the archive checksum
+# and every file against the sealed manifest with the product's own installer.
+build_and_install() {
+  local dest="$1" log="$2" out receipt archive
+  local node="$NODE_DIR/bin/node"
+  [ -x "$node" ] && [ -x "$PNPM_ROOT_DIR/bin/pnpm" ] && [ -x "$PNPM_BUILD_DIR/bin/pnpm" ] || {
+    echo "mercury symi: build tools missing (node $NODE_DIR, pnpm $PNPM_ROOT_DIR and $PNPM_BUILD_DIR)" >&2; return 1; }
+  [ "$("$node" --version)" = v22.23.2 ] || { echo "mercury symi: $node is not Node v22.23.2" >&2; return 1; }
+  ( cd "$SOURCE" && PATH="$PNPM_ROOT_DIR/bin:$NODE_DIR/bin:/usr/bin:/bin" timeout "$TIMEOUT" pnpm install --frozen-lockfile ) >>"$log" 2>&1 || return 1
+  ( cd "$SOURCE" && PATH="$PNPM_BUILD_DIR/bin:$NODE_DIR/bin:/usr/bin:/bin" timeout "$TIMEOUT" node scripts/jai-distribution/product.mjs build ) >>"$log" 2>&1 || return 1
+  out="$(perl -MJSON::PP -ne 'my $j = eval { decode_json($_) } or next; print $j->{output} if defined $j->{output} && defined $j->{product}' "$log" | tail -n 1)"
+  receipt="$out/receipt.json"
+  [ -n "$out" ] && [ -f "$receipt" ] || { echo "mercury symi: the build reported no receipt" >&2; return 1; }
+  archive="$(perl -MJSON::PP -0ne 'print decode_json($_)->{archive}' "$receipt")"
+  [ -f "$archive" ] || { echo "mercury symi: the build archive is missing" >&2; return 1; }
+  mkdir -p "$dest"
+  "$node" --input-type=module -e '
+    const [artifact, archive, receiptPath, destination] = process.argv.slice(1);
+    const { readFile } = await import("node:fs/promises");
+    const { install } = await import(artifact);
+    await install(archive, JSON.parse(await readFile(receiptPath, "utf8")), destination);
+  ' "file://$SOURCE/scripts/jai-distribution/artifact.mjs" "$archive" "$receipt" "$dest/product" >>"$log" 2>&1 || return 1
+  cp -a "$NODE_DIR" "$dest/node"
+  cp "$receipt" "$dest/receipt.json"
+  printf '{"version":"%s","source":"%s","commit":"%s","dirty":%s,"built":"%s"}\n' \
+    "$SRC_VERSION" "$SOURCE" "$SRC_COMMIT" "$([ "$SRC_DIRTY" = 1 ] && echo true || echo false)" "$(date -u +%FT%TZ)" > "$dest/source.json"
+  cat > "$dest/symi" <<EOF
+#!/usr/bin/env bash
+install_dir=$dest
+export PATH="\$PATH:\$install_dir/node/bin"
+exec "\$install_dir/node/bin/node" "\$install_dir/product/symi.mjs" "\$@"
+EOF
+  chmod 755 "$dest/symi"
+  rm -rf -- "$out"
+}
+
+cmd_update() {
+  local force=0
+  case "${1:-}" in --force) force=1; shift ;; esac
+  [ $# -eq 0 ] || { usage >&2; return 2; }
+  local rc=0 previous after dest log
+  check_release || rc=$?
+  case "$rc" in
+    0) report "UPDATE installed=$INSTALLED commit=$SRC_COMMIT result=up-to-date"; return 0 ;;
+    10|12) ;;
+    *) report "UPDATE installed=${INSTALLED:-none} result=$(result_name "$rc")"; return "$rc" ;;
+  esac
+  if [ "$force" -eq 0 ] && cli_running; then
+    report "UPDATE installed=${INSTALLED:-none} source_commit=$SRC_COMMIT result=deferred reason=cli-running next='close the symi CLI (or Mercury), then mercury symi update'"
+    return 13
+  fi
+  previous="$(current_target || true)"
+  dest="$PREFIX/versions/$SRC_VERSION-${SRC_COMMIT:0:9}"
+  [ ! -e "$dest" ] || dest="$dest.$(date -u +%Y%m%dT%H%M%SZ)"
+  mkdir -p "$PREFIX/versions"
+  log="$(mktemp "$PREFIX/.update.XXXXXX.log")"
+  if ! build_and_install "$dest" "$log" </dev/null; then
+    tail -n 20 "$log" >&2
+    rm -rf -- "$dest"
+    report "UPDATE installed=${INSTALLED:-none} source_commit=$SRC_COMMIT result=failed log=$log"
+    return 1
+  fi
+  ln -sfn "$dest" "$PREFIX/current.new" && mv -Tf "$PREFIX/current.new" "$PREFIX/current"
+  mkdir -p "$(dirname "$BIN_LINK")"; ln -sfn "$PREFIX/current/symi" "$BIN_LINK"
+  after="$(installed_version || true)"
+  if [ "$after" != "$SRC_VERSION" ]; then
+    [ -n "$previous" ] && ln -sfn "$previous" "$PREFIX/current"
+    report "UPDATE installed=${after:-none} source_version=$SRC_VERSION result=failed reason=version-mismatch"
+    return 1
+  fi
+  rm -f "$log"
+  # A host started from the replaced version keeps serving it; restart it only when no CLI depends on it.
+  if [ -n "$previous" ] && running_versions | grep -Fxq "$previous" && ! cli_running; then
+    symi host stop >/dev/null 2>&1 || true
+  fi
+  report "UPDATE installed=$after commit=$SRC_COMMIT previous=${INSTALLED:-none} result=updated"
+  cmd_prune
+}
+
+# The default home has one owning Host, and a headless profile refuses an owned home; a private scratch
+# home that links the Operator's settings asks the same configured model without touching that Host.
+cmd_model() {
+  local out base scratch rc=0
+  base="${SYMI_HOME:-${JAI_HOME:-$HOME/.symi-jai}}"
+  [ -f "$base/settings.yaml" ] || { report "MODEL result=failed detail=no $base/settings.yaml"; return 1; }
+  scratch="$(mktemp -d)"; trap 'rm -rf "$scratch"' RETURN
+  ln -s "$base/settings.yaml" "$scratch/settings.yaml"
+  out="$(cd "$scratch" && SYMI_HOME="$scratch" JAI_HOME="$scratch" timeout 180 symi --profile headless --adopt-home "Reply with the single word pong." </dev/null 2>&1)" || rc=$?
+  out="$(printf '%s\n' "$out" | grep -v -e 'ExperimentalWarning' -e 'trace-warnings' || true)"
+  if [ "$rc" -ne 0 ]; then
+    report "MODEL result=failed detail=$(printf '%s' "$out" | grep -v '^\s*at ' | tail -n 1 | cut -c1-200)"; return 1
+  fi
+  if printf '%s' "$out" | grep -qi pong; then report "MODEL result=ok"; return 0; fi
+  report "MODEL result=unexpected detail=$(printf '%s' "$out" | tail -n 1 | cut -c1-200)"
+  return 1
+}
+
+case "${1:-}" in
+  check) shift; [ $# -eq 0 ] || { usage >&2; exit 2; }; cmd_check ;;
+  update) shift; cmd_update "$@" ;;
+  prune) shift; cmd_prune "$@" ;;
+  model) shift; [ $# -eq 0 ] || { usage >&2; exit 2; }; cmd_model ;;
+  -h|--help|help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

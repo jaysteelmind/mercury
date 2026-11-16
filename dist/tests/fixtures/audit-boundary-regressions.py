@@ -153,9 +153,9 @@ with tempfile.TemporaryDirectory(prefix='mccp-') as td:
  # All five content classes, with an external inbox and Claude root, share the same boundary.
  def content_paths(c,name):
   (c/'notes').mkdir(exist_ok=True)
-  inbox=T/('inbox-'+name);(inbox/'jaiharness').mkdir(parents=True)
+  inbox=T/('inbox-'+name);(inbox/'symi').mkdir(parents=True)
   conf=T/('claude-'+name);cd=conf/'projects'/str(c).replace('/','-').replace('.','-');cd.mkdir(parents=True)
-  return {'dispatch':c/'state/live/dispatch.log','handoff':c/'HANDOFF.md','note':c/'notes/n.md','inbox':inbox/'jaiharness/w.md','claude':cd/'session.jsonl'},dict(MERCURY_INBOX_DIR=str(inbox),CLAUDE_CONFIG_DIR=str(conf))
+  return {'dispatch':c/'state/live/dispatch.log','handoff':c/'HANDOFF.md','note':c/'notes/n.md','inbox':inbox/'symi/w.md','claude':cd/'session.jsonl'},dict(MERCURY_INBOX_DIR=str(inbox),CLAUDE_CONFIG_DIR=str(conf))
  def write_content(paths,tag):
   append(paths['dispatch'],'time\t'+tag+'-dispatch\n')
   for key in ('handoff','note','inbox'):paths[key].write_text(tag+'-'+key+'\n')

@@ -18,7 +18,7 @@ def env(**kw):
     e = {'HOME': str(HOME), 'PATH': os.environ['PATH'], 'LANG': 'C.UTF-8'}; e.update(kw); return e
 def project(name):
     c = tmp / 'home' / 'projects' / name
-    for d in ('state/live', 'state/inbox/jaiharness', 'log', 'reviews', 'notes/claude-code'): (c / d).mkdir(parents=True, exist_ok=True)
+    for d in ('state/live', 'state/inbox/symi', 'log', 'reviews', 'notes/claude-code'): (c / d).mkdir(parents=True, exist_ok=True)
     return c
 def collect(c, store, **kw):
     p = subprocess.run([str(audit_bin), 'collect', '--project', str(c), *kw.pop('args', [])], capture_output=True, text=True, env=env(MERCURY_AUDIT_STORE=str(store), **kw), timeout=120)
@@ -42,24 +42,24 @@ def content(store, e):
 
 # ---- the first pass: every source class ----
 C = project('p1'); S = tmp / 'store1'
-(C / 'HANDOFF.md').write_text('task_id: t1\nfrom: claude-code\nto: jaiharness\nstatus: ready\n')
-(C / 'state/live/dispatch.log').write_text('2026-10-04T10:00:00\tedge-dispatched target=jaiharness\n2026-10-04T10:00:01\tqueue-drop agent=jaiharness\npartial')
-(C / 'state/inbox/jaiharness/w1.md').write_text('# Mercury wake inbox\nthe wake\n')
-(C / 'log/handoff.jaiharness.md').write_text('# log\nentry one\n')
+(C / 'HANDOFF.md').write_text('task_id: t1\nfrom: claude-code\nto: symi\nstatus: ready\n')
+(C / 'state/live/dispatch.log').write_text('2026-10-04T10:00:00\tedge-dispatched target=symi\n2026-10-04T10:00:01\tqueue-drop agent=symi\npartial')
+(C / 'state/inbox/symi/w1.md').write_text('# Mercury wake inbox\nthe wake\n')
+(C / 'log/handoff.symi.md').write_text('# log\nentry one\n')
 (C / 'reviews/r1.md').write_text('verdict: accepted\n'); (C / 'notes/claude-code/n1.md').write_text('a note\n')
 (C / 'state/live/panes.log').write_bytes(b'\x1b[1mpane bytes\x1b[0m\n')
-journal(C, 'mercury-wake', 'wake_target=jaiharness', 'outcome=delivered', 'fingerprint=1:2', 'unregistered=x', content='the delivered prompt', MERCURY_LAUNCH_ID='l-1')
+journal(C, 'mercury-wake', 'wake_target=symi', 'outcome=delivered', 'fingerprint=1:2', 'unregistered=x', content='the delivered prompt', MERCURY_LAUNCH_ID='l-1')
 rc, out, err = collect(C, S)
 check('a first pass succeeds', rc == 0, (rc, out, err))
 rc, v = verify(S); check('the store verifies after the pass (every event valid against the contract)', rc == 0, v)
 w = of(S, 'stream=state/audit/journal.ndjson')
-check('a journal record becomes its own kind with its registry labels, context and content', len(w) == 1 and w[0]['kind'] == 'mercury-wake' and w[0]['labels'] == {'bytes': 20, 'fingerprint': '1:2', 'outcome': 'delivered', 'wake_target': 'jaiharness'}
+check('a journal record becomes its own kind with its registry labels, context and content', len(w) == 1 and w[0]['kind'] == 'mercury-wake' and w[0]['labels'] == {'bytes': 20, 'fingerprint': '1:2', 'outcome': 'delivered', 'wake_target': 'symi'}
       and w[0]['launch_id'] == 'l-1' and w[0]['content']['inline'] == 'the delivered prompt' and w[0]['source']['coverage'] == 'producer-journal', w)
 d = of(S, 'stream=state/live/dispatch.log')
 check('dispatch lines become mercury-dispatch events; the partial last line waits', [e['labels']['outcome'] for e in d] == ['edge-dispatched', 'queue-drop'] and all('partial' not in (e['content']['inline'] or '') for e in d), d)
-check('an inbox wake file is captured whole as mercury-wake', [(e['kind'], e['labels']['wake_target'], e['source']['coverage']) for e in of(S, 'inbox=jaiharness/w1.md')] == [('mercury-wake', 'jaiharness', 'immutable-record')])
-check('HANDOFF.md is an observed baton snapshot with its fields', [(e['kind'], e['labels']['baton_status'], e['labels']['baton_to'], e['source']['coverage']) for e in of(S, 'snapshot=HANDOFF.md')] == [('baton', 'ready', 'jaiharness', 'observed-snapshot')])
-check('handoff shard lines are handoff events by their agent', [(e['kind'], e['actor']) for e in of(S, 'stream=log/handoff.jaiharness.md')] == [('handoff', 'jaiharness'), ('handoff', 'jaiharness')])
+check('an inbox wake file is captured whole as mercury-wake', [(e['kind'], e['labels']['wake_target'], e['source']['coverage']) for e in of(S, 'inbox=symi/w1.md')] == [('mercury-wake', 'symi', 'immutable-record')])
+check('HANDOFF.md is an observed baton snapshot with its fields', [(e['kind'], e['labels']['baton_status'], e['labels']['baton_to'], e['source']['coverage']) for e in of(S, 'snapshot=HANDOFF.md')] == [('baton', 'ready', 'symi', 'observed-snapshot')])
+check('handoff shard lines are handoff events by their agent', [(e['kind'], e['actor']) for e in of(S, 'stream=log/handoff.symi.md')] == [('handoff', 'symi'), ('handoff', 'symi')])
 check('reviews and notes are snapshots', [e['kind'] for e in of(S, 'snapshot=reviews/r1.md')] == ['review'] and [e['kind'] for e in of(S, 'snapshot=notes/claude-code/n1.md')] == ['file-snapshot'])
 pr = of(S, 'stream=state/live/panes.log')
 check('pane bytes are kept as pane-raw, exactly', len(pr) == 1 and pr[0]['kind'] == 'pane-raw' and content(S, pr[0]) == b'\x1b[1mpane bytes\x1b[0m\n', pr)
@@ -74,7 +74,7 @@ check('losing the collector state costs re-reading only: no duplicates', rc == 0
 with open(C / 'state/live/dispatch.log', 'a') as f: f.write(' line\n2026-10-04T10:00:03\tedge-parked x\n')
 collect(C, S)
 d = of(S, 'stream=state/live/dispatch.log')
-check('a completed partial line and a new line are captured once each', [e['content']['inline'].split('\t')[-1] for e in d] == ['edge-dispatched target=jaiharness', 'queue-drop agent=jaiharness', 'partial line', 'edge-parked x'], [e['content']['inline'] for e in d])
+check('a completed partial line and a new line are captured once each', [e['content']['inline'].split('\t')[-1] for e in d] == ['edge-dispatched target=symi', 'queue-drop agent=symi', 'partial line', 'edge-parked x'], [e['content']['inline'] for e in d])
 dl = C / 'state/live/dispatch.log'; ino = dl.stat().st_ino
 with open(dl, 'r+') as f: f.truncate(0)
 with open(dl, 'a') as f: f.write('2026-10-04T11:00:00\tafter-truncate\n')
@@ -117,18 +117,18 @@ fl = of(S, 'stream=state/audit/journal-failures')
 check('journal write failures become a store-unwritable gap and a health event', [(e['kind'], e['labels'].get('gap_reason') or e['labels'].get('state')) for e in fl] == [('gap', 'store-unwritable'), ('health', 'unhealthy')] and '2 journal write' in fl[0]['labels']['detail'], [(e['kind'], e['labels']) for e in fl])
 
 # ---- snapshots and immutable records: once per version ----
-(C / 'HANDOFF.md').write_text('task_id: t1\nfrom: jaiharness\nto: claude-code\nstatus: needs-revision\n')
+(C / 'HANDOFF.md').write_text('task_id: t1\nfrom: symi\nto: claude-code\nstatus: needs-revision\n')
 collect(C, S); collect(C, S)
 b = of(S, 'snapshot=HANDOFF.md')
 check('a changed HANDOFF is a new observed version (next epoch), captured once', [(e['labels']['baton_status'], e['source']['generation'].split(':')[2]) for e in b] == [('ready', '0'), ('needs-revision', '1')], [(e['labels'], e['source']['generation']) for e in b])
 hp = C / 'HANDOFF.md'; st0 = hp.stat()
-hp.write_text('task_id: t1\nfrom: jaiharness\nto: claude-code\nstatus: needs-revision\n'.replace('needs-revision', 'needs-attentio'))
+hp.write_text('task_id: t1\nfrom: symi\nto: claude-code\nstatus: needs-revision\n'.replace('needs-revision', 'needs-attentio'))
 os.utime(hp, ns=(st0.st_atime_ns, st0.st_mtime_ns))   # same size and the same mtime: only ctime tells
 collect(C, S)
 check('a same-size rewrite with an unchanged mtime is still detected (ctime)', [e['labels']['baton_status'] for e in of(S, 'snapshot=HANDOFF.md')] == ['ready', 'needs-revision', 'needs-attentio'], [e['labels'] for e in of(S, 'snapshot=HANDOFF.md')])
-(C / 'state/inbox/jaiharness/w1.md').write_text('# Mercury wake inbox\nchanged afterwards\n')
+(C / 'state/inbox/symi/w1.md').write_text('# Mercury wake inbox\nchanged afterwards\n')
 collect(C, S)
-check('a changed inbox file is a file-snapshot observation, not a rewrite', [e['kind'] for e in of(S, 'inbox=jaiharness/w1.md')] == ['mercury-wake', 'file-snapshot'])
+check('a changed inbox file is a file-snapshot observation, not a rewrite', [e['kind'] for e in of(S, 'inbox=symi/w1.md')] == ['mercury-wake', 'file-snapshot'])
 os.utime(C / 'reviews/r1.md', None)
 n = len(events(S)); collect(C, S)
 check('a touched but unchanged snapshot adds nothing', len(events(S)) == n)
@@ -276,7 +276,7 @@ p = site(L, 'audit_off_mark start', MERCURY_AUDIT_STORE=str(SL))
 check('with audit on, no off mark is written', len((L / 'state/audit/off.ndjson').read_text().splitlines()) == 2)
 rc, out, err = collect(L, SL)
 check('the collector turns the environment-off interval into audit-off gaps', [e['labels']['gap_reason'] for e in of(SL, 'stream=state/audit/off.ndjson')] == ['audit-off', 'audit-off'])
-# ==== revision r1: jaiharness C1-C6 ====
+# ==== revision r1: symi C1-C6 ====
 def raw_objects(store):
     out = []
     for f in (store / 'raw').rglob('*.gz'): out.append(gzip.decompress(f.read_bytes()))
@@ -433,17 +433,17 @@ collect(A5, SA5)
 ck = [e for e in events(SA5) if e['kind'] == 'check']
 check('A5 the collector stores the check with its registry labels', len(ck) == 1 and ck[0]['labels'] == {'outcome': 'success', 'passed': 12, 'failed': 0, 'result': 'pass', 'suite': 'doctor'}, [e['labels'] for e in ck])
 rc, v = verify(SA5); check('A5 the store verifies', rc == 0, v)
-# ==== 1c-ii-a revision r2: jaiharness C7, C2-R1, C4-R1, N1 ====
+# ==== 1c-ii-a revision r2: symi C7, C2-R1, C4-R1, N1 ====
 # C7: the store (and its exports) is excluded whatever root a walk starts from
 S7 = tmp / 'c7-store'; subprocess.run(['perl', str(store_pl), 'init', str(S7)], check=True, env=env())
-(S7 / 'exports/jaiharness').mkdir(parents=True); (S7 / 'exports/jaiharness/should-not-be-captured.md').write_text('SENTINEL-EXPORT\n')
+(S7 / 'exports/symi').mkdir(parents=True); (S7 / 'exports/symi/should-not-be-captured.md').write_text('SENTINEL-EXPORT\n')
 C7 = project('c7')
 for name, root in (('inside exports', S7 / 'exports'), ('the store root', S7)):
     rc, out, err = collect(C7, S7, MERCURY_INBOX_DIR=str(root))
     check('C7 an inbox root %s is never collected' % name, rc == 0 and not any(b'SENTINEL-EXPORT' in b for b in raw_objects(S7)), [e['source']['identity'] for e in events(S7)])
-ext_inbox = tmp / 'c7-inbox'; (ext_inbox / 'jaiharness').mkdir(parents=True); (ext_inbox / 'jaiharness/w.md').write_text('external inbox wake\n')
+ext_inbox = tmp / 'c7-inbox'; (ext_inbox / 'symi').mkdir(parents=True); (ext_inbox / 'symi/w.md').write_text('external inbox wake\n')
 collect(C7, S7, MERCURY_INBOX_DIR=str(ext_inbox))
-check('C7 a normal external inbox root is still collected', any(e['source']['identity'].endswith('|inbox=jaiharness/w.md') for e in events(S7)))
+check('C7 a normal external inbox root is still collected', any(e['source']['identity'].endswith('|inbox=symi/w.md') for e in events(S7)))
 # C2-R1: an unsafe leaf is reported, distinct from a missing one, and capture resumes when it is safe again
 C8 = project('c8'); S8 = tmp / 'c8-store'; (C8 / 'state/audit').mkdir(parents=True); os.chmod(C8 / 'state/audit', 0o700)
 outside = tmp / 'c8-outside'; outside.write_text('{"x":1}\n'); (C8 / 'state/audit/journal.ndjson').symlink_to(outside)
@@ -478,7 +478,7 @@ st = json.loads((C10 / 'state/audit/collector-state.json').read_text()); st['sna
 (C10 / 'state/audit/collector-state.json').write_text(json.dumps(st))
 (C10 / 'notes/claude-code/a.md').write_text('changed\n'); rc, out, err = collect(C10, S10)
 check('N1 a malformed collector state is discarded and the change is collected', rc == 0 and [content(S10, e) for e in of(S10, 'snapshot=notes/claude-code/a.md')][-1] == b'changed\n', (rc, err))
-# ==== 1c-ii-b revision r2: the boundary contract (jaiharness B1-B6) ====
+# ==== 1c-ii-b revision r2: the boundary contract (symi B1-B6) ====
 def stored(store): return b''.join(raw_objects(store))
 def fresh_proj(name, text='2026-10-04T10:00:00\tbefore\n'):
     c = project(name); st = tmp / ('store-' + name); (c / 'state/live/dispatch.log').write_text(text); collect(c, st); return c, st, c / 'state/live/dispatch.log'

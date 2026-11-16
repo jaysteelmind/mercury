@@ -37,7 +37,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
     functions.write_text((src/'bin/mercury-live').read_text().split('case "${1:-run}"')[0])
     def coordinator(binding,body):
         values={**bound,'MERCURY_SESSION':binding[0],'MERCURY_LAUNCH_ID':binding[1],
-            'MERCURY_CLAUDE_PANE':binding[2],'MERCURY_JAIHARNESS_PANE':binding[3],'MERCURY_LIVE_DIR':str(live)}
+            'MERCURY_CLAUDE_PANE':binding[2],'MERCURY_SYMI_PANE':binding[3],'MERCURY_LIVE_DIR':str(live)}
         return run('bash','-c','. "$1"; LIVE_SELF_DIR="$2"; '+body,'shutdown-test',str(functions),str(src/'bin'),extra=values)
     def inbox(agent):return list((collab/'state/inbox'/agent).glob('*.md'))
 
@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
         p=team('status');assert p.returncode==0,p.stderr
         p=team('mode',value,'--expect-revision',str(json.loads(p.stdout)['revision']),'--operator-request','Choose the test active agent.')
         assert p.returncode==0,p.stderr
-    set_lead('jaiharness')
+    set_lead('symi')
     def tx(*args):return must('tmux','-S',str(sock),'-f','/dev/null',*args)
     def exists(name):return run('tmux','-S',str(sock),'has-session','-t','='+name).returncode==0
     def state():
@@ -81,7 +81,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
         coordinator=tx('split-window','-v','-t',dp,'-l','18','-P','-F','#{pane_id}',sleeper).strip()
         values={**bound,'MERCURY_APP':str(src),'MERCURY_SESSION':session,'MERCURY_LAUNCH_ID':launch,'MERCURY_LIVE_DIR':str(live)}
         for key,val in values.items():tx('set-environment','-t','='+session,key,val)
-        for agent,pane in [('claude-code',cp),('jaiharness',dp)]:
+        for agent,pane in [('claude-code',cp),('symi',dp)]:
             control=home/(session+'-'+agent);control.mkdir();(control/'mode').write_text(mode)
             command=shlex.join(['env','MERCURY_AGENT='+agent,'/usr/bin/python3',str(src/'tests/fixtures/shutdown-agent.py'),agent,str(control)])
             tx('respawn-pane','-k','-t',pane,command+'; '+sleeper)
@@ -109,45 +109,45 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
     try:
         # Losing session identity must not prevent releasing our own document-update request.
         binding=setup(mode='hold');p=start(binding,'start-documents');assert p.returncode==0,p.stderr
-        assert wait(lambda:(agent_control(binding,'jaiharness')/'began').exists())
+        assert wait(lambda:(agent_control(binding,'symi')/'began').exists())
         worker=state()['worker_pid'];os.kill(worker,signal.SIGSTOP)
         assert wait(lambda:'T' in run('ps','-o','stat=','-p',str(worker)).stdout)
         try:
             tx('set-environment','-t','='+binding[0],'MERCURY_LAUNCH_ID','changed-launch')
             p=cmd('cancel',state()['request_id'])
-            check('changed identity still permits document cancellation without input injection',p.returncode==0 and state()['phase']=='cancelled' and not (agent_control(binding,'jaiharness')/'escapes').exists(),(p.stderr,state()))
+            check('changed identity still permits document cancellation without input injection',p.returncode==0 and state()['phase']=='cancelled' and not (agent_control(binding,'symi')/'escapes').exists(),(p.stderr,state()))
         finally:os.kill(worker,signal.SIGCONT)
         kill(binding);statefile.unlink()
         # A slow but successful interruption must retain its chance to update documents.
         binding=setup(mode='busy');p=start(binding,'start-documents');assert p.returncode==0,p.stderr
-        assert wait(lambda:(agent_control(binding,'jaiharness')/'escapes').exists(),3)
+        assert wait(lambda:(agent_control(binding,'symi')/'escapes').exists(),3)
         time.sleep(3)
         check('documents keep waiting for a slowly interrupted lead',state()['phase']=='starting',state())
-        agent_mode(binding,'jaiharness','auto')
+        agent_mode(binding,'symi','auto')
         check('slowly interrupted lead eventually saves before the original deadline',wait(lambda:state().get('phase')=='complete',8) and ('for '+state()['request_id']) in (repo/'DOCUMENTATION.md').read_text(),state())
         kill(binding);statefile.unlink()
         # Validation itself may cross the save deadline; it may not commit a late receipt.
         binding=setup(mode='hold');p=start(binding,'start-documents');assert p.returncode==0,p.stderr
-        assert wait(lambda:(agent_control(binding,'jaiharness')/'began').exists())
+        assert wait(lambda:(agent_control(binding,'symi')/'began').exists())
         worker=state()['worker_pid'];os.kill(worker,signal.SIGSTOP)
         assert wait(lambda:'T' in run('ps','-o','stat=','-p',str(worker)).stdout)
         slow=home/'slow-ack';slow.mkdir();tool=slow/'tmux';tool.write_text('#!/bin/sh\nsleep .4\nexec /usr/bin/tmux "$@"\n');tool.chmod(0o755)
         original_path=env['PATH']
         try:
             saved=state();saved['save_until_mono']=time.monotonic()+.3;statefile.write_text(json.dumps(saved));env['PATH']=str(slow)+':'+original_path
-            p=acknowledge(binding,'jaiharness')
+            p=acknowledge(binding,'symi')
             check('document acknowledgement cannot cross the save deadline during validation',p.returncode!=0 and not state()['acks'],(p.stdout,p.stderr,state()))
         finally:env['PATH']=original_path;os.kill(worker,signal.SIGCONT)
         assert wait(lambda:state().get('phase')=='incomplete',5),state()
         kill(binding);statefile.unlink()
         # 2026-10-14 — protocol_version: 1: document updates interrupt and always leave a truthful result.
-        for selected in ['jaiharness','claude-code']:
+        for selected in ['symi','claude-code']:
             set_lead(selected);binding=setup(mode='busy')
-            for a in ['jaiharness','claude-code']:(agent_control(binding,a)/'after-escape').write_text('auto')
+            for a in ['symi','claude-code']:(agent_control(binding,a)/'after-escape').write_text('auto')
             before=time.monotonic();markers={n:(live/n).read_bytes() for n in ['session','mercury-live.pid','instance.md']}
             p=start(binding,'start-documents');assert p.returncode==0,p.stderr
             deadline=state()['expires']
-            check(selected+' document update interrupts busy agents',wait(lambda:all((agent_control(binding,a)/'escapes').exists() for a in ['jaiharness','claude-code']),3),state())
+            check(selected+' document update interrupts busy agents',wait(lambda:all((agent_control(binding,a)/'escapes').exists() for a in ['symi','claude-code']),3),state())
             check(selected+' interrupted updater saves actual repository documentation',wait(lambda:state().get('phase')=='complete',14) and ('saved by '+selected+' for '+state()['request_id']) in (repo/'DOCUMENTATION.md').read_text(),state())
             s=state();check('document receipt never extends its deadline',s['expires']==deadline and time.monotonic()-before<14,s)
             check('document result retains the exact acknowledged bytes',s['documentation']=='agent-reported' and (Path(s['checkpoint']).parent/'agent-checkpoint.md').read_bytes()==Path(s['acks'][selected]['path']).read_bytes(),s)
@@ -156,7 +156,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
             check('document recovery has its own latest pointer',str(Path(s['checkpoint']).parent) in (collab/'state/documents/latest.md').read_text() and '/state/documents/' in s['checkpoint'])
             check('document request is no longer an ordinary-work gate',cmd('active',binding[1]).returncode!=0)
             kill(binding);statefile.unlink()
-        set_lead('jaiharness')
+        set_lead('symi')
         for mode in ['busy','draft','permission','shell','silent','hold']:
             binding=setup(mode=mode);before=time.monotonic();p=start(binding,'start-documents');assert p.returncode==0,p.stderr
             req=state()['request_id']
@@ -164,41 +164,41 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
             s=state();check(mode+' documents never report an unsaved refresh as complete',s['documentation']=='pending' and 'pending' in s['message'].lower() and 'Documentation refresh pending' in Path(s['checkpoint']).read_text(),s)
             check(mode+' document recovery retains outcome', (Path(s['checkpoint']).parent/'outcome.json').is_file())
             check(mode+' documents resume paused processes',all('T' not in run('ps','-o','stat=','-p',str(pid)).stdout for pid in s.get('paused',{}) if pid not in s.get('already_paused',{})),s)
-            check(mode+' stale document receipt is refused',cmd('begin',req,'jaiharness',extra={'MERCURY_AGENT':'jaiharness','MERCURY_LAUNCH_ID':binding[1]}).returncode!=0)
-            if mode in ['draft','permission','shell']:check(mode+' documents preserve unknown input',not (agent_control(binding,'jaiharness')/'input').exists() and not (agent_control(binding,'jaiharness')/'escapes').exists())
-            if mode=='hold':check('expired document save is interrupted', (agent_control(binding,'jaiharness')/'escapes').exists())
+            check(mode+' stale document receipt is refused',cmd('begin',req,'symi',extra={'MERCURY_AGENT':'symi','MERCURY_LAUNCH_ID':binding[1]}).returncode!=0)
+            if mode in ['draft','permission','shell']:check(mode+' documents preserve unknown input',not (agent_control(binding,'symi')/'input').exists() and not (agent_control(binding,'symi')/'escapes').exists())
+            if mode=='hold':check('expired document save is interrupted', (agent_control(binding,'symi')/'escapes').exists())
             kill(binding);statefile.unlink()
         binding=setup(mode='hold');p=start(binding,'start-documents');assert p.returncode==0,p.stderr
-        assert wait(lambda:state().get('phase')=='saving' and (agent_control(binding,'jaiharness')/'began').exists())
+        assert wait(lambda:state().get('phase')=='saving' and (agent_control(binding,'symi')/'began').exists())
         req=state()['request_id'];deadline=state()['expires'];pid=state()['worker_pid'];os.kill(pid,signal.SIGKILL)
         check('dead document worker does not reopen ordinary delivery',cmd('active',binding[1]).returncode==0)
         p=cmd('resume',req);check('document worker resumes its original request and deadline',p.returncode==0 and state()['expires']==deadline and state()['request_id']==req,p.stderr)
-        p=acknowledge(binding,'jaiharness');assert p.returncode==0,p.stderr
+        p=acknowledge(binding,'symi');assert p.returncode==0,p.stderr
         check('resumed document worker finishes without closing',wait(lambda:state().get('phase')=='complete',14) and exists(binding[0]),state())
         kill(binding);statefile.unlink()
         binding=setup(mode='hold');p=start(binding,'start-documents');assert p.returncode==0,p.stderr
         assert wait(lambda:state().get('phase')=='saving');req=state()['request_id']
-        p=cmd('cancel',req);check('cancelling documents interrupts the save turn',p.returncode==0 and (agent_control(binding,'jaiharness')/'escapes').exists() and state()['phase']=='cancelled',state())
+        p=cmd('cancel',req);check('cancelling documents interrupts the save turn',p.returncode==0 and (agent_control(binding,'symi')/'escapes').exists() and state()['phase']=='cancelled',state())
         check('document cancellation releases paused work',all('T' not in run('ps','-o','stat=','-p',str(pid)).stdout for pid in state().get('paused',{})),state())
-        check('document cancellation rejects a late save',acknowledge(binding,'jaiharness').returncode!=0)
+        check('document cancellation rejects a late save',acknowledge(binding,'symi').returncode!=0)
         kill(binding);statefile.unlink()
         # A delayed worker cannot reopen or extend the document save window.
         for mode,action in [('silent','begin'),('hold','acknowledge')]:
             binding=setup(mode=mode);p=start(binding,'start-documents');assert p.returncode==0,p.stderr
-            assert wait(lambda:state().get('delivery',{}).get('jaiharness',{}).get('submitted_at'))
-            if action=='acknowledge':assert wait(lambda:(agent_control(binding,'jaiharness')/'began').exists())
+            assert wait(lambda:state().get('delivery',{}).get('symi',{}).get('submitted_at'))
+            if action=='acknowledge':assert wait(lambda:(agent_control(binding,'symi')/'began').exists())
             worker=state()['worker_pid'];os.kill(worker,signal.SIGSTOP)
             assert wait(lambda:'T' in run('ps','-o','stat=','-p',str(worker)).stdout)
             try:
                 saved=state();saved['save_until_mono']=time.monotonic()-.1;statefile.write_text(json.dumps(saved))
-                p=cmd('begin',saved['request_id'],'jaiharness',extra={'MERCURY_AGENT':'jaiharness','MERCURY_LAUNCH_ID':binding[1]}) if action=='begin' else acknowledge(binding,'jaiharness')
+                p=cmd('begin',saved['request_id'],'symi',extra={'MERCURY_AGENT':'symi','MERCURY_LAUNCH_ID':binding[1]}) if action=='begin' else acknowledge(binding,'symi')
                 check('documents '+action+' rejects the expired window',p.returncode!=0,(p.stdout,p.stderr))
             finally:os.kill(worker,signal.SIGCONT)
             check('expired document worker releases its pauses',wait(lambda:state().get('phase')=='incomplete',5) and exists(binding[0]),state())
-            check('a submitted documents prompt is not duplicated',len((agent_control(binding,'jaiharness')/'input').read_text().splitlines())==1)
+            check('a submitted documents prompt is not duplicated',len((agent_control(binding,'symi')/'input').read_text().splitlines())==1)
             kill(binding);statefile.unlink()
         binding=setup(mode='hold');p=start(binding,'start-documents');assert p.returncode==0,p.stderr
-        assert wait(lambda:state().get('phase')=='saving' and (agent_control(binding,'jaiharness')/'began').exists())
+        assert wait(lambda:state().get('phase')=='saving' and (agent_control(binding,'symi')/'began').exists())
         req=state()['request_id'];worker=state()['worker_pid'];os.kill(worker,signal.SIGKILL)
         saved=state();saved['phase']='finishing';saved['deadline_mono']=time.monotonic()-.1;statefile.write_text(json.dumps(saved))
         p=cmd('resume',req)
@@ -224,12 +224,12 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
         p=cmd('cancel',state()['request_id']);assert p.returncode==0,p.stderr
         kill(binding);statefile.unlink()
         # 2026-10-14 — protocol_version: 1: bounded exit, independent recovery.
-        for selected in ['claude-code','jaiharness']:
+        for selected in ['claude-code','symi']:
             set_lead(selected);binding=setup(mode='busy')
-            for a in ['claude-code','jaiharness']:(agent_control(binding,a)/'after-escape').write_text('auto')
+            for a in ['claude-code','symi']:(agent_control(binding,a)/'after-escape').write_text('auto')
             before=time.monotonic();p=start(binding);assert p.returncode==0,p.stderr
             req=state()['request_id'];deadline=state()['expires']
-            check(selected+' ordinary exit interrupts both agents',wait(lambda:all((agent_control(binding,a)/'escapes').exists() for a in ['claude-code','jaiharness']),3),state())
+            check(selected+' ordinary exit interrupts both agents',wait(lambda:all((agent_control(binding,a)/'escapes').exists() for a in ['claude-code','symi']),3),state())
             check(selected+' saves and closes within one deadline',wait(lambda:state().get('phase')=='complete',14) and time.monotonic()-before<14 and not exists(binding[0]),state())
             s=state();check('receipt never extends the overall deadline',s['expires']==deadline,s)
             check('save acknowledgement is described honestly',s['documentation']=='agent-reported' and 'Agent-reported documentation update' in Path(s['checkpoint']).read_text(),s)
@@ -238,7 +238,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
             check('completed request evidence survives next request', (Path(s['checkpoint']).parent/'outcome.json').is_file())
             statefile.unlink()
 
-        set_lead('jaiharness')
+        set_lead('symi')
         for mode in ['busy','draft','permission','shell','silent','hold']:
             binding=setup(mode=mode);before=time.monotonic();p=start(binding);assert p.returncode==0,p.stderr
             req=state()['request_id'];deadline=state()['expires']
@@ -247,42 +247,42 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
             check(mode+' fallback explicitly leaves narrative refresh pending',s['documentation']=='pending' and 'Documentation refresh pending' in text and s['expires']==deadline,s)
             check(mode+' recovery is private',Path(s['checkpoint']).stat().st_mode & 0o077==0)
             if mode in ['draft','permission','shell']:
-                check(mode+' never submitted unknown input',all(not (agent_control(binding,a)/'input').exists() for a in ['claude-code','jaiharness']))
-            if mode=='draft':check('visible draft preserved in recovery', 'Operator draft' in (Path(s['checkpoint']).parent/'jaiharness-screen.txt').read_text())
-            check('late receipt cannot restart a closed exit',cmd('begin',req,'jaiharness',extra={'MERCURY_AGENT':'jaiharness','MERCURY_LAUNCH_ID':binding[1]}).returncode!=0)
+                check(mode+' never submitted unknown input',all(not (agent_control(binding,a)/'input').exists() for a in ['claude-code','symi']))
+            if mode=='draft':check('visible draft preserved in recovery', 'Operator draft' in (Path(s['checkpoint']).parent/'symi-screen.txt').read_text())
+            check('late receipt cannot restart a closed exit',cmd('begin',req,'symi',extra={'MERCURY_AGENT':'symi','MERCURY_LAUNCH_ID':binding[1]}).returncode!=0)
             statefile.unlink()
 
         # A delayed receipt uses the original deadline, and only the selected updater can save.
         binding=setup(mode='silent');p=start(binding);assert p.returncode==0,p.stderr
-        assert wait(lambda:state().get('delivery',{}).get('jaiharness',{}).get('submitted_at'))
+        assert wait(lambda:state().get('delivery',{}).get('symi',{}).get('submitted_at'))
         req=state()['request_id'];deadline=state()['expires'];time.sleep(.5)
-        p=cmd('begin',req,'jaiharness',extra={'MERCURY_AGENT':'jaiharness','MERCURY_LAUNCH_ID':binding[1]})
+        p=cmd('begin',req,'symi',extra={'MERCURY_AGENT':'symi','MERCURY_LAUNCH_ID':binding[1]})
         check('late begin never resets total budget',p.returncode==0 and state()['expires']==deadline,p.stderr)
         check('reviewer cannot acknowledge',acknowledge(binding,'claude-code').returncode!=0 and not state()['acks'])
-        p=acknowledge(binding,'jaiharness');assert p.returncode==0,p.stderr
+        p=acknowledge(binding,'symi');assert p.returncode==0,p.stderr
         check('late valid save closes with original deadline',wait(lambda:state().get('phase')=='complete',14) and state()['expires']==deadline,state())
         statefile.unlink()
 
         # Receipt and acknowledgement expire even when the worker is delayed.
         for mode,action in [('silent','begin'),('hold','acknowledge')]:
             binding=setup(mode=mode);p=start(binding);assert p.returncode==0,p.stderr
-            assert wait(lambda:state().get('delivery',{}).get('jaiharness',{}).get('submitted_at'))
-            if action=='acknowledge':assert wait(lambda:state().get('phase')=='saving' and (agent_control(binding,'jaiharness')/'began').exists())
+            assert wait(lambda:state().get('delivery',{}).get('symi',{}).get('submitted_at'))
+            if action=='acknowledge':assert wait(lambda:state().get('phase')=='saving' and (agent_control(binding,'symi')/'began').exists())
             worker=state()['worker_pid'];os.kill(worker,signal.SIGSTOP)
             assert wait(lambda:'T' in run('ps','-o','stat=','-p',str(worker)).stdout)
             try:
                 # Clock position models a delayed worker, without changing the request or its identity.
                 saved=state();saved['save_until_mono']=time.monotonic()-.1;statefile.write_text(json.dumps(saved))
-                if action=='begin':p=cmd('begin',saved['request_id'],'jaiharness',extra={'MERCURY_AGENT':'jaiharness','MERCURY_LAUNCH_ID':binding[1]})
-                else:p=acknowledge(binding,'jaiharness')
+                if action=='begin':p=cmd('begin',saved['request_id'],'symi',extra={'MERCURY_AGENT':'symi','MERCURY_LAUNCH_ID':binding[1]})
+                else:p=acknowledge(binding,'symi')
                 check(action+' refuses a save after its window',p.returncode!=0,(p.stdout,p.stderr))
             finally:os.kill(worker,signal.SIGCONT)
             assert wait(lambda:state().get('phase')=='complete',14),state()
             statefile.unlink()
 
         # A nonstandard direct agent pane cannot be paused under tmux; use recovery promptly.
-        binding=setup(mode='busy');control=agent_control(binding,'jaiharness')
-        tx('respawn-pane','-k','-t',binding[3],shlex.join(['env','MERCURY_AGENT=jaiharness','/usr/bin/python3',str(src/'tests/fixtures/shutdown-agent.py'),'jaiharness',str(control)]))
+        binding=setup(mode='busy');control=agent_control(binding,'symi')
+        tx('respawn-pane','-k','-t',binding[3],shlex.join(['env','MERCURY_AGENT=symi','/usr/bin/python3',str(src/'tests/fixtures/shutdown-agent.py'),'symi',str(control)]))
         p=start(binding);assert p.returncode==0,p.stderr
         check('direct pane uses bounded recovery instead of a false pause',wait(lambda:state().get('phase')=='complete',14) and state()['documentation']=='pending',state())
         statefile.unlink()
@@ -301,7 +301,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
         assert wait(lambda:bool(state().get('paused')))
         req=state()['request_id'];p=cmd('cancel',req)
         check('cancel resumes paused agents and preserves session',p.returncode==0 and exists(binding[0]) and wait(lambda:all('T' not in run('ps','-o','stat=','-p',str(pid)).stdout for pid in state().get('paused',{}))),state())
-        check('cancelled receipt and force are refused',acknowledge(binding,'jaiharness').returncode!=0 and cmd('force',req).returncode!=0)
+        check('cancelled receipt and force are refused',acknowledge(binding,'symi').returncode!=0 and cmd('force',req).returncode!=0)
         kill(binding);statefile.unlink()
 
         # A pause that existed before the request is not ours to undo.
@@ -327,7 +327,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
         binding=setup(mode='hold');p=start(binding,'start-documents');assert p.returncode==0,p.stderr
         assert wait(lambda:state().get('phase')=='saving');old=state()['request_id'];p=start(binding)
         check('exit supersedes stalled documents-only request',p.returncode==0 and state()['request_id']!=old,p.stderr)
-        check('superseded updater cannot acknowledge',acknowledge(binding,'jaiharness',old).returncode!=0)
+        check('superseded updater cannot acknowledge',acknowledge(binding,'symi',old).returncode!=0)
         check('superseding exit still closes',wait(lambda:state().get('phase')=='complete',14),state())
         statefile.unlink()
 
@@ -374,7 +374,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
 
         # Changed launch identities and shared windows must remain protected.
         binding=setup();tx('set-environment','-t','='+binding[0],'MERCURY_LAUNCH_ID','replacement')
-        p=start(binding);check('mismatched launch is refused before any interruption',p.returncode!=0 and not statefile.exists() and all(not (agent_control(binding,a)/'escapes').exists() for a in ['jaiharness','claude-code']),p.stderr)
+        p=start(binding);check('mismatched launch is refused before any interruption',p.returncode!=0 and not statefile.exists() and all(not (agent_control(binding,a)/'escapes').exists() for a in ['symi','claude-code']),p.stderr)
         kill(binding)
 
         binding=setup();tx('link-window','-s','='+binding[0]+':0','-t','=foreign:1')
@@ -410,7 +410,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
             check('exit has no Force retry loop','Force shutdown' not in shot(panel))
             p=cmd('cancel',state()['request_id']);assert p.returncode==0,p.stderr
             kill(binding);statefile.unlink()
-        for selected in ['claude-code','jaiharness']:
+        for selected in ['claude-code','symi']:
             set_lead(selected);binding=setup(mode='auto');pane=binding[2] if selected=='claude-code' else binding[3]
             control=agent_control(binding,selected)
             # An attached client reproduces copy-mode command prompts from the field screenshot.
@@ -432,8 +432,8 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
             check(selected+' client keyboard reaches agent after explicit save',wait(lambda:(control/'input').exists() and 'normal-client-input' in (control/'input').read_text()))
             kill(binding);client.wait(timeout=3);os.close(master);clients.remove((client,master));statefile.unlink()
         # Real terminal notifications: explicit assignment overrides disabled background wakes.
-        for selected in ['jaiharness','claude-code']:
-            peer='claude-code' if selected=='jaiharness' else 'jaiharness'
+        for selected in ['symi','claude-code']:
+            peer='claude-code' if selected=='symi' else 'symi'
             set_lead(selected);set_mode(selected);binding=setup();peer_pane=binding[2] if peer=='claude-code' else binding[3]
             agent_mode(binding,peer,'busy' if peer=='claude-code' else 'busy-before')
             assert wait(lambda:('esc to interrupt' if peer=='claude-code' else 'Esc cancel') in shot(peer_pane))
@@ -441,7 +441,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
             active=agent_control(binding,selected);standby=agent_control(binding,peer)
             check(selected+' receives actual independent-work notice',p.returncode==0 and wait(lambda:(active/'prompt').exists()) and 'work independently' in (active/'prompt').read_text(),p.stderr)
             check(peer+' busy standby queues notice without interrupting or typing',not (standby/'input').exists() and not (standby/'escapes').exists() and 'STAND DOWN' in (live/('queued-'+peer+'.prompts')).read_text())
-            agent_mode(binding,peer,'hold');assert wait(lambda:('· Ready' if peer=='jaiharness' else '? for shortcuts') in shot(peer_pane))
+            agent_mode(binding,peer,'hold');assert wait(lambda:('· Ready' if peer=='symi' else '? for shortcuts') in shot(peer_pane))
             p=coordinator(binding,'flush_agent_queue '+peer)
             check(peer+' receives stand-down notice at safe idle prompt',p.returncode==0 and wait(lambda:(standby/'prompt').exists()) and 'STAND DOWN' in (standby/'prompt').read_text(),p.stderr)
             check(selected+' mode notices do not write documents or send Esc',not (active/'documents-saved').exists() and not (standby/'documents-saved').exists() and not (active/'escapes').exists() and not (standby/'escapes').exists())
@@ -450,11 +450,11 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
             kill(binding)
         # 2026-09-23 — protocol_version: 1: top-row save without shutdown.
         # The same terminal delivery and receipt contract applies to a documents-only request.
-        for lead in ['unassigned','jaiharness','claude-code']:
+        for lead in ['unassigned','symi','claude-code']:
             set_lead(lead);binding=setup(mode='auto');panel=binding[4]
             before_team=team('status').stdout
             before_markers={n:(live/n).read_bytes() for n in ['session','mercury-live.pid','instance.md']}
-            before_inbox={a:len(inbox(a)) for a in ['jaiharness','claude-code']}
+            before_inbox={a:len(inbox(a)) for a in ['symi','claude-code']}
             tx('send-keys','-t',panel,'Down')
             check(lead+' first selectable row is the top identity line',wait(lambda:bool(re.match(r'^╭\[ *1\]',shot(panel).splitlines()[0]))),shot(panel))
             tx('send-keys','-t',panel,'Right')
@@ -470,7 +470,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
             check(lead+' agent acknowledgement completes documents-only request',wait(lambda:state().get('phase')=='complete') and state().get('purpose')=='documents',state())
             prompt=(control/'prompt').read_text()
             check(lead+' request covers this project documents and preserves ownership',str(collab) in prompt and 'all relevant project documents' in prompt and "reviewer's shards" in prompt and 'HANDOFF only if you hold it' in prompt,prompt)
-            peer='jaiharness' if chosen=='claude-code' else 'claude-code'
+            peer='symi' if chosen=='claude-code' else 'claude-code'
             check(lead+' reviewer receives no document request',len(inbox(peer))==before_inbox[peer] and not (agent_control(binding,peer)/'input').exists())
             check(lead+' saves preserve session, processes and runtime markers',exists(binding[0]) and all((live/n).read_bytes()==v for n,v in before_markers.items()) and all(running(int(tx('display-message','-p','-t',pane,'#{pane_pid}'))) for pane in binding[2:5]))
             check(lead+' agent saves into the repository bound by this project',('saved by '+chosen+' for '+state()['request_id']) in (repo/'DOCUMENTATION.md').read_text())
@@ -485,7 +485,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
         assert wait(lambda:state().get('phase')=='saving');req=state()['request_id']
         p=start(binding,'start-documents')
         check('repeated documents confirmation cannot start a duplicate',p.returncode!=0 and state()['request_id']==req,p.stderr)
-        p=acknowledge(binding,'jaiharness')
+        p=acknowledge(binding,'symi')
         check('unassigned fallback still refuses the other agent acknowledgement',p.returncode!=0 and not state()['acks'],p.stderr)
         set_lead('claude-code')
         p=acknowledge(binding,'claude-code')
@@ -533,7 +533,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
             cpane=next(x for x in panes if x not in binding[2:])
             (live/'mercury-live.pid').unlink();(live/'instance.md').unlink()
             values={**bound,'MERCURY_SESSION':binding[0],'MERCURY_LAUNCH_ID':binding[1],
-                    'MERCURY_CLAUDE_PANE':binding[2],'MERCURY_JAIHARNESS_PANE':binding[3],'MERCURY_LIVE_DIR':str(live),
+                    'MERCURY_CLAUDE_PANE':binding[2],'MERCURY_SYMI_PANE':binding[3],'MERCURY_LIVE_DIR':str(live),
                     'MERCURY_AUDIT':auditing,'MERCURY_DISCOVERY':'off','MERCURY_AUTO_HANDOFF':'0',
                     'MERCURY_PEER_LISTENER':'0','MERCURY_PRESENCE_LISTENER':'0','MERCURY_PRESENCE_TRIGGER':'0'}
             tx('respawn-pane','-k','-t',cpane,shlex.join(['env']+[k+'='+v for k,v in values.items()]+[str(src/'bin/mercury-live'),'run'])+'; '+sleeper)
@@ -544,7 +544,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
             if auditing=='0':check('off launch closed its audit exclusion', '"action":"stop"' in (collab/'state/audit/off.ndjson').read_text())
             if auditing=='1':
                 records=[json.loads(line) for line in (collab/'state/audit/journal.ndjson').read_text().splitlines()]
-                check('agent stop records survive bounded shutdown', {r['labels'].get('agent_name') for r in records if r['kind']=='resume' and r['labels'].get('outcome')=='stop'}=={'jaiharness','claude-code'})
+                check('agent stop records survive bounded shutdown', {r['labels'].get('agent_name') for r in records if r['kind']=='resume' and r['labels'].get('outcome')=='stop'}=={'symi','claude-code'})
             check('no shutdown-launched collector remains', not any(str(collab) in line and 'mercury-audit collect' in line for line in run('ps','-eo','args=').stdout.splitlines()))
             statefile.unlink()
         binding=setup(mode='auto')

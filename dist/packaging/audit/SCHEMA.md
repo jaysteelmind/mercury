@@ -5,7 +5,7 @@ This is the binding contract for the local audit store: what a record is, how it
 chained and validated. `packaging/audit/registry.tsv` is the closed vocabulary and
 `packaging/audit/sources.tsv` the source inventory; `packaging/audit/audit.pl` implements the canonical
 form, identities, validation and chain verification exactly as written here. Design history:
-`projects/mercury/notes/claude-code/20261001-audit-store-plan-v3.md` and the jaiharness design review
+`projects/mercury/notes/claude-code/20261001-audit-store-plan-v3.md` and the symi design review
 dispositions (`reviews/20261001-audit-store/claude-code.disposition.md`).
 
 Policy (Operator-confirmed): local only; continuous; **no storage limit and no time frame** (nothing is
@@ -82,13 +82,13 @@ Rules:
 ## 2. Vocabulary (closed)
 `registry.tsv` lists every allowed `actor`, `kind`, label key (with its value type and the kinds that may
 use it), link name and flag pattern. A record using anything unregistered is invalid. Values:
-- `actor`: `operator`, `mercury`, `claude-code`, `jaiharness`, `tool`, `unknown`.
+- `actor`: `operator`, `mercury`, `claude-code`, `symi`, `tool`, `unknown`, `jaiharness` (historical: events collected before the 2026-11-15 rename to symi).
 - `kind`: see the registry; it includes the operational kinds `gap`, `health`, `correction` and
   `unclassified` (raw bytes that no parser understood — kept, never dropped).
 
 ## 3. Identities
 - **Source identity** (`source.identity`): `<home-or-store provenance>|<native identity>` — e.g.
-  `home=/home/ice/.mercury|claude-session=<uuid>`, `home=…|jaiharness-rollout=<id>`,
+  `home=/home/ice/.mercury|claude-session=<uuid>`, `home=…|symi-rollout=<id>`,
   `home=…|stream=state/live/dispatch.log`. Never a bare reusable path.
 - **Source generation** (`source.generation`): `<dev>:<inode>:<epoch>`; `epoch` increments when a
   truncation or replacement is detected on the same identity.
