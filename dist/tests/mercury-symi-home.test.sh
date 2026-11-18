@@ -23,28 +23,43 @@ HR="$H/.mercury"; P="$HR/projects"
 SHIM="$WORK/shim"; mkdir -p "$SHIM"
 cat > "$SHIM/tmux" <<'SHIM'
 #!/usr/bin/env bash
-# Pane options and bindings are recorded whole (their target and value are the evidence); every other call by its
-# verb, so the recorded lines stay single-line even though pane commands carry newlines.
-if [ "${1:-}" = set-option ] || [ "${1:-}" = bind-key ]; then
-  printf '%s\n' "$*" >> "${MTEST_TMUX_CALLS:-/dev/null}"
-else
-  printf '%s\n' "${1:-}" >> "${MTEST_TMUX_CALLS:-/dev/null}"
-fi
+# Pane options, bindings and saved-original options are recorded whole (their target and value are the evidence);
+# every other call by its verb, so the recorded lines stay single-line even though pane commands carry newlines.
+STOCK_UP='if-shell -F "#{||:#{alternate_on},#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M } { copy-mode -e }'
+case "${1:-}" in
+  set-option|bind-key|unbind-key|show-option|show-options) printf '%s\n' "$*" >> "${MTEST_TMUX_CALLS:-/dev/null}" ;;
+  *) printf '%s\n' "${1:-}" >> "${MTEST_TMUX_CALLS:-/dev/null}" ;;
+esac
 if [ "${1:-}" = respawn-pane ]; then
   set -- send-keys -t "$4" -l "$(printf '%s\n' "$5" | sed -n '2p')"
 fi
+PROBE="${MTEST_TMUX_CALLS:-/dev/null}.probe"
 case "${1:-}" in
   has-session) exit 1 ;;
   new-session) echo '%0' ;;
   split-window) echo '%1' ;;
   send-keys) if [ "${4:-}" = -l ]; then printf '%s\n' "$5" >> "${MTEST_SK:-/dev/null}"; fi ;;
   show-environment) exit 1 ;;
-  # The launcher replaces tmux's own wheel conditional only when it is still tmux's; a customised binding must be
-  # left alone, so the shim can present either one.
+  # What this server has bound now: MTEST_ROOT_UP defaults to tmux's stock text, MTEST_ROOT_DOWN to unbound.
   list-keys)
-    case "${MTEST_LIST_KEYS:-stock}:${4:-}" in
-      custom:*) printf 'bind-key -T root %s if-shell -F "#{||:#{alternate_on},#{pane_in_mode},#{mouse_any_flag}}" "send-keys -M" "copy-mode -e ; send-keys -X -N 3 scroll-up"\n' "${4:-}" ;;
-      *:WheelUpPane) printf '%s\n' 'bind-key -T root WheelUpPane if-shell -F "#{||:#{alternate_on},#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M } { copy-mode -e }' ;;
+    if [ "${3:-}" = mercury-wheel-probe ]; then
+      v="$(cat "$PROBE" 2>/dev/null || true)"
+      [ -n "$v" ] && printf 'bind-key -T mercury-wheel-probe F1 %s\n' "$v"
+    else
+      case "${4:-}" in
+        WheelUpPane)   v="${MTEST_ROOT_UP-$STOCK_UP}"; [ -n "$v" ] && printf 'bind-key -T root WheelUpPane %s\n' "$v" ;;
+        WheelDownPane) v="${MTEST_ROOT_DOWN-}";        [ -n "$v" ] && printf 'bind-key -T root WheelDownPane %s\n' "$v" ;;
+      esac
+    fi ;;
+  # The launcher renders a known legacy command into this throwaway table so it compares text the way this server does.
+  bind-key)
+    if [ "${3:-}" = mercury-wheel-probe ]; then shift 4; printf '%s' "$*" > "$PROBE"; fi ;;
+  unbind-key) if [ "${3:-}" = mercury-wheel-probe ]; then : > "$PROBE"; fi ;;
+  # Saved originals are session options; unset prints nothing and exits 1, as tmux does with -q.
+  show-option|show-options)
+    case "$*" in
+      *mercury-wheel-orig-WheelUpPane*)   if [ -n "${MTEST_OPT_UP-}" ];   then printf '%s\n' "$MTEST_OPT_UP";   else exit 1; fi ;;
+      *mercury-wheel-orig-WheelDownPane*) if [ -n "${MTEST_OPT_DOWN-}" ]; then printf '%s\n' "$MTEST_OPT_DOWN"; else exit 1; fi ;;
     esac ;;
   -V) echo 'tmux 3.4' ;;
 esac
@@ -186,6 +201,7 @@ grep -qF 'bind-key -n WheelUpPane if-shell -F #{==:#{@mercury-wheel},1} send-key
 grep -F 'bind-key -n WheelUpPane' "$WORK/j12.calls" | grep -qF 'send-keys -t = Up' || j12=up-not-a-key
 grep -F 'bind-key -n WheelUpPane' "$WORK/j12.calls" | grep -qF 'alternate_on' || j12=fallback-dropped
 grep -F 'bind-key -n WheelDownPane' "$WORK/j12.calls" | grep -qF 'send-keys -t = Down' || j12=no-down-binding
+grep -F 'bind-key -n WheelDownPane' "$WORK/j12.calls" | grep -qF 'send-keys -M -t=' || j12=no-down-fallback
 [ "$rc" -eq 0 ] && [ "$j12" = ok ] && ok J12-wheel-scrolls-a-no-mouse-pane \
   || no J12-wheel-scrolls-a-no-mouse-pane "rc=$rc [$j12] $(grep -F 'bind-key' "$WORK/j12.calls" | tr '\n' ' ' | cut -c1-200)"
 
@@ -193,12 +209,62 @@ grep -F 'bind-key -n WheelDownPane' "$WORK/j12.calls" | grep -qF 'send-keys -t =
 # This fixture keeps tmux's own tokens (alternate_on + mouse_any_flag) and changes only the else branch, which is
 # exactly the case a stock-vs-custom heuristic gets wrong: the customisation ("scroll-up 3") must survive inside
 # the fallback so every unmarked pane behaves as the Operator configured.
-LENV=(MTEST_LIST_KEYS=custom); launch j13 --select 3; rc=$?; LENV=()
+CUSTOM_UP='if-shell -F "#{||:#{alternate_on},#{pane_in_mode},#{mouse_any_flag}}" "send-keys -M" "copy-mode -e ; send-keys -X -N 3 scroll-up"'
+LENV=(MTEST_ROOT_UP="$CUSTOM_UP"); launch j13 --select 3; rc=$?; LENV=()
 j13=ok
 grep -F 'bind-key -n WheelUpPane' "$WORK/j13.calls" | grep -qF 'send-keys -t = Up' || j13=no-translation
 grep -F 'bind-key -n WheelUpPane' "$WORK/j13.calls" | grep -qF 'scroll-up' || j13=customisation-dropped
 [ "$rc" -eq 0 ] && [ "$j13" = ok ] && ok J13-custom-wheel-binding-carried-over \
   || no J13-custom-wheel-binding-carried-over "rc=$rc [$j13] $(grep -F 'bind-key' "$WORK/j13.calls" | tr '\n' ' ' | cut -c1-260)"
+
+# ---- J14: no launcher mouse binding may lack a fallback ----
+# The v5.6.2 regression was a single binding without an else branch, which silently took over tmux's implicit
+# forwarding for keys it never meant to own. The invariant is broader than any one key, so whatever key grows a
+# wrapper next, a fallback-less binding fails here.
+launch j14 --select 3; rc=$?
+j14=ok
+for spec in Up Down; do
+  line="$(grep -F "bind-key -n Wheel${spec}Pane" "$WORK/j14.calls" | head -1)"
+  [ -n "$line" ] || { j14="missing-wheel-${spec}"; continue; }
+  case "$line" in *'#{==:#{@mercury-wheel},1}'*) ;; *) j14="no-gate-${spec}" ;; esac
+  tail_text="${line#*send-keys -t = $spec}"
+  [ "$tail_text" != "$line" ] || j14="no-then-${spec}"
+  [ -n "${tail_text// /}" ] || j14="no-fallback-${spec}"
+done
+[ "$rc" -eq 0 ] && [ "$j14" = ok ] && ok J14-every-mouse-binding-has-a-fallback \
+  || no J14-every-mouse-binding-has-a-fallback "rc=$rc [$j14] $(grep -F 'bind-key' "$WORK/j14.calls" | tr '\n' ' ' | cut -c1-300)"
+
+# ---- J15: repair the one known broken text; leave every legacy wheel-up wrapper untouched ----
+# A server wrapped before saved originals existed has no @mercury-wheel-orig option, so "unset" can never be read as
+# "nothing was bound": wheel-up is left silently (it already has a correct else branch) and only the exact v5.6.2
+# wheel-down text is re-wrapped with tmux's implicit forwarding.
+LEGACY_DOWN='if-shell -F "#{==:#{@mercury-wheel},1}" "send-keys -t = Down"'
+LEGACY_UP='if-shell -F "#{==:#{@mercury-wheel},1}" "send-keys -t = Up" "if-shell -F \"#{||:#{alternate_on},#{pane_in_mode},#{mouse_any_flag}}\" \"send-keys -M -t =\" \"copy-mode -e -t ="'
+LENV=(MTEST_ROOT_DOWN="$LEGACY_DOWN" MTEST_ROOT_UP="$LEGACY_UP"); launch j15 --select 3; rc=$?; LENV=()
+j15=ok
+[ "$(grep -cF 'bind-key -n WheelUpPane' "$WORK/j15.calls")" = 0 ] || j15=wheel-up-written
+grep -F 'bind-key -n WheelDownPane' "$WORK/j15.calls" | grep -qF 'send-keys -M -t=' || j15=down-not-repaired
+grep -qF '@mercury-wheel-orig-WheelDownPane @unbound' "$WORK/j15.calls" || j15=no-sentinel
+grep -q 'unrecognised' "$WORK/j15.out" && j15=advised-known-legacy
+[ "$rc" -eq 0 ] && [ "$j15" = ok ] && ok J15-known-legacy-repaired-wheel-up-untouched \
+  || no J15-known-legacy-repaired-wheel-up-untouched "rc=$rc [$j15] $(grep -F 'bind-key\|@mercury-wheel-orig' "$WORK/j15.calls" | tr '\n' ' ' | cut -c1-300)"
+
+# ---- J16: saved original is honoured; a stale one is recaptured when the binding is not ours ----
+# State 9 (ours + saved @unbound) rebuilds the wrapper from the original rather than guessing.
+HOTFIX_DOWN='if-shell -F "#{==:#{@mercury-wheel},1}" "send-keys -t = Down" "send-keys -M -t ="'
+LENV=(MTEST_ROOT_DOWN="$HOTFIX_DOWN" MTEST_OPT_DOWN='@unbound'); launch j16 --select 3; rc=$?; LENV=()
+[ "$rc" -eq 0 ] && grep -F 'bind-key -n WheelDownPane' "$WORK/j16.calls" | grep -qF 'send-keys -M -t=' \
+  && ok J16-saved-original-honoured || no J16-saved-original-honoured "rc=$rc $(grep -F 'bind-key' "$WORK/j16.calls" | tr '\n' ' ' | cut -c1-220)"
+# Operator rebinds the key and reloads: the binding is no longer ours, so the stale option must be recaptured.
+LENV=(MTEST_ROOT_DOWN='my-own-wheel-down' MTEST_OPT_DOWN='@unbound'); launch j16b --select 3; rc=$?; LENV=()
+[ "$rc" -eq 0 ] && grep -qF '@mercury-wheel-orig-WheelDownPane my-own-wheel-down' "$WORK/j16b.calls" \
+  && grep -F 'bind-key -n WheelDownPane' "$WORK/j16b.calls" | grep -qF 'my-own-wheel-down' \
+  && ok J16-operator-rebind-recaptured || no J16-operator-rebind-recaptured "rc=$rc $(grep -F 'bind-key\|@mercury-wheel-orig' "$WORK/j16b.calls" | tr '\n' ' ' | cut -c1-300)"
+
+# ---- J17: an unknown wrapper is never normalised ----
+LENV=(MTEST_ROOT_DOWN='if-shell -F "#{==:#{@mercury-wheel},1}" "send-keys -t = Down" "display-message hi"'); launch j17 --select 3; rc=$?; LENV=()
+[ "$rc" -eq 0 ] && [ "$(grep -cF 'bind-key -n WheelDownPane' "$WORK/j17.calls")" = 0 ] && grep -q 'unrecognised' "$WORK/j17.out" \
+  && ok J17-unknown-wrapper-left-alone || no J17-unknown-wrapper-left-alone "rc=$rc binds=$(grep -cF 'bind-key -n WheelDownPane' "$WORK/j17.calls") out=$(grep -i unrecognised "$WORK/j17.out" | tr '\n' ' ')"
 
 printf '\nsymi-home: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

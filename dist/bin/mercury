@@ -2347,28 +2347,69 @@ mercury_write_symi_launch_prompt
 # scrollback and the stock wheel binding (`copy-mode -e`) scrolls nothing. The CLI's --no-mouse hands "wheel
 # translation" to the terminal, so Mercury routes this pane's wheel to the scroll keys the CLI documents
 # ("Wheel, Up/Down or Page Up/Down scroll").
+mercury_symi_wheel_text() { # KEY -> the command text bound in the root table (empty when unbound)
+  local installed
+  installed="$(tmux list-keys -T root "$1" 2>/dev/null || true)"
+  [ -n "$installed" ] || return 0
+  printf '%s' "${installed#*"$1" }"
+}
+
+mercury_symi_wheel_is_legacy() { # RENDERED LEGACY -> 0 when this server renders that command identically
+  # tmux quotes list-keys output differently across versions (3.4 quotes, 3.6 braces), so compare renderings made by
+  # THIS server: bind the known legacy command into a private throwaway table, read it back, and diff the text.
+  local rendered="$1" legacy="$2" probe
+  tmux bind-key -T mercury-wheel-probe F1 "$legacy" 2>/dev/null || return 1
+  probe="$(tmux list-keys -T mercury-wheel-probe F1 2>/dev/null || true)"
+  tmux unbind-key -T mercury-wheel-probe F1 2>/dev/null || true
+  probe="${probe#*F1 }"
+  [ -n "$probe" ] && [ "$probe" = "$rendered" ]
+}
+
 mercury_symi_wheel_translation() { # PANE - route one pane's wheel to the CLI's own scroll keys
-  local pane="$1" spec key name installed original
-  # The marker is a PANE option, so the global binding below is inert for every other pane and dies with this pane.
+  local pane="$1" spec key name text saved fallback
+  local forward='send-keys -M -t='            # what tmux does implicitly for an unbound mouse key
+  local unbound='@unbound'                    # explicit "nothing was bound": never confused with "no saved copy"
+  # v5.6.2 bound wheel-down with NO else branch, which swallowed the event for every unmarked pane.
+  local legacy_down='if-shell -F "#{==:#{@mercury-wheel},1}" "send-keys -t = Down"'
+  # claude-code's 2026-11-18 hotfix: the canonical repair of that text, so its origin is known.
+  local hotfix_down='if-shell -F "#{==:#{@mercury-wheel},1}" "send-keys -t = Down" "send-keys -M -t ="'
+  # The marker is a PANE option, so the global bindings stay inert for every other pane and die with this pane.
   tmux set-option -p -t "$pane" @mercury-wheel 1 2>/dev/null || return 0
   for spec in WheelUpPane:Up WheelDownPane:Down; do
-    key="${spec%%:*}"; name="${spec##*:}"; original=''
-    installed="$(tmux list-keys -T root "$key" 2>/dev/null || true)"
-    case "$installed" in *@mercury-wheel*) continue ;; esac          # already ours
-    if [ -n "$installed" ]; then
-      # Keep whatever is bound now - tmux's own conditional or the Operator's customisation - as the fallback,
-      # verbatim and unwrapped, so this never replaces a binding's behaviour for any other pane.
-      original="${installed#*"$key" }"
-      if [ -z "$original" ] || [ "$original" = "$installed" ]; then
-        printf 'mercury: cannot read the %s binding; leaving it alone (the symi pane keeps no wheel scrolling)\n' "$key" >&2
-        continue
-      fi
-      tmux bind-key -n "$key" if-shell -F "#{==:#{@mercury-wheel},1}" "send-keys -t = $name" "$original" 2>/dev/null || true
-    else
-      tmux bind-key -n "$key" if-shell -F "#{==:#{@mercury-wheel},1}" "send-keys -t = $name" 2>/dev/null || true
-    fi
+    key="${spec%%:*}"; name="${spec##*:}"
+    text="$(mercury_symi_wheel_text "$key")"
+    saved="$(tmux show-option -gqv "@mercury-wheel-orig-$key" 2>/dev/null || true)"
+    # Check order (review S3): not ours -> 1/2/3; ours + saved original -> 9; ours + no original -> 6/7/4-5/8.
+    case "$text" in
+      *@mercury-wheel*)
+        if [ -n "$saved" ]; then
+          [ "$saved" = "$unbound" ] && fallback="$forward" || fallback="$saved"
+        elif [ "$key" = WheelDownPane ]; then
+          # Only these two historical wheel-down wrappers are recognised (review S1); anything else is left alone.
+          if mercury_symi_wheel_is_legacy "$text" "$legacy_down"; then
+            saved="$unbound"; fallback="$forward"
+          elif mercury_symi_wheel_is_legacy "$text" "$hotfix_down"; then
+            tmux set-option -g "@mercury-wheel-orig-$key" "$unbound" 2>/dev/null || true
+            continue
+          else
+            printf 'mercury: unrecognised @mercury-wheel binding for %s; leaving it alone\n' "$key" >&2
+            continue
+          fi
+        else
+          # Every historical wheel-up wrapper already carries an else branch: leave it untouched and silently.
+          continue
+        fi
+        ;;
+      '')
+        saved="$unbound"; fallback="$forward" ;;
+      *)
+        saved="$text"; fallback="$text" ;;
+    esac
+    tmux set-option -g "@mercury-wheel-orig-$key" "$saved" 2>/dev/null || true
+    tmux bind-key -n "$key" if-shell -F "#{==:#{@mercury-wheel},1}" "send-keys -t = $name" "$fallback" 2>/dev/null || true
   done
 }
+
 case "$SYMI_PANE_FLAGS" in
   *--no-mouse*)
     tmux set-option -p -t "$SYMI_PANE" alternate-screen off 2>/dev/null || true
