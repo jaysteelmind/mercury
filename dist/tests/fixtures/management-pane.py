@@ -112,7 +112,8 @@ sleep 600 & wait
         before = hashlib.sha256(record.read_bytes()).hexdigest()
         tx('resize-window','-t','=panel-test','-x','60','-y','24')
         tx('resize-pane','-t',c['id'],'-y','8')
-        check('small pane redraw retains project headline and signature', wait_for(lambda: all(s in capture(c['id']) for s in ('Renamed','powered by MERCURY'))))
+        # 2026-11-22 — protocol_version: 1: a narrow footer keeps the complete version before the branding prefix.
+        check('small pane redraw retains project headline and signature', wait_for(lambda: 'Renamed' in capture(c['id']) and re.search(r'MERCURY (dev|unknown|v[0-9.]+|build [0-9]{4}-[0-9]{2}-[0-9]{2}) ', capture(c['id']).splitlines()[-1] if capture(c['id']).splitlines() else '')), capture(c['id']))
         check('panel preserves project record', before==hashlib.sha256(record.read_bytes()).hexdigest())
         p = mercury('add-project','--provisional','New idea'); assert p.returncode==0, p.stderr
         provisional = next(p for p in (home/'.mercury/projects').glob('*/project.md') if 'state: provisional\n' in p.read_text())

@@ -239,6 +239,13 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   check('linked version metadata is not followed','MERCURY unknown' in p.stdout and 'v9.9' not in p.stdout,p.stdout)
   marker.unlink();p=run(str(app/'bin/mercury-panel'),str(collab),'sparkdev')
   check('uninstalled source identifies itself as dev','MERCURY dev' in p.stdout,p.stdout)
+  # 2026-11-22 — protocol_version: 1: a source-built snapshot is labelled by build date and still fits.
+  marker.write_text('protocol_version: 1\nversion: update-20261122201751-none\nrelease: none\n')
+  tx('resize-window','-t','dashboard','-x','40','-y','7')
+  tx('respawn-pane','-k','-t','%0',shlex.join([str(app/'bin/mercury-panel'),str(collab),'sparkdev']))
+  check('narrow footer keeps the complete source build label',wait(lambda:'build 2026-11-22' in footer(shot()) and 'unknown' not in footer(shot()) and all(cells(line)<=40 for line in shot().splitlines())),shot())
+  tx('resize-window','-t','dashboard','-x','24','-y','5')
+  check('tiny fallback keeps the build label legible',wait(lambda:'build 2026' in shot() and all(cells(x)<=24 for x in shot().splitlines())),shot())
   stalled=shlex.join([str(app/'bin/mercury-panel'),str(collab),'sparkdev'])
   marker.write_text('protocol_version: 1\nrelease: v2.0\n')
   snapshot['mercury_update'].update(latest='v2.0',label='ok',tone='green',checked_at=int(time.time()))

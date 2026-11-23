@@ -99,7 +99,33 @@ if os.environ["MTEST_OVSET"] == "1":
 elif os.environ["MTEST_CFGSET"] == "1":
     content.append({"type": "input_text", "text": os.environ["MTEST_CFG"]})
 content.append({"type": "input_text", "text": "<skills_instructions>\n## Skills\n(fixture)\n</skills_instructions>"})
-print(json.dumps([{"type": "message", "id": "msg_fixture", "role": "developer", "content": content}], indent=2))
+items = [{"type": "message", "id": "msg_fixture", "role": "developer", "content": content}]
+if os.environ.get("MTEST_CODEX_LAYOUT") == "split":
+    # codex-cli 0.171 shape: a content-less tools item and a base-instructions message precede the
+    # message that carries developer_instructions, and further developer messages follow it.
+    items = [{"type": "additional_tools", "id": "at_fixture", "role": "developer", "tools": []},
+             {"type": "message", "id": "msg_base", "role": "developer", "content": [{"type": "input_text", "text": "You are Codex (fixture base)."}]},
+             items[0],
+             {"type": "message", "id": "msg_role", "role": "developer", "content": [{"type": "input_text", "text": "<multi_agent_role>fixture</multi_agent_role>"}]},
+             {"type": "message", "id": "msg_env", "role": "user", "content": [{"type": "input_text", "text": "<environment_context/>"}]}]
+# MTEST_CODEX_DRIFT perturbs the split layout outside the instructions slot (plain render only, except "dup"):
+# trailing/leading drop a developer message, appear adds one, reorder moves one, rebound re-partitions messages
+# with the same flattened order (benign), dup repeats the sentinel in the sentinel render.
+drift = os.environ.get("MTEST_CODEX_DRIFT", "")
+sentinel_render = os.environ["MTEST_OVSET"] == "1" and "MERCURY-IDENTITY-SENTINEL" in os.environ["MTEST_OV"]
+if drift and os.environ.get("MTEST_CODEX_LAYOUT") == "split":
+    if drift == "dup" and sentinel_render:
+        items.insert(3, {"type": "message", "id": "msg_dup", "role": "developer", "content": [dict(content[0])]})
+    elif not sentinel_render:
+        if drift == "trailing": del items[3]
+        elif drift == "leading": del items[1]
+        elif drift == "appear": items.insert(1, {"type": "message", "id": "msg_new", "role": "developer", "content": [{"type": "input_text", "text": "APPEARED"}]})
+        elif drift == "reorder": items.insert(1, items.pop(3))
+        elif drift == "rebound":
+            first, rest = items[2]["content"][:1], items[2]["content"][1:]
+            items[2:3] = [{"type": "message", "id": "msg_a", "role": "developer", "content": first},
+                          {"type": "message", "id": "msg_b", "role": "developer", "content": rest}]
+print(json.dumps(items, indent=2))
 PY
     exit 0 ;;
 esac
@@ -327,6 +353,39 @@ for sel in 3 2; do
   { [ "$(pane_argv 2 | codex_di | toml_decode)" = "FROM-CWD:$cdir"$'\n'"$want" ] && grep -q "^CWD:$cdir$" "$CXLOG"; } \
     && ok "S2-3-renderer-runs-in-selected-cwd-select$sel" || no "S2-3-renderer-runs-in-selected-cwd-select$sel" "cwd=$(grep '^CWD:' "$CXLOG" | head -1) last=[$(pane_argv 2 | codex_di | cut -c1-80)]"
 done
+# 2026-11-22 — protocol_version: 1: codex-cli 0.171 splits developer messages; the effective value is still found.
+reset_logs; MTEST_CODEX_LAYOUT=split MTEST_CODEX_CONFIGURED="$cfg" run "$MERC" --select 3 >"$WORK/split.out" 2>&1
+rep="$(dry 3)"; want="$(expected_line "$rep" "$(launch_id_of)")"
+[ "$(pane_argv 2 | codex_di | toml_decode)" = "$cfg"$'\n'"$want" ] && ! grep -qi 'identity flag omitted' "$WORK/split.out" \
+  && ok S2-3-split-layout-configured-plus-identity || no S2-3-split-layout-configured-plus-identity "raw=[$(pane_argv 2 | codex_di | cut -c1-120)] $(grep -i omitted "$WORK/split.out" | head -1)"
+reset_logs; MTEST_CODEX_LAYOUT=split run "$MERC" --select 3 >"$WORK/split.out" 2>&1
+rep="$(dry 3)"; want="$(expected_line "$rep" "$(launch_id_of)")"
+[ "$(pane_argv 2 | codex_di | toml_decode)" = "$want" ] && ! grep -qi 'identity flag omitted' "$WORK/split.out" \
+  && ok S2-3-split-layout-none-identity-alone || no S2-3-split-layout-none-identity-alone "raw=[$(pane_argv 2 | codex_di | cut -c1-120)]"
+reset_logs; MTEST_CODEX_LAYOUT=split MTEST_CODEX_CONFIGURED="You are Codex (fixture base)." run "$MERC" --select 3 >/dev/null 2>&1
+rep="$(dry 3)"; want="$(expected_line "$rep" "$(launch_id_of)")"
+[ "$(pane_argv 2 | codex_di | toml_decode)" = "You are Codex (fixture base)."$'\n'"$want" ] \
+  && ok S2-3-split-layout-value-equal-to-base-text || no S2-3-split-layout-value-equal-to-base-text "raw=[$(pane_argv 2 | codex_di | cut -c1-120)]"
+# (C1) alignment outside the slot is verified; any drift is unresolved, so the Operator's configuration is preserved.
+for d in trailing leading appear reorder dup; do
+  for c in set unset; do
+    reset_logs
+    if [ "$c" = set ]; then MTEST_CODEX_LAYOUT=split MTEST_CODEX_DRIFT="$d" MTEST_CODEX_CONFIGURED="KEEP_USER_INSTRUCTIONS" run "$MERC" --select 3 >"$WORK/drift.out" 2>&1
+    else MTEST_CODEX_LAYOUT=split MTEST_CODEX_DRIFT="$d" run "$MERC" --select 3 >"$WORK/drift.out" 2>&1; fi
+    { ! pane_argv 2 | grep -q '^developer_instructions=' && grep -qi 'identity flag omitted' "$WORK/drift.out"; } \
+      && ok "S2-3-drift-$d-$c-unresolved" || no "S2-3-drift-$d-$c-unresolved" "raw=[$(pane_argv 2 | codex_di | cut -c1-120)]"
+  done
+done
+# A changed message partition is not comparable either (an appeared leading message can mimic a configured value).
+for d in rebound; do
+  for c in set unset; do
+    reset_logs
+    if [ "$c" = set ]; then MTEST_CODEX_LAYOUT=split MTEST_CODEX_DRIFT="$d" MTEST_CODEX_CONFIGURED="KEEP_USER_INSTRUCTIONS" run "$MERC" --select 3 >"$WORK/drift.out" 2>&1
+    else MTEST_CODEX_LAYOUT=split MTEST_CODEX_DRIFT="$d" run "$MERC" --select 3 >"$WORK/drift.out" 2>&1; fi
+    { ! pane_argv 2 | grep -q '^developer_instructions=' && grep -qi 'identity flag omitted' "$WORK/drift.out"; } \
+      && ok "S2-3-drift-$d-$c-unresolved" || no "S2-3-drift-$d-$c-unresolved" "raw=[$(pane_argv 2 | codex_di | cut -c1-120)]"
+  done
+done
 # (B1) an empty configured value composes to the line alone; a failed renderer omits the codex flag with a notice
 reset_logs; MTEST_CODEX_CONFIGURED="" run "$MERC" --select 3 >/dev/null 2>&1
 rep="$(dry 3)"; want="$(expected_line "$rep" "$(launch_id_of)")"
@@ -353,7 +412,7 @@ if [ -n "$REALCX" ] && CODEX_HOME="$CXH" "$REALCX" debug prompt-input </dev/null
   reset_logs; CODEX_HOME="$CXH" MERCURY_CODEX_BIN="$REALCX" run "$MERC" --select 3 >"$WORK/real.out" 2>&1; rc=$?
   rep="$(dry 3)"; want="$(expected_line "$rep" "$(launch_id_of)")"; raw="$(pane_argv 2 | codex_di)"
   got="$(cd "$WORK/rA" && CODEX_HOME="$CXH" "$REALCX" -c "developer_instructions=$raw" debug prompt-input </dev/null 2>/dev/null \
-    | python3 -c 'import sys,json; d=json.load(sys.stdin); print([m for m in d if m.get("role")=="developer"][0]["content"][0]["text"], end="")' 2>/dev/null | without_credit)"
+    | python3 -c 'import sys,json; d=json.load(sys.stdin); t=[x.get("text","") for m in d if m.get("role")=="developer" and isinstance(m.get("content"),list) for x in m["content"] if isinstance(x,dict)]; print(next((x for x in t if x.startswith("REAL-CONFIGURED")),""), end="")' 2>/dev/null | without_credit)"
   [ "$rc" -eq 0 ] && [ "$got" = "REAL-CONFIGURED"$'\n'"$want" ] && ok S2-3-real-codex-round-trip || no S2-3-real-codex-round-trip "rc=$rc raw=[$raw] got=[$got] $(tail -n 2 "$WORK/real.out" | tr '\n' ' ')"
   # project-local config: two trusted git projects with their own .codex/config.toml; the launcher runs from the
   # caller project but must render the SELECTED project's instructions (B1 native-cwd reproducer)

@@ -735,6 +735,9 @@ controls where queries are sent; the responder still listens on available IPv4 i
   the record, `record_source` and `record_state` (`provisional` while a new project is being configured,
   `ready` afterwards); exits 2 in a plain shell (it never guesses from the current directory or a default
   workspace).
+- `mercury --version` — print the running application's version (`Mercury v5.6`, `Mercury build
+  2026-11-22` for a snapshot installed from source, or `Mercury dev` for an uninstalled source tree),
+  then its build label, installation time and application directory. Takes no arguments.
 - `mercury --update` (also `mercury update`) — one command on a consumer host: fetch the configured channel into a private,
   push-disabled cache under the install root, verify the fetched commit's exact git objects with the
   INSTALLED tool (nothing fetched runs before that), install the release as `versions/<release>-<sha>`
@@ -923,6 +926,11 @@ both agents with their new roles. Choosing the current assignment changes nothin
 The footer shows the running release, for example **powered by MERCURY v2.0**. It reads the
 physical application snapshot, so an open session keeps its version when another release is installed.
 Uninstalled source shows `dev`; missing or invalid installed version data shows `unknown`.
+<!-- 2026-11-22 — protocol_version: 1 -->
+A snapshot installed from an editable source tree has no release tag, so it shows its build date,
+for example **powered by MERCURY build 2026-11-22**. `mercury --version` prints the same label for
+the application running the command, followed by its build label, installation time and location.
+It exits 1 when the version data is missing or invalid.
 Beside the version, the footer (line 8 in the full layout) shows **ok** when the running release is
 current, or **update now** when the configured Mercury repository has a newer release. It checks in
 the background on launch and every five minutes. **unknown** means it could not establish the current

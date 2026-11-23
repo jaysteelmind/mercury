@@ -11,6 +11,7 @@ use warnings;
 use utf8;
 use Encode qw(decode);
 use FindBin qw($RealBin);
+use Cwd ();
 use Fcntl qw(O_RDONLY O_NOFOLLOW O_NONBLOCK S_ISREG);
 use IO::Handle;
 use IO::Select;
@@ -18,29 +19,56 @@ use JSON::PP ();
 use POSIX qw(setsid WNOHANG);
 use Sys::Hostname qw(hostname);
 use Time::HiRes qw(time sleep clock_gettime CLOCK_MONOTONIC);
-@ARGV==2 || @ARGV==7 or die "usage: mercury-panel COLLAB PROJECT_ID [SESSION CLAUDE_PANE CODEX_PANE LIVE_DIR LAUNCH_ID]\n";
+my $version_mode=@ARGV && $ARGV[0] eq '--version';
+die "usage: mercury-panel --version\n" if $version_mode && @ARGV!=1;
+$version_mode || @ARGV==2 || @ARGV==7 or die "usage: mercury-panel COLLAB PROJECT_ID [SESSION CLAUDE_PANE CODEX_PANE LIVE_DIR LAUNCH_ID]\n";
 my @binding=@ARGV;
-$binding[0] =~ m{^/} && $binding[1] =~ /^[a-z0-9][a-z0-9-]{0,39}$/ or die "invalid panel binding\n";
+$version_mode || $binding[0] =~ m{^/} && $binding[1] =~ /^[a-z0-9][a-z0-9-]{0,39}$/ or die "invalid panel binding\n";
 binmode STDOUT, ':encoding(UTF-8)';STDOUT->autoflush(1);
 my $interactive=-t STDOUT && -t STDIN && ($ENV{TERM}//'dumb') ne 'dumb';
 my $unicode=($ENV{LC_ALL}||$ENV{LC_CTYPE}||$ENV{LANG}||'') =~ /utf-?8/i;
 # 2026-09-23 — protocol_version: 1: version belongs to this physical app, not current or project.
-sub running_version {
- my $path="$RealBin/../.mercury-install-root";
- return 'dev' unless -e $path || -l $path;
- return 'unknown' if -l $path;
- sysopen(my $f,$path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or return 'unknown';
- my @st=stat($f);return 'unknown' unless @st && S_ISREG($st[2]) && $st[7]<=16384;
- my $raw='';while(length($raw)<=16384){my $n=sysread($f,my $b,4096);return 'unknown' unless defined $n;last unless $n;$raw.=$b}
- return 'unknown' if length($raw)>16384;
- my %v;for(split /\n/,$raw){$v{$1}=$2 if /^(protocol_version|release|version): (.*)$/}
- return 'unknown' unless ($v{protocol_version}//'') eq '1';
- my $release=$v{release}//'';
- # Legacy installation markers may carry only the version directory label.
- if(!$release){$release=$v{version}//'';$release =~ s/-[0-9a-f]{7,40}$//}
- return $release =~ /\Av[0-9]+(?:\.[0-9]+){1,3}\z/?$release:'unknown';
+# 2026-11-22 — protocol_version: 1: source-built snapshots show their build date; `--version` prints details.
+# A real calendar date and time of day (leap years included).
+sub valid_stamp {
+ my($y,$m,$d,$H,$M,$S)=@_;return 0 unless $m>=1 && $m<=12 && $d>=1 && $H<=23 && $M<=59 && $S<=59;
+ my $leap=($y%4==0 && $y%100!=0) || $y%400==0;
+ return $d<=(31,$leap?29:28,31,30,31,30,31,31,30,31,30,31)[$m-1];
 }
-my $version=running_version();
+sub version_info {
+ my $app="$RealBin/..";my $path="$app/.mercury-install-root";
+ return {label=>'dev',source=>1} unless -e $path || -l $path;
+ return {label=>'unknown'} if -l $path;
+ sysopen(my $f,$path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or return {label=>'unknown'};
+ my @st=stat($f);return {label=>'unknown'} unless @st && S_ISREG($st[2]) && $st[7]<=16384;
+ my $raw='';while(length($raw)<=16384){my $n=sysread($f,my $b,4096);return {label=>'unknown'} unless defined $n;last unless $n;$raw.=$b}
+ return {label=>'unknown'} if length($raw)>16384;
+ my %v;for(split /\n/,$raw){$v{$1}=$2 if /^(protocol_version|release|version|installed_utc): (.*)$/}
+ return {label=>'unknown'} unless ($v{protocol_version}//'') eq '1';
+ my $build=$v{version}//'';$build='' unless $build =~ /\A[A-Za-z0-9][A-Za-z0-9._-]{0,79}\z/;
+ my $installed=$v{installed_utc}//'';$installed='' unless $installed =~ /\A(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)Z\z/ && valid_stamp($1,$2,$3,$4,$5,$6);
+ my %info=(build=>$build,installed=>$installed);
+ my $release=$v{release}//'';$release='' if $release eq 'none';
+ # Legacy installation markers may carry only the version directory label.
+ if(!$release && $build =~ /\Av/){$release=$build;$release =~ s/-[0-9a-f]{7,40}$//}
+ if($release){return {%info,label=>$release =~ /\Av[0-9]+(?:\.[0-9]+){1,3}\z/?$release:'unknown'}}
+ # A snapshot without a release tag is named by its build date: updater labels
+ # update-YYYYMMDDHHMMSS-(none|sha) (local time) and installer labels install-YYYYMMDDTHHMMSSZ-PID (UTC).
+ if($build =~ /\Aupdate-(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)-(?:none|[0-9a-f]{7,40})\z/
+    || $build =~ /\Ainstall-(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z-[0-9]{1,10}\z/){
+  return {%info,label=>"build $1-$2-$3",unreleased=>1} if valid_stamp($1,$2,$3,$4,$5,$6);
+ }
+ return {%info,label=>'unknown'};
+}
+my $version_info=version_info();my $version=$version_info->{label};
+if($version_mode){
+ my $i=$version_info;my $app=Cwd::abs_path("$RealBin/..")//"$RealBin/..";$app=~s/[\x00-\x1f\x7f]/?/g;
+ print "Mercury $i->{label}\n";
+ print "build: $i->{build}".($i->{unreleased}?' (built from source; no release tag)':'')."\n" if $i->{build};
+ print "installed: $i->{installed}\n" if $i->{installed};
+ print "app: $app".($i->{source}?' (uninstalled source tree)':'')."\n";
+ exit($i->{label} eq 'unknown'?1:0);
+}
 my $host=decode('UTF-8',hostname());my ($height,$width,$screen)=(7,40,0);
 my ($worker,$pipe,$select,$buffer,$started,$last_start)=(0,undef,undef,'',0,0);
 my @retired;
@@ -205,6 +233,8 @@ sub render {
  $row->($attention,$bg,'attention');
  $row->([piece($detail)],$bg,'attention') if $extra_attention;
  my @footer=(piece('powered by ','muted'),piece('MERCURY ','orange'),piece($version.' ','muted'));
+ # The version outranks the branding prefix when the pane is too narrow for both.
+ shift @footer if cellwidth(plain(\@footer))>$limit;
  if($update) {
   my @status=(piece($sep,'muted'),piece($update.' ',$update_tone));
   shift @footer if cellwidth(plain([@footer,@status]))>$limit;

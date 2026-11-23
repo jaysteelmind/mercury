@@ -797,7 +797,7 @@ mercury_runtime_gate() {
 
 usage() {
   cat <<'EOF'
-usage: mercury [--profile generic|trusted] [add-project <name> <repo> | add-project --provisional [label] | add-project --finalize <id> <name> <repo>|import <dossier.md> [--dry-run] [--finalize <id>]|init [DIR] [--dry-run] [--layout v2] [--refresh]|migrate layout (--dry-run|--confirm|--rollback)|migrate status|new [label]|sessions|resume <id> [--full]|plan <command>|doctor [--profile live|generic]|whoami|audit <command>|cloud <command>|forensics <command>|package ...|update ...|release ...|--check [--profile live|generic]|--dry-run|--help]
+usage: mercury [--profile generic|trusted] [add-project <name> <repo> | add-project --provisional [label] | add-project --finalize <id> <name> <repo>|import <dossier.md> [--dry-run] [--finalize <id>]|init [DIR] [--dry-run] [--layout v2] [--refresh]|migrate layout (--dry-run|--confirm|--rollback)|migrate status|new [label]|sessions|resume <id> [--full]|plan <command>|doctor [--profile live|generic]|whoami|--version|audit <command>|cloud <command>|forensics <command>|package ...|update ...|release ...|--check [--profile live|generic]|--dry-run|--help]
 
 With no arguments, shows the PROJECT MENU: 0. Register a new project (agent-driven onboarding),
 1. Import a project (agents receive a completed Mercury Transfer Dossier; MERCURY_IMPORT_MODE=1),
@@ -866,6 +866,8 @@ uses the current directory and never prompts for project details in the shell.
                        launcher-only MERCURY_AGENT marker is the gate, never cwd or a profile default
   package export --dry-run
                        build a temp generic package export and run fail-safe gates
+  --version            print this Mercury's version: release (e.g. v5.6), or "build YYYY-MM-DD" for a
+                       snapshot installed from source, or "dev" for an uninstalled source tree
   --update             update from the configured source/channel (same as update)
   update --dry-run|--confirm
                        manually update an installed Mercury snapshot through verified export/install
@@ -1527,7 +1529,8 @@ mercury_parse_flags() {
 }
 # Effective developer_instructions, resolved through codex itself: two renders of the model-visible prompt
 # input (`codex <pane argv> debug prompt-input`, run from the pane's working directory, each bounded by an alarm),
-# one with a sentinel override appended; the developer-message element that carries the sentinel is the slot
+# one with a sentinel override appended; among all developer-message elements (in order), the ONE carrying the sentinel is
+# the slot; the elements around it and the message partition must match exactly between the renders (any drift = unresolved)
 # the effective value occupies in the plain render (absent = none). Prints `configured` + the text, `none`,
 # or `unresolved` (renderer missing/failed/timed out/unexpected shape). Scratch files are always removed.
 mercury_codex_configured_instructions() {
@@ -1542,15 +1545,31 @@ mercury_codex_configured_instructions() {
     perl -MJSON::PP -e '
       my ($fa, $fb, $s) = @ARGV;
       sub slurp { local $/; open my $h, "<", $_[0] or return ""; my $t = <$h>; close $h; $t }
-      sub dev { my $d = eval { JSON::PP->new->decode($_[0]) }; return undef unless ref $d eq "ARRAY";
-        for my $m (@$d) { next unless ref $m eq "HASH" && ($m->{role} // "") eq "developer" && ref $m->{content} eq "ARRAY"; return $m->{content} }
-        return undef }
-      my $ca = dev(slurp($fa)); my $cb = dev(slurp($fb));
+      # Every developer message content element, in order (codex-cli 0.171+ splits them across messages).
+      # Also returns the message index of each element: the renders must partition messages identically.
+      sub dev { my $d = eval { JSON::PP->new->decode($_[0]) }; return () unless ref $d eq "ARRAY"; my (@c, @g); my $n = 0;
+        for my $m (@$d) { next unless ref $m eq "HASH" && ($m->{role} // "") eq "developer" && ref $m->{content} eq "ARRAY";
+          for my $e (@{$m->{content}}) { push @c, $e; push @g, $n } $n++ }
+        return $n ? (\@c, \@g) : () }
+      my ($ca, $ga) = dev(slurp($fa)); my ($cb, $gb) = dev(slurp($fb));
       if (!$ca || !$cb) { print "unresolved\n"; exit 0 }
-      my $k = -1; for my $i (0 .. $#$ca) { if ((ref $ca->[$i] eq "HASH") && (($ca->[$i]{text} // "") eq $s)) { $k = $i; last } }
-      if ($k < 0) { print "unresolved\n"; exit 0 }
-      if (@$cb == @$ca) { my $t = $cb->[$k]{text}; if (defined $t) { binmode STDOUT, ":utf8"; print "configured\n", $t; exit 0 } print "unresolved\n"; exit 0 }
-      if (@$cb == @$ca - 1) { print "none\n"; exit 0 }
+      # The sentinel must occupy exactly one slot, and everything around that slot must be identical in the plain
+      # render; otherwise the renders are not comparable and the result is unresolved (configuration preserved).
+      my @k = grep { ref $ca->[$_] eq "HASH" && ($ca->[$_]{text} // "") eq $s } 0 .. $#$ca;
+      if (@k != 1) { print "unresolved\n"; exit 0 }
+      my $k = $k[0]; my $enc = JSON::PP->new->canonical->allow_nonref;
+      my $same = sub { my ($x, $y) = @_; return 0 unless @$x == @$y; for my $i (0 .. $#$x) { return 0 unless $enc->encode($x->[$i]) eq $enc->encode($y->[$i]) } 1 };
+      my @pre = @$ca[0 .. $k - 1]; my @post = @$ca[$k + 1 .. $#$ca];
+      my $parts = sub { join ",", @{$_[0]} };
+      if (@$cb == @$ca && $parts->($ga) eq $parts->($gb) && $same->(\@pre, [@$cb[0 .. $k - 1]]) && $same->(\@post, [@$cb[$k + 1 .. $#$cb]])) {
+        my $t = ref $cb->[$k] eq "HASH" ? $cb->[$k]{text} : undef;
+        if (defined $t && !ref $t) { binmode STDOUT, ":utf8"; print "configured\n", $t; exit 0 }
+        print "unresolved\n"; exit 0 }
+      # Absent value: the plain render is the sentinel render minus the slot, message for message (a message that held
+      # only the sentinel disappears, so later message indices shift down by one).
+      my @gx = @$ga[0 .. $k - 1, $k + 1 .. $#$ga];
+      if (!grep { $ga->[$_] == $ga->[$k] } grep { $_ != $k } 0 .. $#$ga) { @gx = map { $_ > $ga->[$k] ? $_ - 1 : $_ } @gx }
+      if (@$cb == @$ca - 1 && $parts->(\@gx) eq $parts->($gb) && $same->([@pre, @post], $cb)) { print "none\n"; exit 0 }
       print "unresolved\n";' "$ta" "$tb" "$sentinel" 2>/dev/null || printf 'unresolved\n'
   else
     printf 'unresolved\n'
@@ -1870,6 +1889,12 @@ case "${1:-}" in
   --help|-h)
     usage
     exit 0
+    ;;
+  --version)
+    # 2026-11-22 — protocol_version: 1: the version of THIS physical application tree (the one running).
+    shift
+    [ $# -eq 0 ] || die_usage "--version accepts no arguments"
+    exec "$SCRIPT_DIR/mercury-panel" --version
     ;;
   --check|check)
     shift
