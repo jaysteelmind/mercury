@@ -26,6 +26,15 @@ $SIG{TERM}=$SIG{INT}=sub {exit 0};
 $|=1;
 sub text { my $s=defined($_[0])?$_[0]:''; $s=decode('UTF-8',$s) unless utf8::is_utf8($s); $s =~ s/[\x00-\x1f\x7f-\x9f]/ /g; return $s; }
 sub signal_value { return {label=>$_[0],tone=>$_[1],detail=>$_[2]//''} }
+sub last_input {
+ return undef unless ($launch//'') ne '' && ($session//'') ne '' && $live eq "$collab/state/live";
+ my $v=eval{$json->decode(readfile("$live/last-input.json",4096)//'')};
+ return undef unless ref($v) eq 'HASH' && ($v->{protocol_version}//'') eq '1'
+  && ($v->{collab}//'') eq $collab && ($v->{session}//'') eq $session && ($v->{launch_id}//'') eq $launch
+  && ($v->{agent}//'') =~ /\A(?:codex|claude-code)\z/ && ($v->{kind}//'') =~ /\A(?:Prompt|Handoff)\z/
+  && ($v->{at}//'') =~ /\A\d+(?:\.\d+)?\z/ && $v->{at}<=time()+5;
+ return {agent=>$v->{agent},kind=>$v->{kind}};
+}
 # Reads reject links (including state parents), devices, pipes and excessive files.
 sub readfile {
  my ($path,$limit)=@_;$limit//=65536;
@@ -298,6 +307,7 @@ mercury_record_raw_field "$2/project.md" state},'mercury-panel',"$app/bin/mercur
    }
   }else{$s->{delivery}=signal_value('WORKFLOW UNAVAILABLE','amber','Inspect mercury workflow status')}
  }
+ $s->{last_input}=last_input();
  my $rt=runtime();$s->{$_}=$rt->{$_} for qw(coordinator agents);
  if($s->{coordinator}{tone} eq 'red'){$s->{attention}=signal_value('COORDINATOR UNAVAILABLE','red','Check the Mercury log pane')}
  for(qw(codex claude-code)){if($s->{agents}{$_}{tone} eq 'red'){$s->{attention}=signal_value(uc($names{$_}).' '.$s->{agents}{$_}{label},'red','The agent process is not running; inspect its pane')}}

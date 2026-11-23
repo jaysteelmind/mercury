@@ -1128,6 +1128,10 @@ codex_submit_retry_count() {
   integer_setting "$CODEX_SUBMIT_RETRY_COUNT" "2"
 }
 
+record_submission_time() {
+  LAST_SUBMISSION_AT="$(perl -MTime::HiRes=time -e 'printf "%.6f",time' 2>/dev/null || true)"
+}
+
 submit_text_to_agent() {
   local agent="$1" pane="$2" text="$3"
   pane_accepts_input "$pane" || return 2
@@ -1136,7 +1140,8 @@ submit_text_to_agent() {
     sleep "$(codex_submit_settle_seconds)"
   fi
   pane_accepts_input "$pane" || return 2
-  tmux send-keys -t "$pane" C-m
+  tmux send-keys -t "$pane" C-m || return $?
+  record_submission_time
 }
 
 ensure_codex_generated_prompt_submitted() {
@@ -1152,7 +1157,8 @@ ensure_codex_generated_prompt_submitted() {
     sleep "$(codex_submit_retry_seconds)"
     pane_accepts_input "$pane" || return 1
     pane_has_generated_prompt_draft "$pane" codex || return 0
-    tmux send-keys -t "$pane" C-m
+    tmux send-keys -t "$pane" C-m || return 1
+    record_submission_time
     sleep "$CODEX_SUBMIT_VERIFY_SECONDS"
     tries=$((tries + 1))
   done
@@ -1189,6 +1195,7 @@ submit_claude_wake() {
     [ "$PANE_READY_REASON" = exact-wake-draft ] || return 2
     pane_accepts_input "$pane" || return 2
     tmux send-keys -t "$pane" C-m || return 1
+    record_submission_time
     tries=$((tries + 1))
     sleep 0.6
   done
@@ -1575,6 +1582,7 @@ send_prompt_to_agent() {
 send_prompt_to_agent_locked() {
   local agent="$1" prompt="$2" label="${3:-auto prompt}" cap_key="${4:-}" expected_fp="${5:--}" transport="${6:-default}"
   local target delivery_prompt inbox_file='' active_input
+  local LAST_SUBMISSION_AT=''
   LAST_DELIVERY_KIND=""
   LAST_INBOX_FILE=""
   workflow_delivery_gate "$transport" "$cap_key" "$agent" "$expected_fp" || return $?
@@ -1647,8 +1655,21 @@ send_prompt_to_agent_locked() {
     fi
   fi
   LAST_DELIVERY_KIND="pane"
+  case "$transport:$cap_key" in
+    handoff:handoff:*|handoff:reconcile:*|workflow:*:ownership|workflow:*:continue)
+      record_handoff_indicator "$agent" "$LAST_SUBMISSION_AT" ;;
+  esac
   audit_journal "$COLLAB" mercury-wake --content "$delivery_prompt" outcome=delivered wake_target="$agent" label="$label" \
     fingerprint="${expected_fp:--}" cap_key="${cap_key:-}" transport="$transport" path="${LAST_INBOX_FILE:-}"
+}
+
+record_handoff_indicator() {
+  # Display metadata is best effort and never changes delivery success.
+  perl "$LIVE_SELF_DIR/../packaging/prompt-indicator.pl" --handoff "$1" "${2:-}" </dev/null >/dev/null 2>&1 || true
+}
+
+watch_input_indicator() {
+  exec perl "$LIVE_SELF_DIR/../packaging/prompt-indicator.pl" --watch
 }
 
 # Write into a private staging file while holding the queue lock. Every I/O result
@@ -3716,6 +3737,7 @@ run_feed() {
   sup_register queue-codex       "watch_agent_queue codex"       ""
   sup_register baton-reconcile   "watch_baton_reconcile"         ""
   sup_register phase-walker      "watch_phase_walker"            ""
+  sup_register input-indicator   "watch_input_indicator"         '[ -n "${MERCURY_LAUNCH_ID:-}" ]'
   sup_register presence-trigger  "watch_presence_triggers"       '! workflow_enabled && [ "$PRESENCE_LISTENER" = "1" ] && [ "$PRESENCE_TRIGGER" = "1" ]'
   # A5 (2026-10-04 — protocol_version: 1): the legacy recorder runs only in an install without the audit module; with the
   # module, turning audit off captures nothing new by any route (Operator decision).

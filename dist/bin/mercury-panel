@@ -165,12 +165,20 @@ sub render {
  my $stage_parts=[piece("$dot $label",$tone->('cyan')),piece('  NEXT ','muted'),piece($next)];
  my $d=$s->{delivery}||{label=>'NOT RECORDED',tone=>'muted'};
  my @workflow=$paired->($stage_parts,[piece('HANDOFF ','muted'),piece("$arrow ".$d->{label},$tone->($d->{tone}))]);
- my @agent_parts;
+ my (@agent_parts,@unmarked_agent_parts);
  for my $a (qw(codex claude-code)) {
   my $health=$agents->{$a}||{label=>'NOT OBSERVED',tone=>'muted'};
   push @agent_parts,[piece("$dot ",$tone->($health->{tone})),piece($a eq 'codex'?'CODEX ':'CLAUDE '),piece(($roles->{$a}//'UNASSIGNED').' ','muted'),piece($health->{label},$tone->($health->{tone}))];
+  push @unmarked_agent_parts,[@{$agent_parts[-1]}];
+  my $input=$s->{last_input}||{};
+  push @{$agent_parts[-1]},piece(' '.$input->{kind},$tone->('cyan'))
+    if ($input->{agent}//'') eq $a && ($input->{kind}//'') =~ /\A(?:Prompt|Handoff)\z/;
  }
  my @team=$paired->(@agent_parts);
+ # The optional input suffix must not add a row and evict agent health from
+ # the eight-line layout. Keep the original paired row when space is tight.
+ my @unmarked_team=$paired->(@unmarked_agent_parts);
+ @team=@unmarked_team if @team>@unmarked_team;
  if(($ui->{sel}//'') =~ /^team:(\d+)$/ && defined $ui->{pending} && defined $team[$1]) {
   my $index=$1;my($l,$r)=$unicode?('◀ ',' ▶'):('< ',' >');
   $team[$index]=[piece($limit>=36?'ROLES ':'','muted'),piece($l,'cyan'),piece($ui->{pending},'white'),piece($r,'cyan')];

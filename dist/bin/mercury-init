@@ -283,6 +283,7 @@ build_managed_scaffold() {
   copy_file "$SOURCE_ROOT/packaging/team.pl" "$target/packaging/team.pl" || return 1
   # 2026-09-22 — protocol_version: 1: new/copied homes need the dashboard collector too.
   copy_file "$SOURCE_ROOT/packaging/panel-state.pl" "$target/packaging/panel-state.pl" || return 1
+  copy_file "$SOURCE_ROOT/packaging/prompt-indicator.pl" "$target/packaging/prompt-indicator.pl" || return 1
   # 2026-09-27 — protocol_version: 1: project export/import helper.
   copy_file "$SOURCE_ROOT/packaging/transfer.pl" "$target/packaging/transfer.pl" || return 1
   # 2026-09-29 — protocol_version: 1: shared screen primitives of the interactive import screens.

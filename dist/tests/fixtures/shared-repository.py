@@ -55,6 +55,8 @@ while True:time.sleep(600)
   p=run('init',str(home));check('initialize disposable home',p.returncode==0,p.stderr)
   helper=home/'packaging/panel-state.pl'
   check('new source home preserves dashboard helper',helper.is_file() and helper.read_bytes()==(src/'packaging/panel-state.pl').read_bytes())
+  helper=home/'packaging/prompt-indicator.pl'
+  check('new source home preserves prompt indicator helper',helper.is_file() and helper.read_bytes()==(src/'packaging/prompt-indicator.pl').read_bytes() and os.access(helper,os.X_OK)==os.access(src/'packaging/prompt-indicator.pl',os.X_OK))
   before=snapshot(home);p=run('init',str(home),'--refresh')
   check('new source home refresh validates without drift or writes',p.returncode==0 and snapshot(home)==before,p.stdout+p.stderr)
   for name in ('sample-ui','sample-mcp','sample memory'):

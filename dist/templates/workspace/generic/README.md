@@ -875,6 +875,15 @@ hostname as its headline, with burnt-orange **powered by MERCURY** branding. It 
 repository and local Git status when space allows, current task and next actor, team roles,
 handoff acknowledgement, evidence labels, and a highlighted attention row.
 
+One input label follows the most recently addressed agent, after its process status:
+**Prompt** means a submitted Operator prompt; **Handoff** means Mercury successfully
+sent an automatic task handoff. The next prompt or handoff moves or replaces the label.
+Queued wakes, role notices and startup prompts do not move it. It observes the current
+launch's native submission records, so typing a draft or redrawing the terminal does not
+count. If a native session cannot be bound to this launch, Mercury leaves its prompt
+unlabelled. Only the agent, kind and event metadata are saved for this display.
+On narrow panes, the optional label is omitted before agent status.
+
 <!-- 2026-09-22 — protocol_version: 1: regular-weight typography -->
 All dashboard text uses regular weight. The body uses a softer foreground, while the project
 name has brighter contrast; status lights keep their meaning and warning colors. Mercury does

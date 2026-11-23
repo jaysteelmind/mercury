@@ -1,7 +1,7 @@
 # 2026-09-23 — protocol_version: 1: numbered physical lines and selection contrast
 # 2026-09-22 — protocol_version: 1: original small project name, compact body
 """Dashboard rendering on a private tmux server: identity, real handoff, sizes and terminal fallbacks."""
-import hashlib, os, re, shlex, shutil, socket, subprocess, sys, tempfile, time, unicodedata
+import hashlib, json, os, re, shlex, shutil, socket, subprocess, sys, tempfile, time, unicodedata
 from pathlib import Path
 
 src=Path(sys.argv[1]).resolve(); passed=0
@@ -44,7 +44,9 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   collab=home/'.mercury/projects/sparkdev'; record=collab/'project.md';handoff=collab/'HANDOFF.md'
   handoff.write_text('protocol_version: 1\ntask_id: optimize\nfrom: codex\nto: claude-code\nstatus: needs-validation\ntask: Compare kernel scheduling approaches\n')
   files=[record,handoff]; before={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
-  command=shlex.join([str(src/'bin/mercury-panel'),str(collab),'sparkdev'])
+  live=collab/'state/live';live.mkdir(parents=True,exist_ok=True)
+  launch='l-20261122T000000Z-1'
+  command=shlex.join([str(src/'bin/mercury-panel'),str(collab),'sparkdev','dashboard','%1','%2',str(live),launch])
   tx('new-session','-d','-s','dashboard','-x','94','-y','18',command)
   check('project-first headline with Mercury signature',wait(lambda:'Sparkdev' in shot() and 'powered by MERCURY' in shot()),shot())
   large=shot()
@@ -109,6 +111,26 @@ with tempfile.TemporaryDirectory(prefix='mercury-dashboard-') as temp:
   check('shorter pane retains complete status',wait(lambda:len(frame(shot()))==8 and all(label in shot() for label in ('CODEX','CLAUDE','HANDOFF','CHECKS','REVIEW'))),shot())
   tx('resize-window','-t','dashboard','-x','94','-y','8')
   check('eight-row wide pane retains team, handoff and evidence',wait(lambda:all(x in shot() for x in ('CODEX','CLAUDE','HANDOFF','CHECKS','REVIEW','powered by MERCURY')) and len(frame(shot()))==8),shot())
+  indicator=live/'last-input.json'
+  def input_marker(agent,kind):
+   indicator.write_text(json.dumps(dict(protocol_version=1,collab=str(collab),session='dashboard',launch_id=launch,agent=agent,kind=kind,at=time.time())))
+  input_marker('codex','Prompt')
+  check('Prompt suffix follows Codex health without growing eight-line menu',wait(lambda:re.search(r'CODEX .*?NOT OBSERVED Prompt',shot()) and shot().count('Prompt')==1 and len(frame(shot()))==8),shot())
+  input_marker('claude-code','Handoff')
+  check('Handoff moves to Claude and clears previous Prompt',wait(lambda:re.search(r'CLAUDE .*?NOT OBSERVED Handoff',shot()) and 'Prompt' not in shot() and shot().count('Handoff')==1 and len(frame(shot()))==8),shot())
+  check('input label retains regular weight',not weighted(tx('capture-pane','-e','-p','-t','%0')))
+  if preview:(Path(preview)/'dashboard-handoff.txt').write_text(shot())
+  indicator.unlink()
+  check('removing indicator clears stale labels without restarting',wait(lambda:'Handoff' not in shot() and 'Prompt' not in shot()),shot())
+  tx('resize-window','-t','dashboard','-x','80','-y','8')
+  check('eighty-column baseline retains both agents',wait(lambda:all(x in shot() for x in ('CODEX','CLAUDE'))),shot())
+  for agent,kind in [('codex','Prompt'),('claude-code','Handoff')]:
+   input_marker(agent,kind)
+   # Allow the bounded collector to publish a fresh snapshot, even when its
+   # process probes take longer than one polling interval.
+   time.sleep(4)
+   check('optional '+kind+' cannot displace agent status at eighty columns',all(x in shot() for x in ('CODEX','CLAUDE')) and len(frame(shot()))==8 and all(cells(s)<=80 for s in shot().splitlines()),shot())
+  indicator.unlink()
   tx('resize-window','-t','dashboard','-x','40','-y','7')
   check('compact dashboard retains headline, signature and host',wait(lambda:'Sparkdev' in shot() and 'powered by MERCURY' in shot() and socket.gethostname() in shot()),shot())
   compact=shot(); check('compact dashboard stays within seven rows',len(compact.splitlines())==7 and all(cells(s)<=40 for s in compact.splitlines()),compact)
