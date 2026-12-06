@@ -1,0 +1,153 @@
+// !$*UTF8*$!
+{
+    archiveVersion = 1;
+    classes = {};
+    objectVersion = 56;
+    objects = {
+
+/* Begin PBXBuildFile section */
+        100000000000000000000011 /* MercuryRemote.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000021 /* MercuryRemote.swift */; };
+        100000000000000000000012 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000022 /* Assets.xcassets */; };
+        100000000000000000000013 /* Web in Resources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000023 /* Web */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+        100000000000000000000021 /* MercuryRemote.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MercuryRemote.swift; sourceTree = "<group>"; };
+        100000000000000000000022 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+        100000000000000000000023 /* Web */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Web; sourceTree = "<group>"; };
+        100000000000000000000024 /* Mercury Remote.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Mercury Remote.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+        100000000000000000000025 /* App.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = App.xcconfig; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+        100000000000000000000031 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+        100000000000000000000041 = {
+            isa = PBXGroup;
+            children = (
+                100000000000000000000021 /* MercuryRemote.swift */,
+                100000000000000000000022 /* Assets.xcassets */,
+                100000000000000000000023 /* Web */,
+                100000000000000000000025 /* App.xcconfig */,
+                100000000000000000000042 /* Products */,
+            );
+            sourceTree = "<group>";
+        };
+        100000000000000000000042 /* Products */ = {
+            isa = PBXGroup;
+            children = (100000000000000000000024 /* Mercury Remote.app */,);
+            name = Products;
+            sourceTree = "<group>";
+        };
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+        100000000000000000000051 /* Mercury Remote */ = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = 100000000000000000000091 /* Target configuration */;
+            buildPhases = (
+                100000000000000000000071 /* Sources */,
+                100000000000000000000031 /* Frameworks */,
+                100000000000000000000072 /* Resources */,
+            );
+            buildRules = ();
+            dependencies = ();
+            name = "Mercury Remote";
+            productName = "Mercury Remote";
+            productReference = 100000000000000000000024 /* Mercury Remote.app */;
+            productType = "com.apple.product-type.application";
+        };
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+        100000000000000000000061 /* Project object */ = {
+            isa = PBXProject;
+            attributes = {
+                BuildIndependentTargetsInParallel = 1;
+                LastSwiftUpdateCheck = 1600;
+                LastUpgradeCheck = 1600;
+                TargetAttributes = {
+                    100000000000000000000051 = {CreatedOnToolsVersion = 16.0; };
+                };
+            };
+            buildConfigurationList = 100000000000000000000092 /* Project configuration */;
+            compatibilityVersion = "Xcode 14.0";
+            developmentRegion = en;
+            hasScannedForEncodings = 0;
+            knownRegions = (en, Base,);
+            mainGroup = 100000000000000000000041;
+            productRefGroup = 100000000000000000000042 /* Products */;
+            projectDirPath = "";
+            projectRoot = "";
+            targets = (100000000000000000000051 /* Mercury Remote */,);
+        };
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+        100000000000000000000072 /* Resources */ = {
+            isa = PBXResourcesBuildPhase;
+            buildActionMask = 2147483647;
+            files = (
+                100000000000000000000012 /* Assets.xcassets in Resources */,
+                100000000000000000000013 /* Web in Resources */,
+            );
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+        100000000000000000000071 /* Sources */ = {
+            isa = PBXSourcesBuildPhase;
+            buildActionMask = 2147483647;
+            files = (100000000000000000000011 /* MercuryRemote.swift in Sources */,);
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+        100000000000000000000081 /* Debug */ = {
+            isa = XCBuildConfiguration;
+            baseConfigurationReference = 100000000000000000000025 /* App.xcconfig */;
+            buildSettings = {
+                SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+                SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+            };
+            name = Debug;
+        };
+        100000000000000000000082 /* Release */ = {
+            isa = XCBuildConfiguration;
+            baseConfigurationReference = 100000000000000000000025 /* App.xcconfig */;
+            buildSettings = {SWIFT_COMPILATION_MODE = wholemodule; };
+            name = Release;
+        };
+        100000000000000000000083 /* Debug */ = {
+            isa = XCBuildConfiguration;
+            buildSettings = {CLANG_ENABLE_MODULES = YES; DEBUG_INFORMATION_FORMAT = dwarf; };
+            name = Debug;
+        };
+        100000000000000000000084 /* Release */ = {
+            isa = XCBuildConfiguration;
+            buildSettings = {CLANG_ENABLE_MODULES = YES; DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym"; };
+            name = Release;
+        };
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+        100000000000000000000091 /* Target configuration */ = {
+            isa = XCConfigurationList;
+            buildConfigurations = (100000000000000000000081 /* Debug */, 100000000000000000000082 /* Release */,);
+            defaultConfigurationIsVisible = 0;
+            defaultConfigurationName = Release;
+        };
+        100000000000000000000092 /* Project configuration */ = {
+            isa = XCConfigurationList;
+            buildConfigurations = (100000000000000000000083 /* Debug */, 100000000000000000000084 /* Release */,);
+            defaultConfigurationIsVisible = 0;
+            defaultConfigurationName = Release;
+        };
+/* End XCConfigurationList section */
+    };
+    rootObject = 100000000000000000000061 /* Project object */;
+}

@@ -4,6 +4,11 @@ Mercury runs a two-agent adversarial collaboration (Claude Code + Codex) over a 
 workspace, launched with a single `mercury` command. This is the **frozen distribution** of the generic,
 project-less Mercury: a clean install ready to add your own projects.
 
+## Mercury Remote
+
+This branch includes standalone macOS and iPhone companion apps for existing Mercury sessions.
+See the [Mercury Remote setup and Vision Pro notes](dist/packaging/remote/README.md).
+
 ## Requirements
 
 - Linux (or macOS) with `bash` and `tmux` on PATH. tmux 3.0+ recommended; tmux 3.4 works — its broken

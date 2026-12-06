@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+  <title>Mercury Remote</title>
+  <link rel="stylesheet" href="workspace.css">
+  <script defer src="workspace.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><img src="mark.svg" width="36" height="36" alt=""><strong>Mercury<span> Remote</span></strong></div>
+    <div class="connection" id="connection"><i></i><span>Disconnected</span></div>
+    <div class="top-actions">
+      <button id="assets-toggle" type="button" class="button" aria-expanded="false" title="Session assets"><span data-icon="folder"></span><span>Assets</span></button>
+      <button id="hosts-toggle" type="button" class="button accent" title="Manage Mercury hosts"><span data-icon="server"></span><span>Hosts</span></button>
+    </div>
+  </header>
+  <nav id="sessions" class="session-tabs" aria-label="Mercury sessions" role="tablist"></nav>
+  <main>
+    <section id="empty" class="empty">
+      <img src="mark.svg" width="82" height="82" alt="">
+      <h1 id="empty-title">Connect to Mercury</h1>
+      <p id="empty-message">Add a Mercury host using its Tailscale name.</p>
+      <button id="empty-hosts" type="button" class="button accent"><span data-icon="plus"></span>Add host</button>
+    </section>
+    <section id="workspace" aria-label="Mercury workspace" hidden>
+      <div class="session-bar">
+        <div class="session-identity"><span data-icon="terminal"></span><strong id="project"></strong><span id="host"></span></div>
+        <div class="session-details"><span id="agents"></span><span id="lead"></span></div>
+      </div>
+      <nav id="panels" class="panel-tabs" aria-label="Mercury panels" role="tablist"></nav>
+      <div class="work-area">
+        <div id="grid" class="pane-grid"></div>
+        <aside id="assets" class="assets" aria-label="Session assets" hidden>
+          <div class="assets-header"><strong><span data-icon="folder"></span> Session assets</strong>
+            <button type="button" id="assets-refresh" class="icon-button" title="Refresh assets" aria-label="Refresh assets"><span data-icon="refresh"></span></button>
+            <button type="button" id="assets-close" class="icon-button" title="Close assets" aria-label="Close assets"><span data-icon="close"></span></button>
+          </div>
+          <div id="asset-path" class="asset-path"></div>
+          <div id="asset-list" class="asset-list"></div>
+        </aside>
+      </div>
+      <p id="notice" class="notice" role="status" hidden></p>
+    </section>
+  </main>
+  <dialog id="hosts-dialog" aria-labelledby="hosts-title">
+    <div class="dialog-head"><div><h1 id="hosts-title">Mercury hosts</h1><p>Add a host that runs the Mercury Remote relay.</p></div>
+      <button id="hosts-close" type="button" class="icon-button" aria-label="Close hosts"><span data-icon="close"></span></button>
+    </div>
+    <form id="host-form">
+      <label for="address">Tailscale hostname</label>
+      <input id="address" type="text" placeholder="spark1.example.ts.net" autocapitalize="none" spellcheck="false" required>
+      <label for="token">Host access token</label>
+      <input id="token" type="password" placeholder="Paste the relay token" autocomplete="off" required>
+      <p id="host-error" role="alert" hidden></p>
+      <button id="connect" class="button accent" type="submit"><span data-icon="plus"></span>Connect host</button>
+    </form>
+    <div id="host-list" class="host-list"></div>
+  </dialog>
+  <dialog id="input-dialog" aria-labelledby="input-title">
+    <div class="dialog-head"><div><h1 id="input-title">Write to pane</h1><p id="input-target"></p></div>
+      <button type="button" id="input-close" class="icon-button" aria-label="Close input"><span data-icon="close"></span></button>
+    </div>
+    <form id="input-form">
+      <label for="input-text">Terminal input</label>
+      <textarea id="input-text" rows="4" maxlength="8192" autocapitalize="none" spellcheck="false" required></textarea>
+      <div class="input-actions">
+        <button class="button" type="submit" value="write">Type text</button>
+        <button class="button accent" type="submit" value="submit">Type &amp; Enter</button>
+      </div>
+      <p id="input-error" role="alert" hidden></p>
+    </form>
+  </dialog>
+</body>
+</html>

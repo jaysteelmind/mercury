@@ -1,0 +1,256 @@
+import Foundation
+import QuickLook
+import Security
+import SwiftUI
+import WebKit
+
+@main
+struct MercuryRemoteApp: App {
+    var body: some Scene {
+        WindowGroup("Mercury Remote") {
+            WorkspaceView()
+        }
+        #if os(macOS)
+        .defaultSize(width: 1220, height: 820)
+        #endif
+    }
+}
+
+private struct WorkspaceView: View {
+    @StateObject private var bridge = RemoteBridge()
+
+    var body: some View {
+        WorkspaceWebView(bridge: bridge)
+            .quickLookPreview($bridge.previewURL)
+        #if os(macOS)
+            .frame(minWidth: 570, minHeight: 420)
+        #endif
+    }
+}
+
+#if os(macOS)
+private struct WorkspaceWebView: NSViewRepresentable {
+    let bridge: RemoteBridge
+    func makeNSView(context: Context) -> WKWebView { bridge.makeView() }
+    func updateNSView(_ view: WKWebView, context: Context) {}
+}
+#else
+private struct WorkspaceWebView: UIViewRepresentable {
+    let bridge: RemoteBridge
+    func makeUIView(context: Context) -> WKWebView { bridge.makeView() }
+    func updateUIView(_ view: WKWebView, context: Context) {}
+}
+#endif
+
+private struct RemoteError: LocalizedError {
+    let errorDescription: String?
+    init(_ message: String) { errorDescription = message }
+}
+
+private final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+@MainActor
+private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelegate {
+    @Published var previewURL: URL? {
+        didSet {
+            if let previous = oldValue, previous != previewURL {
+                try? FileManager.default.removeItem(at: previous.deletingLastPathComponent())
+            }
+        }
+    }
+
+    private let entry = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "Web")
+    private let hostsKey = "mercury-remote.hosts"
+    private var hosts: [String] {
+        get { UserDefaults.standard.stringArray(forKey: hostsKey) ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: hostsKey) }
+    }
+    private let network: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 20
+        return URLSession(configuration: config, delegate: RefuseRedirects(), delegateQueue: nil)
+    }()
+
+    func makeView() -> WKWebView {
+        let config = WKWebViewConfiguration()
+        #if os(iOS)
+        config.userContentController.addUserScript(WKUserScript(
+            source: "document.documentElement.dataset.platform = 'ios'",
+            injectionTime: .atDocumentEnd, forMainFrameOnly: true
+        ))
+        #endif
+        config.userContentController.addScriptMessageHandler(WeakBridge(self), contentWorld: .page, name: "mercury")
+        let view = WKWebView(frame: .zero, configuration: config)
+        view.navigationDelegate = self
+        #if os(iOS)
+        view.isOpaque = false
+        view.scrollView.bounces = false
+        #endif
+        if let entry {
+            view.loadFileURL(entry, allowingReadAccessTo: entry.deletingLastPathComponent())
+        } else {
+            view.loadHTMLString("Mercury Remote is missing its bundled workspace files.", baseURL: nil)
+        }
+        return view
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        decisionHandler(action.request.url == entry ? .allow : .cancel)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        webView.reload()
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
+        guard message.frameInfo.isMainFrame, message.frameInfo.request.url == entry,
+              let payload = message.body as? [String: Any],
+              let action = payload["action"] as? String else {
+            replyHandler(nil, "Invalid app request")
+            return
+        }
+        Task {
+            do {
+                replyHandler(try await handle(action, payload), nil)
+            } catch {
+                replyHandler(nil, error.localizedDescription)
+            }
+        }
+    }
+
+    private func handle(_ action: String, _ payload: [String: Any]) async throws -> Any {
+        if action == "hosts" { return hosts }
+        if action == "save" {
+            let host = try normalize(payload["host"] as? String ?? "")
+            let token = (payload["token"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard token.range(of: #"^[A-Za-z0-9_+/=-]{32,128}$"#, options: .regularExpression) != nil else {
+                throw RemoteError("Enter the access token from the Mercury host.")
+            }
+            let data = try await request("sessions", host, token, [:])
+            _ = try JSONSerialization.jsonObject(with: data)
+            try store(token, for: host)
+            if !hosts.contains(host) { hosts += [host] }
+            return host
+        }
+        guard let host = payload["host"] as? String, hosts.contains(host) else {
+            throw RemoteError("Add this host before connecting.")
+        }
+        if action == "remove" {
+            let result = SecItemDelete(keychainQuery(host) as CFDictionary)
+            guard result == errSecSuccess || result == errSecItemNotFound else {
+                throw RemoteError("Could not remove this token from Keychain.")
+            }
+            hosts.removeAll { $0 == host }
+            return true
+        }
+        let data = try await request(action == "preview" ? "file" : action, host, try token(for: host), payload)
+        if action == "preview" {
+            guard let path = payload["path"] as? String, let name = path.split(separator: "/").last,
+                  !name.hasPrefix("."), data.count <= 16 * 1024 * 1024 else {
+                throw RemoteError("This file cannot be previewed.")
+            }
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            let file = directory.appendingPathComponent(String(name))
+            try data.write(to: file, options: .atomic)
+            previewURL = file
+            return true
+        }
+        return try JSONSerialization.jsonObject(with: data)
+    }
+
+    private func normalize(_ address: String) throws -> String {
+        let address = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = address.contains("://") ? address : "https://" + address
+        guard let url = URLComponents(string: raw), url.scheme == "https",
+              let host = url.host?.lowercased(), host.hasSuffix(".ts.net"),
+              url.user == nil, url.password == nil, url.fragment == nil, url.query == nil,
+              ["", "/"].contains(url.path), let result = URLComponents(
+                string: "https://\(host)" + (url.port.map { ":\($0)" } ?? "")
+              )?.url?.absoluteString else {
+            throw RemoteError("Use the host’s full Tailscale name, such as spark1.example.ts.net.")
+        }
+        return result
+    }
+
+    private func request(_ route: String, _ host: String, _ token: String,
+                         _ payload: [String: Any]) async throws -> Data {
+        guard ["sessions", "snapshot", "input", "assets", "file"].contains(route),
+              var url = URLComponents(string: host) else {
+            throw RemoteError("Unknown Mercury Remote request.")
+        }
+        url.path = "/v1/" + route
+        url.queryItems = ["session", "pane", "history", "path"].compactMap { key in
+            (payload[key] as? String).map { URLQueryItem(name: key, value: $0) }
+        }
+        url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        guard let endpoint = url.url else { throw RemoteError("Invalid host address.") }
+        var request = URLRequest(url: endpoint)
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        if route == "input", let input = payload["input"] {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: input)
+        }
+        let (data, response) = try await network.data(for: request)
+        guard let response = response as? HTTPURLResponse, response.statusCode == 200 else {
+            let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: String]
+            throw RemoteError(body?["error"] ?? "The relay did not accept the request. Check Tailscale Serve.")
+        }
+        return data
+    }
+
+    private func keychainQuery(_ host: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "com.4minds.mercuryremote",
+         kSecAttrAccount as String: host]
+    }
+
+    private func token(for host: String) throws -> String {
+        var query = keychainQuery(host)
+        query[kSecReturnData as String] = true
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data, let token = String(data: data, encoding: .utf8) else {
+            throw RemoteError("Add this host again to refresh its Keychain token.")
+        }
+        return token
+    }
+
+    private func store(_ token: String, for host: String) throws {
+        var query = keychainQuery(host)
+        let value = [kSecValueData as String: Data(token.utf8)]
+        let updated = SecItemUpdate(query as CFDictionary, value as CFDictionary)
+        if updated == errSecSuccess { return }
+        guard updated == errSecItemNotFound else { throw RemoteError("Could not update the Keychain token.") }
+        query.merge(value) { _, latest in latest }
+        #if os(iOS)
+        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        #endif
+        guard SecItemAdd(query as CFDictionary, nil) == errSecSuccess else {
+            throw RemoteError("Could not save the host token in Keychain.")
+        }
+    }
+}
+
+@MainActor
+private final class WeakBridge: NSObject, WKScriptMessageHandlerWithReply {
+    weak var bridge: RemoteBridge?
+    init(_ bridge: RemoteBridge) { self.bridge = bridge }
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
+        guard let bridge else { replyHandler(nil, "The workspace closed."); return }
+        bridge.userContentController(controller, didReceive: message, replyHandler: replyHandler)
+    }
+}

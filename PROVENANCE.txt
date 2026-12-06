@@ -1,16 +1,17 @@
 protocol_version: 1
 provenance_format: 2
-version: v5.6.3
-inventory_hash: b69b40e1f6ff23fb56c373551252a23210c053ccc0d3a086c2547fea352c8006
+version: v5.6.3.1
+inventory_hash: d2d488a3f738b507dc739bf48fb2de5b343c962428c0638c4b3386af4c37c2cd
 furniture_hash: 451c738d4d5d5e598df49a71efa5f5f4d7fb8a6fef6dddf73ad54365060e6c47
-export_hash: 2ae4e3a56c1603114a259ba1ddda8115a5277c20ebc291fd3e0543299cf820e9
-files: 268
-built_utc: 2026-11-18T20:59:18Z
-built_from: v5.6.1-ec8832f
+export_hash: f6b862d34dc5b752711fb06f248fb5961d34da433dd0a93a94ce54c5f26c7ead
+files: 292
+built_utc: 2026-12-06T21:27:16Z
+built_from: none
 state_schema: 1
 trust: integrity-only (unsigned)
 
-This release's dist/ tree is a deterministic, generic export of Mercury. RELEASE-MANIFEST.tsv is its
+This feature branch extends the v5.6.3 distribution with the Mercury Remote companion.
+The dist/ tree is a deterministic, generic export of Mercury. RELEASE-MANIFEST.tsv is its
 canonical inventory (type, git-style mode 644/755, sha256 or link target, path); inventory_hash is the
 sha256 of that file and export_hash the mode-blind tree hash mercury-update logs. Verify a checkout with
 `dist/bin/mercury package inventory dist | cmp - RELEASE-MANIFEST.tsv`. built_from names the installed

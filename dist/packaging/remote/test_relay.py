@@ -1,0 +1,134 @@
+"""Integration coverage with a private tmux socket and throwaway workspaces."""
+
+import json
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+
+class RelayTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="mercury-remote-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.tmux_command = ["tmux", "-f", "/dev/null", "-S", str(self.root / "tmux")]
+        self.addCleanup(subprocess.run, [*self.tmux_command, "kill-server"], capture_output=True)
+        self.token = secrets.token_urlsafe(36)
+        token_file = self.root / "token"
+        token_file.write_text(self.token)
+        token_file.chmod(0o600)
+        self.collab = self.root / "project"
+        self.collab.mkdir()
+        (self.collab / "state").mkdir()
+        (self.collab / "state" / "registration.json").write_text('{"lead":"symi"}')
+        (self.collab / "state" / "team.json").write_text('{"lead":"claude-code"}')
+        artifacts = self.collab / "artifacts"
+        artifacts.mkdir()
+        (artifacts / "report + notes.txt").write_text("Mercury report")
+        (artifacts / "escape").symlink_to(token_file)
+        (artifacts / ".private").write_text("private")
+        self.tmux("new-session", "-d", "-s", "unrelated", "-n", "agents")
+        self.first = self.session("mercury-alpha", "symi")
+        self.second = self.session("mercury-beta", "codex")
+        relay = self.root / "project" / "exports"
+        relay.mkdir()
+        self.port = 0
+        process = subprocess.Popen([
+            sys.executable, "-B", str(Path(__file__).with_name("relay.py")), "--port", "0",
+            "--socket", str(self.root / "tmux"), "--token-file", str(token_file),
+            "--assets", f"mercury-alpha={relay}",
+        ], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(self.stop_relay, process)
+        first_line = process.stdout.readline()
+        self.port = int(re.search(r":(\d+)\s*$", first_line)[1])
+
+    @staticmethod
+    def stop_relay(process):
+        process.terminate()
+        process.communicate(timeout=5)
+
+    def tmux(self, *arguments):
+        return subprocess.run([*self.tmux_command, *arguments], check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def session(self, name, peer):
+        pane = self.tmux("new-session", "-d", "-s", name, "-n", "agents", "-x", "100", "-y", "30",
+                         "-e", f"MERCURY_SESSION={name}", "-e", f"MERCURY_COLLAB={self.collab}",
+                         "-e", "MERCURY_LAUNCH_ID=l-test-2026", "-P", "-F", "#{pane_id}", "cat")
+        panel = self.tmux("split-window", "-v", "-t", pane, "-P", "-F", "#{pane_id}", "cat")
+        colleague = self.tmux("split-window", "-h", "-t", pane, "-P", "-F", "#{pane_id}",
+                              f"env MERCURY_AGENT={peer} cat")
+        feed = self.tmux("split-window", "-h", "-t", panel, "-P", "-F", "#{pane_id}", "cat")
+        for ident, title in zip((pane, colleague, panel, feed), ("claude-code", peer, "mercury-panel", "mercury-live")):
+            self.tmux("select-pane", "-t", ident, "-T", title)
+        return pane
+
+    def request(self, route, *, token=True, input=None, **query):
+        address = "http://127.0.0.1:" + str(self.port) + "/v1/" + route + "?" + urlencode(query)
+        headers = {"Authorization": "Bearer " + self.token} if token else {}
+        body = json.dumps(input).encode() if input is not None else None
+        with urlopen(Request(address, data=body, headers=headers), timeout=5) as response:
+            if route == "file":
+                return response.read()
+            return json.load(response)
+
+    def test_sessions_and_pane_input(self):
+        with self.assertRaises(HTTPError) as blocked:
+            self.request("sessions", token=False)
+        self.assertEqual(blocked.exception.code, 401)
+        sessions = {record["name"]: record["id"] for record in self.request("sessions")["sessions"]}
+        self.assertEqual(set(sessions), {"mercury-alpha", "mercury-beta"})
+        alpha = sessions["mercury-alpha"]
+        response = self.request("snapshot", session=alpha)
+        self.assertEqual(response["lead"], "claude-code")
+        self.assertEqual([pane["role"] for pane in response["panes"]],
+                         ["claude-code", "symi", "mercury-panel", "mercury-live"])
+        self.tmux("select-pane", "-t", response["panes"][1]["id"], "-T", "A custom title")
+        updated = self.request("snapshot", session=alpha)
+        self.assertEqual(updated["panes"][1]["role"], "symi")
+        beta = self.request("snapshot", session=sessions["mercury-beta"])
+        self.assertEqual(beta["panes"][1]["role"], "codex")
+        with self.assertRaises(HTTPError) as wrong_session:
+            self.request("input", session=alpha, pane=self.second, input={"key": "Enter"})
+        self.assertEqual(wrong_session.exception.code, 404)
+        self.request("input", session=alpha, pane=self.first, input={"text": "Mercury ✓;", "enter": True})
+        for _ in range(15):
+            panes = self.request("snapshot", session=alpha, pane=self.first, history="1")["panes"]
+            if "Mercury ✓;" in panes[0]["screen"]:
+                break
+            time.sleep(.1)
+        self.assertIn("Mercury ✓;", panes[0]["screen"])
+        self.assertNotIn("screen", panes[1])
+        self.tmux("kill-session", "-t", "mercury-alpha")
+        with self.assertRaises(HTTPError) as expired:
+            self.request("snapshot", session=alpha)
+        self.assertEqual(expired.exception.code, 404)
+
+    def test_asset_scope(self):
+        sessions = {record["name"]: record["id"] for record in self.request("sessions")["sessions"]}
+        alpha = sessions["mercury-alpha"]
+        folders = {entry["name"]: entry["path"] for entry in self.request("assets", session=alpha)["entries"]}
+        self.assertEqual(set(folders), {"artifacts", "exports"})
+        root = folders["artifacts"]
+        report, = self.request("assets", session=alpha, path=root)["entries"]
+        self.assertEqual(report["name"], "report + notes.txt")
+        self.assertEqual(self.request("file", session=alpha, path=report["path"]), b"Mercury report")
+        for path in (root + "/../token", root + "/escape", root + "/.private"):
+            with self.assertRaises(HTTPError) as unavailable:
+                self.request("file", session=alpha, path=path)
+            self.assertEqual(unavailable.exception.code, 404)
+        with self.assertRaises(HTTPError) as other_session:
+            self.request("assets", session=sessions["mercury-beta"], path=folders["exports"])
+        self.assertEqual(other_session.exception.code, 404)
+
+
+if __name__ == "__main__":
+    unittest.main()
