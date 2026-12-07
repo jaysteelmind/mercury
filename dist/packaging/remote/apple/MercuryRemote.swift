@@ -37,8 +37,12 @@ private struct WorkspaceView: View {
 #if os(macOS)
 private struct WorkspaceWebView: NSViewRepresentable {
     let bridge: RemoteBridge
+    func makeCoordinator() -> RemoteBridge { bridge }
     func makeNSView(context: Context) -> WKWebView { bridge.makeView() }
     func updateNSView(_ view: WKWebView, context: Context) {}
+    static func dismantleNSView(_ view: WKWebView, coordinator: RemoteBridge) {
+        coordinator.closePaneWindows()
+    }
 }
 #else
 private struct WorkspaceWebView: UIViewRepresentable {
@@ -52,6 +56,47 @@ private struct RemoteError: LocalizedError {
     let errorDescription: String?
     init(_ message: String) { errorDescription = message }
 }
+
+#if os(macOS)
+private struct PanelLocation {
+    let host: String
+    let session: String
+    let name: String
+    let pane: String
+
+    var key: String { host + "|" + session + "|" + pane }
+    var fields: [String: String] { ["host": host, "session": session, "name": name, "pane": pane] }
+}
+
+@MainActor
+private final class PaneWindow: NSObject, NSWindowDelegate {
+    let location: PanelLocation
+    let window: NSWindow
+    var state: [String: Any]
+    var onClose: (([String: Any]) -> Void)?
+    private let bridge = RemoteBridge()
+
+    init(location: PanelLocation, title: String, state: [String: Any]) {
+        self.location = location
+        self.state = state
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 630),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                          backing: .buffered, defer: false)
+        super.init()
+        window.isReleasedWhenClosed = false
+        window.minSize = NSSize(width: 330, height: 260)
+        window.title = title
+        window.delegate = self
+        bridge.paneWindow = self
+        window.contentView = bridge.makeView()
+        window.center()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        onClose?(state)
+    }
+}
+#endif
 
 private func magicDNSHostname(for shortName: String, lookup: String) -> String? {
     func qualifiedName(_ value: String) -> String? {
@@ -103,7 +148,12 @@ private final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
 private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelegate {
     #if os(macOS)
     private static var sessionTokens: [String: String] = [:]
+    private var paneWindows: [String: PaneWindow] = [:]
+    fileprivate weak var paneWindow: PaneWindow?
+    private weak var workspaceView: WKWebView?
     #endif
+    private static let views = NSHashTable<WKWebView>.weakObjects()
+    private let fontKey = "mercury-remote.font"
 
     @Published var previewURL: URL? {
         didSet {
@@ -138,6 +188,10 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         config.userContentController.addScriptMessageHandler(WeakBridge(self), contentWorld: .page, name: "mercury")
         let view = WKWebView(frame: .zero, configuration: config)
         view.navigationDelegate = self
+        Self.views.add(view)
+        #if os(macOS)
+        workspaceView = view
+        #endif
         #if os(iOS)
         view.isOpaque = false
         view.scrollView.bounces = false
@@ -177,6 +231,41 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
     }
 
     private func handle(_ action: String, _ payload: [String: Any]) async throws -> Any {
+        if action == "workspaceSettings" {
+            var settings: [String: Any] = ["font": UserDefaults.standard.string(forKey: fontKey) ?? ""]
+            #if os(macOS)
+            if let paneWindow {
+                settings["pane"] = paneWindow.location.fields
+                settings["state"] = paneWindow.state
+            } else {
+                settings["detached"] = paneWindows.values.map { $0.location.fields }
+            }
+            #endif
+            return settings
+        }
+        if action == "fonts" { return fontFamilies() }
+        if action == "setFont" {
+            guard let family = payload["font"] as? String, family.isEmpty || fontFamilies().contains(family) else {
+                throw RemoteError("That font is unavailable on this device.")
+            }
+            UserDefaults.standard.set(family, forKey: fontKey)
+            for view in Self.views.allObjects {
+                view.callAsyncJavaScript("window.mercuryFontChanged?.(font)", arguments: ["font": family],
+                                         in: nil, in: .page, completionHandler: nil)
+            }
+            return true
+        }
+        #if os(macOS)
+        if action == "paneState", let paneWindow {
+            paneWindow.state = panelState(payload)
+            return true
+        }
+        if action == "redockSelf", let paneWindow {
+            paneWindow.state = panelState(payload)
+            paneWindow.window.close()
+            return true
+        }
+        #endif
         if action == "copyText" {
             guard let text = payload["text"] as? String, !text.isEmpty else {
                 throw RemoteError("There is no text to copy.")
@@ -219,6 +308,35 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
             throw RemoteError("Add this host before connecting.")
         }
         #if os(macOS)
+        if ["detachPane", "redockPane", "focusPane"].contains(action) {
+            guard paneWindow == nil, let session = payload["session"] as? String, !session.isEmpty,
+                  let pane = payload["pane"] as? String,
+                  pane.range(of: #"^%[0-9]+$"#, options: .regularExpression) != nil,
+                  let name = payload["name"] as? String else {
+                throw RemoteError("Choose a pane in the main workspace.")
+            }
+            let location = PanelLocation(host: host, session: session, name: name, pane: pane)
+            if let existing = paneWindows[location.key] {
+                if action == "redockPane" { existing.window.close() }
+                else { existing.window.makeKeyAndOrderFront(nil) }
+                return true
+            }
+            guard action == "detachPane" else { return false }
+            let title = (payload["title"] as? String ?? "Mercury Remote") + " — " + name
+            let detached = PaneWindow(location: location, title: title, state: panelState(payload))
+            detached.onClose = { [weak self] state in
+                guard let self else { return }
+                self.paneWindows.removeValue(forKey: location.key)
+                self.workspaceView?.callAsyncJavaScript(
+                    "window.mercuryPanelReturned?.(panel, state)", arguments: ["panel": location.fields, "state": state],
+                    in: nil, in: .page, completionHandler: nil
+                )
+                self.workspaceView?.window?.makeKeyAndOrderFront(nil)
+            }
+            paneWindows[location.key] = detached
+            detached.window.makeKeyAndOrderFront(nil)
+            return true
+        }
         if action == "editProject" {
             guard let path = payload["path"] as? String, path.hasPrefix("/"),
                   let alias = URLComponents(string: host)?.host?.split(separator: ".").first else {
@@ -260,6 +378,28 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         }
         return try JSONSerialization.jsonObject(with: data)
     }
+
+    private func fontFamilies() -> [String] {
+        #if os(macOS)
+        NSFontManager.shared.availableFontFamilies
+        #else
+        UIFont.familyNames
+        #endif
+    }
+
+    #if os(macOS)
+    private func panelState(_ payload: [String: Any]) -> [String: Any] {
+        let state = payload["state"] as? [String: Any] ?? [:]
+        return ["draft": String((state["draft"] as? String ?? "").prefix(8192)),
+                "terminal": state["terminal"] as? Bool ?? false,
+                "scrollback": state["scrollback"] as? Bool ?? false]
+    }
+
+    func closePaneWindows() {
+        workspaceView = nil
+        for panel in Array(paneWindows.values) { panel.window.close() }
+    }
+    #endif
 
     private func normalize(_ address: String) async throws -> String {
         let address = address.trimmingCharacters(in: .whitespacesAndNewlines)

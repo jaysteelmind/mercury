@@ -17,6 +17,9 @@ const paths = {
   code: "m8 6-6 6 6 6m8-12 6 6-6 6m-3-15-2 18",
   refresh: "M20 9a8 8 0 1 0 1 5m-1-10v5h-5",
   arrow: "M14 5l-7 7 7 7",
+  detach: "M13 4h7v7m0-7-9 9m7 1v6H4V6h6",
+  dock: "M20 14v6H4V4h7m-3 8h4V8m0 4 8-8",
+  font: "M3 19 9 5l6 14M5 15h8m1 4 4-10 4 10m-6-3h4",
 };
 const roleLabels = {
   symi: ["Symi", "agent"], "claude-code": ["Claude Code", "agent"], codex: ["Codex", "agent"],
@@ -58,6 +61,7 @@ const hostState = new Map();
 const paneNodes = new Map();
 const preferences = new Map();
 let selected, activePane, metadata, layoutSignature, assetPath = "", assetsOpen = false;
+let detachedPanel, chosenFont = "";
 let scanRunning = false, snapshotRunning = false, pendingSnapshot = false, fileTicket = 0;
 let noticeTimer;
 
@@ -86,7 +90,7 @@ async function syncHosts() {
   for (const address of hostState.keys()) if (!addresses.has(address)) hostState.delete(address);
 }
 async function scan() {
-  if (scanRunning || document.hidden) return;
+  if (detachedPanel || scanRunning || document.hidden) return;
   scanRunning = true;
   try {
     await syncHosts();
@@ -165,6 +169,8 @@ function renderSessions() {
   el("empty").hidden = !!selected;
   el("workspace").hidden = !selected;
   el("assets-toggle").disabled = !selected;
+  el("panels-picker").hidden = !metadata;
+  if (!selected) el("panels-picker").open = false;
   if (!selected) {
     const online = [...hostState.values()].some(model => !model.needsToken && !model.offline && model.status !== "Connecting…");
     const saved = lockedHost();
@@ -184,6 +190,12 @@ function setConnection(label, status) {
 }
 function selectSession(session) {
   if (selected?.key === session?.key) return;
+  if (selected) {
+    const model = pref();
+    for (const [id, view] of paneNodes) {
+      if (!model.detached.has(id)) model.paneState.set(id, paneState(view));
+    }
+  }
   selected = session;
   activePane = undefined;
   metadata = undefined;
@@ -191,6 +203,8 @@ function selectSession(session) {
   paneNodes.clear();
   el("grid").replaceChildren();
   el("panels").replaceChildren();
+  el("panel-options").replaceChildren();
+  el("panels-picker").open = false;
   el("open-code").hidden = true;
   el("lead").replaceChildren();
   el("agents").replaceChildren();
@@ -205,9 +219,15 @@ function selectSession(session) {
   } else setAssets(false);
 }
 
-function pref() {
-  if (!preferences.has(selected.key)) preferences.set(selected.key, { split: [66, 50, 50], history: new Map() });
-  return preferences.get(selected.key);
+function pref(key = selected.key) {
+  if (!preferences.has(key)) preferences.set(key, {
+    split: [66, 50, 50], history: new Map(), hidden: new Set(), detached: new Set(), paneState: new Map(),
+  });
+  return preferences.get(key);
+}
+function docked(pane) {
+  const { hidden, detached } = pref();
+  return !hidden.has(pane.id) && !detached.has(pane.id);
 }
 function usesScrollback(pane) {
   return pref().history.get(pane.id) ?? (agent(pane.role)[1] === "agent");
@@ -224,7 +244,8 @@ async function refresh() {
   const reflow = history ? history.join(",") || "visible" : "agents";
   const query = { host: session.host, session: session.id, reflow };
   if (!history || history.length) query.history = "1";
-  if (ios() && activePane) query.pane = activePane;
+  if (detachedPanel) query.pane = detachedPanel.pane;
+  else if (ios() && activePane) query.pane = activePane;
   try {
     const data = await invoke("snapshot", query);
     if (session !== selected) return;
@@ -258,6 +279,91 @@ function showMobilePanel() {
     row.hidden = ![...row.querySelectorAll(".pane")].some(panel => !panel.hidden);
   }
   for (const node of el("panels").children) node.setAttribute("aria-selected", String(node.dataset.pane === activePane));
+}
+
+function panelAddress(pane, session = selected) {
+  return { host: session.host, session: session.id, name: session.name, pane: pane.id };
+}
+function paneState(view) {
+  return { draft: view.draft.value, terminal: !!view.forceTerminal, scrollback: usesScrollback(view.pane) };
+}
+function restorePaneState(view, state) {
+  if (!state) return;
+  view.forceTerminal = !!state.terminal;
+  view.draft.value = state.draft ?? "";
+  pref().history.set(view.pane.id, !!state.scrollback);
+  view.history.setAttribute("aria-pressed", String(usesScrollback(view.pane)));
+  updatePaneMode(view);
+}
+function syncDetachedState(view) {
+  if (detachedPanel) invoke("paneState", { state: paneState(view) }).catch(notice);
+}
+async function detachPane(pane) {
+  const session = selected;
+  const model = pref();
+  const view = paneNodes.get(pane.id);
+  model.detached.add(pane.id);
+  arrangePanes();
+  try {
+    await invoke("detachPane", { ...panelAddress(pane, session),
+      title: agent(pane.role)[0] + " · " + shortHost(session.host), state: paneState(view) });
+  } catch (error) {
+    model.detached.delete(pane.id);
+    if (selected === session) arrangePanes();
+    notice(error);
+  }
+}
+window.mercuryPanelReturned = (panel, state) => {
+  const key = panel.host + "|" + panel.session;
+  const model = pref(key);
+  model.detached.delete(panel.pane);
+  model.paneState.set(panel.pane, state);
+  if (key !== selected?.key || !metadata) return;
+  const view = paneNodes.get(panel.pane);
+  if (view) {
+    restorePaneState(view, state);
+    model.paneState.delete(panel.pane);
+  }
+  arrangePanes();
+};
+function renderPanelMenu(panes) {
+  if (detachedPanel) return;
+  const menu = el("panel-options");
+  const model = pref();
+  menu.replaceChildren(...panes.map(pane => {
+    const row = create("div", "panel-option");
+    const [label, icon] = agent(pane.role);
+    row.setAttribute("role", "group");
+    row.setAttribute("aria-label", label);
+    row.append(symbol(icon), create("strong", "", label));
+    if (model.detached.has(pane.id)) {
+      row.append(button("Focus", null, () => invoke("focusPane", panelAddress(pane)).catch(notice), "button"),
+        button("Redock", null, () => invoke("redockPane", panelAddress(pane)).catch(notice), "button"));
+    } else {
+      const hidden = model.hidden.has(pane.id);
+      row.append(button(hidden ? "Restore" : "Hide", null, () => {
+        if (hidden) model.hidden.delete(pane.id); else model.hidden.add(pane.id);
+        if (hidden && ios()) activePane = pane.id;
+        arrangePanes();
+        if (hidden && ios()) refresh();
+      }, "button"));
+      if (!hidden && !ios()) row.append(button("Detach", null, () => detachPane(pane), "button"));
+    }
+    return row;
+  }));
+}
+function arrangePanes() {
+  if (!metadata) return;
+  const { panes, lead, preferred } = metadata;
+  const visible = panes.filter(docked);
+  const chosen = activePane;
+  if (!visible.some(pane => pane.id === activePane)) {
+    activePane = (visible.find(pane => pane.role === (preferred || lead)) ?? visible[0])?.id;
+  }
+  drawPanes(panes);
+  renderPanelMenu(panes);
+  showMobilePanel();
+  if (ios() && chosen !== activePane) refresh();
 }
 
 function adjustable(parent, before, after, axis, index, label) {
@@ -301,27 +407,36 @@ function adjustable(parent, before, after, axis, index, label) {
 }
 function drawPanes(panes) {
   const grid = el("grid");
-  grid.replaceChildren();
-  paneNodes.clear();
+  const ids = new Set(panes.map(pane => pane.id));
+  for (const [id] of paneNodes) if (!ids.has(id)) paneNodes.delete(id);
   const rows = [];
   for (const pane of panes) {
     if (!rows.length || rows.at(-1)[0].top !== pane.top) rows.push([]);
     rows.at(-1).push(pane);
+    if (paneNodes.get(pane.id)?.pane.role !== pane.role) {
+      makePane(pane);
+      const state = pref().paneState.get(pane.id);
+      if (state) restorePaneState(paneNodes.get(pane.id), state);
+      pref().paneState.delete(pane.id);
+    }
   }
   const rowViews = rows.map((panes, i) => {
+    const visible = panes.filter(docked);
+    if (!visible.length) return null;
     const row = create("div", "pane-row");
-    const panels = panes.map(makePane);
+    const panels = visible.map(pane => paneNodes.get(pane.id).panel);
     row.append(...panels);
     if (panels.length === 2) {
       row.insertBefore(adjustable(row, ...panels, "x", i + 1, "Resize panels in row " + (i + 1)), panels[1]);
     } else for (const panel of panels) panel.style.flex = "1 1 0";
     return row;
-  });
-  grid.append(...rowViews);
+  }).filter(Boolean);
+  grid.replaceChildren(...rowViews);
+  if (!rowViews.length) grid.append(create("p", "pane-empty", "Use Panels to restore a pane."));
   if (rowViews.length === 2) {
     grid.insertBefore(adjustable(grid, ...rowViews, "y", 0, "Resize top and bottom rows"), rowViews[1]);
   } else for (const row of rowViews) row.style.flex = "1 1 0";
-  el("panels").replaceChildren(...panes.map(pane => {
+  el("panels").replaceChildren(...panes.filter(docked).map(pane => {
     const [label, icon] = agent(pane.role);
     const tab = button(label, icon, () => setActive(pane.id), "tab");
     tab.append(create("span", "", label));
@@ -390,7 +505,10 @@ function bindPrompt(form, draft, submit, reportError) {
     event.preventDefault();
     if (event.shiftKey) {
       const start = draft.selectionStart, end = draft.selectionEnd;
-      if (draft.value.length - (end - start) < draft.maxLength) draft.setRangeText("\n", start, end, "end");
+      if (draft.value.length - (end - start) < draft.maxLength) {
+        draft.setRangeText("\n", start, end, "end");
+        draft.dispatchEvent(new Event("input"));
+      }
     } else if (!event.repeat) form.requestSubmit();
   });
   draft.addEventListener("beforeinput", event => {
@@ -407,7 +525,10 @@ function bindPrompt(form, draft, submit, reportError) {
     pending = true;
     try {
       const submitted = await submit(text);
-      if (submitted !== false && draft.value === text) draft.value = "";
+      if (submitted !== false && draft.value === text) {
+        draft.value = "";
+        draft.dispatchEvent(new Event("input"));
+      }
     } catch (error) { reportError(error); }
     finally { pending = false; }
   });
@@ -468,6 +589,7 @@ function makePane(pane) {
   const history = button("Toggle scrollback", "history", () => {
     pref().history.set(pane.id, !usesScrollback(pane));
     history.setAttribute("aria-pressed", String(usesScrollback(pane)));
+    syncDetachedState(view);
     refresh();
   });
   history.setAttribute("aria-pressed", String(usesScrollback(pane)));
@@ -491,6 +613,7 @@ function makePane(pane) {
   draft.rows = 2;
   draft.maxLength = 8192;
   draft.required = true;
+  draft.addEventListener("input", () => syncDetachedState(view));
   bindPrompt(composer, draft, text => send(pane.id, { text, paste: true, enter: true }, session), notice);
   const stop = button("Stop", null, () => send(pane.id, { key: interruptKey(pane.role) }, session).catch(notice),
     "button stop-button");
@@ -503,11 +626,16 @@ function makePane(pane) {
   const mode = button("Switch conversation or terminal view", "terminal", () => {
     view.forceTerminal = !view.forceTerminal;
     updatePaneMode(view);
+    syncDetachedState(view);
   });
   mode.hidden = true;
   header.append(name, status, mode, copy, history, write);
+  if (detachedPanel) {
+    header.append(button("Choose font", "font", showFontDialog),
+      button("Redock " + label, "dock", () => invoke("redockSelf", { state: paneState(view) }).catch(notice)));
+  }
   panel.append(header, screen, transcript, keys, composer);
-  const view = { panel, status, screen, keys, write, history, transcript, composer, draft, mode };
+  const view = { pane, panel, status, screen, keys, write, history, transcript, composer, draft, mode };
   paneNodes.set(pane.id, view);
   bindHostScroll(view, pane.id, session);
   return panel;
@@ -528,16 +656,15 @@ function updatePaneMode(view) {
 }
 
 function renderWorkspace(snapshot) {
-  metadata = snapshot;
-  const { panes, lead, preferred } = snapshot;
+  const { lead } = snapshot;
+  const panes = detachedPanel ? snapshot.panes.filter(pane => pane.id === detachedPanel.pane) : snapshot.panes;
+  metadata = { ...snapshot, panes };
+  el("panels-picker").hidden = !!detachedPanel || !panes.length;
   el("open-code").hidden = ios() || !snapshot.projectPath;
-  if (!panes.some(pane => pane.id === activePane)) {
-    activePane = (panes.find(pane => pane.role === (preferred || lead)) ?? panes[0])?.id;
-  }
   const signature = JSON.stringify(panes.map(pane => [pane.id, pane.role, pane.top, pane.left]));
   if (signature !== layoutSignature) {
     layoutSignature = signature;
-    drawPanes(panes);
+    arrangePanes();
   }
   showMobilePanel();
   const agentCount = panes.filter(pane => ["symi", "codex", "claude-code"].includes(pane.role) &&
@@ -555,25 +682,27 @@ function renderWorkspace(snapshot) {
     view.draft.disabled = pane.dead;
     for (const control of view.keys.children) control.disabled = pane.dead;
     if (typeof pane.screen !== "string") continue;
+    const history = usesScrollback(pane);
+    const lines = pane.screen.replace(/\n$/, "").split("\n");
+    const output = pane.reflow || history ? lines : lines.slice(-pane.height);
     view.hasMessages = !!pane.messages?.length;
     updatePaneMode(view);
     if (view.hasMessages && !selectedText(view.transcript)) {
-      const signature = JSON.stringify(pane.messages);
+      const colors = messageColors(view, pane.messages, output);
+      const signature = JSON.stringify([pane.messages, [...colors]]);
       if (signature !== view.messageSignature) {
         view.messageSignature = signature;
         const content = document.createDocumentFragment();
         for (const message of pane.messages) {
           const entry = create("article", "message " + message.direction);
-          entry.append(create("strong", "", message.direction === "prompt" ? "Input" : agent(pane.role)[0]),
-            create("p", "", message.text));
+          const text = create("p");
+          text.append(renderMessage(message.text, colors));
+          entry.append(create("strong", "", message.direction === "prompt" ? "Input" : agent(pane.role)[0]), text);
           content.append(entry);
         }
         replaceOutput(view.transcript, content);
       }
     }
-    const history = usesScrollback(pane);
-    const lines = pane.screen.replace(/\n$/, "").split("\n");
-    const output = pane.reflow || history ? lines : lines.slice(-pane.height);
     const cursorRow = pane.reflow ? pane.cursor?.row : output.length - pane.height + pane.y;
     const cursorColumn = pane.reflow ? pane.cursor?.column : pane.x;
     const signature = JSON.stringify([output, cursorColumn, cursorRow]);
@@ -598,9 +727,9 @@ function indexedColor(index) {
   return "rgb(" + [levels[Math.floor(temp / 36)], levels[Math.floor(temp / 6) % 6], levels[temp % 6]].join(",") + ")";
 }
 function applySGR(state, sequence) {
-  const codes = (sequence || "0").replaceAll(":", ";").split(";").map(Number);
+  const codes = (sequence || "0").split(";");
   for (let i = 0; i < codes.length; i++) {
-    const code = codes[i];
+    const [code, ...parts] = codes[i].split(":").map(Number);
     if (code === 0) Object.keys(state).forEach(key => delete state[key]);
     else if (code === 1 || code === 22) state.bold = code === 1;
     else if (code === 2) state.faint = true;
@@ -614,11 +743,16 @@ function applySGR(state, sequence) {
     else if (code === 39) delete state.fg;
     else if (code === 49) delete state.bg;
     else if (code === 38 || code === 48) {
-      const mode = codes[++i], target = code === 38 ? "fg" : "bg";
-      if (mode === 5) state[target] = indexedColor(codes[++i]);
+      const parameters = parts.length ? parts : codes.slice(i + 1).map(Number);
+      const [mode, ...values] = parameters;
+      const target = code === 38 ? "fg" : "bg";
+      if (mode === 5) {
+        state[target] = indexedColor(values[0]);
+        if (!parts.length) i += 2;
+      }
       if (mode === 2) {
-        const rgb = codes.slice(i + 1, i + 4);
-        i += 3;
+        const rgb = parts.length ? values.slice(-3) : values.slice(0, 3);
+        if (!parts.length) i += 4;
         if (rgb.length === 3 && rgb.every(channel => Number.isInteger(channel) && channel >= 0 && channel < 256)) {
           state[target] = "rgb(" + rgb.join(",") + ")";
         }
@@ -627,46 +761,93 @@ function applySGR(state, sequence) {
     if (code === 22) state.faint = false;
   }
 }
-function terminalText(lines, cursorRow, cursorColumn) {
-  const fragment = document.createDocumentFragment();
+function terminalRuns(lines) {
   const state = {};
-  lines.forEach((line, row) => {
-    let column = 0;
+  return lines.map(line => {
+    const runs = [];
     const tokens = line.split(/(\x1b\[[0-9;:]*m|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[()][A-Za-z])/g);
-    const add = (text, cursor = false) => {
-      if (!text) return;
-      if (!cursor && !Object.values(state).some(Boolean)) { fragment.append(text); return; }
-      const span = create("span", cursor ? "cursor" : "", text);
-      const fg = state.fg || "#dddeda", bg = state.bg || "#121617";
-      if (state.reverse || state.fg) span.style.color = state.reverse ? bg : fg;
-      if (state.reverse || state.bg) span.style.backgroundColor = state.reverse ? fg : bg;
-      if (state.bold) span.style.fontWeight = "bold";
-      if (state.faint) span.style.opacity = ".65";
-      if (state.italic) span.style.fontStyle = "italic";
-      if (state.underline) span.style.textDecoration = "underline";
-      fragment.append(span);
-    };
     for (const token of tokens) {
       if (token.startsWith("\x1b")) {
         const sgr = /^\x1b\[([0-9;:]*)m$/.exec(token);
         if (sgr) applySGR(state, sgr[1]);
         continue;
       }
-      const clean = token.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
-      const chars = Array.from(clean);
+      const text = token.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
+      if (text) runs.push({ text, style: { ...state } });
+    }
+    return runs;
+  });
+}
+function addStyledText(fragment, text, style, cursor = false) {
+  if (!text) return;
+  if (!cursor && !Object.values(style).some(Boolean)) { fragment.append(text); return; }
+  const span = create("span", cursor ? "cursor" : "", text);
+  const fg = style.fg || "var(--terminal-text)", bg = style.bg || "var(--panel)";
+  if (style.reverse || style.fg) span.style.color = style.reverse ? bg : fg;
+  if (style.reverse || style.bg) span.style.backgroundColor = style.reverse ? fg : bg;
+  if (style.bold) span.style.fontWeight = "bold";
+  if (style.faint) span.style.opacity = ".65";
+  if (style.italic) span.style.fontStyle = "italic";
+  if (style.underline) span.style.textDecoration = "underline";
+  fragment.append(span);
+}
+function terminalText(lines, cursorRow, cursorColumn) {
+  const fragment = document.createDocumentFragment();
+  terminalRuns(lines).forEach((runs, row) => {
+    let column = 0;
+    for (const { text, style } of runs) {
+      const chars = Array.from(text);
       if (row === cursorRow && cursorColumn >= column && cursorColumn < column + chars.length) {
         const index = cursorColumn - column;
-        add(chars.slice(0, index).join(""));
-        add(chars[index], true);
-        add(chars.slice(index + 1).join(""));
-      } else add(clean);
+        addStyledText(fragment, chars.slice(0, index).join(""), style);
+        addStyledText(fragment, chars[index], style, true);
+        addStyledText(fragment, chars.slice(index + 1).join(""), style);
+      } else addStyledText(fragment, text, style);
       column += chars.length;
     }
     if (row === cursorRow && cursorColumn >= column && cursorColumn - column < 500) {
-      add(" ".repeat(cursorColumn - column));
-      add(" ", true);
+      fragment.append(" ".repeat(cursorColumn - column));
+      addStyledText(fragment, " ", {}, true);
     }
     if (row < lines.length - 1) fragment.append("\n");
+  });
+  return fragment;
+}
+
+function messageColors(view, messages, lines) {
+  const colors = view.messageColors ??= new Map();
+  const wanted = new Set(messages.flatMap(message => message.text.split("\n").map(line => line.trim())));
+  for (const text of colors.keys()) if (!wanted.has(text)) colors.delete(text);
+  // Match only whole visible lines. The transcript remains the source of the text.
+  for (const runs of terminalRuns(lines)) {
+    if (!runs.some(({ style }) => style.fg || style.bg || style.reverse)) continue;
+    const plain = runs.map(run => run.text).join("");
+    const trimmed = plain.trim();
+    const key = wanted.has(trimmed) ? trimmed : trimmed.replace(/^[●❯›] +/, "");
+    if (!key || !wanted.has(key)) continue;
+    const start = plain.indexOf(key);
+    let offset = 0;
+    const slice = [];
+    for (const run of runs) {
+      const text = run.text.slice(Math.max(0, start - offset), Math.max(0, start + key.length - offset));
+      if (text) slice.push({ text, style: run.style });
+      offset += run.text.length;
+    }
+    colors.set(key, slice);
+  }
+  return colors;
+}
+function renderMessage(text, colors) {
+  const fragment = document.createDocumentFragment();
+  const lines = text.split("\n");
+  const parsed = terminalRuns(lines);
+  lines.forEach((line, index) => {
+    const key = line.trim();
+    const match = colors.get(key);
+    if (match) fragment.append(line.slice(0, line.indexOf(key)));
+    for (const run of match ?? parsed[index]) addStyledText(fragment, run.text, run.style);
+    if (match) fragment.append(line.slice(line.indexOf(key) + key.length));
+    if (index < lines.length - 1) fragment.append("\n");
   });
   return fragment;
 }
@@ -785,20 +966,56 @@ el("empty-hosts").onclick = () => showHosts(lockedHost());
 el("assets-toggle").onclick = () => setAssets(!assetsOpen);
 el("assets-close").onclick = () => setAssets(false);
 el("assets-refresh").onclick = () => loadAssets();
+window.mercuryFontChanged = font => {
+  chosenFont = font || "";
+  const style = document.documentElement.style;
+  if (chosenFont) style.setProperty("--chosen-font", JSON.stringify(chosenFont) + ", var(--system-font)");
+  else style.removeProperty("--chosen-font");
+  el("font-face").value = chosenFont;
+};
+async function showFontDialog() {
+  const dialog = el("font-dialog");
+  if (!dialog.open) dialog.showModal();
+  displayError("font-error", null);
+  try {
+    const fonts = await invoke("fonts");
+    const select = el("font-face");
+    select.replaceChildren(new Option("System default", ""), ...fonts.sort((a, b) => a.localeCompare(b))
+      .map(font => new Option(font, font)));
+    select.value = chosenFont;
+    select.focus();
+  } catch (error) { displayError("font-error", error); }
+}
+el("font-toggle").onclick = showFontDialog;
+el("font-close").onclick = () => el("font-dialog").close();
+el("font-dialog").querySelector("form").onsubmit = event => event.preventDefault();
+el("font-face").onchange = async event => {
+  displayError("font-error", null);
+  try {
+    const font = event.target.value;
+    await invoke("setFont", { font });
+    window.mercuryFontChanged(font);
+  } catch (error) {
+    event.target.value = chosenFont;
+    displayError("font-error", error);
+  }
+};
 el("open-code").onclick = () => {
   if (selected && metadata?.projectPath) {
     invoke("editProject", { host: selected.host, path: metadata.projectPath }).catch(notice);
   }
 };
-document.addEventListener("pointerdown", event => {
-  if (!el("session-picker").contains(event.target)) el("session-picker").open = false;
-});
-el("session-picker").addEventListener("keydown", event => {
-  if (event.key === "Escape") {
-    el("session-picker").open = false;
-    el("session-picker").querySelector("summary").focus();
-  }
-});
+for (const id of ["session-picker", "panels-picker"]) {
+  const picker = el(id);
+  document.addEventListener("pointerdown", event => {
+    if (!picker.contains(event.target)) picker.open = false;
+  });
+  picker.addEventListener("keydown", event => {
+    if (event.key !== "Escape") return;
+    picker.open = false;
+    picker.querySelector("summary").focus();
+  });
+}
 el("host-form").onsubmit = async event => {
   event.preventDefault();
   const button = el("connect");
@@ -818,6 +1035,20 @@ el("host-form").onsubmit = async event => {
 
 async function start() {
   try {
+    const settings = await invoke("workspaceSettings");
+    window.mercuryFontChanged(settings.font);
+    if (settings.pane) {
+      detachedPanel = settings.pane;
+      const { host, session, name, pane } = detachedPanel;
+      const key = host + "|" + session;
+      document.documentElement.dataset.detached = "true";
+      pref(key).paneState.set(pane, settings.state);
+      selectSession({ host, id: session, name, key });
+      el("workspace").hidden = false;
+      el("empty").hidden = true;
+      return;
+    }
+    for (const panel of settings.detached ?? []) pref(panel.host + "|" + panel.session).detached.add(panel.pane);
     await syncHosts();
     renderHosts();
     renderSessions();
