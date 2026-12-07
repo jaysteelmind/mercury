@@ -1,7 +1,9 @@
 import Darwin
 import Foundation
 import QuickLook
+#if os(iOS)
 import Security
+#endif
 import SwiftUI
 import WebKit
 
@@ -96,6 +98,10 @@ private final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
 
 @MainActor
 private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelegate {
+    #if os(macOS)
+    private static var sessionTokens: [String: String] = [:]
+    #endif
+
     @Published var previewURL: URL? {
         didSet {
             if let previous = oldValue, previous != previewURL {
@@ -168,7 +174,15 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
     }
 
     private func handle(_ action: String, _ payload: [String: Any]) async throws -> Any {
-        if action == "hosts" { return hosts }
+        if action == "hosts" {
+            return hosts.map { host -> [String: Any] in
+                #if os(macOS)
+                return ["address": host, "needsToken": Self.sessionTokens[host] == nil]
+                #else
+                return ["address": host, "needsToken": false]
+                #endif
+            }
+        }
         if action == "save" {
             let token = (payload["token"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard token.range(of: #"^[A-Za-z0-9_+/=-]{32,128}$"#, options: .regularExpression) != nil else {
@@ -185,10 +199,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
             throw RemoteError("Add this host before connecting.")
         }
         if action == "remove" {
-            let result = SecItemDelete(keychainQuery(host) as CFDictionary)
-            guard result == errSecSuccess || result == errSecItemNotFound else {
-                throw RemoteError("Could not remove this token from Keychain.")
-            }
+            try forgetToken(for: host)
             hosts.removeAll { $0 == host }
             return true
         }
@@ -278,6 +289,22 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         return data
     }
 
+    #if os(macOS)
+    private func token(for host: String) throws -> String {
+        guard let token = Self.sessionTokens[host] else {
+            throw RemoteError("Enter the host access token in Hosts.")
+        }
+        return token
+    }
+
+    private func store(_ token: String, for host: String) throws {
+        Self.sessionTokens[host] = token
+    }
+
+    private func forgetToken(for host: String) throws {
+        Self.sessionTokens.removeValue(forKey: host)
+    }
+    #else
     private func keychainQuery(_ host: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: "com.4minds.mercuryremote",
@@ -302,13 +329,19 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         if updated == errSecSuccess { return }
         guard updated == errSecItemNotFound else { throw RemoteError("Could not update the Keychain token.") }
         query.merge(value) { _, latest in latest }
-        #if os(iOS)
         query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        #endif
         guard SecItemAdd(query as CFDictionary, nil) == errSecSuccess else {
             throw RemoteError("Could not save the host token in Keychain.")
         }
     }
+
+    private func forgetToken(for host: String) throws {
+        let result = SecItemDelete(keychainQuery(host) as CFDictionary)
+        guard result == errSecSuccess || result == errSecItemNotFound else {
+            throw RemoteError("Could not remove this token from Keychain.")
+        }
+    }
+    #endif
 }
 
 @MainActor

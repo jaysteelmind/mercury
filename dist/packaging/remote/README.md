@@ -25,7 +25,9 @@ tailscale serve status
 tailscale serve --bg --https=8444 http://127.0.0.1:8787
 ```
 
-In **Hosts**, enter the device name (for example, `spark1`) and the contents of the token file. The app uses MagicDNS to find the full name for HTTPS and stores the token in Keychain. If port 8444 is already in use, choose a free port and enter it with the device name, for example `spark1:8445`. You can always paste the full URL printed by Serve. The relay listens on loopback. Use tailnet policy to grant the intended devices access to the Serve port and keep the endpoint on Serve. Treat the relay token like terminal access to that host's Mercury panes. [Tailscale Serve documentation](https://tailscale.com/docs/reference/tailscale-cli/serve) · [MagicDNS documentation](https://tailscale.com/docs/features/magicdns)
+In **Hosts**, enter the device name (for example, `spark1`) and the contents of the token file. The app uses MagicDNS to find the full name for HTTPS. If port 8444 is already in use, choose a free port and enter it with the device name, for example `spark1:8445`. You can always paste the full URL printed by Serve. The relay listens on loopback. Use tailnet policy to grant the intended devices access to the Serve port and keep the endpoint on Serve. Treat the relay token like terminal access to that host's Mercury panes. [Tailscale Serve documentation](https://tailscale.com/docs/reference/tailscale-cli/serve) · [MagicDNS documentation](https://tailscale.com/docs/features/magicdns)
+
+The Mac app remembers the host address and keeps its access token in memory until you quit. On the next launch, enter the relay token for the saved host. The iPhone app uses Keychain to keep its token across launches.
 
 The **Assets** drawer shows the session collaboration directory's `artifacts/` subfolder when present. To include an additional output directory, add a flag such as `--assets mercury-example=/absolute/path/to/output` when starting the relay. Repeat the flag for additional directories or sessions. Hidden entries and symlinks are excluded. Files up to 16 MB open using the OS Quick Look preview for supported formats.
 
