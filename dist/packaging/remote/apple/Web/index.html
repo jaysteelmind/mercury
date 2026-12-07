@@ -50,8 +50,9 @@
       <button id="hosts-close" type="button" class="icon-button" aria-label="Close hosts"><span data-icon="close"></span></button>
     </div>
     <form id="host-form">
-      <label for="address">Tailscale hostname</label>
-      <input id="address" type="text" placeholder="spark1.example.ts.net" autocapitalize="none" spellcheck="false" required>
+      <label for="address">Tailscale host</label>
+      <input id="address" type="text" placeholder="spark1" aria-describedby="address-help" autocapitalize="none" autocorrect="off" spellcheck="false" required>
+      <small id="address-help" class="field-hint">Enter a device name like spark1, or paste a Tailscale Serve URL.</small>
       <label for="token">Host access token</label>
       <input id="token" type="password" placeholder="Paste the relay token" autocomplete="off" required>
       <p id="host-error" role="alert" hidden></p>

@@ -18,14 +18,14 @@ test -e ~/.config/mercury-remote/token || (
 python3 -B dist/packaging/remote/relay.py --token-file ~/.config/mercury-remote/token
 ```
 
-Keep the relay running in a terminal, a dedicated tmux session, or a user service. In a second terminal, check your Serve configuration and choose an unused HTTPS port:
+Keep the relay running in a terminal, a dedicated tmux session, or a user service. In a second terminal, check your Serve configuration. The app uses port 8444 by default when you enter a short device name:
 
 ```sh
 tailscale serve status
-tailscale serve --bg --https=8443 http://127.0.0.1:8787
+tailscale serve --bg --https=8444 http://127.0.0.1:8787
 ```
 
-The command prints a URL like `https://spark1.example.ts.net:8443`. Enter that address and the contents of the token file in **Hosts**. Use the full Tailscale DNS name so the certificate matches. The client stores the token in Keychain. Add other hosts the same way. The relay listens on loopback. Use tailnet policy to grant the intended devices access to the Serve port and keep the endpoint on Serve. Treat the relay token like terminal access to that host's Mercury panes. [Tailscale Serve documentation](https://tailscale.com/docs/reference/tailscale-cli/serve)
+In **Hosts**, enter the device name (for example, `spark1`) and the contents of the token file. The app uses MagicDNS to find the full name for HTTPS and stores the token in Keychain. If port 8444 is already in use, choose a free port and enter it with the device name, for example `spark1:8445`. You can always paste the full URL printed by Serve. The relay listens on loopback. Use tailnet policy to grant the intended devices access to the Serve port and keep the endpoint on Serve. Treat the relay token like terminal access to that host's Mercury panes. [Tailscale Serve documentation](https://tailscale.com/docs/reference/tailscale-cli/serve) · [MagicDNS documentation](https://tailscale.com/docs/features/magicdns)
 
 The **Assets** drawer shows the session collaboration directory's `artifacts/` subfolder when present. To include an additional output directory, add a flag such as `--assets mercury-example=/absolute/path/to/output` when starting the relay. Repeat the flag for additional directories or sessions. Hidden entries and symlinks are excluded. Files up to 16 MB open using the OS Quick Look preview for supported formats.
 

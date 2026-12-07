@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import QuickLook
 import Security
@@ -45,6 +46,44 @@ private struct WorkspaceWebView: UIViewRepresentable {
 private struct RemoteError: LocalizedError {
     let errorDescription: String?
     init(_ message: String) { errorDescription = message }
+}
+
+private func magicDNSHostname(for shortName: String, lookup: String) -> String? {
+    func qualifiedName(_ value: String) -> String? {
+        let name = value.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        return name.hasPrefix(shortName + ".") && name.hasSuffix(".ts.net") ? name : nil
+    }
+
+    var hints = addrinfo()
+    hints.ai_flags = AI_CANONNAME
+    hints.ai_family = AF_UNSPEC
+    var result: UnsafeMutablePointer<addrinfo>?
+    guard getaddrinfo(lookup, nil, &hints, &result) == 0, let first = result else { return nil }
+    defer { freeaddrinfo(first) }
+
+    let canonical = first.pointee.ai_canonname.flatMap { qualifiedName(String(cString: $0)) }
+    var next = result
+    let bufferLength = socklen_t(NI_MAXHOST)
+    var buffer = [CChar](repeating: 0, count: Int(bufferLength))
+    while let item = next {
+        let record = item.pointee
+        next = record.ai_next
+        guard let address = record.ai_addr,
+              getnameinfo(address, record.ai_addrlen, &buffer, bufferLength,
+                          nil, 0, NI_NUMERICHOST) == 0 else { continue }
+        let ip = String(cString: buffer).lowercased()
+        let octets = ip.split(separator: ".")
+        let tailscaleIPv4 = octets.count == 4 && octets[0] == "100" &&
+            (Int(octets[1]).map { (64...127).contains($0) } ?? false)
+        guard tailscaleIPv4 || ip.hasPrefix("fd7a:115c:a1e0:") else { continue }
+        if let canonical { return canonical }
+        if getnameinfo(address, record.ai_addrlen, &buffer, bufferLength,
+                       nil, 0, NI_NAMEREQD) == 0,
+           let name = qualifiedName(String(cString: buffer)) {
+            return name
+        }
+    }
+    return nil
 }
 
 private final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
@@ -131,11 +170,11 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
     private func handle(_ action: String, _ payload: [String: Any]) async throws -> Any {
         if action == "hosts" { return hosts }
         if action == "save" {
-            let host = try normalize(payload["host"] as? String ?? "")
             let token = (payload["token"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard token.range(of: #"^[A-Za-z0-9_+/=-]{32,128}$"#, options: .regularExpression) != nil else {
                 throw RemoteError("Enter the access token from the Mercury host.")
             }
+            let host = try await normalize(payload["host"] as? String ?? "")
             let data = try await request("sessions", host, token, [:])
             _ = try JSONSerialization.jsonObject(with: data)
             try store(token, for: host)
@@ -170,18 +209,46 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         return try JSONSerialization.jsonObject(with: data)
     }
 
-    private func normalize(_ address: String) throws -> String {
+    private func normalize(_ address: String) async throws -> String {
         let address = address.trimmingCharacters(in: .whitespacesAndNewlines)
         let raw = address.contains("://") ? address : "https://" + address
-        guard let url = URLComponents(string: raw), url.scheme == "https",
-              let host = url.host?.lowercased(), host.hasSuffix(".ts.net"),
+        guard var url = URLComponents(string: raw), url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(), !host.isEmpty,
               url.user == nil, url.password == nil, url.fragment == nil, url.query == nil,
-              ["", "/"].contains(url.path), let result = URLComponents(
-                string: "https://\(host)" + (url.port.map { ":\($0)" } ?? "")
-              )?.url?.absoluteString else {
-            throw RemoteError("Use the host’s full Tailscale name, such as spark1.example.ts.net.")
+              ["", "/"].contains(url.path), (1...65535).contains(url.port ?? 443) else {
+            throw RemoteError("Enter a Tailscale device name or HTTPS address.")
         }
-        return result
+        url.scheme = "https"
+        url.path = ""
+        if host.hasSuffix(".ts.net") {
+            url.host = host
+        } else {
+            guard host.range(of: #"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"#,
+                             options: .regularExpression) != nil else {
+                throw RemoteError("Enter a Tailscale device name or HTTPS address.")
+            }
+            let savedNames = Set(hosts.compactMap { URLComponents(string: $0)?.host })
+            let matches = savedNames.filter { $0.hasPrefix(host + ".") }
+            let suffixes = Set(savedNames.compactMap { $0.split(separator: ".", maxSplits: 1).dropFirst().first })
+            let fullName: String?
+            if matches.count == 1 {
+                fullName = matches.first
+            } else {
+                let suffix = suffixes.count == 1 ? suffixes.first : nil
+                fullName = await Task.detached(priority: .userInitiated) {
+                    magicDNSHostname(for: host, lookup: host) ?? suffix.flatMap {
+                        magicDNSHostname(for: host, lookup: "\(host).\($0)")
+                    }
+                }.value
+            }
+            guard let fullName else {
+                throw RemoteError("Couldn’t find \(host) with MagicDNS. Check Tailscale or paste the full Serve URL.")
+            }
+            url.host = fullName
+            if url.port == nil { url.port = 8444 }
+        }
+        guard let endpoint = url.url else { throw RemoteError("Invalid host address.") }
+        return endpoint.absoluteString
     }
 
     private func request(_ route: String, _ host: String, _ token: String,

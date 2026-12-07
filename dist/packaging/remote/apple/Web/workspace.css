@@ -106,6 +106,7 @@ dialog::backdrop { background: #080a0bd9; }
 .dialog-head p { color: var(--muted); font-size: 13px; margin: 0 0 11px; }
 form { display: grid; gap: 6px; }
 form label { color: var(--muted); font-size: 12px; }
+.field-hint { color: var(--muted); margin: -6px 0 6px; }
 form input, form textarea { background: var(--background); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 16px; min-width: 0; }
 form input { margin-bottom: 6px; }
 form p { margin: 0; color: var(--danger); }
