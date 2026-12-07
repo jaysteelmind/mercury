@@ -135,6 +135,13 @@ dialog::backdrop { background: #080a0bd9; }
 form { display: grid; gap: 6px; }
 form label { color: var(--muted); font-size: 12px; }
 .field-hint { color: var(--muted); margin: -6px 0 6px; }
+.token-label { display: flex; align-items: center; justify-content: space-between; }
+#token-help-toggle { background: transparent; border: 0; min-height: 24px; padding: 2px 6px; color: var(--mint); }
+#token-help-toggle:hover { text-decoration: underline; }
+.token-help { display: grid; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 12px; line-height: 1.5; }
+.token-help p { color: var(--muted); }
+.token-help pre { margin: 0; padding: 8px; border-radius: 5px; background: var(--background); white-space: pre-wrap; overflow-wrap: anywhere; }
+.token-help pre, .token-help code { font-family: var(--chosen-font, var(--mono-font)); }
 form input, form textarea, form select { background: var(--background); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 16px; min-width: 0; }
 form input { margin-bottom: 6px; }
 form p { margin: 0; color: var(--danger); }

@@ -957,8 +957,14 @@ function showHosts(host) {
   } else el("address").focus();
 }
 el("hosts-close").onclick = () => el("hosts-dialog").close();
+function showTokenHelp(open) {
+  el("token-help").hidden = !open;
+  el("token-help-toggle").setAttribute("aria-expanded", String(open));
+}
+el("token-help-toggle").onclick = () => showTokenHelp(el("token-help").hidden);
 el("hosts-dialog").addEventListener("close", () => {
   el("token").value = "";
+  showTokenHelp(false);
   displayError("host-error", null);
 });
 el("hosts-toggle").onclick = () => showHosts();
