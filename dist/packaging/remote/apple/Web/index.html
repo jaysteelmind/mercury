@@ -72,18 +72,20 @@
       <label for="address">Tailscale host</label>
       <input id="address" type="text" placeholder="spark1" aria-describedby="address-help" autocapitalize="none" autocorrect="off" spellcheck="false" required>
       <small id="address-help" class="field-hint">Enter a device name like spark1, or paste a Tailscale Serve URL.</small>
-      <div class="token-label">
+      <div class="token-field">
         <label for="token">Host access token</label>
-        <button id="token-help-toggle" type="button" aria-controls="token-help" aria-expanded="false"
-                aria-label="Help with the relay token">Help</button>
-      </div>
-      <input id="token" type="password" placeholder="Paste the relay token" autocomplete="off" required>
-      <div id="token-help" class="token-help" hidden>
-        <p>Tailscale provides the private connection. The relay token gives this app permission to read Mercury sessions and send keyboard input on the host.</p>
-        <p>On a Mac, copy the existing token to your clipboard from Terminal:</p>
-        <pre>ssh spark1 'cat ~/.config/mercury-remote/token' | pbcopy</pre>
-        <p>Replace <code>spark1</code> with your SSH alias or <code>user@host</code>. Paste the token into the field above and choose <strong>Connect host</strong>. On iPhone, paste the same host token.</p>
-        <p>The Mac app keeps the token in memory until you quit. The iPhone app saves it in Keychain.</p>
+        <input id="token" type="password" placeholder="Paste the relay token" aria-describedby="token-purpose" autocomplete="off" required>
+        <small id="token-purpose" class="field-hint">This host token authorizes Mercury Remote to read sessions and send keyboard input.</small>
+        <details id="token-help">
+          <summary aria-label="Help with the relay token">Help</summary>
+          <div class="token-help">
+            <p>Tailscale provides the private connection. The Mercury relay uses a separate token stored on the host to authorize access.</p>
+            <p>From Terminal on your Mac, copy the existing token to your clipboard:</p>
+            <pre>ssh spark1 'cat ~/.config/mercury-remote/token' | pbcopy</pre>
+            <p>Use your SSH alias or <code>user@host</code> in place of <code>spark1</code>. Paste the token above and select <strong>Connect host</strong>. On iPhone, paste the same host token.</p>
+            <p>The Mac app keeps the token in memory until you quit. The iPhone app saves it in Keychain.</p>
+          </div>
+        </details>
       </div>
       <p id="host-error" role="alert" hidden></p>
       <button id="connect" class="button accent" type="submit"><span data-icon="plus"></span>Connect host</button>
