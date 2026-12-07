@@ -37,7 +37,7 @@ button:disabled { cursor: default; opacity: .5; }
 .icon-button { width: 30px; height: 29px; padding: 0; color: var(--muted); }
 .icon { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; display: block; }
 .panel-tabs { display: flex; gap: 6px; overflow-x: auto; flex-shrink: 0; scrollbar-width: thin; }
-#session-picker, #panels-picker { position: relative; flex-shrink: 0; }
+#session-picker { position: relative; flex-shrink: 0; }
 .topbar summary { list-style: none; cursor: pointer; }
 .topbar summary::-webkit-details-marker { display: none; }
 .session-tabs {
@@ -48,11 +48,6 @@ button:disabled { cursor: default; opacity: .5; }
 }
 .session-tabs .tab { justify-content: flex-start; }
 .session-empty { padding: 6px 9px; color: var(--muted); }
-#panel-options { left: auto; right: 0; width: min(310px, 86vw); }
-.panel-option { display: flex; align-items: center; gap: 5px; padding: 4px; }
-.panel-option strong { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.panel-option button { min-height: 28px; font-size: 11px; }
-.pane-empty { flex: 1; align-content: center; text-align: center; color: var(--muted); }
 .tab { background: transparent; padding: 5px 10px; color: var(--muted); font-size: 12px; min-height: 32px; }
 .tab[aria-selected="true"] { background: #21302c; color: var(--mint); border-color: #3a534b; }
 .tab:disabled { opacity: .55; }
@@ -76,6 +71,12 @@ main, #workspace { flex: 1; min-height: 0; display: flex; flex-direction: column
 .panel-tabs { display: none; }
 .work-area { display: flex; flex: 1; min-width: 0; min-height: 0; position: relative; }
 .pane-grid { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; padding: 9px; }
+.collapsed-panes { display: flex; flex-wrap: wrap; gap: 5px; flex-shrink: 0; padding-bottom: 6px; }
+.collapsed-pane {
+  display: flex; align-items: center; gap: 6px; padding: 3px 5px 3px 8px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-size: 12px;
+}
+.collapsed-pane .icon-button { height: 25px; width: 26px; }
 .pane-row { display: flex; min-height: 0; min-width: 0; }
 .split { flex: 0 0 8px; background: transparent; position: relative; touch-action: none; border: 0; border-radius: 4px; padding: 0; }
 .split[aria-orientation="vertical"] { cursor: col-resize; }
@@ -161,9 +162,6 @@ form .button { justify-self: end; }
   .brand span { display: none; }
   .top-actions { gap: 4px; }
   .top-actions .button { padding: 0 7px; }
-  .optional-label { display: none; }
-  #panels-picker { position: static; }
-  #panel-options { right: 8px; }
   .session-tabs { padding-left: 8px; padding-right: 8px; }
   .session-bar { padding: 7px 9px; }
   #host { display: none; }
@@ -174,9 +172,11 @@ form .button { justify-self: end; }
   .topbar .button > span:last-child:not(:first-child) { display: none; }
   .topbar .session-tabs { max-width: min(82vw, 310px); }
 }
+html[data-platform="ios"] .pane-detach { display: none; }
 html[data-platform="ios"] .panel-tabs { display: flex; padding: 6px 8px 0; }
 html[data-platform="ios"] .pane-grid .split { display: none; }
 html[data-platform="ios"] .pane-grid, html[data-platform="ios"] .pane-row { padding: 0; }
+html[data-platform="ios"] .collapsed-panes { padding: 6px 6px 0; }
 html[data-platform="ios"] .pane-row { flex: 1 !important; }
 html[data-platform="ios"] .pane { margin: 6px; flex: 1 !important; }
 html[data-platform="ios"] .keys { padding: 5px 7px; }

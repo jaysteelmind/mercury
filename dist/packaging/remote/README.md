@@ -49,7 +49,7 @@ Connect the Mac or iPhone to the same tailnet as the host before adding it in th
 ## Using the workspace
 
 - **Sessions.** Open the Sessions menu beside the app title. It lists sessions from every connected host.
-- **Panels.** Use the Panels menu to hide and restore panes. On Mac, detach a pane to its own resizable window. Choose Redock or close that window to return the pane and its draft to the original session.
+- **Panels.** Use the hide icon in a pane header to collapse it. The collapsed header has a restore icon. On Mac, the pop-out icon opens the pane in a resizable window. Use the redock icon or close that window to return the pane and its draft to the original session.
 - **Font and colors.** Use the font button to choose an installed font family for the interface, prompts, conversations, and terminal text. The choice applies to docked and detached windows. Terminal text follows ANSI colors from tmux. Conversation text uses ANSI styling when the transcript carries it or a full line matches the visible terminal output.
 - **Conversations.** When the Mercury audit log has messages bound to the current launch, the agent pane shows those messages as selectable text with a composer. The log updates on Mercury's collection interval. Use the terminal button for live status, approvals, and other interactive prompts.
 - **Prompt input.** Press Enter to send and Shift–Enter to insert a newline. Stop interrupts the selected pane. From a focused terminal, Shift–Enter opens the prompt editor to compose a multiline command before submitting it.

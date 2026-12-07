@@ -392,7 +392,8 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         let state = payload["state"] as? [String: Any] ?? [:]
         return ["draft": String((state["draft"] as? String ?? "").prefix(8192)),
                 "terminal": state["terminal"] as? Bool ?? false,
-                "scrollback": state["scrollback"] as? Bool ?? false]
+                "scrollback": state["scrollback"] as? Bool ?? false,
+                "hidden": state["hidden"] as? Bool ?? false]
     }
 
     func closePaneWindows() {

@@ -19,6 +19,7 @@ const paths = {
   arrow: "M14 5l-7 7 7 7",
   detach: "M13 4h7v7m0-7-9 9m7 1v6H4V6h6",
   dock: "M20 14v6H4V4h7m-3 8h4V8m0 4 8-8",
+  hide: "M5 12h14",
   font: "M3 19 9 5l6 14M5 15h8m1 4 4-10 4 10m-6-3h4",
 };
 const roleLabels = {
@@ -169,8 +170,6 @@ function renderSessions() {
   el("empty").hidden = !!selected;
   el("workspace").hidden = !selected;
   el("assets-toggle").disabled = !selected;
-  el("panels-picker").hidden = !metadata;
-  if (!selected) el("panels-picker").open = false;
   if (!selected) {
     const online = [...hostState.values()].some(model => !model.needsToken && !model.offline && model.status !== "Connecting…");
     const saved = lockedHost();
@@ -203,8 +202,6 @@ function selectSession(session) {
   paneNodes.clear();
   el("grid").replaceChildren();
   el("panels").replaceChildren();
-  el("panel-options").replaceChildren();
-  el("panels-picker").open = false;
   el("open-code").hidden = true;
   el("lead").replaceChildren();
   el("agents").replaceChildren();
@@ -317,6 +314,8 @@ window.mercuryPanelReturned = (panel, state) => {
   const key = panel.host + "|" + panel.session;
   const model = pref(key);
   model.detached.delete(panel.pane);
+  if (state.hidden) model.hidden.add(panel.pane);
+  else model.hidden.delete(panel.pane);
   model.paneState.set(panel.pane, state);
   if (key !== selected?.key || !metadata) return;
   const view = paneNodes.get(panel.pane);
@@ -326,31 +325,29 @@ window.mercuryPanelReturned = (panel, state) => {
   }
   arrangePanes();
 };
-function renderPanelMenu(panes) {
-  if (detachedPanel) return;
-  const menu = el("panel-options");
+function setPaneHidden(pane, hidden) {
   const model = pref();
-  menu.replaceChildren(...panes.map(pane => {
-    const row = create("div", "panel-option");
-    const [label, icon] = agent(pane.role);
-    row.setAttribute("role", "group");
-    row.setAttribute("aria-label", label);
-    row.append(symbol(icon), create("strong", "", label));
-    if (model.detached.has(pane.id)) {
-      row.append(button("Focus", null, () => invoke("focusPane", panelAddress(pane)).catch(notice), "button"),
-        button("Redock", null, () => invoke("redockPane", panelAddress(pane)).catch(notice), "button"));
-    } else {
-      const hidden = model.hidden.has(pane.id);
-      row.append(button(hidden ? "Restore" : "Hide", null, () => {
-        if (hidden) model.hidden.delete(pane.id); else model.hidden.add(pane.id);
-        if (hidden && ios()) activePane = pane.id;
-        arrangePanes();
-        if (hidden && ios()) refresh();
-      }, "button"));
-      if (!hidden && !ios()) row.append(button("Detach", null, () => detachPane(pane), "button"));
-    }
-    return row;
-  }));
+  if (hidden) model.hidden.add(pane.id);
+  else {
+    model.hidden.delete(pane.id);
+    if (ios()) activePane = pane.id;
+  }
+  arrangePanes();
+  if (!hidden && ios()) refresh();
+}
+function collapsedPane(pane) {
+  const [label, icon] = agent(pane.role);
+  const header = create("div", "collapsed-pane");
+  header.append(symbol(icon), create("strong", "", label));
+  if (pref().detached.has(pane.id)) {
+    header.append(
+      button("Focus " + label + " window", "detach", () => invoke("focusPane", panelAddress(pane)).catch(notice)),
+      button("Redock " + label, "dock", () => invoke("redockPane", panelAddress(pane)).catch(notice)),
+    );
+  } else {
+    header.append(button("Restore " + label, "plus", () => setPaneHidden(pane, false)));
+  }
+  return header;
 }
 function arrangePanes() {
   if (!metadata) return;
@@ -361,7 +358,6 @@ function arrangePanes() {
     activePane = (visible.find(pane => pane.role === (preferred || lead)) ?? visible[0])?.id;
   }
   drawPanes(panes);
-  renderPanelMenu(panes);
   showMobilePanel();
   if (ios() && chosen !== activePane) refresh();
 }
@@ -432,7 +428,12 @@ function drawPanes(panes) {
     return row;
   }).filter(Boolean);
   grid.replaceChildren(...rowViews);
-  if (!rowViews.length) grid.append(create("p", "pane-empty", "Use Panels to restore a pane."));
+  const collapsed = panes.filter(pane => !docked(pane));
+  if (collapsed.length) {
+    const strip = create("div", "collapsed-panes");
+    strip.append(...collapsed.map(collapsedPane));
+    grid.prepend(strip);
+  }
   if (rowViews.length === 2) {
     grid.insertBefore(adjustable(grid, ...rowViews, "y", 0, "Resize top and bottom rows"), rowViews[1]);
   } else for (const row of rowViews) row.style.flex = "1 1 0";
@@ -629,11 +630,18 @@ function makePane(pane) {
     syncDetachedState(view);
   });
   mode.hidden = true;
-  header.append(name, status, mode, copy, history, write);
+  header.append(name, status);
   if (detachedPanel) {
-    header.append(button("Choose font", "font", showFontDialog),
-      button("Redock " + label, "dock", () => invoke("redockSelf", { state: paneState(view) }).catch(notice)));
+    const returnPane = hidden => invoke("redockSelf", { state: { ...paneState(view), hidden } }).catch(notice);
+    header.append(button("Hide " + label, "hide", () => returnPane(true)),
+      button("Redock " + label, "dock", () => returnPane(false)),
+      button("Choose font", "font", showFontDialog));
+  } else {
+    header.append(button("Hide " + label, "hide", () => setPaneHidden(pane, true)),
+      button("Detach " + label + " to a new window", "detach",
+        () => detachPane(pane), "icon-button pane-detach"));
   }
+  header.append(mode, copy, history, write);
   panel.append(header, screen, transcript, keys, composer);
   const view = { pane, panel, status, screen, keys, write, history, transcript, composer, draft, mode };
   paneNodes.set(pane.id, view);
@@ -659,7 +667,6 @@ function renderWorkspace(snapshot) {
   const { lead } = snapshot;
   const panes = detachedPanel ? snapshot.panes.filter(pane => pane.id === detachedPanel.pane) : snapshot.panes;
   metadata = { ...snapshot, panes };
-  el("panels-picker").hidden = !!detachedPanel || !panes.length;
   el("open-code").hidden = ios() || !snapshot.projectPath;
   const signature = JSON.stringify(panes.map(pane => [pane.id, pane.role, pane.top, pane.left]));
   if (signature !== layoutSignature) {
@@ -1005,17 +1012,15 @@ el("open-code").onclick = () => {
     invoke("editProject", { host: selected.host, path: metadata.projectPath }).catch(notice);
   }
 };
-for (const id of ["session-picker", "panels-picker"]) {
-  const picker = el(id);
-  document.addEventListener("pointerdown", event => {
-    if (!picker.contains(event.target)) picker.open = false;
-  });
-  picker.addEventListener("keydown", event => {
-    if (event.key !== "Escape") return;
-    picker.open = false;
-    picker.querySelector("summary").focus();
-  });
-}
+const sessionPicker = el("session-picker");
+document.addEventListener("pointerdown", event => {
+  if (!sessionPicker.contains(event.target)) sessionPicker.open = false;
+});
+sessionPicker.addEventListener("keydown", event => {
+  if (event.key !== "Escape") return;
+  sessionPicker.open = false;
+  sessionPicker.querySelector("summary").focus();
+});
 el("host-form").onsubmit = async event => {
   event.preventDefault();
   const button = el("connect");
