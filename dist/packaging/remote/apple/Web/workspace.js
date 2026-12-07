@@ -382,6 +382,41 @@ function replaceOutput(container, content) {
   container.scrollTop = following ? container.scrollHeight : scroll;
 }
 
+function bindPrompt(form, draft, submit, reportError) {
+  draft.enterKeyHint = "send";
+  draft.title = "Enter to send · Shift–Enter for a newline";
+  draft.addEventListener("keydown", event => {
+    if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    if (event.shiftKey) {
+      const start = draft.selectionStart, end = draft.selectionEnd;
+      if (draft.value.length - (end - start) < draft.maxLength) draft.setRangeText("\n", start, end, "end");
+    } else if (!event.repeat) form.requestSubmit();
+  });
+  draft.addEventListener("beforeinput", event => {
+    if (!["insertLineBreak", "insertParagraph"].includes(event.inputType) ||
+        event.isComposing || !event.cancelable) return;
+    event.preventDefault();
+    form.requestSubmit();
+  });
+  let pending = false;
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const text = draft.value;
+    if (pending || !text.trim()) return;
+    pending = true;
+    try {
+      const submitted = await submit(text);
+      if (submitted !== false && draft.value === text) draft.value = "";
+    } catch (error) { reportError(error); }
+    finally { pending = false; }
+  });
+}
+
+function interruptKey(role) {
+  return agent(role)[1] === "agent" ? "Escape" : "C-c";
+}
+
 function makePane(pane) {
   const [label, icon] = agent(pane.role);
   const session = selected;
@@ -395,7 +430,7 @@ function makePane(pane) {
   screen.tabIndex = 0;
   screen.setAttribute("aria-label", label + " terminal");
   screen.addEventListener("keydown", event => {
-    if (event.isComposing || (event.altKey && !event.ctrlKey)) return;
+    if (event.isComposing || event.keyCode === 229 || (event.altKey && !event.ctrlKey)) return;
     if (event.metaKey) {
       if (!ios() && !event.ctrlKey && !event.shiftKey && event.key.toLowerCase() === "v") {
         event.preventDefault();
@@ -406,6 +441,11 @@ function makePane(pane) {
       return;
     }
     if (event.key === "Escape" && event.shiftKey) { screen.blur(); return; }
+    if (event.key === "Enter" && event.shiftKey) {
+      event.preventDefault();
+      showInput(pane.id, "\n");
+      return;
+    }
     if (event.ctrlKey && event.key === "c" && window.getSelection()?.toString()) return;
     const keys = { Escape: "Escape", Enter: "Enter", Tab: event.shiftKey ? "BTab" : "Tab",
       Backspace: "BSpace", Delete: "DC", ArrowUp: "Up", ArrowDown: "Down",
@@ -451,29 +491,15 @@ function makePane(pane) {
   draft.rows = 2;
   draft.maxLength = 8192;
   draft.required = true;
-  const submit = create("button", "button accent", "Send");
-  submit.type = "submit";
-  draft.addEventListener("keydown", event => {
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-      event.preventDefault();
-      composer.requestSubmit();
-    }
-  });
-  composer.onsubmit = async event => {
-    event.preventDefault();
-    submit.disabled = true;
-    try {
-      await send(pane.id, { text: draft.value, paste: true, enter: true }, session);
-      draft.value = "";
-    } catch (error) { notice(error); }
-    finally { submit.disabled = false; }
-  };
-  composer.append(draft, submit);
+  bindPrompt(composer, draft, text => send(pane.id, { text, paste: true, enter: true }, session), notice);
+  const stop = button("Stop", null, () => send(pane.id, { key: interruptKey(pane.role) }, session).catch(notice),
+    "button stop-button");
+  composer.append(draft, stop);
   const keys = create("div", "keys");
-  const controls = [["Esc", "Escape"], ["Tab", "Tab"], ["↑", "Up"], ["↓", "Down"], ["←", "Left"],
+  const controls = [["Stop", interruptKey(pane.role)], ["Esc", "Escape"], ["Tab", "Tab"], ["↑", "Up"], ["↓", "Down"], ["←", "Left"],
     ["→", "Right"], ["PgUp", "PPage"], ["PgDn", "NPage"], ["⌫", "BSpace"], ["Enter", "Enter"], ["Ctrl+C", "C-c"], ["Ctrl+D", "C-d"]];
   for (const [mark, key] of controls) keys.append(button(mark, null,
-    () => send(pane.id, { key }).catch(notice), ""));
+    () => send(pane.id, { key }).catch(notice), mark === "Stop" ? "stop-button" : ""));
   const mode = button("Switch conversation or terminal view", "terminal", () => {
     view.forceTerminal = !view.forceTerminal;
     updatePaneMode(view);
@@ -660,26 +686,32 @@ function send(pane, input, session = selected) {
   return request;
 }
 let inputTarget;
-function showInput(pane) {
-  inputTarget = { pane, session: selected };
+function showInput(pane, initial = "") {
   const role = metadata.panes.find(item => item.id === pane)?.role;
+  inputTarget = { pane, role, session: selected };
   el("input-target").textContent = agent(role)[0] + " · " + selected.name;
-  el("input-text").value = "";
+  const input = el("input-text");
+  input.value = initial;
   displayError("input-error", null);
   el("input-dialog").showModal();
-  el("input-text").focus();
+  input.focus();
+  input.setSelectionRange(initial.length, initial.length);
 }
 el("input-close").onclick = () => el("input-dialog").close();
-el("input-form").onsubmit = async event => {
-  event.preventDefault();
-  const form = event.currentTarget, submitter = event.submitter, target = inputTarget;
-  for (const control of form.querySelectorAll("button")) control.disabled = true;
+const reportInputError = error => displayError("input-error", error);
+bindPrompt(el("input-form"), el("input-text"), async text => {
+  const target = inputTarget;
+  reportInputError(null);
+  await send(target.pane, { text, paste: true, enter: true }, target.session);
+  if (inputTarget !== target) return false;
+  if (el("input-text").value === text) el("input-dialog").close();
+}, reportInputError);
+el("input-stop").onclick = async () => {
+  const target = inputTarget;
+  reportInputError(null);
   try {
-    await send(target.pane, { text: el("input-text").value, paste: true,
-      enter: submitter?.value === "submit" }, target.session);
-    el("input-dialog").close();
-  } catch (error) { displayError("input-error", error); }
-  finally { for (const control of form.querySelectorAll("button")) control.disabled = false; }
+    await send(target.pane, { key: interruptKey(target.role) }, target.session);
+  } catch (error) { reportInputError(error); }
 };
 
 function setAssets(open) {
