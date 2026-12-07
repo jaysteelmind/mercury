@@ -16,6 +16,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from transcript import Transcript
+
 SEPARATOR = "\t"
 AGENTS = ("symi", "claude-code", "codex")
 ROLES = (*AGENTS, "mercury-panel", "mercury-live")
@@ -53,10 +55,11 @@ def read_lead(collab, roles):
 
 
 class Mercury:
-    def __init__(self, socket, exports):
+    def __init__(self, socket, exports, audit_store):
         self.prefix = ["tmux", "-u", "-S", socket] if socket else ["tmux", "-u"]
         self.exports = exports
         self.input_lock = threading.Lock()
+        self.transcripts = Transcript(audit_store)
 
     def tmux(self, *args, payload=None):
         try:
@@ -112,11 +115,12 @@ class Mercury:
                 or self.environment(target, "MERCURY_SESSION") != name
                 or self.environment(target, "MERCURY_LAUNCH_ID") != launch):
             raise RelayError(404, "Mercury session is no longer available")
-        return {"id": key, "target": target, "name": name}
+        return {"id": key, "target": target, "name": name, "launch": launch}
 
     def panes(self, session):
         fields = ("pane_id", "pane_left", "pane_top", "pane_width", "pane_height", "cursor_x",
-                  "cursor_y", "pane_dead", "pane_current_command")
+                  "cursor_y", "pane_dead", "pane_current_command", "alternate_on",
+                  "mouse_any_flag", "mouse_sgr_flag")
         fields = [f"#{{{field}}}" for field in fields]
         # The CLI may change its tmux title. Match the launcher binding without
         # transferring its command (which may also contain the startup prompt).
@@ -129,12 +133,13 @@ class Mercury:
             parts = row.split(SEPARATOR, len(fields) - 1)
             if len(parts) != len(fields):
                 continue
-            pane, left, top, width, height, x, y, dead, command, *binding, title = parts
+            pane, left, top, width, height, x, y, dead, command, alternate, mouse, sgr, *binding, title = parts
             role = next((role for role, matched in zip(AGENTS, binding) if matched == "1"), None)
             if not role and title in ROLES:
                 role = title
             panes.append(dict(id=pane, left=int(left), top=int(top), width=int(width), height=int(height),
-                              x=int(x), y=int(y), dead=dead == "1", command=command, role=role))
+                              x=int(x), y=int(y), dead=dead == "1", command=command, role=role,
+                              mouseScroll=alternate == mouse == sgr == "1"))
         panes.sort(key=lambda pane: (pane["top"], pane["left"]))
         peer = "symi" if any(pane["role"] == "symi" for pane in panes) else "codex"
         if peer == "codex" and len(panes) >= 2 and "symi" in panes[1]["command"].lower():
@@ -148,40 +153,96 @@ class Mercury:
                               else "Running")
         return panes
 
-    def snapshot(self, session, history, pane_id):
+    def reflowed_screen(self, pane, history):
+        target = ("-t", pane["id"])
+        start = ("-S", "-300") if history else ()
+        cursor_row = str(pane["y"])
+        marker = "mercury-remote-" + uuid.uuid4().hex
+        result = self.tmux(
+            "capture-pane", "-peJ", *target, *start, ";",
+            "display-message", "-p", marker, ";",
+            "capture-pane", "-pJ", *target, *start, "-E", cursor_row, ";",
+            "display-message", "-p", marker, ";",
+            "capture-pane", "-pJ", *target, "-S", cursor_row, "-E", cursor_row,
+        )
+        screen, prefix, row = result.split(marker + "\n")
+        # Compare the text through the cursor row with that row on its own.
+        # Their difference is the portion of the same line that tmux joined.
+        prefix = prefix.removesuffix("\n")
+        last = prefix.rsplit("\n", 1)[-1]
+        row_text = row.removesuffix("\n")
+        cursor = None
+        if last.endswith(row_text):
+            cursor = {"row": prefix.count("\n"), "column": len(last) - len(row_text) + pane["x"]}
+        pane.update(screen=screen, reflow=True, cursor=cursor)
+
+    def snapshot(self, session, history, pane_id, reflow=""):
         views = self.panes(session)
         if pane_id and not any(pane["id"] == pane_id for pane in views):
             raise RelayError(404, "Pane is no longer available")
+        history_panes = set(reflow.split(","))
         for pane in views:
             if not pane_id or pane_id == pane["id"]:
-                args = ("-S", "-300") if history else ()
-                pane["screen"] = self.tmux("capture-pane", "-p", "-e", "-t", pane["id"], *args)
+                if reflow:
+                    scrollback = pane["id"] in history_panes or (reflow == "agents" and pane["role"] in AGENTS)
+                    self.reflowed_screen(pane, scrollback)
+                else:
+                    args = ("-S", "-300") if history else ()
+                    pane["screen"] = self.tmux("capture-pane", "-p", "-e", "-t", pane["id"], *args)
         roles = {pane["role"] for pane in views}
         collab = self.environment(session["target"], "MERCURY_COLLAB")
         lead = read_lead(collab, roles)
         preferred = lead or next((agent for agent in AGENTS if agent in roles), None)
-        return {"panes": views, "lead": lead, "preferred": preferred}
+        result = {"panes": views, "lead": lead, "preferred": preferred}
+        if reflow:
+            target = session["target"]
+            home = self.environment(target, "MERCURY_HOME")
+            project = self.environment(target, "MERCURY_PROJECT_ID")
+            conversations = self.transcripts.recent(home, project, session["launch"])
+            for pane in views:
+                if "screen" in pane and pane["role"] in conversations:
+                    pane["messages"] = conversations[pane["role"]]
+            repo = self.environment(target, "MERCURY_REPO") or collab
+            if repo.startswith("/") and Path(repo).is_dir():
+                result["projectPath"] = repo
+        return result
 
     def send(self, session, pane_id, event):
         if not isinstance(event, dict):
             raise RelayError(400, "Expected a terminal input object")
-        text, key = event.get("text"), event.get("key")
+        text, key, scroll = event.get("text"), event.get("key"), event.get("scroll")
         enter = event.get("enter", False)
-        if isinstance(text, str) and key is None and isinstance(enter, bool) and 0 < len(text) <= 8192:
+        paste = event.get("paste", False)
+        steps = event.get("steps")
+        if scroll is not None:
+            if (scroll not in ("up", "down") or type(steps) is not int or not 1 <= steps <= 8
+                    or text is not None or key is not None or enter is not False or paste is not False):
+                raise RelayError(400, "Unsupported scroll input")
+        elif (isinstance(text, str) and key is None and isinstance(enter, bool)
+              and isinstance(paste, bool) and 0 < len(text) <= 8192):
             if any((ord(char) < 32 and char not in "\t\n\r") or ord(char) == 127 for char in text):
                 raise RelayError(400, "Use the key controls for terminal shortcuts")
-        elif not (text is None and enter is False and isinstance(key, str) and key in KEYS):
+        elif not (text is None and enter is False and paste is False and isinstance(key, str) and key in KEYS):
             raise RelayError(400, "Unsupported terminal input")
         with self.input_lock:
-            if not any(pane["id"] == pane_id and not pane["dead"] for pane in self.panes(session)):
+            pane = next((pane for pane in self.panes(session) if pane["id"] == pane_id and not pane["dead"]), None)
+            if pane is None:
                 raise RelayError(404, "Pane is no longer available")
             try:
-                if text is not None:
+                if scroll is not None:
+                    if not pane["mouseScroll"]:
+                        raise RelayError(409, "Pane is no longer handling scroll gestures")
+                    code = 64 if scroll == "up" else 65
+                    x, y = max(1, pane["width"] // 2), max(1, pane["height"] // 2)
+                    wheel = f"\x1b[<{code};{x};{y}M".encode("ascii")
+                    self.tmux("send-keys", "-H", "-t", pane_id, *(f"{byte:02x}" for byte in wheel * steps))
+                elif text is not None:
                     # Pass literal input over stdin so tmux's command parser never sees it.
                     buffer = "mercury-remote-" + uuid.uuid4().hex
                     self.tmux("load-buffer", "-b", buffer, "-", payload=text)
                     try:
-                        self.tmux("paste-buffer", "-r", "-d", "-b", buffer, "-t", pane_id)
+                        flags = "-rdp" if paste else "-rd"
+                        self.tmux("paste-buffer", flags, "-b", buffer, "-t", pane_id)
                     except TmuxError:
                         self.tmux("delete-buffer", "-b", buffer)
                         raise
@@ -321,7 +382,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise RelayError(404, "Mercury Remote endpoint is unavailable")
             session = relay.get_session(value("session"))
             if route == ("GET", "/v1/snapshot"):
-                self.send_json(200, relay.snapshot(session, value("history") == "1", value("pane")))
+                self.send_json(200, relay.snapshot(
+                    session, value("history") == "1", value("pane"), value("reflow")
+                ))
             elif route == ("POST", "/v1/input"):
                 size = int(self.headers.get("Content-Length", "0"))
                 if not 0 < size <= 65536:
@@ -348,6 +411,9 @@ def main():
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--socket", help="optional absolute tmux socket path")
     parser.add_argument("--token-file", type=Path, required=True)
+    parser.add_argument("--audit-store", type=Path, default=os.environ.get(
+        "MERCURY_AUDIT_STORE", str(Path.home() / ".local/share/mercury/audit")
+    ))
     parser.add_argument("--assets", action="append", default=[], metavar="SESSION=/DIRECTORY")
     args = parser.parse_args()
     try:
@@ -370,7 +436,7 @@ def main():
     except OSError as error:
         parser.error(str(error))
     with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
-        server.mercury = Mercury(args.socket, exports)
+        server.mercury = Mercury(args.socket, exports, args.audit_store)
         server.token = token
         print(f"Mercury Remote listening on http://127.0.0.1:{server.server_port}", flush=True)
         server.serve_forever()

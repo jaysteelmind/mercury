@@ -13,6 +13,8 @@ const paths = {
   panel: "M3 5h18v14H3zm0 5h18m-9 0v9",
   keyboard: "M3 6h18v12H3zM6 10h1m2 0h1m2 0h1m2 0h1m2 0h.1M6 14h1m3 0h5m3 0h.1",
   history: "M3 12a9 9 0 1 1 3 6m-3-6V7m0 5h5m4-5v5l3 2",
+  copy: "M8 8h12v12H8zM16 4H4v12",
+  code: "m8 6-6 6 6 6m8-12 6 6-6 6m-3-15-2 18",
   refresh: "M20 9a8 8 0 1 0 1 5m-1-10v5h-5",
   arrow: "M14 5l-7 7 7 7",
 };
@@ -143,11 +145,13 @@ function renderSessions() {
   const signature = JSON.stringify(tabs.map(tab => [tab.key, tab.name, tab.offline, tab.key === selected?.key]));
   if (nav.dataset.signature !== signature) {
     nav.dataset.signature = signature;
-    nav.replaceChildren(...tabs.map(tab => {
+    const picker = el("session-picker");
+    const buttons = tabs.map(tab => {
       const node = button(tab.name + " on " + shortHost(tab.host), "terminal", () => {
         selectSession(tab);
         renderSessions();
-        nav.querySelector("[aria-selected=true]")?.focus();
+        picker.open = false;
+        picker.querySelector("summary").focus();
       }, "tab");
       node.append(create("span", "", shortHost(tab.host) + " / " + tab.name));
       node.setAttribute("role", "tab");
@@ -155,7 +159,8 @@ function renderSessions() {
       node.setAttribute("aria-selected", String(selected?.key === tab.key));
       node.dataset.offline = String(!!tab.offline);
       return node;
-    }));
+    });
+    nav.replaceChildren(...(buttons.length ? buttons : [create("span", "session-empty", "No Mercury sessions")]));
   }
   el("empty").hidden = !!selected;
   el("workspace").hidden = !selected;
@@ -186,6 +191,7 @@ function selectSession(session) {
   paneNodes.clear();
   el("grid").replaceChildren();
   el("panels").replaceChildren();
+  el("open-code").hidden = true;
   el("lead").replaceChildren();
   el("agents").replaceChildren();
   notice(null);
@@ -200,8 +206,11 @@ function selectSession(session) {
 }
 
 function pref() {
-  if (!preferences.has(selected.key)) preferences.set(selected.key, { split: [66, 50, 50], history: new Set() });
+  if (!preferences.has(selected.key)) preferences.set(selected.key, { split: [66, 50, 50], history: new Map() });
   return preferences.get(selected.key);
+}
+function usesScrollback(pane) {
+  return pref().history.get(pane.id) ?? (agent(pane.role)[1] === "agent");
 }
 async function refresh() {
   if (!selected || document.hidden) return;
@@ -211,8 +220,10 @@ async function refresh() {
   }
   snapshotRunning = true;
   const session = selected;
-  const query = { host: session.host, session: session.id };
-  if (pref().history.size > 0) query.history = "1";
+  const history = metadata?.panes.filter(usesScrollback).map(pane => pane.id);
+  const reflow = history ? history.join(",") || "visible" : "agents";
+  const query = { host: session.host, session: session.id, reflow };
+  if (!history || history.length) query.history = "1";
   if (ios() && activePane) query.pane = activePane;
   try {
     const data = await invoke("snapshot", query);
@@ -319,8 +330,61 @@ function drawPanes(panes) {
     return tab;
   }));
 }
+function bindHostScroll(view, pane, session) {
+  const screen = view.screen;
+  let pending = 0, timer, sending = false, touchY;
+  const canSend = () => selected === session && view.mouseScroll &&
+    screen.getAttribute("aria-disabled") !== "true";
+  function queue(delta) {
+    pending = Math.max(-280, Math.min(280,
+      Math.sign(pending) === Math.sign(delta) ? pending + delta : delta));
+    if (!timer && !sending) timer = setTimeout(flush, 45);
+  }
+  function flush() {
+    timer = undefined;
+    if (!canSend() || Math.abs(pending) < 8) return;
+    const steps = Math.max(1, Math.min(8, Math.round(Math.abs(pending) / 35)));
+    const scroll = pending > 0 ? "down" : "up";
+    pending = 0;
+    sending = true;
+    send(pane, { scroll, steps }, session).catch(notice).finally(() => {
+      sending = false;
+      if (canSend() && Math.abs(pending) >= 8) timer = setTimeout(flush, 45);
+    });
+  }
+  screen.addEventListener("wheel", event => {
+    if (!canSend() || event.altKey || event.ctrlKey ||
+        Math.abs(event.deltaX) > Math.abs(event.deltaY) || !event.deltaY) return;
+    event.preventDefault();
+    queue(event.deltaY * (event.deltaMode ? 35 : 1));
+  }, { passive: false });
+  screen.addEventListener("touchstart", event => {
+    touchY = event.touches.length === 1 ? event.touches[0].clientY : undefined;
+  }, { passive: true });
+  screen.addEventListener("touchmove", event => {
+    if (!canSend() || touchY === undefined || event.touches.length !== 1 || selectedText(screen)) return;
+    const y = event.touches[0].clientY;
+    event.preventDefault();
+    queue(touchY - y);
+    touchY = y;
+  }, { passive: false });
+}
+
+function selectedText(container) {
+  const selection = window.getSelection();
+  return selection && !selection.isCollapsed && container.contains(selection.anchorNode) &&
+    container.contains(selection.focusNode) ? selection.toString() : "";
+}
+function replaceOutput(container, content) {
+  const scroll = container.scrollTop;
+  const following = container.scrollHeight - scroll - container.clientHeight <= 12;
+  container.replaceChildren(content);
+  container.scrollTop = following ? container.scrollHeight : scroll;
+}
+
 function makePane(pane) {
   const [label, icon] = agent(pane.role);
+  const session = selected;
   const panel = create("section", "pane");
   const header = create("header", "pane-head");
   const name = create("div", "pane-name");
@@ -331,7 +395,16 @@ function makePane(pane) {
   screen.tabIndex = 0;
   screen.setAttribute("aria-label", label + " terminal");
   screen.addEventListener("keydown", event => {
-    if (event.isComposing || event.metaKey || (event.altKey && !event.ctrlKey)) return;
+    if (event.isComposing || (event.altKey && !event.ctrlKey)) return;
+    if (event.metaKey) {
+      if (!ios() && !event.ctrlKey && !event.shiftKey && event.key.toLowerCase() === "v") {
+        event.preventDefault();
+        invoke("pasteText").then(text => {
+          if (text) return send(pane.id, { text, paste: true }, session);
+        }).catch(notice);
+      }
+      return;
+    }
     if (event.key === "Escape" && event.shiftKey) { screen.blur(); return; }
     if (event.ctrlKey && event.key === "c" && window.getSelection()?.toString()) return;
     const keys = { Escape: "Escape", Enter: "Enter", Tab: event.shiftKey ? "BTab" : "Tab",
@@ -350,30 +423,88 @@ function makePane(pane) {
     const text = event.clipboardData?.getData("text/plain");
     if (!text) return;
     event.preventDefault();
-    send(pane.id, { text }).catch(notice);
+    send(pane.id, { text, paste: true }, session).catch(notice);
   });
   const history = button("Toggle scrollback", "history", () => {
-    const set = pref().history;
-    if (set.has(pane.id)) set.delete(pane.id); else set.add(pane.id);
-    history.setAttribute("aria-pressed", String(set.has(pane.id)));
+    pref().history.set(pane.id, !usesScrollback(pane));
+    history.setAttribute("aria-pressed", String(usesScrollback(pane)));
     refresh();
   });
-  history.setAttribute("aria-pressed", String(pref().history.has(pane.id)));
+  history.setAttribute("aria-pressed", String(usesScrollback(pane)));
   const write = button("Write to " + label, "keyboard", () => showInput(pane.id));
+  const transcript = create("div", "transcript");
+  transcript.hidden = true;
+  transcript.setAttribute("aria-label", label + " conversation");
+  transcript.tabIndex = 0;
+  const copy = button("Copy output", "copy", () => {
+    const output = transcript.hidden ? screen : transcript;
+    invoke("copyText", { text: selectedText(output) || output.innerText }).catch(notice);
+  });
+  copy.addEventListener("pointerdown", event => {
+    if (selectedText(transcript.hidden ? screen : transcript)) event.preventDefault();
+  });
+  const composer = create("form", "composer");
+  composer.hidden = true;
+  const draft = create("textarea");
+  draft.setAttribute("aria-label", "Message " + label);
+  draft.placeholder = "Message " + label;
+  draft.rows = 2;
+  draft.maxLength = 8192;
+  draft.required = true;
+  const submit = create("button", "button accent", "Send");
+  submit.type = "submit";
+  draft.addEventListener("keydown", event => {
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      composer.requestSubmit();
+    }
+  });
+  composer.onsubmit = async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    try {
+      await send(pane.id, { text: draft.value, paste: true, enter: true }, session);
+      draft.value = "";
+    } catch (error) { notice(error); }
+    finally { submit.disabled = false; }
+  };
+  composer.append(draft, submit);
   const keys = create("div", "keys");
   const controls = [["Esc", "Escape"], ["Tab", "Tab"], ["↑", "Up"], ["↓", "Down"], ["←", "Left"],
-    ["→", "Right"], ["⌫", "BSpace"], ["Enter", "Enter"], ["Ctrl+C", "C-c"], ["Ctrl+D", "C-d"]];
+    ["→", "Right"], ["PgUp", "PPage"], ["PgDn", "NPage"], ["⌫", "BSpace"], ["Enter", "Enter"], ["Ctrl+C", "C-c"], ["Ctrl+D", "C-d"]];
   for (const [mark, key] of controls) keys.append(button(mark, null,
     () => send(pane.id, { key }).catch(notice), ""));
-  header.append(name, status, history, write);
-  panel.append(header, screen, keys);
-  paneNodes.set(pane.id, { panel, status, screen, keys, write });
+  const mode = button("Switch conversation or terminal view", "terminal", () => {
+    view.forceTerminal = !view.forceTerminal;
+    updatePaneMode(view);
+  });
+  mode.hidden = true;
+  header.append(name, status, mode, copy, history, write);
+  panel.append(header, screen, transcript, keys, composer);
+  const view = { panel, status, screen, keys, write, history, transcript, composer, draft, mode };
+  paneNodes.set(pane.id, view);
+  bindHostScroll(view, pane.id, session);
   return panel;
+}
+
+function updatePaneMode(view) {
+  const conversation = view.hasMessages && !view.forceTerminal;
+  const opening = conversation && view.transcript.hidden;
+  view.transcript.hidden = !conversation;
+  view.composer.hidden = !conversation || view.draft.disabled;
+  view.screen.hidden = !!conversation;
+  view.keys.hidden = !!conversation;
+  view.history.hidden = !!conversation;
+  view.write.hidden = !!conversation;
+  view.mode.hidden = !view.hasMessages;
+  view.mode.setAttribute("aria-pressed", String(!!conversation));
+  if (opening) view.transcript.scrollTop = view.transcript.scrollHeight;
 }
 
 function renderWorkspace(snapshot) {
   metadata = snapshot;
   const { panes, lead, preferred } = snapshot;
+  el("open-code").hidden = ios() || !snapshot.projectPath;
   if (!panes.some(pane => pane.id === activePane)) {
     activePane = (panes.find(pane => pane.role === (preferred || lead)) ?? panes[0])?.id;
   }
@@ -390,24 +521,40 @@ function renderWorkspace(snapshot) {
   for (const pane of panes) {
     const view = paneNodes.get(pane.id);
     view.status.className = "status " + pane.status.toLowerCase();
+    view.mouseScroll = pane.mouseScroll;
     view.status.title = pane.command || pane.status;
     view.status.lastElementChild.textContent = pane.status;
     view.screen.setAttribute("aria-disabled", String(pane.dead));
     view.write.disabled = pane.dead;
+    view.draft.disabled = pane.dead;
     for (const control of view.keys.children) control.disabled = pane.dead;
     if (typeof pane.screen !== "string") continue;
-    const history = pref().history.has(pane.id);
+    view.hasMessages = !!pane.messages?.length;
+    updatePaneMode(view);
+    if (view.hasMessages && !selectedText(view.transcript)) {
+      const signature = JSON.stringify(pane.messages);
+      if (signature !== view.messageSignature) {
+        view.messageSignature = signature;
+        const content = document.createDocumentFragment();
+        for (const message of pane.messages) {
+          const entry = create("article", "message " + message.direction);
+          entry.append(create("strong", "", message.direction === "prompt" ? "Input" : agent(pane.role)[0]),
+            create("p", "", message.text));
+          content.append(entry);
+        }
+        replaceOutput(view.transcript, content);
+      }
+    }
+    const history = usesScrollback(pane);
     const lines = pane.screen.replace(/\n$/, "").split("\n");
-    const output = history ? lines : lines.slice(-pane.height);
-    const cursorRow = output.length - pane.height + pane.y;
-    const signature = JSON.stringify([output, pane.x, cursorRow]);
+    const output = pane.reflow || history ? lines : lines.slice(-pane.height);
+    const cursorRow = pane.reflow ? pane.cursor?.row : output.length - pane.height + pane.y;
+    const cursorColumn = pane.reflow ? pane.cursor?.column : pane.x;
+    const signature = JSON.stringify([output, cursorColumn, cursorRow]);
     if (signature === view.signature || (window.getSelection()?.toString() &&
         view.screen.contains(window.getSelection().anchorNode))) continue;
     view.signature = signature;
-    const distanceFromBottom = view.screen.scrollHeight - view.screen.scrollTop - view.screen.clientHeight;
-    const scroll = view.screen.scrollTop;
-    view.screen.replaceChildren(terminalText(output, cursorRow, pane.x));
-    view.screen.scrollTop = history && distanceFromBottom > 12 ? scroll : view.screen.scrollHeight;
+    replaceOutput(view.screen, terminalText(output, cursorRow, cursorColumn));
   }
 }
 
@@ -528,7 +675,8 @@ el("input-form").onsubmit = async event => {
   const form = event.currentTarget, submitter = event.submitter, target = inputTarget;
   for (const control of form.querySelectorAll("button")) control.disabled = true;
   try {
-    await send(target.pane, { text: el("input-text").value, enter: submitter?.value === "submit" }, target.session);
+    await send(target.pane, { text: el("input-text").value, paste: true,
+      enter: submitter?.value === "submit" }, target.session);
     el("input-dialog").close();
   } catch (error) { displayError("input-error", error); }
   finally { for (const control of form.querySelectorAll("button")) control.disabled = false; }
@@ -605,6 +753,20 @@ el("empty-hosts").onclick = () => showHosts(lockedHost());
 el("assets-toggle").onclick = () => setAssets(!assetsOpen);
 el("assets-close").onclick = () => setAssets(false);
 el("assets-refresh").onclick = () => loadAssets();
+el("open-code").onclick = () => {
+  if (selected && metadata?.projectPath) {
+    invoke("editProject", { host: selected.host, path: metadata.projectPath }).catch(notice);
+  }
+};
+document.addEventListener("pointerdown", event => {
+  if (!el("session-picker").contains(event.target)) el("session-picker").open = false;
+});
+el("session-picker").addEventListener("keydown", event => {
+  if (event.key === "Escape") {
+    el("session-picker").open = false;
+    el("session-picker").querySelector("summary").focus();
+  }
+});
 el("host-form").onsubmit = async event => {
   event.preventDefault();
   const button = el("connect");

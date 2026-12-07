@@ -11,13 +11,17 @@
 <body>
   <header class="topbar">
     <div class="brand"><img src="mark.svg" width="36" height="36" alt=""><strong>Mercury<span> Remote</span></strong></div>
+    <details id="session-picker">
+      <summary class="button"><span data-icon="terminal"></span><span>Sessions</span></summary>
+      <nav id="sessions" class="session-tabs" aria-label="Mercury sessions" role="tablist"></nav>
+    </details>
     <div class="connection" id="connection"><i></i><span>Disconnected</span></div>
     <div class="top-actions">
+      <button id="open-code" type="button" class="button" title="Open project in VS Code" aria-label="Open project in VS Code" hidden><span data-icon="code"></span><span>VS Code</span></button>
       <button id="assets-toggle" type="button" class="button" aria-expanded="false" title="Session assets"><span data-icon="folder"></span><span>Assets</span></button>
       <button id="hosts-toggle" type="button" class="button accent" title="Manage Mercury hosts"><span data-icon="server"></span><span>Hosts</span></button>
     </div>
   </header>
-  <nav id="sessions" class="session-tabs" aria-label="Mercury sessions" role="tablist"></nav>
   <main>
     <section id="empty" class="empty">
       <img src="mark.svg" width="82" height="82" alt="">

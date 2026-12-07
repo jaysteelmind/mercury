@@ -48,10 +48,18 @@ Connect the Mac or iPhone to the same tailnet as the host before adding it in th
 
 ## Using the workspace
 
-- **Mac.** Drag the dividers to adjust the four-panel layout. Click a terminal to direct keyboard input to it, or use the keyboard button to compose text before sending. Shift–Escape releases direct keyboard focus. The clock button toggles up to 300 tmux scrollback lines when available.
+- **Sessions.** Open the Sessions menu beside the app title. It lists sessions from every connected host.
+- **Conversations.** When the Mercury audit log has messages bound to the current launch, the agent pane shows those messages as selectable text with a composer. The log updates on Mercury's collection interval. Use the terminal button for live status, approvals, and other interactive prompts.
+- **Mac.** Drag the dividers to adjust the four-panel layout. Click a terminal to direct keyboard input to it, or use the keyboard button to compose text before sending. Shift–Escape releases direct keyboard focus. Agent panes show up to 300 lines of tmux scrollback by default. Scroll up to read earlier output and return to the bottom to follow new output. The clock button toggles scrollback for a pane.
 - **iPhone.** The saved Mercury team lead opens first. Symi is the fallback when it is present and there is no saved lead. Switch among agents, Status and Live Feed with the panel tabs. Open the keyboard button for typing or pasting a longer prompt.
 - **Sessions and status.** Discovery refreshes every four seconds. The selected workspace mirrors tmux screen snapshots about once a second, with a refresh after input. Agent indicators report whether the pane is running a foreground program, at a shell, or exited. Mercury's own status and live-feed panes show the project-specific details.
-- **Terminal behavior.** Snapshots mirror the existing screen and preserve the host pane dimensions. The dividers only resize the client view. For example, a wide host pane can be scrolled horizontally on iPhone. Remote input includes text, navigation keys, and common control keys. tmux mouse gestures and raw terminal escape-stream replay are outside this version.
+- **Terminal behavior.** Text reflows to the app's pane width on Mac and iPhone. The relay joins lines wrapped by tmux and preserves explicit line breaks from terminal programs. Fullscreen programs such as Claude can receive wheel and swipe gestures when they enable SGR mouse reporting. On Mac, ⌘V pastes into a focused terminal. The copy button copies selected output or the visible view's full text when there is no selection.
+
+## Edit and review changes in VS Code
+
+Install VS Code's Remote–SSH extension on the Mac and configure the SSH alias for the host, such as `spark1`. **VS Code** in Mercury Remote opens the attached project's live directory over SSH. During registration it opens the Mercury workspace. You can edit the remote files directly in that window. [VS Code Remote–SSH](https://code.visualstudio.com/docs/remote/ssh)
+
+In the connected VS Code window, run **Extensions: Install from VSIX…** and select `vscode/mercury-live-diffs.vsix` from this directory. Install **Mercury Live Diffs** on the SSH host when VS Code offers a location. Use **Mercury Remote: Show Editable Diff for Active File** in the Command Palette to compare Git HEAD with the live file. Enable **Mercury Remote: Toggle Auto-Open Diffs** to open one preview after each burst of external text-file changes in that workspace. For a batch that touches several files, use Source Control to review the other files. The right side of each diff is editable. The watcher observes filesystem changes in the workspace, including edits from agents and other tools.
 
 Run the isolated relay integration tests on a machine that can create local sockets:
 

@@ -1,0 +1,19 @@
+{
+  "name": "mercury-live-diffs",
+  "displayName": "Mercury Live Diffs",
+  "description": "Review Git diffs against editable files in a Mercury Remote SSH workspace.",
+  "version": "0.1.0",
+  "publisher": "4minds",
+  "engines": { "vscode": "^1.95.0" },
+  "extensionKind": ["workspace"],
+  "main": "./extension.js",
+  "files": ["extension.js"],
+  "activationEvents": ["onStartupFinished"],
+  "capabilities": { "untrustedWorkspaces": { "supported": false } },
+  "contributes": {
+    "commands": [
+      { "command": "mercuryDiffs.toggle", "title": "Mercury Remote: Toggle Auto-Open Diffs" },
+      { "command": "mercuryDiffs.show", "title": "Mercury Remote: Show Editable Diff for Active File" }
+    ]
+  }
+}

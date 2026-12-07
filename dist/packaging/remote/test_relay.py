@@ -2,8 +2,10 @@
 
 import json
 from pathlib import Path
+from datetime import datetime, timezone
 import re
 import secrets
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -27,6 +29,7 @@ class RelayTest(unittest.TestCase):
         token_file.chmod(0o600)
         self.collab = self.root / "project"
         self.collab.mkdir()
+        self.audit = self.root / "audit"
         (self.collab / "state").mkdir()
         (self.collab / "state" / "registration.json").write_text('{"lead":"symi"}')
         (self.collab / "state" / "team.json").write_text('{"lead":"claude-code"}')
@@ -44,6 +47,7 @@ class RelayTest(unittest.TestCase):
         process = subprocess.Popen([
             sys.executable, "-B", str(Path(__file__).with_name("relay.py")), "--port", "0",
             "--socket", str(self.root / "tmux"), "--token-file", str(token_file),
+            "--audit-store", str(self.audit),
             "--assets", f"mercury-alpha={relay}",
         ], stdout=subprocess.PIPE, text=True)
         self.addCleanup(self.stop_relay, process)
@@ -62,6 +66,8 @@ class RelayTest(unittest.TestCase):
     def session(self, name, peer):
         pane = self.tmux("new-session", "-d", "-s", name, "-n", "agents", "-x", "100", "-y", "30",
                          "-e", f"MERCURY_SESSION={name}", "-e", f"MERCURY_COLLAB={self.collab}",
+                         "-e", f"MERCURY_HOME={self.root}", "-e", f"MERCURY_PROJECT_ID={name}",
+                         "-e", f"MERCURY_REPO={self.collab}",
                          "-e", "MERCURY_LAUNCH_ID=l-test-2026", "-P", "-F", "#{pane_id}", "cat")
         panel = self.tmux("split-window", "-v", "-t", pane, "-P", "-F", "#{pane_id}", "cat")
         colleague = self.tmux("split-window", "-h", "-t", pane, "-P", "-F", "#{pane_id}",
@@ -111,6 +117,74 @@ class RelayTest(unittest.TestCase):
         with self.assertRaises(HTTPError) as expired:
             self.request("snapshot", session=alpha)
         self.assertEqual(expired.exception.code, 404)
+
+    def test_reflow_preserves_logical_lines_and_cursor(self):
+        sessions = {record["name"]: record["id"] for record in self.request("sessions")["sessions"]}
+        alpha = sessions["mercury-alpha"]
+        heading = "A deliberate line break follows"
+        long_line = "The output can wrap past the Spark tmux width. " * 3 + "Done."
+        self.tmux("respawn-pane", "-k", "-t", self.first,
+                  "printf '%s\\n%s' " + shlex.join([heading, long_line]) + "; exec cat")
+        for _ in range(15):
+            reflowed = self.request("snapshot", session=alpha, pane=self.first, reflow="visible")["panes"][0]
+            if long_line in reflowed["screen"]:
+                break
+            time.sleep(.1)
+        self.assertTrue(reflowed["reflow"])
+        self.assertIn(heading + "\n" + long_line, reflowed["screen"])
+        self.assertEqual(reflowed["cursor"], {"row": 1, "column": len(long_line)})
+        legacy = self.request("snapshot", session=alpha, pane=self.first)["panes"][0]
+        self.assertNotIn(long_line, legacy["screen"])
+        self.assertNotIn("reflow", legacy)
+
+    def test_transcript_is_bound_to_project_and_launch(self):
+        day = datetime.now(timezone.utc).strftime("%Y/%m/%Y-%m-%d.ndjson")
+        events = self.audit / "events" / day
+        events.parent.mkdir(parents=True)
+        fixture = []
+        for index, (project, launch, role, output) in enumerate([
+            ("mercury-alpha", "l-test-2026", "claude-jsonl", "Current Claude response"),
+            ("mercury-alpha", "l-test-2026", "symi-rollout", "Current Symi response"),
+            ("mercury-alpha", "l-previous", "claude-jsonl", "Previous launch"),
+            ("mercury-beta", "l-test-2026", "codex-rollout", "Current Codex response"),
+        ]):
+            fixture.append(json.dumps({
+                "event_id": str(index), "home": str(self.root), "project_id": project, "launch_id": launch,
+                "kind": "agent-message", "source": {"kind": role}, "content": {"inline": output},
+            }))
+        events.write_text("\n".join(fixture) + "\n")
+        sessions = {record["name"]: record["id"] for record in self.request("sessions")["sessions"]}
+        alpha = self.request("snapshot", session=sessions["mercury-alpha"], reflow="agents")
+        self.assertEqual(alpha["projectPath"], str(self.collab))
+        self.assertEqual([message["text"] for message in alpha["panes"][0]["messages"]], ["Current Claude response"])
+        self.assertEqual([message["text"] for message in alpha["panes"][1]["messages"]], ["Current Symi response"])
+        beta = self.request("snapshot", session=sessions["mercury-beta"], reflow="agents")
+        self.assertNotIn("messages", beta["panes"][0])
+        self.assertEqual([message["text"] for message in beta["panes"][1]["messages"]], ["Current Codex response"])
+
+    def test_fullscreen_scroll_is_delivered_as_mouse_input(self):
+        sessions = {record["name"]: record["id"] for record in self.request("sessions")["sessions"]}
+        alpha = sessions["mercury-alpha"]
+        with self.assertRaises(HTTPError) as disabled:
+            self.request("input", session=alpha, pane=self.first, input={"scroll": "up", "steps": 2})
+        self.assertEqual(disabled.exception.code, 409)
+        # Enable the same terminal modes used by the fullscreen Claude UI.
+        script = "printf '\\033[?1049h\\033[?1000h\\033[?1006h'; stty -echo -icanon; exec od -An -t x1 -N 22"
+        self.tmux("respawn-pane", "-k", "-t", self.first, script)
+        for _ in range(15):
+            pane = self.request("snapshot", session=alpha, pane=self.first)["panes"][0]
+            if pane["mouseScroll"]:
+                break
+            time.sleep(.1)
+        self.assertTrue(pane["mouseScroll"])
+        self.tmux("set-option", "-w", "-t", self.first, "remain-on-exit", "on")
+        self.request("input", session=alpha, pane=self.first, input={"scroll": "up", "steps": 2})
+        for _ in range(15):
+            capture = self.tmux("capture-pane", "-pJ", "-t", self.first)
+            if "1b 5b 3c 36 34 3b" in capture:
+                break
+            time.sleep(.1)
+        self.assertIn("1b 5b 3c 36 34 3b", capture)
 
     def test_asset_scope(self):
         sessions = {record["name"]: record["id"] for record in self.request("sessions")["sessions"]}

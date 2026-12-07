@@ -1,8 +1,11 @@
 import Darwin
 import Foundation
 import QuickLook
-#if os(iOS)
+#if os(macOS)
+import AppKit
+#else
 import Security
+import UIKit
 #endif
 import SwiftUI
 import WebKit
@@ -174,6 +177,23 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
     }
 
     private func handle(_ action: String, _ payload: [String: Any]) async throws -> Any {
+        if action == "copyText" {
+            guard let text = payload["text"] as? String, !text.isEmpty else {
+                throw RemoteError("There is no text to copy.")
+            }
+            #if os(macOS)
+            NSPasteboard.general.clearContents()
+            guard NSPasteboard.general.setString(text, forType: .string) else {
+                throw RemoteError("Could not write to the clipboard.")
+            }
+            #else
+            UIPasteboard.general.string = text
+            #endif
+            return true
+        }
+        #if os(macOS)
+        if action == "pasteText" { return NSPasteboard.general.string(forType: .string) ?? "" }
+        #endif
         if action == "hosts" {
             return hosts.map { host -> [String: Any] in
                 #if os(macOS)
@@ -198,6 +218,27 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         guard let host = payload["host"] as? String, hosts.contains(host) else {
             throw RemoteError("Add this host before connecting.")
         }
+        #if os(macOS)
+        if action == "editProject" {
+            guard let path = payload["path"] as? String, path.hasPrefix("/"),
+                  let alias = URLComponents(string: host)?.host?.split(separator: ".").first else {
+                throw RemoteError("This session does not have a remote project directory.")
+            }
+            guard let code = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.microsoft.VSCode") else {
+                throw RemoteError("Install Visual Studio Code to open the remote project.")
+            }
+            var folder = URLComponents()
+            folder.scheme = "vscode-remote"
+            folder.host = "ssh-remote+" + String(alias)
+            folder.path = path
+            guard let folderURL = folder.string else { throw RemoteError("Invalid remote project path.") }
+            let process = Process()
+            process.executableURL = code.appendingPathComponent("Contents/Resources/app/bin/code")
+            process.arguments = ["--folder-uri", folderURL]
+            try process.run()
+            return true
+        }
+        #endif
         if action == "remove" {
             try forgetToken(for: host)
             hosts.removeAll { $0 == host }
@@ -269,7 +310,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
             throw RemoteError("Unknown Mercury Remote request.")
         }
         url.path = "/v1/" + route
-        url.queryItems = ["session", "pane", "history", "path"].compactMap { key in
+        url.queryItems = ["session", "pane", "history", "reflow", "path"].compactMap { key in
             (payload[key] as? String).map { URLQueryItem(name: key, value: $0) }
         }
         url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
