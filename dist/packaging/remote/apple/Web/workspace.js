@@ -202,6 +202,8 @@ function selectSession(session) {
   el("grid").replaceChildren();
   el("panels").replaceChildren();
   el("open-code").hidden = true;
+  el("code-files-picker").hidden = true;
+  el("code-files-picker").open = false;
   el("open-review").hidden = true;
   el("arrange-panes").hidden = true;
   el("lead").replaceChildren();
@@ -706,7 +708,7 @@ function renderWorkspace(snapshot) {
   const { lead } = snapshot;
   const panes = detachedPanel ? snapshot.panes.filter(pane => pane.id === detachedPanel.pane) : snapshot.panes;
   metadata = { ...snapshot, panes };
-  el("open-code").hidden = singlePane() || !snapshot.projectPath;
+  el("open-code").hidden = singlePane();
   el("open-review").hidden = !spatial() || !!detachedPanel || !snapshot.projectPath;
   el("arrange-panes").hidden = !spatial() || !!detachedPanel || panes.length < 2;
   const signature = JSON.stringify(panes.map(pane => [pane.id, pane.role, pane.top, pane.left]));
@@ -1037,11 +1039,34 @@ el("font-face").onchange = async event => {
     displayError("font-error", error);
   }
 };
-el("open-code").onclick = () => {
-  if (selected && metadata?.projectPath) {
-    invoke("editProject", { host: selected.host, path: metadata.projectPath }).catch(notice);
-  }
-};
+async function openCodeReview(path) {
+  if (!selected || !metadata) return;
+  const session = selected, control = el("open-code");
+  if (control.disabled) return;
+  const picker = el("code-files-picker");
+  picker.open = false;
+  control.disabled = true;
+  try {
+    const review = await invoke("openCodeReview", { host: session.host, session: session.id, path });
+    if (session !== selected) return;
+    const files = review.files.map(file => {
+      const choice = button(file, "file", () => openCodeReview(file), "tab");
+      choice.append(create("span", "", file));
+      if (file === review.selected) choice.setAttribute("aria-current", "true");
+      return choice;
+    });
+    if (review.more) files.push(create("span", "session-empty", "Showing up to 500 changed files."));
+    el("code-files").replaceChildren(...files);
+    picker.hidden = review.files.length < 2;
+    notice("Opening the diff against " + review.parent + " in VS Code.");
+  } catch (error) {
+    if (session === selected) {
+      if (!path) picker.hidden = true;
+      notice(error);
+    }
+  } finally { control.disabled = false; }
+}
+el("open-code").onclick = () => openCodeReview("");
 el("open-review").onclick = () => {
   if (!selected) return;
   const { host, id: session, name } = selected;
@@ -1121,6 +1146,8 @@ el("review-refresh").onclick = refreshReview;
 const sessionPicker = el("session-picker");
 document.addEventListener("pointerdown", event => {
   if (!sessionPicker.contains(event.target)) sessionPicker.open = false;
+  const codePicker = el("code-files-picker");
+  if (!codePicker.contains(event.target)) codePicker.open = false;
 });
 sessionPicker.addEventListener("keydown", event => {
   if (event.key !== "Escape") return;

@@ -37,6 +37,9 @@ button:disabled { cursor: default; opacity: .5; }
 .icon { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; display: block; }
 .panel-tabs { display: flex; gap: 6px; overflow-x: auto; flex-shrink: 0; scrollbar-width: thin; }
 #session-picker { position: relative; flex-shrink: 0; }
+#code-files-picker { position: relative; flex-shrink: 0; }
+#code-files { inset-inline: auto 0; }
+#code-files [aria-current="true"] { color: var(--mint); }
 .topbar summary { list-style: none; cursor: pointer; }
 .topbar summary::-webkit-details-marker { display: none; }
 .session-tabs {

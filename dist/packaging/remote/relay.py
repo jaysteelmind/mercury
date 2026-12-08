@@ -9,9 +9,12 @@ import hmac
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
+import tempfile
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -33,6 +36,7 @@ KEYS = {
 }
 MAX_FILE = 16 * 1024 * 1024
 MAX_DIFF = 256 * 1024
+MAX_REVIEW_SOURCE = 1024 * 1024
 
 
 class RelayError(Exception):
@@ -64,6 +68,7 @@ class Mercury:
         self.exports = exports
         self.input_lock = threading.Lock()
         self.transcripts = Transcript(audit_store)
+        self.review_cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "mercury-remote" / "reviews"
 
     def tmux(self, *args, payload=None):
         try:
@@ -85,10 +90,16 @@ class Mercury:
 
     def project_directory(self, session, collab=None):
         target = session["target"]
-        repo = self.environment(target, "MERCURY_REPO") or (
+        repo = self.environment(target, "MERCURY_REPO") or self.environment(target, "MERCURY_PROJECT") or (
             self.environment(target, "MERCURY_COLLAB") if collab is None else collab
         )
         return Path(repo) if repo.startswith("/") and Path(repo).is_dir() else None
+
+    def conversation(self, session):
+        target = session["target"]
+        return self.transcripts.recent(self.environment(target, "MERCURY_HOME"),
+                                       self.environment(target, "MERCURY_PROJECT_ID"),
+                                       session["launch"], session["created"])
 
     def inventory(self):
         try:
@@ -206,10 +217,7 @@ class Mercury:
         preferred = lead or next((agent for agent in AGENTS if agent in roles), None)
         result = {"panes": views, "lead": lead, "preferred": preferred}
         if reflow:
-            target = session["target"]
-            home = self.environment(target, "MERCURY_HOME")
-            project = self.environment(target, "MERCURY_PROJECT_ID")
-            conversations = self.transcripts.recent(home, project, session["launch"], session["created"])
+            conversations = self.conversation(session)
             for pane in views:
                 if "screen" in pane and pane["role"] in conversations:
                     pane["messages"] = conversations[pane["role"]]
@@ -217,6 +225,33 @@ class Mercury:
             if repo:
                 result["projectPath"] = str(repo)
         return result
+
+    def prepare_review(self, session, path):
+        project = self.project_directory(session)
+        try:
+            review = GitReview(project)
+        except RelayError as error:
+            if error.status in (404, 409):
+                raise RelayError(409, "This session has no Git worktree. Start Mercury from the project you want to compare.") from error
+            raise
+        parent, base = review.parent_base()
+        files = review.changes(base)
+        compared = review.editable_comparison(files, path, base)
+        if not compared:
+            message = "This file has no supported text diff" if path else f"No reviewable text changes against {parent}"
+            raise RelayError(404, message)
+        selected, original, deleted = compared
+        suffix = Path(selected).suffix[:16]
+        baseline_name = f"Parent {base[:8]}{suffix}"
+        snapshots = {baseline_name: original}
+        if deleted:
+            snapshots[f"Deleted{suffix}"] = b""
+        folder = save_review(self.review_cache, snapshots)
+        remaining = sorted(name for name in files if name != selected)
+        return {"project": str(project), "parent": parent, "selected": selected,
+                "files": [selected, *remaining[:499]], "more": len(files) > 500,
+                "original": str(folder / baseline_name),
+                "modified": str(folder / f"Deleted{suffix}" if deleted else review.root / selected)}
 
     def send(self, session, pane_id, event):
         if not isinstance(event, dict):
@@ -358,58 +393,154 @@ def asset_bytes(roots, path):
         return data
 
 
-def git_review(root, path):
-    if not root:
-        raise RelayError(404, "This session has no Git project to review")
+class GitReview:
+    diff_flags = ("--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--no-relative",
+                  "--ignore-submodules=dirty")
 
-    def git(*arguments):
-        # A Code Review window reads the current session's working tree without running diff drivers.
+    def __init__(self, root):
+        if not root:
+            raise RelayError(404, "This session has no Git project to review")
+        self.root = root.resolve()
+        top = Path(os.fsdecode(self.git("rev-parse", "--show-toplevel").removesuffix(b"\n")))
+        if top.resolve() != self.root:
+            raise RelayError(404, "The Mercury project must point to the Git worktree root")
+        self.head = self.git("rev-parse", "--verify", "HEAD").strip().decode("ascii")
+
+    def git(self, *arguments):
+        # Read the session's working tree without running external diff drivers.
         environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
         environment.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
         try:
             result = subprocess.run(
-                ["git", "--no-pager", "--literal-pathspecs", "-C", str(root),
+                ["git", "--no-pager", "--literal-pathspecs", "-C", str(self.root),
                  "-c", "core.fsmonitor=false", "-c", "core.bigFileThreshold=1m", *arguments],
                 capture_output=True, env=environment, timeout=5, check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as error:
             raise RelayError(503, "Git is unavailable or the review timed out") from error
         if result.returncode:
-            raise RelayError(409, "Code Review requires a Git worktree with a HEAD commit")
+            raise RelayError(409, "Git could not read the project history or working tree")
         return result.stdout
 
-    top = Path(os.fsdecode(git("rev-parse", "--show-toplevel").removesuffix(b"\n")))
-    if top.resolve() != root.resolve():
-        raise RelayError(404, "The Mercury project must point to the Git worktree root")
-    flags = ("--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--no-relative", "--ignore-submodules=dirty")
-    tracked = git("diff", *flags, "--name-status", "-z", "HEAD", "--").decode("utf-8", "replace").split("\0")
-    files = {name: status for status, name in zip(tracked[::2], tracked[1::2])}
-    for name in git("ls-files", "--others", "--exclude-standard", "-z").decode("utf-8", "replace").split("\0"):
-        if name:
-            files[name] = "?"
-    if not path:
-        entries = [{"path": name, "status": files[name]} for name in sorted(files)[:500]]
-        return {"files": entries, "truncated": len(files) > len(entries)}
-    if path not in files:
-        raise RelayError(404, "This file is no longer in the working tree changes")
-    if files[path] == "?":
-        with open_asset(root.resolve(), path.split("/"), False) as descriptor:
+    def changes(self, base=None):
+        tracked = self.git("diff", *self.diff_flags, "--name-status", "-z", base or self.head, "--")
+        fields = tracked.decode("utf-8", "replace").split("\0")
+        files = {name: status for status, name in zip(fields[::2], fields[1::2])}
+        untracked = self.git("ls-files", "--others", "--exclude-standard", "-z").decode("utf-8", "replace")
+        for name in untracked.split("\0"):
+            if name:
+                files[name] = "M" if files.get(name) == "D" else files.get(name, "?")
+        return files
+
+    def source(self, path, limit):
+        with open_asset(self.root, path.split("/"), False) as descriptor:
             info = os.fstat(descriptor)
             if not stat.S_ISREG(info.st_mode):
                 raise RelayError(404, "This file cannot be reviewed")
-            if info.st_size > MAX_DIFF:
-                raise RelayError(413, "This untracked file is too large to preview")
+            if info.st_size > limit:
+                raise RelayError(413, "This file is too large to preview")
             with os.fdopen(descriptor, "rb", closefd=False) as file:
-                data = file.read(MAX_DIFF + 1)
-        if len(data) > MAX_DIFF:
-            raise RelayError(413, "This untracked file is too large to preview")
-        if b"\0" in data:
-            return {"diff": "Binary file", "truncated": False}
-        lines = data.decode("utf-8", "replace").splitlines(keepends=True)
-        diff = "".join(difflib.unified_diff([], lines, fromfile="/dev/null", tofile=f"b/{path}")).encode()
-    else:
-        diff = git("diff", *flags, "HEAD", "--", path)
-    return {"diff": diff[:MAX_DIFF].decode("utf-8", "replace"), "truncated": len(diff) > MAX_DIFF}
+                data = file.read(limit + 1)
+        if len(data) > limit:
+            raise RelayError(413, "This file is too large to preview")
+        return data
+
+    def inspect(self, path):
+        files = self.changes()
+        if not path:
+            entries = [{"path": name, "status": files[name]} for name in sorted(files)[:500]]
+            return {"files": entries, "truncated": len(files) > len(entries)}
+        if path not in files:
+            raise RelayError(404, "This file is no longer in the working tree changes")
+        if files[path] == "?":
+            data = self.source(path, MAX_DIFF)
+            if b"\0" in data:
+                return {"diff": "Binary file", "truncated": False}
+            lines = data.decode("utf-8", "replace").splitlines(keepends=True)
+            diff = "".join(difflib.unified_diff([], lines, fromfile="/dev/null", tofile=f"b/{path}")).encode()
+        else:
+            diff = self.git("diff", *self.diff_flags, self.head, "--", path)
+        return {"diff": diff[:MAX_DIFF].decode("utf-8", "replace"), "truncated": len(diff) > MAX_DIFF}
+
+    def parent_base(self):
+        refs = set(self.git("for-each-ref", "--format=%(refname)", "refs/remotes").decode().splitlines())
+        for remote in ("upstream", "origin"):
+            for branch in ("HEAD", "main", "master"):
+                ref = f"refs/remotes/{remote}/{branch}"
+                if ref in refs:
+                    parent = self.git("rev-parse", "--symbolic-full-name", ref).decode().strip()
+                    base = self.git("merge-base", self.head, ref).decode().strip()
+                    return parent.removeprefix("refs/remotes/"), base
+        active = self.git("rev-parse", "--abbrev-ref", "HEAD").decode().strip()
+        local = set(self.git("for-each-ref", "--format=%(refname:short)", "refs/heads").decode().splitlines())
+        for branch in ("main", "master"):
+            if branch in local and branch != active:
+                base = self.git("merge-base", self.head, "refs/heads/" + branch).decode().strip()
+                return branch, base
+        raise RelayError(409, "Mercury could not find the parent branch. Configure the project's upstream or origin remote.")
+
+    def editable_comparison(self, files, selected, base):
+        if selected and selected not in files:
+            raise RelayError(404, "This file is no longer changed against the parent branch")
+        candidates = []
+        for name in ([selected] if selected else files):
+            if name.lower().endswith(".code-workspace"):
+                continue  # VS Code opens its workspace manifests as workspaces rather than files.
+            status = files[name]
+            try:
+                info = (self.root / name).lstat()
+            except FileNotFoundError:
+                if status == "D":
+                    candidates.append((0, name))
+            except OSError:
+                continue
+            else:
+                if stat.S_ISREG(info.st_mode) and info.st_size <= MAX_REVIEW_SOURCE:
+                    candidates.append((info.st_mtime_ns, name))
+        for _, name in sorted(candidates, reverse=True):
+            status = files[name]
+            try:
+                deleted = status == "D"
+                current = b"" if deleted else self.source(name, MAX_REVIEW_SOURCE)
+                if b"\0" in current:
+                    continue
+                previous = b""
+                if status not in ("A", "?"):
+                    object_name = f"{base}:{name}"
+                    if int(self.git("cat-file", "-s", object_name)) > MAX_REVIEW_SOURCE:
+                        continue
+                    previous = self.git("cat-file", "blob", object_name)
+            except RelayError:
+                continue
+            if b"\0" not in previous and previous != current:
+                return name, previous, deleted
+        return None
+
+
+def save_review(cache, snapshots):
+    try:
+        cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+        info = cache.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise RelayError(503, "Mercury's review cache must be private to the host user")
+        # Allow a review to be reopened without retaining an unbounded number of snapshots.
+        cutoff = time.time() - 2 * 86400
+        for entry in cache.glob("review-*"):
+            try:
+                info = entry.lstat()
+                if stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and info.st_mtime < cutoff:
+                    shutil.rmtree(entry)
+            except OSError:
+                pass
+        folder = Path(tempfile.mkdtemp(prefix="review-", dir=cache))
+        for name, contents in snapshots.items():
+            file = folder / name
+            with file.open("xb") as output:
+                output.write(contents)
+            file.chmod(0o400)
+        return folder
+    except OSError as error:
+        raise RelayError(503, "Mercury could not save this review on the host") from error
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -469,19 +600,20 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(200, {"sessions": sessions})
                 return
             if route not in {("GET", "/v1/snapshot"), ("POST", "/v1/input"),
-                             ("GET", "/v1/assets"), ("GET", "/v1/file"), ("GET", "/v1/changes")}:
+                             ("GET", "/v1/assets"), ("GET", "/v1/file"), ("GET", "/v1/changes"),
+                             ("POST", "/v1/review")}:
                 raise RelayError(404, "Mercury Remote endpoint is unavailable")
+            if method == "POST" and self.server.tailscale_users is not None and (
+                self.headers.get("Origin") is not None or
+                self.headers.get_content_type() != "application/json"
+            ):
+                raise RelayError(403, "Send this request from Mercury Remote")
             session = relay.get_session(value("session"))
             if route == ("GET", "/v1/snapshot"):
                 self.send_json(200, relay.snapshot(
                     session, value("history") == "1", value("pane"), value("reflow")
                 ))
             elif route == ("POST", "/v1/input"):
-                if self.server.tailscale_users is not None and (
-                    self.headers.get("Origin") is not None or
-                    self.headers.get_content_type() != "application/json"
-                ):
-                    raise RelayError(403, "Send terminal input from Mercury Remote")
                 size = int(self.headers.get("Content-Length", "0"))
                 if not 0 < size <= 65536:
                     raise RelayError(400, "Invalid input size")
@@ -490,7 +622,9 @@ class Handler(BaseHTTPRequestHandler):
             elif route == ("GET", "/v1/assets"):
                 self.send_json(200, browse(relay.asset_roots(session), value("path")))
             elif route == ("GET", "/v1/changes"):
-                self.send_json(200, git_review(relay.project_directory(session), value("path")))
+                self.send_json(200, GitReview(relay.project_directory(session)).inspect(value("path")))
+            elif route == ("POST", "/v1/review"):
+                self.send_json(200, relay.prepare_review(session, value("path")))
             else:
                 self.send_data(200, asset_bytes(relay.asset_roots(session), value("path")),
                                "application/octet-stream")

@@ -18,7 +18,11 @@
     <div class="connection" id="connection"><i></i><span>Disconnected</span></div>
     <div class="top-actions">
       <button id="font-toggle" type="button" class="button" title="Choose font" aria-label="Choose font"><span data-icon="font"></span></button>
-      <button id="open-code" type="button" class="button" title="Open project in VS Code" aria-label="Open project in VS Code" hidden><span data-icon="code"></span><span>VS Code</span></button>
+      <button id="open-code" type="button" class="button" title="Compare session code with the parent repository in VS Code" aria-label="VS Code" hidden><span data-icon="code"></span><span>VS Code</span></button>
+      <details id="code-files-picker" hidden>
+        <summary class="button" title="Changed files" aria-label="Changed files"><span data-icon="file"></span><span>Changes</span></summary>
+        <nav id="code-files" class="session-tabs" aria-label="Files changed against the parent repository"></nav>
+      </details>
       <button id="open-review" type="button" class="button" title="Review working tree changes" aria-label="Code Review" hidden><span data-icon="code"></span><span>Code Review</span></button>
       <button id="assets-toggle" type="button" class="button" aria-expanded="false" title="Session assets"><span data-icon="folder"></span><span>Assets</span></button>
       <button id="hosts-toggle" type="button" class="button accent" title="Manage Mercury hosts"><span data-icon="server"></span><span>Hosts</span></button>

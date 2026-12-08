@@ -163,6 +163,18 @@ private struct RemoteError: LocalizedError {
     init(_ message: String) { errorDescription = message }
 }
 
+#if os(macOS)
+private struct CodeReview: Decodable {
+    let project: String
+    let original: String
+    let modified: String
+    let parent: String
+    let selected: String
+    let files: [String]
+    let more: Bool
+}
+#endif
+
 #if os(macOS) || os(visionOS)
 private struct PanelLocation: Codable, Hashable {
     let host: String
@@ -475,24 +487,32 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
             detached.window.makeKeyAndOrderFront(nil)
             return true
         }
-        if action == "editProject" {
-            guard let path = payload["path"] as? String, path.hasPrefix("/"),
-                  let alias = URLComponents(string: host)?.host?.split(separator: ".").first else {
-                throw RemoteError("This session does not have a remote project directory.")
+        if action == "openCodeReview" {
+            guard let alias = URLComponents(string: host)?.host?.split(separator: ".").first else {
+                throw RemoteError("This host does not have a valid SSH name.")
             }
             guard let code = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.microsoft.VSCode") else {
-                throw RemoteError("Install Visual Studio Code to open the remote project.")
+                throw RemoteError("Install Visual Studio Code to open the Mercury review.")
             }
-            var folder = URLComponents()
-            folder.scheme = "vscode-remote"
-            folder.host = "ssh-remote+" + String(alias)
-            folder.path = path
-            guard let folderURL = folder.string else { throw RemoteError("Invalid remote project path.") }
+            let data = try await request("review", host, payload)
+            let review = try JSONDecoder().decode(CodeReview.self, from: data)
+            func codeURI(_ path: String) -> String? {
+                guard path.hasPrefix("/") else { return nil }
+                var uri = URLComponents()
+                uri.scheme = "vscode-remote"
+                uri.host = "ssh-remote+" + String(alias)
+                uri.path = path
+                return uri.string
+            }
+            guard let project = codeURI(review.project), let original = codeURI(review.original),
+                  let modified = codeURI(review.modified) else {
+                throw RemoteError("The host did not return a valid Mercury review.")
+            }
             let process = Process()
             process.executableURL = code.appendingPathComponent("Contents/Resources/app/bin/code")
-            process.arguments = ["--folder-uri", folderURL]
+            process.arguments = ["--folder-uri", project, "--diff", "--file-uri", original, "--file-uri", modified]
             try process.run()
-            return true
+            return ["parent": review.parent, "selected": review.selected, "files": review.files, "more": review.more] as [String: Any]
         }
         #endif
         if action == "remove" {
@@ -584,7 +604,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
     }
 
     private func request(_ route: String, _ host: String, _ payload: [String: Any]) async throws -> Data {
-        guard ["sessions", "snapshot", "input", "assets", "file", "changes"].contains(route),
+        guard ["sessions", "snapshot", "input", "assets", "file", "changes", "review"].contains(route),
               var url = URLComponents(string: host) else {
             throw RemoteError("Unknown Mercury Remote request.")
         }
@@ -599,6 +619,10 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: input)
+        }
+        if route == "review" {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         let (data, response) = try await network.data(for: request)
         guard let response = response as? HTTPURLResponse, response.statusCode == 200 else {

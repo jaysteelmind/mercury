@@ -2,6 +2,7 @@
 
 import gzip
 import json
+import os
 from http.client import HTTPConnection
 from pathlib import Path
 from datetime import datetime, timezone
@@ -63,7 +64,7 @@ class RelayTest(unittest.TestCase):
             "--socket", str(self.root / "tmux"), "--token-file", str(token_file),
             "--audit-store", str(self.audit),
             "--assets", f"mercury-alpha={relay}",
-        ], stdout=subprocess.PIPE, text=True)
+        ], stdout=subprocess.PIPE, text=True, env={**os.environ, "XDG_CACHE_HOME": str(self.root / "cache")})
         self.addCleanup(self.stop_relay, process)
         first_line = process.stdout.readline()
         self.port = int(re.search(r":(\d+)\s*$", first_line)[1])
@@ -236,6 +237,63 @@ class RelayTest(unittest.TestCase):
             with self.assertRaises(HTTPError) as error:
                 self.request("changes", session=session, path=invalid)
             self.assertEqual(error.exception.code, 404)
+
+    def test_vscode_compares_committed_and_live_files_with_the_parent_repo(self):
+        def git(*args):
+            return subprocess.run(["git", "-C", str(self.collab), *args], check=True, capture_output=True).stdout
+
+        def commit(message, *files):
+            git("add", "-A", "--", *files)
+            git("-c", "user.name=Mercury Test", "-c", "user.email=test@example.org", "commit", "-qm", message)
+
+        session = next(record["id"] for record in self.request("sessions")["sessions"]
+                       if record["name"] == "mercury-alpha")
+        with self.assertRaises(HTTPError) as missing:
+            self.request("review", session=session, input={})
+        self.assertEqual(missing.exception.code, 409)
+        self.assertIn("no Git worktree", missing.exception.read().decode())
+
+        git("init", "-qb", "main")
+        code = self.collab / "agent + review.py"
+        deleted = self.collab / "obsolete.py"
+        code.write_text("value = 'parent'\n")
+        deleted.write_text("value = 'obsolete'\n")
+        (self.collab / ".gitignore").write_text("artifacts/\nexports/\nstate/\n")
+        commit("Parent", code.name, deleted.name, ".gitignore")
+        parent = git("rev-parse", "HEAD").strip().decode()
+        git("switch", "-qc", "agent-work")
+        code.write_text("value = 'mercury commit'\n")
+        deleted.unlink()
+        commit("Mercury work", code.name, deleted.name)
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        git("switch", "-q", "main")
+        (self.collab / "upstream-only.py").write_text("value = 'unrelated parent update'\n")
+        commit("Parent moved", "upstream-only.py")
+        git("update-ref", "refs/remotes/upstream/main", "HEAD")
+        git("symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/main")
+        git("switch", "-q", "agent-work")
+        untracked = self.collab / "new.py"
+        untracked.write_text("value = 'new file'\n")
+        code.write_text("value = 'mercury commit plus live edits'\n")
+        now = time.time()
+        os.utime(code, (now + 1, now + 1))
+        result = self.request("review", session=session, input={})
+        self.assertEqual(result["parent"], "upstream/main")
+        self.assertEqual(set(result["files"]), {code.name, untracked.name, deleted.name})
+        self.assertEqual(result["selected"], code.name)
+        self.assertEqual(result["modified"], str(code))
+        baseline = Path(result["original"])
+        self.assertIn(parent[:8], baseline.name)
+        self.assertEqual(baseline.read_text(), "value = 'parent'\n")
+        self.assertEqual(baseline.stat().st_mode & 0o777, 0o400)
+        self.assertEqual(code.read_text(), "value = 'mercury commit plus live edits'\n")
+        new_diff = self.request("review", session=session, path=untracked.name, input={})
+        self.assertEqual(new_diff["modified"], str(untracked))
+        self.assertEqual(Path(new_diff["original"]).read_bytes(), b"")
+        deletion = self.request("review", session=session, path=deleted.name, input={})
+        self.assertEqual(Path(deletion["original"]).read_text(), "value = 'obsolete'\n")
+        self.assertEqual(Path(deletion["modified"]).read_bytes(), b"")
+        self.assertFalse(deleted.exists())
 
     def test_transcript_is_bound_to_project_and_launch(self):
         day = datetime.now(timezone.utc).strftime("%Y/%m/%Y-%m-%d.ndjson")
