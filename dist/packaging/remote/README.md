@@ -4,30 +4,26 @@ A standalone macOS and iPhone app for existing Mercury sessions. Each Mercury ho
 
 ## Set up each Mercury host
 
-Run the relay as the same OS account that owns the Mercury tmux server. It needs Python 3.9+ and tmux. For a custom tmux server, pass `--socket /absolute/path/to/socket`. Start Mercury normally on the host.
+Run the relay as the same OS account that owns the Mercury tmux server. It needs Python 3.9+, tmux, and Tailscale 1.104.4 or newer for Serve with a Unix socket. For a custom tmux server, pass `--socket /absolute/path/to/socket`. Start Mercury normally on the host. [Tailscale Serve setup](https://tailscale.com/docs/features/tailscale-serve) · [Tailscale release requirement](https://tailscale.com/security-bulletins#ts-2026-016)
 
 From this branch of the Mercury checkout:
 
 ```sh
-mkdir -p ~/.config/mercury-remote
-chmod 700 ~/.config/mercury-remote
-test -e ~/.config/mercury-remote/token || (
-  umask 077
-  python3 -c 'import secrets; print(secrets.token_urlsafe(36))' > ~/.config/mercury-remote/token
-)
-python3 -B dist/packaging/remote/relay.py --token-file ~/.config/mercury-remote/token
+install -d -m 700 ~/.config/mercury-remote
+python3 -B dist/packaging/remote/relay.py \
+  --listen-unix ~/.config/mercury-remote/relay.sock
 ```
 
-Keep the relay running in a terminal, a dedicated tmux session, or a user service. In a second terminal, check your Serve configuration. The app uses port 8444 by default when you enter a short device name:
+Keep the relay running in a terminal, a dedicated tmux session, or a user service. In a second terminal, point Tailscale Serve at the private socket. The app uses port 8444 by default for device names.
 
 ```sh
+sudo tailscale serve --bg --https=8444 "unix:$HOME/.config/mercury-remote/relay.sock"
 tailscale serve status
-tailscale serve --bg --https=8444 http://127.0.0.1:8787
 ```
 
-In **Hosts**, enter the device name (for example, `spark1`) and the contents of the token file. The app uses MagicDNS to find the full name for HTTPS. If port 8444 is already in use, choose a free port and enter it with the device name, for example `spark1:8445`. You can always paste the full URL printed by Serve. The relay listens on loopback. Use tailnet policy to grant the intended devices access to the Serve port and keep the endpoint on Serve. Treat the relay token like terminal access to that host's Mercury panes. [Tailscale Serve documentation](https://tailscale.com/docs/reference/tailscale-cli/serve) · [MagicDNS documentation](https://tailscale.com/docs/features/magicdns)
+Connect Tailscale on the Mac or iPhone. In **Hosts**, enter the device name and select **Connect host**. The app uses MagicDNS to find the full HTTPS address. If port 8444 is already in use, choose a free port and include it with the name, for example `mercury-host:8445`. You can also enter the full HTTPS address printed by Serve. [MagicDNS documentation](https://tailscale.com/docs/features/magicdns)
 
-The Mac app remembers verified tokens in `~/Library/Application Support/Mercury Remote/relay-tokens.json`. The directory and file are private to your macOS user. The iPhone app uses Keychain. Removing a host removes its saved token.
+Serve authenticates the connecting Tailscale account. Access to the Serve port grants that account access to read Mercury sessions and send terminal input. Use tailnet grants or ACLs to control who can reach that port. For a host-level restriction, pass `--tailscale-user` with the exact login once per allowed account. Tagged clients without a user identity cannot connect. To migrate an older relay, use the private socket setup above and update the Apple app. [Tailscale Serve identity headers](https://tailscale.com/docs/features/tailscale-serve#identity-headers) · [Tailnet access controls](https://tailscale.com/docs/features/access-control)
 
 The **Assets** drawer shows the session collaboration directory's `artifacts/` subfolder when present. To include an additional output directory, add a flag such as `--assets mercury-example=/absolute/path/to/output` when starting the relay. Repeat the flag for additional directories or sessions. Hidden entries and symlinks are excluded. Files up to 16 MB open using the OS Quick Look preview for supported formats.
 
@@ -60,7 +56,7 @@ Connect the Mac or iPhone to the same tailnet as the host before adding it in th
 
 ## Edit and review changes in VS Code
 
-Install VS Code's Remote–SSH extension on the Mac and configure the SSH alias for the host, such as `spark1`. **VS Code** in Mercury Remote opens the attached project's live directory over SSH. During registration it opens the Mercury workspace. You can edit the remote files directly in that window. [VS Code Remote–SSH](https://code.visualstudio.com/docs/remote/ssh)
+Install VS Code's Remote–SSH extension on the Mac and configure the SSH alias for the host, such as `mercury-host`. **VS Code** in Mercury Remote opens the attached project's live directory over SSH. During registration it opens the Mercury workspace. You can edit the remote files directly in that window. [VS Code Remote–SSH](https://code.visualstudio.com/docs/remote/ssh)
 
 In the connected VS Code window, run **Extensions: Install from VSIX…** and select `vscode/mercury-live-diffs.vsix` from this directory. Install **Mercury Live Diffs** on the SSH host when VS Code offers a location. Use **Mercury Remote: Show Editable Diff for Active File** in the Command Palette to compare Git HEAD with the live file. Enable **Mercury Remote: Toggle Auto-Open Diffs** to open one preview after each burst of external text-file changes in that workspace. For a batch that touches several files, use Source Control to review the other files. The right side of each diff is editable. The watcher observes filesystem changes in the workspace, including edits from agents and other tools.
 

@@ -2,6 +2,7 @@
 """Local HTTPS reverse-proxy backend for already-running Mercury tmux sessions."""
 
 import argparse
+import fcntl
 import hashlib
 import hmac
 import json
@@ -14,6 +15,7 @@ import uuid
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import ThreadingMixIn, UnixStreamServer
 from urllib.parse import parse_qs, urlsplit
 
 from transcript import Transcript
@@ -374,13 +376,25 @@ class Handler(BaseHTTPRequestHandler):
         # Keep host-local file names, session IDs and query values out of logs.
         pass
 
-    def dispatch(self, method):
-        relay = self.server.mercury
-        try:
+    def address_string(self):
+        return self.client_address[0] if isinstance(self.client_address, tuple) else "local proxy"
+
+    def authorize(self):
+        if self.server.tailscale_users is not None:
+            logins = self.headers.get_all("Tailscale-User-Login", [])
+            allowed = self.server.tailscale_users
+            if len(logins) != 1 or not logins[0].strip() or (allowed and logins[0] not in allowed):
+                raise RelayError(403, "Sign into Tailscale with an account authorized on this Mercury host")
+        else:
             expected = b"Bearer " + self.server.token
             provided = self.headers.get("Authorization", "").encode("utf-8")
             if not hmac.compare_digest(provided, expected):
                 raise RelayError(401, "Check the host access token")
+
+    def dispatch(self, method):
+        relay = self.server.mercury
+        try:
+            self.authorize()
             url = urlsplit(self.path)
             query = parse_qs(url.query, max_num_fields=8)
             def value(name):
@@ -400,6 +414,11 @@ class Handler(BaseHTTPRequestHandler):
                     session, value("history") == "1", value("pane"), value("reflow")
                 ))
             elif route == ("POST", "/v1/input"):
+                if self.server.tailscale_users is not None and (
+                    self.headers.get("Origin") is not None or
+                    self.headers.get_content_type() != "application/json"
+                ):
+                    raise RelayError(403, "Send terminal input from Mercury Remote")
                 size = int(self.headers.get("Content-Length", "0"))
                 if not 0 < size <= 65536:
                     raise RelayError(400, "Invalid input size")
@@ -420,24 +439,67 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
 
+class ThreadingUnixServer(ThreadingMixIn, UnixStreamServer):
+    daemon_threads = True
+
+
+@contextmanager
+def private_listener(path):
+    # A private directory prevents ordinary local users from bypassing Serve and setting their own identity.
+    parent = path.parent.lstat()
+    if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid() or parent.st_mode & 0o077:
+        raise ValueError("the listen socket must be in a private (0700) directory owned by this user")
+    with (path.parent / (path.name + ".lock")).open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("the Mercury relay is already listening on this socket") from None
+        try:
+            old_socket = path.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISSOCK(old_socket.st_mode) or old_socket.st_uid != os.getuid():
+                raise ValueError("the listen socket path already exists and is not an owned socket")
+            path.unlink()
+        try:
+            with ThreadingUnixServer(str(path), Handler) as server:
+                path.chmod(0o600)
+                yield server
+        finally:
+            path.unlink(missing_ok=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--socket", help="optional absolute tmux socket path")
-    parser.add_argument("--token-file", type=Path, required=True)
+    auth = parser.add_mutually_exclusive_group(required=True)
+    auth.add_argument("--listen-unix", type=Path, help="private Unix socket for Tailscale Serve")
+    auth.add_argument("--token-file", type=Path, help="legacy loopback relay sign-in")
+    parser.add_argument("--tailscale-user", action="append", default=[],
+                        help="optionally restrict Serve to this Tailscale login (repeat for additional accounts)")
     parser.add_argument("--audit-store", type=Path, default=os.environ.get(
         "MERCURY_AUDIT_STORE", str(Path.home() / ".local/share/mercury/audit")
     ))
     parser.add_argument("--assets", action="append", default=[], metavar="SESSION=/DIRECTORY")
     args = parser.parse_args()
+    if args.listen_unix and not args.listen_unix.is_absolute():
+        parser.error("--listen-unix expects an absolute socket path")
+    if args.tailscale_user and not args.listen_unix:
+        parser.error("--tailscale-user requires --listen-unix")
+    if any(not user.strip() or user != user.strip() for user in args.tailscale_user):
+        parser.error("--tailscale-user expects an exact Tailscale login")
     try:
-        with args.token_file.open("rb") as handle:
-            info = os.fstat(handle.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.getuid():
-                parser.error("the token file must be a private (0600) regular file owned by this user")
-            token = handle.read(256).strip()
-        if not re.fullmatch(rb"[A-Za-z0-9_+/=-]{32,128}", token):
-            parser.error("the token file must contain a 32–128 character random token")
+        token = None
+        if args.token_file:
+            with args.token_file.open("rb") as handle:
+                info = os.fstat(handle.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.getuid():
+                    parser.error("the token file must be a private (0600) regular file owned by this user")
+                token = handle.read(256).strip()
+            if not re.fullmatch(rb"[A-Za-z0-9_+/=-]{32,128}", token):
+                parser.error("the token file must contain a 32–128 character random token")
         exports = {}
         for mapping in args.assets:
             name, equals, path = mapping.partition("=")
@@ -447,13 +509,17 @@ def main():
             if not root.is_dir() or root.parent == root:
                 parser.error("--assets must point at a specific existing directory")
             exports.setdefault(name, []).append(root)
-    except OSError as error:
+        listener = (private_listener(args.listen_unix) if args.listen_unix else
+                    ThreadingHTTPServer(("127.0.0.1", args.port), Handler))
+        with listener as server:
+            server.mercury = Mercury(args.socket, exports, args.audit_store)
+            server.tailscale_users = frozenset(args.tailscale_user) if args.listen_unix else None
+            server.token = token
+            endpoint = f"unix:{args.listen_unix}" if args.listen_unix else f"http://127.0.0.1:{server.server_port}"
+            print(f"Mercury Remote listening on {endpoint}", flush=True)
+            server.serve_forever()
+    except (OSError, ValueError) as error:
         parser.error(str(error))
-    with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
-        server.mercury = Mercury(args.socket, exports, args.audit_store)
-        server.token = token
-        print(f"Mercury Remote listening on http://127.0.0.1:{server.server_port}", flush=True)
-        server.serve_forever()
 
 
 if __name__ == "__main__":

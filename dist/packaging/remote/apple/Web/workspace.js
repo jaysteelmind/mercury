@@ -84,9 +84,8 @@ function notice(error) {
 async function syncHosts() {
   const hosts = await invoke("hosts");
   const addresses = new Set(hosts.map(({ address }) => address));
-  for (const { address, needsToken } of hosts) {
-    if (hostState.get(address)?.needsToken === needsToken) continue;
-    hostState.set(address, { needsToken, sessions: [], status: needsToken ? "Access token required" : "Connecting…" });
+  for (const { address } of hosts) {
+    if (!hostState.has(address)) hostState.set(address, { sessions: [], status: "Connecting…" });
   }
   for (const address of hostState.keys()) if (!addresses.has(address)) hostState.delete(address);
 }
@@ -96,7 +95,6 @@ async function scan() {
   try {
     await syncHosts();
     await Promise.all([...hostState].map(async ([host, model]) => {
-      if (model.needsToken) return;
       try {
         const { sessions } = await invoke("sessions", { host });
         model.sessions = sessions;
@@ -118,7 +116,7 @@ async function scan() {
 }
 function renderHosts() {
   const list = el("host-list");
-  const signature = JSON.stringify([...hostState].map(([host, model]) => [host, model.status, model.needsToken]));
+  const signature = JSON.stringify([...hostState].map(([host, model]) => [host, model.status]));
   if (list.dataset.signature === signature) return;
   list.dataset.signature = signature;
   list.replaceChildren();
@@ -127,7 +125,6 @@ function renderHosts() {
     const text = create("div");
     text.append(create("strong", "", new URL(host).host), create("small", "", model.status));
     row.append(symbol("server"), text);
-    if (model.needsToken) row.append(button("Connect", null, () => showHosts(host), "button"));
     row.append(
       button("Remove " + shortHost(host), "close", async () => {
         try {
@@ -171,14 +168,12 @@ function renderSessions() {
   el("workspace").hidden = !selected;
   el("assets-toggle").disabled = !selected;
   if (!selected) {
-    const online = [...hostState.values()].some(model => !model.needsToken && !model.offline && model.status !== "Connecting…");
-    const saved = lockedHost();
-    el("empty-hosts").lastElementChild.textContent = saved ? "Connect host" : "Add host";
+    const online = [...hostState.values()].some(model => !model.offline && model.status !== "Connecting…");
     el("empty-title").textContent = !hostState.size ? "Connect to Mercury" :
-      online ? "No Mercury sessions" : saved ? "Connect to Mercury" : "Waiting for Mercury";
+      online ? "No Mercury sessions" : "Waiting for Mercury";
     el("empty-message").textContent = !hostState.size ? "Add a Mercury host using its Tailscale name." :
       online ? "Start Mercury on a connected host. Sessions appear here automatically." :
-        saved ? "Enter the access token for your saved host." : "Check the host and relay in Hosts.";
+        "Check Tailscale and the connection details in Hosts.";
     setConnection(online ? "Connected" : hostState.size ? "Waiting" : "Disconnected",
       online ? "online" : hostState.size ? "warning" : "");
   }
@@ -973,25 +968,14 @@ async function loadAssets(path = assetPath) {
   }
 }
 
-function lockedHost() {
-  return [...hostState].find(([, model]) => model.needsToken)?.[0];
-}
-function showHosts(host) {
+function showHosts() {
   if (!el("hosts-dialog").open) el("hosts-dialog").showModal();
-  if (host) {
-    el("address").value = host;
-    el("token").value = "";
-    displayError("host-error", null);
-    el("token").focus();
-  } else el("address").focus();
+  el("address").focus();
 }
 el("hosts-close").onclick = () => el("hosts-dialog").close();
-el("hosts-dialog").addEventListener("close", () => {
-  el("token").value = "";
-  displayError("host-error", null);
-});
-el("hosts-toggle").onclick = () => showHosts();
-el("empty-hosts").onclick = () => showHosts(lockedHost());
+el("hosts-dialog").addEventListener("close", () => displayError("host-error", null));
+el("hosts-toggle").onclick = showHosts;
+el("empty-hosts").onclick = showHosts;
 el("assets-toggle").onclick = () => setAssets(!assetsOpen);
 el("assets-close").onclick = () => setAssets(false);
 el("assets-refresh").onclick = () => loadAssets();
@@ -1049,7 +1033,7 @@ el("host-form").onsubmit = async event => {
   button.disabled = true;
   displayError("host-error", null);
   try {
-    await invoke("save", { host: el("address").value, token: el("token").value });
+    await invoke("save", { host: el("address").value });
     event.target.reset();
     el("hosts-dialog").close();
     await syncHosts();
@@ -1079,7 +1063,7 @@ async function start() {
     await syncHosts();
     renderHosts();
     renderSessions();
-    if ([...hostState.values()].every(model => model.needsToken)) showHosts(lockedHost());
+    if (hostState.size === 0) showHosts();
     await scan();
   } catch (error) { el("empty-message").textContent = error.message ?? String(error); }
 }

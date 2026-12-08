@@ -4,7 +4,6 @@ import QuickLook
 #if os(macOS)
 import AppKit
 #else
-import Security
 import UIKit
 #endif
 import SwiftUI
@@ -58,53 +57,6 @@ private struct RemoteError: LocalizedError {
 }
 
 #if os(macOS)
-private enum MacTokenStore {
-    private static func isPrivate(_ url: URL, type: mode_t) throws -> Bool {
-        var info = stat()
-        if lstat(url.path, &info) != 0 {
-            if errno == ENOENT { return false }
-            throw RemoteError("Could not inspect the local relay token storage.")
-        }
-        guard info.st_uid == getuid(), (info.st_mode & mode_t(S_IFMT)) == type,
-              (info.st_mode & 0o077) == 0 else {
-            throw RemoteError("The local relay token storage must be private to your Mac user.")
-        }
-        return true
-    }
-
-    private static func location(create: Bool) throws -> URL? {
-        let files = FileManager.default
-        let base = try files.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                 appropriateFor: nil, create: create)
-        let directory = base.appendingPathComponent("Mercury Remote", isDirectory: true)
-        let directoryExists = try isPrivate(directory, type: mode_t(S_IFDIR))
-        if !directoryExists {
-            guard create else { return nil }
-            try files.createDirectory(at: directory, withIntermediateDirectories: false,
-                                      attributes: [.posixPermissions: 0o700])
-        }
-        return directory.appendingPathComponent("relay-tokens.json")
-    }
-
-    static func read() throws -> [String: String] {
-        guard let file = try location(create: false), try isPrivate(file, type: mode_t(S_IFREG)) else { return [:] }
-        return try JSONDecoder().decode([String: String].self, from: Data(contentsOf: file))
-    }
-
-    static func write(_ tokens: [String: String]) throws {
-        guard let file = try location(create: true) else {
-            throw RemoteError("Could not open the local relay token storage.")
-        }
-        _ = try isPrivate(file, type: mode_t(S_IFREG))
-        let temporary = file.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: temporary) }
-        try JSONEncoder().encode(tokens).write(to: temporary, options: .withoutOverwriting)
-        guard chmod(temporary.path, 0o600) == 0, rename(temporary.path, file.path) == 0 else {
-            throw RemoteError("Could not save the local relay token.")
-        }
-    }
-}
-
 private struct PanelLocation {
     let host: String
     let session: String
@@ -194,7 +146,6 @@ private final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
 @MainActor
 private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelegate {
     #if os(macOS)
-    private static var savedTokens = (try? MacTokenStore.read()) ?? [:]
     private var paneWindows: [String: PaneWindow] = [:]
     fileprivate weak var paneWindow: PaneWindow?
     private weak var workspaceView: WKWebView?
@@ -331,23 +282,15 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         if action == "pasteText" { return NSPasteboard.general.string(forType: .string) ?? "" }
         #endif
         if action == "hosts" {
-            return hosts.map { host -> [String: Any] in
-                #if os(macOS)
-                return ["address": host, "needsToken": Self.savedTokens[host] == nil]
-                #else
-                return ["address": host, "needsToken": false]
-                #endif
-            }
+            return hosts.map { ["address": $0] }
         }
         if action == "save" {
-            let token = (payload["token"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard token.range(of: #"^[A-Za-z0-9_+/=-]{32,128}$"#, options: .regularExpression) != nil else {
-                throw RemoteError("Enter the access token from the Mercury host.")
-            }
             let host = try await normalize(payload["host"] as? String ?? "")
-            let data = try await request("sessions", host, token, [:])
-            _ = try JSONSerialization.jsonObject(with: data)
-            try store(token, for: host)
+            let data = try await request("sessions", host, [:])
+            guard let response = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  response["sessions"] is [[String: Any]] else {
+                throw RemoteError("This address did not return a Mercury session list.")
+            }
             if !hosts.contains(host) { hosts += [host] }
             return host
         }
@@ -405,11 +348,10 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         }
         #endif
         if action == "remove" {
-            try forgetToken(for: host)
             hosts.removeAll { $0 == host }
             return true
         }
-        let data = try await request(action == "preview" ? "file" : action, host, try token(for: host), payload)
+        let data = try await request(action == "preview" ? "file" : action, host, payload)
         if action == "preview" {
             guard let path = payload["path"] as? String, let name = path.split(separator: "/").last,
                   !name.hasPrefix("."), data.count <= 16 * 1024 * 1024 else {
@@ -451,7 +393,8 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
 
     private func normalize(_ address: String) async throws -> String {
         let address = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        let raw = address.contains("://") ? address : "https://" + address
+        let hasScheme = address.contains("://")
+        let raw = hasScheme ? address : "https://" + address
         guard var url = URLComponents(string: raw), url.scheme?.lowercased() == "https",
               let host = url.host?.lowercased(), !host.isEmpty,
               url.user == nil, url.password == nil, url.fragment == nil, url.query == nil,
@@ -462,6 +405,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         url.path = ""
         if host.hasSuffix(".ts.net") {
             url.host = host
+            if url.port == nil && !hasScheme { url.port = 8444 }
         } else {
             guard host.range(of: #"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"#,
                              options: .regularExpression) != nil else {
@@ -491,8 +435,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         return endpoint.absoluteString
     }
 
-    private func request(_ route: String, _ host: String, _ token: String,
-                         _ payload: [String: Any]) async throws -> Data {
+    private func request(_ route: String, _ host: String, _ payload: [String: Any]) async throws -> Data {
         guard ["sessions", "snapshot", "input", "assets", "file"].contains(route),
               var url = URLComponents(string: host) else {
             throw RemoteError("Unknown Mercury Remote request.")
@@ -504,7 +447,6 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let endpoint = url.url else { throw RemoteError("Invalid host address.") }
         var request = URLRequest(url: endpoint)
-        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         if route == "input", let input = payload["input"] {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -512,71 +454,14 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         }
         let (data, response) = try await network.data(for: request)
         guard let response = response as? HTTPURLResponse, response.statusCode == 200 else {
+            if (response as? HTTPURLResponse)?.statusCode == 401 {
+                throw RemoteError("This host needs to be upgraded to Tailscale sign-in.")
+            }
             let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: String]
             throw RemoteError(body?["error"] ?? "The relay did not accept the request. Check Tailscale Serve.")
         }
         return data
     }
-
-    #if os(macOS)
-    private func token(for host: String) throws -> String {
-        guard let token = Self.savedTokens[host] else {
-            throw RemoteError("Enter the host access token in Hosts.")
-        }
-        return token
-    }
-
-    private func store(_ token: String, for host: String) throws {
-        var tokens = Self.savedTokens
-        tokens[host] = token
-        try MacTokenStore.write(tokens)
-        Self.savedTokens = tokens
-    }
-
-    private func forgetToken(for host: String) throws {
-        var tokens = Self.savedTokens
-        guard tokens.removeValue(forKey: host) != nil else { return }
-        try MacTokenStore.write(tokens)
-        Self.savedTokens = tokens
-    }
-    #else
-    private func keychainQuery(_ host: String) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "com.4minds.mercuryremote",
-         kSecAttrAccount as String: host]
-    }
-
-    private func token(for host: String) throws -> String {
-        var query = keychainQuery(host)
-        query[kSecReturnData as String] = true
-        var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data, let token = String(data: data, encoding: .utf8) else {
-            throw RemoteError("Add this host again to refresh its Keychain token.")
-        }
-        return token
-    }
-
-    private func store(_ token: String, for host: String) throws {
-        var query = keychainQuery(host)
-        let value = [kSecValueData as String: Data(token.utf8)]
-        let updated = SecItemUpdate(query as CFDictionary, value as CFDictionary)
-        if updated == errSecSuccess { return }
-        guard updated == errSecItemNotFound else { throw RemoteError("Could not update the Keychain token.") }
-        query.merge(value) { _, latest in latest }
-        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        guard SecItemAdd(query as CFDictionary, nil) == errSecSuccess else {
-            throw RemoteError("Could not save the host token in Keychain.")
-        }
-    }
-
-    private func forgetToken(for host: String) throws {
-        let result = SecItemDelete(keychainQuery(host) as CFDictionary)
-        guard result == errSecSuccess || result == errSecItemNotFound else {
-            throw RemoteError("Could not remove this token from Keychain.")
-        }
-    }
-    #endif
 }
 
 @MainActor

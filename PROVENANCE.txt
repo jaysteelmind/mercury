@@ -1,11 +1,11 @@
 protocol_version: 1
 provenance_format: 2
-version: v5.6.3.11
-inventory_hash: fa0ce27d41e16df79080387c67cd87d67e5b115daeaa8d130f81e76a8ced578c
+version: v5.6.3.12
+inventory_hash: 596699f1d64963d63c980d2c41ab4cd4f47e8204a4afab547ffb2691ccab895c
 furniture_hash: 451c738d4d5d5e598df49a71efa5f5f4d7fb8a6fef6dddf73ad54365060e6c47
-export_hash: af79e053683b1b0ccaf65ffc9dc0a040b0f7275fc47272da9231e6ac9b11e16d
+export_hash: f0eda5884e7ca539db204af72aeebe5168b3df74c9117fd65bee2061dc5d110a
 files: 296
-built_utc: 2026-12-08T01:22:36Z
+built_utc: 2026-12-08T01:52:46Z
 built_from: none
 state_schema: 1
 trust: integrity-only (unsigned)

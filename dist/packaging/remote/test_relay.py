@@ -2,11 +2,13 @@
 
 import gzip
 import json
+from http.client import HTTPConnection
 from pathlib import Path
 from datetime import datetime, timezone
 import re
 import secrets
 import shlex
+import socket
 import subprocess
 import sys
 import tempfile
@@ -15,6 +17,17 @@ import unittest
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+
+
+class UnixConnection(HTTPConnection):
+    def __init__(self, path):
+        super().__init__("localhost", timeout=5)
+        self.path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.path)
 
 
 class RelayTest(unittest.TestCase):
@@ -78,9 +91,11 @@ class RelayTest(unittest.TestCase):
             self.tmux("select-pane", "-t", ident, "-T", title)
         return pane
 
-    def request(self, route, *, token=True, input=None, **query):
+    def request(self, route, *, token=True, input=None, headers=None, **query):
         address = "http://127.0.0.1:" + str(self.port) + "/v1/" + route + "?" + urlencode(query)
-        headers = {"Authorization": "Bearer " + self.token} if token else {}
+        headers = dict(headers or {})
+        if token:
+            headers["Authorization"] = "Bearer " + self.token
         body = json.dumps(input).encode() if input is not None else None
         with urlopen(Request(address, data=body, headers=headers), timeout=5) as response:
             if route == "file":
@@ -89,7 +104,7 @@ class RelayTest(unittest.TestCase):
 
     def test_sessions_and_pane_input(self):
         with self.assertRaises(HTTPError) as blocked:
-            self.request("sessions", token=False)
+            self.request("sessions", token=False, headers={"Tailscale-User-Login": "owner@example.org"})
         self.assertEqual(blocked.exception.code, 401)
         sessions = {record["name"]: record["id"] for record in self.request("sessions")["sessions"]}
         self.assertEqual(set(sessions), {"mercury-alpha", "mercury-beta"})
@@ -118,6 +133,61 @@ class RelayTest(unittest.TestCase):
         with self.assertRaises(HTTPError) as expired:
             self.request("snapshot", session=alpha)
         self.assertEqual(expired.exception.code, 404)
+
+    def test_tailscale_identity_requires_an_allowed_login_on_a_private_socket(self):
+        listener = self.root / "relay.sock"
+        login = "owner@example.org"
+        command = [
+            sys.executable, "-B", str(Path(__file__).with_name("relay.py")),
+            "--socket", str(self.root / "tmux"), "--audit-store", str(self.audit),
+        ]
+
+        def start_identity_relay(path, *options):
+            process = subprocess.Popen([*command, "--listen-unix", str(path), *options],
+                                       stdout=subprocess.PIPE, text=True)
+            self.addCleanup(self.stop_relay, process)
+            self.assertIn("listening on unix:", process.stdout.readline())
+
+        start_identity_relay(listener, "--tailscale-user", login)
+        self.assertEqual(listener.stat().st_mode & 0o777, 0o600)
+        duplicate = subprocess.run([*command, "--listen-unix", str(listener)],
+                                   capture_output=True, text=True, timeout=5)
+        self.assertIn("already listening on this socket", duplicate.stderr)
+
+        def exchange(method, route, headers, body=None, *, path=listener):
+            connection = UnixConnection(str(path))
+            connection.request(method, "/v1/" + route, body=body, headers=headers)
+            response = connection.getresponse()
+            with response:
+                return response.status, json.load(response)
+
+        headers = {"Tailscale-User-Login": login}
+        self.assertEqual(exchange("GET", "sessions", {})[0], 403)
+        self.assertEqual(exchange("GET", "sessions", {"Tailscale-User-Login": "other@example.org"})[0], 403)
+        self.assertEqual(exchange("GET", "sessions", {"Authorization": "Bearer " + self.token})[0], 403)
+        result, data = exchange("GET", "sessions", headers)
+        self.assertEqual(result, 200)
+        alpha = next(session["id"] for session in data["sessions"] if session["name"] == "mercury-alpha")
+        route = "input?" + urlencode({"session": alpha, "pane": self.first})
+        body = json.dumps({"text": "Test from Tailscale", "enter": True})
+        self.assertEqual(exchange("POST", route, {**headers, "Content-Type": "text/plain"}, body)[0], 403)
+        self.assertEqual(exchange("POST", route, {
+            **headers, "Content-Type": "application/json", "Origin": "https://other.example.org",
+        }, body)[0], 403)
+        self.assertEqual(exchange("POST", route, {**headers, "Content-Type": "application/json"}, body)[0], 200)
+
+        public = self.root / "shared"
+        public.mkdir()
+        public.chmod(0o755)
+        unsafe = subprocess.run([*command, "--listen-unix", str(public / "relay.sock")],
+                                capture_output=True, text=True, timeout=5)
+        self.assertIn("must be in a private", unsafe.stderr)
+
+        generic = self.root / "generic.sock"
+        start_identity_relay(generic)
+        for user in (login, "another-tailnet-user@example.org"):
+            self.assertEqual(exchange("GET", "sessions", {"Tailscale-User-Login": user}, path=generic)[0], 200)
+        self.assertEqual(exchange("GET", "sessions", {}, path=generic)[0], 403)
 
     def test_reflow_preserves_logical_lines_and_cursor(self):
         sessions = {record["name"]: record["id"] for record in self.request("sessions")["sessions"]}
