@@ -17,7 +17,7 @@
     </details>
     <div class="connection" id="connection"><i></i><span>Disconnected</span></div>
     <div class="top-actions">
-      <button id="font-toggle" type="button" class="button" title="Choose font" aria-label="Choose font"><span data-icon="font"></span></button>
+      <button id="font-toggle" type="button" class="button" title="Display settings" aria-label="Display settings"><span data-icon="font"></span><span>Display</span></button>
       <button id="open-code" type="button" class="button" title="Compare session code with the parent repository in VS Code" aria-label="VS Code" hidden><span data-icon="code"></span><span>VS Code</span></button>
       <details id="code-files-picker" hidden>
         <summary class="button" title="Changed files" aria-label="Changed files"><span data-icon="file"></span><span>Changes</span></summary>
@@ -69,12 +69,19 @@
     </section>
   </main>
   <dialog id="font-dialog" aria-labelledby="font-title">
-    <div class="dialog-head"><div><h1 id="font-title">Font</h1></div>
-      <button id="font-close" type="button" class="icon-button" aria-label="Close font settings"><span data-icon="close"></span></button>
+    <div class="dialog-head"><div><h1 id="font-title">Display</h1><p>These settings apply to all panes and windows.</p></div>
+      <button id="font-close" type="button" class="icon-button" aria-label="Close display settings"><span data-icon="close"></span></button>
     </div>
     <form>
+      <label for="output-mode">Pane view</label>
+      <select id="output-mode">
+        <option value="conversation">Conversation</option>
+        <option value="terminal">Terminal</option>
+      </select>
       <label for="font-face">Font family</label>
       <select id="font-face"><option value="">System default</option></select>
+      <label for="font-size">Text size</label>
+      <select id="font-size"></select>
       <p id="font-error" role="alert" hidden></p>
     </form>
   </dialog>
@@ -96,7 +103,7 @@
       <button type="button" id="input-close" class="icon-button" aria-label="Close input"><span data-icon="close"></span></button>
     </div>
     <form id="input-form">
-      <label for="input-text">Terminal input</label>
+      <label id="input-label" for="input-text">Terminal input</label>
       <textarea id="input-text" rows="4" maxlength="8192" autocapitalize="none" spellcheck="false" required></textarea>
       <div class="input-actions">
         <button id="input-stop" class="button stop-button" type="button">Stop</button>

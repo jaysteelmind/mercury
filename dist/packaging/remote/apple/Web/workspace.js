@@ -67,7 +67,8 @@ const hostState = new Map();
 const paneNodes = new Map();
 const preferences = new Map();
 let selected, activePane, metadata, layoutSignature, assetPath = "", assetsOpen = false;
-let detachedPanel, reviewLocation, chosenFont = "";
+let detachedPanel, reviewLocation;
+let display = { mode: "conversation", font: "", fontSize: spatial() ? 17 : 14, revision: -1 };
 let scanRunning = false, snapshotRunning = false, pendingSnapshot = false, fileTicket = 0;
 let noticeTimer;
 
@@ -257,6 +258,7 @@ async function refresh() {
     setConnection("Reconnecting", "warning");
     for (const view of paneNodes.values()) {
       view.screen.setAttribute("aria-disabled", "true");
+      for (const control of view.keys.children) control.disabled = true;
       if (singlePane()) {
         view.draft.disabled = true;
         view.stop.disabled = true;
@@ -304,11 +306,10 @@ function openSpatialPane(pane, session = selected) {
   return invoke("openSpatialWindow", { ...panelAddress(pane, session), scene });
 }
 function paneState(view) {
-  return { draft: view.draft.value, terminal: !!view.forceTerminal, scrollback: usesScrollback(view.pane) };
+  return { draft: view.draft.value, scrollback: usesScrollback(view.pane) };
 }
 function restorePaneState(view, state) {
   if (!state) return;
-  view.forceTerminal = !!state.terminal;
   view.draft.value = state.draft ?? "";
   pref().history.set(view.pane.id, !!state.scrollback);
   updatePaneMode(view);
@@ -572,6 +573,7 @@ function makePane(pane) {
   const [label, icon] = agent(pane.role);
   const session = selected;
   const mobile = ios();
+  const dashboard = pane.role === "mercury-panel";
   const readOnly = mobile || (spatial() && icon !== "agent" && pane.role !== "terminal");
   const panel = create("section", "pane");
   if (singlePane()) panel.dataset.pane = pane.id;
@@ -676,64 +678,90 @@ function makePane(pane) {
   }, notice);
   const stop = button("Stop", null, () => stopPane(pane.id, pane.role, session).catch(notice), "button stop-button");
   composer.append(draft, stop);
-  const keys = create("div", "keys");
-  keys.append(button("Stop", null, () => stopPane(pane.id, pane.role, session).catch(notice), "stop-button"));
-  const controls = [["Esc", "Escape"], ["Tab", "Tab"], ["↑", "Up"], ["↓", "Down"], ["←", "Left"],
-    ["→", "Right"], ["PgUp", "PPage"], ["PgDn", "NPage"], ["⌫", "BSpace"], ["Enter", "Enter"], ["Ctrl+C", "C-c"], ["Ctrl+D", "C-d"]];
-  for (const [mark, key] of controls) keys.append(button(mark, null,
-    () => send(pane.id, { key }).catch(notice), ""));
-  const mode = button("Switch conversation or terminal view", "terminal", () => {
-    view.forceTerminal = !view.forceTerminal;
-    updatePaneMode(view);
-    syncDetachedState(view);
-  });
-  mode.hidden = true;
+  const keys = create("div", dashboard ? "keys status-controls" : "keys");
+  let newTask;
+  if (dashboard) {
+    keys.setAttribute("role", "group");
+    keys.setAttribute("aria-label", "Status controls");
+    const options = [
+      ["↑", "Previous row", { key: "Up" }], ["↓", "Next row", { key: "Down" }],
+      ["←", "Previous option", { key: "Left" }], ["→", "Next option", { key: "Right" }],
+      ["Apply", "Apply option (Y)", { text: "y" }], ["Esc", "Leave selection (Escape)", { key: "Escape" }],
+    ];
+    for (const [text, label, input] of options) {
+      const control = button(text, null, () => send(pane.id, input, session).catch(notice), "");
+      control.title = label;
+      control.setAttribute("aria-label", label);
+      keys.append(control);
+    }
+    newTask = button("New task", null, () => {
+      if (selected === session && metadata?.taskPane) showInput(metadata.taskPane.id, "", metadata.taskPane.role);
+    }, "new-task");
+    keys.append(newTask);
+  } else {
+    keys.append(button("Stop", null, () => stopPane(pane.id, pane.role, session).catch(notice), "stop-button"));
+    const controls = [["Esc", "Escape"], ["Tab", "Tab"], ["↑", "Up"], ["↓", "Down"], ["←", "Left"],
+      ["→", "Right"], ["PgUp", "PPage"], ["PgDn", "NPage"], ["⌫", "BSpace"], ["Enter", "Enter"], ["Ctrl+C", "C-c"], ["Ctrl+D", "C-d"]];
+    for (const [mark, key] of controls) keys.append(button(mark, null,
+      () => send(pane.id, { key }, session).catch(notice), ""));
+  }
   header.append(name, status);
   if (mobile) {
     panel.append(header, screen, transcript);
     if (icon === "agent") panel.append(composer);
+    if (dashboard) panel.append(keys);
   } else if (spatial()) {
     if (!detachedPanel) {
       header.append(button("Open " + label + " in a window", "detach", () => openSpatialPane(pane, session).catch(notice)));
+    } else {
+      header.append(button("Display settings", "font", showFontDialog));
     }
-    header.append(mode, copyArea);
+    header.append(copyArea);
     panel.append(header, screen, transcript);
     if (!readOnly) panel.append(composer);
+    if (dashboard) panel.append(keys);
   } else {
     if (detachedPanel) {
       const returnPane = hidden => invoke("redockSelf", { state: { ...paneState(view), hidden } }).catch(notice);
       header.append(button("Hide " + label, "hide", () => returnPane(true)),
         button("Redock " + label, "dock", () => returnPane(false)),
-        button("Choose font", "font", showFontDialog));
+        button("Display settings", "font", showFontDialog));
     } else {
       header.append(button("Hide " + label, "hide", () => setPaneHidden(pane, true)),
         button("Detach " + label + " to a new window", "detach", () => detachPane(pane)));
     }
-    header.append(mode, copyArea);
+    header.append(copyArea);
     panel.append(header, screen, transcript, keys, composer);
   }
-  const view = { pane, panel, status, screen, keys, transcript, composer, draft, mode, stop, readOnly };
+  const view = { pane, panel, status, screen, keys, transcript, composer, draft, stop, readOnly, newTask, viewScroll: new Map() };
   paneNodes.set(pane.id, view);
   if (!readOnly) bindHostScroll(view, pane.id, session);
   return panel;
 }
 
 function updatePaneMode(view) {
-  const conversation = view.hasMessages && !view.forceTerminal;
-  const opening = conversation && view.transcript.hidden;
+  const conversation = !!view.hasMessages && display.mode === "conversation";
+  const previous = view.transcript.hidden ? view.screen : view.transcript;
+  const next = conversation ? view.transcript : view.screen;
+  if (previous !== next && previous.isConnected) {
+    const following = previous.scrollHeight - previous.scrollTop - previous.clientHeight <= 12;
+    view.viewScroll.set(previous, following ? null : previous.scrollTop);
+  }
   view.transcript.hidden = !conversation;
   view.composer.hidden = !singlePane() && (!conversation || view.draft.disabled);
   view.screen.hidden = !!conversation;
   view.keys.hidden = !!conversation;
-  view.mode.hidden = !view.hasMessages;
-  view.mode.setAttribute("aria-pressed", String(!!conversation));
-  if (opening) view.transcript.scrollTop = view.transcript.scrollHeight;
+  if (previous !== next && next.isConnected) {
+    next.scrollTop = view.viewScroll.get(next) ?? next.scrollHeight;
+  }
 }
 
 function renderWorkspace(snapshot) {
   const { lead } = snapshot;
   const panes = detachedPanel ? snapshot.panes.filter(pane => pane.id === detachedPanel.pane) : snapshot.panes;
-  metadata = { ...snapshot, panes };
+  const taskRole = snapshot.taskAgent === undefined ? lead : snapshot.taskAgent;
+  const taskPane = snapshot.panes.find(pane => pane.role === taskRole && !pane.dead);
+  metadata = { ...snapshot, panes, taskPane };
   el("open-code").hidden = singlePane();
   el("open-review").hidden = !spatial() || !!detachedPanel || !snapshot.projectPath;
   el("arrange-panes").hidden = !spatial() || !!detachedPanel || panes.length < 2;
@@ -757,6 +785,10 @@ function renderWorkspace(snapshot) {
     view.draft.disabled = pane.dead || (ios() && pane.status !== "Running");
     view.stop.disabled = view.draft.disabled;
     for (const control of view.keys.children) control.disabled = pane.dead;
+    if (view.newTask) {
+      view.newTask.disabled = pane.dead || !taskPane;
+      view.newTask.title = taskPane ? "New task for " + agent(taskPane.role)[0] : "Assign a lead or active agent first";
+    }
     if ((singlePane() && pane.id !== activePane) || typeof pane.screen !== "string") continue;
     const history = usesScrollback(pane);
     const lines = pane.screen.replace(/\n$/, "").split("\n");
@@ -943,9 +975,12 @@ function send(pane, input, session = selected) {
   return request;
 }
 let inputTarget;
-function showInput(pane, initial = "") {
-  const role = metadata.panes.find(item => item.id === pane)?.role;
-  inputTarget = { pane, role, session: selected };
+function showInput(pane, initial = "", taskRole) {
+  const role = taskRole || metadata.panes.find(item => item.id === pane)?.role;
+  inputTarget = { pane, role, session: selected, task: !!taskRole };
+  el("input-title").textContent = taskRole ? "New task" : "Write to pane";
+  el("input-label").textContent = taskRole ? "Task instructions" : "Terminal input";
+  el("input-stop").hidden = !!taskRole;
   el("input-target").textContent = agent(role)[0] + " · " + selected.name;
   const input = el("input-text");
   input.value = initial;
@@ -959,6 +994,10 @@ const reportInputError = error => displayError("input-error", error);
 bindPrompt(el("input-form"), el("input-text"), async text => {
   const target = inputTarget;
   reportInputError(null);
+  if (target.task && (selected !== target.session || metadata?.taskPane?.id !== target.pane ||
+      el("connection").classList.contains("warning"))) {
+    throw new Error("The task recipient changed or disconnected. Reopen New task to check the current recipient.");
+  }
   await send(target.pane, { text, paste: true, enter: true }, target.session);
   if (inputTarget !== target) return false;
   if (el("input-text").value === text) el("input-dialog").close();
@@ -1031,12 +1070,37 @@ el("empty-hosts").onclick = showHosts;
 el("assets-toggle").onclick = () => setAssets(!assetsOpen);
 el("assets-close").onclick = () => setAssets(false);
 el("assets-refresh").onclick = () => loadAssets();
-window.mercuryFontChanged = font => {
-  chosenFont = font || "";
-  const style = document.documentElement.style;
-  if (chosenFont) style.setProperty("--chosen-font", JSON.stringify(chosenFont) + ", var(--system-font)");
-  else style.removeProperty("--chosen-font");
-  el("font-face").value = chosenFont;
+const sizeSelect = el("font-size");
+for (let size = 10; size <= 36; size++) sizeSelect.add(new Option(String(size)));
+
+function syncDisplayControls() {
+  el("font-face").value = display.font;
+  el("output-mode").value = display.mode;
+  sizeSelect.value = display.fontSize;
+}
+window.mercuryDisplayChanged = settings => {
+  if (settings.revision <= display.revision) return;
+  const changingMode = display.mode !== settings.mode;
+  const following = [];
+  if (!changingMode) {
+    for (const pane of paneNodes.values()) {
+      const output = pane.transcript.hidden ? pane.screen : pane.transcript;
+      if (output.isConnected && output.scrollHeight - output.scrollTop - output.clientHeight <= 12) {
+        following.push(output);
+      }
+    }
+  }
+  display = settings;
+  const root = document.documentElement;
+  root.dataset.outputMode = display.mode;
+  if (display.font) root.style.setProperty("--chosen-font", JSON.stringify(display.font));
+  else root.style.removeProperty("--chosen-font");
+  root.style.setProperty("--pane-size", display.fontSize + "px");
+  if (changingMode) {
+    for (const pane of paneNodes.values()) updatePaneMode(pane);
+  }
+  for (const output of following) output.scrollTop = output.scrollHeight;
+  syncDisplayControls();
 };
 async function showFontDialog() {
   const dialog = el("font-dialog");
@@ -1047,24 +1111,24 @@ async function showFontDialog() {
     const select = el("font-face");
     select.replaceChildren(new Option("System default", ""), ...fonts.sort((a, b) => a.localeCompare(b))
       .map(font => new Option(font, font)));
-    select.value = chosenFont;
-    select.focus();
+    syncDisplayControls();
   } catch (error) { displayError("font-error", error); }
 }
 el("font-toggle").onclick = showFontDialog;
 el("font-close").onclick = () => el("font-dialog").close();
 el("font-dialog").querySelector("form").onsubmit = event => event.preventDefault();
-el("font-face").onchange = async event => {
+async function setDisplay(setting, value) {
   displayError("font-error", null);
   try {
-    const font = event.target.value;
-    await invoke("setFont", { font });
-    window.mercuryFontChanged(font);
+    window.mercuryDisplayChanged(await invoke("setDisplay", { setting, value }));
   } catch (error) {
-    event.target.value = chosenFont;
+    syncDisplayControls();
     displayError("font-error", error);
   }
-};
+}
+el("output-mode").onchange = event => setDisplay("mode", event.target.value);
+el("font-face").onchange = event => setDisplay("font", event.target.value);
+sizeSelect.onchange = event => setDisplay("fontSize", Number(event.target.value));
 async function openCodeReview(path) {
   if (!selected || !metadata) return;
   const session = selected, control = el("open-code");
@@ -1200,7 +1264,7 @@ el("host-form").onsubmit = async event => {
 async function start() {
   try {
     const settings = await invoke("workspaceSettings");
-    window.mercuryFontChanged(settings.font);
+    window.mercuryDisplayChanged(settings.display);
     if (spatial() && settings.review) {
       reviewLocation = settings.review;
       document.documentElement.dataset.review = "true";

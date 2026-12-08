@@ -112,6 +112,7 @@ class RelayTest(unittest.TestCase):
         alpha = sessions["mercury-alpha"]
         response = self.request("snapshot", session=alpha)
         self.assertEqual(response["lead"], "claude-code")
+        self.assertEqual(response["taskAgent"], "claude-code")
         self.assertEqual([pane["role"] for pane in response["panes"]],
                          ["claude-code", "symi", "mercury-panel", "mercury-live"])
         self.tmux("select-pane", "-t", response["panes"][1]["id"], "-T", "A custom title")
@@ -134,6 +135,17 @@ class RelayTest(unittest.TestCase):
         with self.assertRaises(HTTPError) as expired:
             self.request("snapshot", session=alpha)
         self.assertEqual(expired.exception.code, 404)
+
+    def test_status_task_recipient_uses_single_mode_agent(self):
+        team = self.collab / "state" / "team.json"
+        team.write_text('{"lead":"claude-code","work_mode":"single","active_agent":"symi"}')
+        session = next(record["id"] for record in self.request("sessions")["sessions"]
+                       if record["name"] == "mercury-alpha")
+        fresh = self.request("snapshot", session=session)
+        status = next(pane["id"] for pane in fresh["panes"] if pane["role"] == "mercury-panel")
+        snapshot = self.request("snapshot", session=session, pane=status)
+        self.assertEqual(snapshot["lead"], "claude-code")
+        self.assertEqual(snapshot["taskAgent"], "symi")
 
     def test_tailscale_identity_requires_an_allowed_login_on_a_private_socket(self):
         listener = self.root / "relay.sock"

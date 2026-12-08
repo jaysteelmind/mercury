@@ -49,17 +49,18 @@ class TmuxError(Exception):
     pass
 
 
-def read_lead(collab, roles):
+def read_assignment(collab, roles):
     if collab:
         for name in ("team", "registration"):
             try:
                 with open(Path(collab) / "state" / f"{name}.json", "rb") as handle:
                     record = json.loads(handle.read(65536))
                 lead = record.get("lead")
-                return lead if lead in roles and lead in AGENTS else None
+                active = record.get("active_agent") if record.get("work_mode") == "single" else lead
+                return tuple(role if role in AGENTS and role in roles else None for role in (lead, active))
             except (OSError, ValueError, AttributeError, TypeError):
                 pass
-    return None
+    return None, None
 
 
 class Mercury:
@@ -213,9 +214,9 @@ class Mercury:
                     pane["screen"] = self.tmux("capture-pane", "-p", "-e", "-t", pane["id"], *args)
         roles = {pane["role"] for pane in views}
         collab = self.environment(session["target"], "MERCURY_COLLAB")
-        lead = read_lead(collab, roles)
+        lead, task_agent = read_assignment(collab, roles)
         preferred = lead or next((agent for agent in AGENTS if agent in roles), None)
-        result = {"panes": views, "lead": lead, "preferred": preferred}
+        result = {"panes": views, "lead": lead, "preferred": preferred, "taskAgent": task_agent}
         if reflow:
             conversations = self.conversation(session)
             for pane in views:

@@ -4,9 +4,13 @@
   --line: #2d3536; --bright-line: #40514e; --text: #f4f0e7; --terminal-text: #dddeda; --muted: #a0aeac;
   --mint: #8ce5ca; --green: #83d7ab; --amber: #e8bc76; --danger: #f2a598;
   --system-font: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --monospace-font: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --pane-font: var(--chosen-font, var(--system-font));
+  --pane-size: 14px;
   font-family: var(--chosen-font, var(--system-font));
   font-size: 14px;
 }
+html[data-output-mode="terminal"] { --pane-font: var(--chosen-font, var(--monospace-font)); }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { width: 100%; height: 100%; margin: 0; }
@@ -107,7 +111,7 @@ main, #workspace { flex: 1; min-height: 0; display: flex; flex-direction: column
 .status span { overflow: hidden; text-overflow: ellipsis; }
 .terminal, .transcript {
   flex: 1; min-height: 0; min-width: 0; width: 100%; overflow: auto;
-  font: inherit; line-height: 1.5; overflow-wrap: anywhere;
+  font: 400 var(--pane-size)/1.5 var(--pane-font); overflow-wrap: anywhere;
 }
 .terminal {
   margin: 0; padding: 9px 11px; cursor: text;
@@ -118,15 +122,18 @@ main, #workspace { flex: 1; min-height: 0; display: flex; flex-direction: column
   padding: 3px 13px 12px; overscroll-behavior: contain;
 }
 .message { padding: 10px 0; border-bottom: 1px solid var(--line); }
-.message strong { font-size: 11px; color: var(--mint); }
+.message strong { font-size: .8em; color: var(--mint); }
 .message.prompt strong { color: var(--amber); }
 .message p { white-space: pre-wrap; margin: 3px 0 0; }
 .composer { display: flex; gap: 6px; padding: 5px 7px; border-top: 1px solid var(--line); }
 .composer textarea { flex: 1; min-width: 0; resize: none; }
+.composer textarea, #input-text { font-family: var(--pane-font); font-size: var(--pane-size); }
 .composer .button { align-self: end; }
 .stop-button, .keys .stop-button { color: var(--danger); }
 .keys { display: flex; flex-shrink: 0; padding: 4px 7px; gap: 4px; border-top: 1px solid var(--line); overflow-x: auto; }
 .keys button { min-width: 30px; min-height: 25px; padding: 1px 6px; font-size: 11px; color: var(--muted); }
+.status-controls { flex-wrap: wrap; }
+.status-controls .new-task { padding-inline: 9px; color: var(--mint); }
 .assets { width: clamp(230px, 30%, 380px); background: var(--surface); border-left: 1px solid var(--line); display: flex; flex-direction: column; z-index: 1; }
 .assets-header { padding: 9px; display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--line); }
 .assets-header strong { flex: 1; font-size: 13px; gap: 6px; }
@@ -165,6 +172,7 @@ form .button { justify-self: end; }
   .brand span { display: none; }
   .top-actions { gap: 4px; }
   .top-actions .button { padding: 0 7px; }
+  #font-toggle > span:last-child { display: none; }
   .session-tabs { padding-left: 8px; padding-right: 8px; }
   .session-bar { padding: 7px 9px; }
   #host { display: none; }
@@ -187,11 +195,13 @@ html[data-platform="ios"] .pane-head { min-height: 30px; }
 html[data-platform="ios"] .terminal { cursor: auto; }
 html[data-platform="ios"] .composer { align-items: center; padding: 6px 8px; }
 html[data-platform="ios"] .composer textarea { min-height: 44px; }
+html[data-platform="ios"] :is(.composer textarea, #input-text) { font-size: max(16px, var(--pane-size)); }
 html[data-platform="ios"] .composer .button { min-height: 44px; }
-html[data-platform="vision"] { font-size: 17px; }
+html[data-platform="vision"] { --pane-size: 17px; font-size: 17px; }
 html[data-platform="vision"] .button,
 html[data-platform="vision"] .tab { min-height: 44px; }
 html[data-platform="vision"] .icon-button { width: 44px; height: 44px; }
+html:is([data-platform="ios"], [data-platform="vision"]) .status-controls button { min-width: 36px; min-height: 36px; }
 html[data-platform="vision"] .panel-tabs { display: flex; padding: 7px 9px 0; }
 html[data-platform="vision"] .pane { flex: 1; }
 html[data-platform="vision"] .pane-head { gap: 8px; padding: 4px 10px; }
@@ -202,7 +212,6 @@ html[data-platform="vision"] .pane-context { min-width: 0; overflow: hidden; tex
 html[data-platform="vision"] .composer { padding: 8px; align-items: end; }
 html[data-platform="vision"] .terminal,
 html[data-platform="vision"] .transcript { padding-inline: 15px; }
-html[data-platform="vision"] .message strong { font-size: 13px; }
 #review { min-height: 0; flex: 1; display: flex; flex-direction: column; }
 .review-head, .review-files { display: flex; align-items: center; gap: 12px; padding: 12px 16px; }
 .review-head { justify-content: space-between; border-bottom: 1px solid var(--line); }
@@ -215,7 +224,7 @@ html[data-platform="vision"] .message strong { font-size: 13px; }
 .review-status { padding: 8px 16px; }
 .review-diff {
   overflow: auto; flex: 1; min-height: 0; margin: 0; padding: 8px 0 15px; border-top: 1px solid var(--line);
-  font: 14px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre;
+  font: var(--pane-size)/1.55 var(--chosen-font, var(--monospace-font)); white-space: pre;
 }
 .review-diff span { display: block; padding-inline: 15px; min-height: 1.55em; width: max-content; min-width: 100%; }
 .diff-heading { color: #acd2fb; background: #203044; }

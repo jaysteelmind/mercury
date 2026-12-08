@@ -281,7 +281,26 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
     }
     #endif
     private static let views = NSHashTable<WKWebView>.weakObjects()
+    private static var displayRevision = 0
     private let fontKey = "mercury-remote.font"
+    private let fontSizeKey = "mercury-remote.font-size"
+    private let modeKey = "mercury-remote.output-mode"
+
+    private var displaySettings: [String: Any] {
+        let defaults = UserDefaults.standard
+        let savedSize = defaults.integer(forKey: fontSizeKey)
+        #if os(visionOS)
+        let standardSize = 17
+        #else
+        let standardSize = 14
+        #endif
+        return [
+            "font": defaults.string(forKey: fontKey) ?? "",
+            "fontSize": (10...36).contains(savedSize) ? savedSize : standardSize,
+            "mode": defaults.string(forKey: modeKey) == "terminal" ? "terminal" : "conversation",
+            "revision": Self.displayRevision,
+        ]
+    }
 
     @Published var previewURL: URL? {
         didSet {
@@ -365,7 +384,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
 
     private func handle(_ action: String, _ payload: [String: Any]) async throws -> Any {
         if action == "workspaceSettings" {
-            var settings: [String: Any] = ["font": UserDefaults.standard.string(forKey: fontKey) ?? ""]
+            var settings: [String: Any] = ["display": displaySettings]
             #if os(macOS)
             if let paneWindow {
                 settings["pane"] = paneWindow.location.fields
@@ -382,16 +401,34 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
             return settings
         }
         if action == "fonts" { return fontFamilies() }
-        if action == "setFont" {
-            guard let family = payload["font"] as? String, family.isEmpty || fontFamilies().contains(family) else {
-                throw RemoteError("That font is unavailable on this device.")
+        if action == "setDisplay" {
+            let defaults = UserDefaults.standard
+            switch payload["setting"] as? String {
+            case "font":
+                guard let family = payload["value"] as? String, family.isEmpty || fontFamilies().contains(family) else {
+                    throw RemoteError("That font is unavailable on this device.")
+                }
+                defaults.set(family, forKey: fontKey)
+            case "fontSize":
+                guard let size = payload["value"] as? Int, (10...36).contains(size) else {
+                    throw RemoteError("Choose a text size from 10 to 36.")
+                }
+                defaults.set(size, forKey: fontSizeKey)
+            case "mode":
+                guard let mode = payload["value"] as? String, ["conversation", "terminal"].contains(mode) else {
+                    throw RemoteError("Choose Conversation or Terminal.")
+                }
+                defaults.set(mode, forKey: modeKey)
+            default:
+                throw RemoteError("Unknown display setting.")
             }
-            UserDefaults.standard.set(family, forKey: fontKey)
+            Self.displayRevision += 1
+            let settings = displaySettings
             for view in Self.views.allObjects {
-                view.callAsyncJavaScript("window.mercuryFontChanged?.(font)", arguments: ["font": family],
+                view.callAsyncJavaScript("window.mercuryDisplayChanged?.(settings)", arguments: ["settings": settings],
                                          in: nil, in: .page, completionHandler: nil)
             }
-            return true
+            return settings
         }
         #if os(macOS)
         if action == "paneState", let paneWindow {
@@ -548,7 +585,6 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
     private func panelState(_ payload: [String: Any]) -> [String: Any] {
         let state = payload["state"] as? [String: Any] ?? [:]
         return ["draft": String((state["draft"] as? String ?? "").prefix(8192)),
-                "terminal": state["terminal"] as? Bool ?? false,
                 "scrollback": state["scrollback"] as? Bool ?? false,
                 "hidden": state["hidden"] as? Bool ?? false]
     }
