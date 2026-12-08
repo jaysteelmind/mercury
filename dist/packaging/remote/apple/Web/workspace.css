@@ -96,15 +96,17 @@ main, #workspace { flex: 1; min-height: 0; display: flex; flex-direction: column
 .pane-name .icon { color: var(--mint); flex-shrink: 0; }
 .status { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 11px; }
 .status span { overflow: hidden; text-overflow: ellipsis; }
+.terminal, .transcript {
+  flex: 1; min-height: 0; min-width: 0; width: 100%; overflow: auto;
+  font: inherit; line-height: 1.5; overflow-wrap: anywhere;
+}
 .terminal {
-  flex: 1; min-height: 0; min-width: 0; overflow: auto; margin: 0; padding: 9px 11px;
-  font: 12px/1.32 var(--chosen-font, var(--mono-font)); cursor: text;
+  margin: 0; padding: 9px 11px; cursor: text;
   color: var(--terminal-text); background: var(--panel); white-space: pre-wrap; overflow-wrap: anywhere; font-variant-ligatures: none;
 }
 .cursor { box-shadow: inset 1px 0 var(--mint); }
 .transcript {
-  flex: 1; min-height: 0; overflow: auto; padding: 3px 13px 12px; overscroll-behavior: contain;
-  font-size: 14px; line-height: 1.5; overflow-wrap: anywhere;
+  padding: 3px 13px 12px; overscroll-behavior: contain;
 }
 .message { padding: 10px 0; border-bottom: 1px solid var(--line); }
 .message strong { font-size: 11px; color: var(--mint); }
@@ -173,6 +175,7 @@ form .button { justify-self: end; }
   .topbar .session-tabs { max-width: min(82vw, 310px); }
 }
 html[data-platform="ios"] .pane-detach { display: none; }
+html:not([data-platform="ios"]) .write-pane { display: none; }
 html[data-platform="ios"] .panel-tabs { display: flex; padding: 6px 8px 0; }
 html[data-platform="ios"] .pane-grid .split { display: none; }
 html[data-platform="ios"] .pane-grid, html[data-platform="ios"] .pane-row { padding: 0; }

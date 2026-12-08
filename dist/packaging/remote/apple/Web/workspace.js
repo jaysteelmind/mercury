@@ -12,7 +12,6 @@ const paths = {
   live: "M2 12h4l3-7 4 14 3-7h6",
   panel: "M3 5h18v14H3zm0 5h18m-9 0v9",
   keyboard: "M3 6h18v12H3zM6 10h1m2 0h1m2 0h1m2 0h1m2 0h.1M6 14h1m3 0h5m3 0h.1",
-  history: "M3 12a9 9 0 1 1 3 6m-3-6V7m0 5h5m4-5v5l3 2",
   copy: "M8 8h12v12H8zM16 4H4v12",
   code: "m8 6-6 6 6 6m8-12 6 6-6 6m-3-15-2 18",
   refresh: "M20 9a8 8 0 1 0 1 5m-1-10v5h-5",
@@ -289,7 +288,6 @@ function restorePaneState(view, state) {
   view.forceTerminal = !!state.terminal;
   view.draft.value = state.draft ?? "";
   pref().history.set(view.pane.id, !!state.scrollback);
-  view.history.setAttribute("aria-pressed", String(usesScrollback(view.pane)));
   updatePaneMode(view);
 }
 function syncDetachedState(view) {
@@ -535,8 +533,14 @@ function bindPrompt(form, draft, submit, reportError) {
   });
 }
 
-function interruptKey(role) {
-  return agent(role)[1] === "agent" ? "Escape" : "C-c";
+async function stopPane(pane, role, session) {
+  try {
+    await send(pane, { interrupt: true }, session);
+  } catch (error) {
+    if (!(error.message ?? String(error)).includes("Unsupported terminal input")) throw error;
+    await send(pane, { key: agent(role)[1] === "agent" ? "Escape" : "C-c" }, session);
+  }
+  notice("Interrupt sent to " + agent(role)[0] + ".");
 }
 
 function makePane(pane) {
@@ -587,14 +591,7 @@ function makePane(pane) {
     event.preventDefault();
     send(pane.id, { text, paste: true }, session).catch(notice);
   });
-  const history = button("Toggle scrollback", "history", () => {
-    pref().history.set(pane.id, !usesScrollback(pane));
-    history.setAttribute("aria-pressed", String(usesScrollback(pane)));
-    syncDetachedState(view);
-    refresh();
-  });
-  history.setAttribute("aria-pressed", String(usesScrollback(pane)));
-  const write = button("Write to " + label, "keyboard", () => showInput(pane.id));
+  const write = button("Write to " + label, "keyboard", () => showInput(pane.id), "icon-button write-pane");
   const transcript = create("div", "transcript");
   transcript.hidden = true;
   transcript.setAttribute("aria-label", label + " conversation");
@@ -616,14 +613,14 @@ function makePane(pane) {
   draft.required = true;
   draft.addEventListener("input", () => syncDetachedState(view));
   bindPrompt(composer, draft, text => send(pane.id, { text, paste: true, enter: true }, session), notice);
-  const stop = button("Stop", null, () => send(pane.id, { key: interruptKey(pane.role) }, session).catch(notice),
-    "button stop-button");
+  const stop = button("Stop", null, () => stopPane(pane.id, pane.role, session).catch(notice), "button stop-button");
   composer.append(draft, stop);
   const keys = create("div", "keys");
-  const controls = [["Stop", interruptKey(pane.role)], ["Esc", "Escape"], ["Tab", "Tab"], ["↑", "Up"], ["↓", "Down"], ["←", "Left"],
+  keys.append(button("Stop", null, () => stopPane(pane.id, pane.role, session).catch(notice), "stop-button"));
+  const controls = [["Esc", "Escape"], ["Tab", "Tab"], ["↑", "Up"], ["↓", "Down"], ["←", "Left"],
     ["→", "Right"], ["PgUp", "PPage"], ["PgDn", "NPage"], ["⌫", "BSpace"], ["Enter", "Enter"], ["Ctrl+C", "C-c"], ["Ctrl+D", "C-d"]];
   for (const [mark, key] of controls) keys.append(button(mark, null,
-    () => send(pane.id, { key }).catch(notice), mark === "Stop" ? "stop-button" : ""));
+    () => send(pane.id, { key }).catch(notice), ""));
   const mode = button("Switch conversation or terminal view", "terminal", () => {
     view.forceTerminal = !view.forceTerminal;
     updatePaneMode(view);
@@ -641,9 +638,9 @@ function makePane(pane) {
       button("Detach " + label + " to a new window", "detach",
         () => detachPane(pane), "icon-button pane-detach"));
   }
-  header.append(mode, copy, history, write);
+  header.append(mode, copy, write);
   panel.append(header, screen, transcript, keys, composer);
-  const view = { pane, panel, status, screen, keys, write, history, transcript, composer, draft, mode };
+  const view = { pane, panel, status, screen, keys, write, transcript, composer, draft, mode };
   paneNodes.set(pane.id, view);
   bindHostScroll(view, pane.id, session);
   return panel;
@@ -656,7 +653,6 @@ function updatePaneMode(view) {
   view.composer.hidden = !conversation || view.draft.disabled;
   view.screen.hidden = !!conversation;
   view.keys.hidden = !!conversation;
-  view.history.hidden = !!conversation;
   view.write.hidden = !!conversation;
   view.mode.hidden = !view.hasMessages;
   view.mode.setAttribute("aria-pressed", String(!!conversation));
@@ -898,7 +894,7 @@ el("input-stop").onclick = async () => {
   const target = inputTarget;
   reportInputError(null);
   try {
-    await send(target.pane, { key: interruptKey(target.role) }, target.session);
+    await stopPane(target.pane, target.role, target.session);
   } catch (error) { reportInputError(error); }
 };
 

@@ -115,12 +115,12 @@ class Mercury:
                 or self.environment(target, "MERCURY_SESSION") != name
                 or self.environment(target, "MERCURY_LAUNCH_ID") != launch):
             raise RelayError(404, "Mercury session is no longer available")
-        return {"id": key, "target": target, "name": name, "launch": launch}
+        return {"id": key, "target": target, "name": name, "launch": launch, "created": created}
 
     def panes(self, session):
         fields = ("pane_id", "pane_left", "pane_top", "pane_width", "pane_height", "cursor_x",
                   "cursor_y", "pane_dead", "pane_current_command", "alternate_on",
-                  "mouse_any_flag", "mouse_sgr_flag")
+                  "mouse_any_flag", "mouse_sgr_flag", "pane_mode")
         fields = [f"#{{{field}}}" for field in fields]
         # The CLI may change its tmux title. Match the launcher binding without
         # transferring its command (which may also contain the startup prompt).
@@ -133,12 +133,12 @@ class Mercury:
             parts = row.split(SEPARATOR, len(fields) - 1)
             if len(parts) != len(fields):
                 continue
-            pane, left, top, width, height, x, y, dead, command, alternate, mouse, sgr, *binding, title = parts
+            pane, left, top, width, height, x, y, dead, command, alternate, mouse, sgr, mode, *binding, title = parts
             role = next((role for role, matched in zip(AGENTS, binding) if matched == "1"), None)
             if not role and title in ROLES:
                 role = title
             panes.append(dict(id=pane, left=int(left), top=int(top), width=int(width), height=int(height),
-                              x=int(x), y=int(y), dead=dead == "1", command=command, role=role,
+                              x=int(x), y=int(y), dead=dead == "1", command=command, role=role, mode=mode,
                               mouseScroll=alternate == mouse == sgr == "1"))
         panes.sort(key=lambda pane: (pane["top"], pane["left"]))
         peer = "symi" if any(pane["role"] == "symi" for pane in panes) else "codex"
@@ -198,7 +198,7 @@ class Mercury:
             target = session["target"]
             home = self.environment(target, "MERCURY_HOME")
             project = self.environment(target, "MERCURY_PROJECT_ID")
-            conversations = self.transcripts.recent(home, project, session["launch"])
+            conversations = self.transcripts.recent(home, project, session["launch"], session["created"])
             for pane in views:
                 if "screen" in pane and pane["role"] in conversations:
                     pane["messages"] = conversations[pane["role"]]
@@ -214,7 +214,12 @@ class Mercury:
         enter = event.get("enter", False)
         paste = event.get("paste", False)
         steps = event.get("steps")
-        if scroll is not None:
+        interrupt = event.get("interrupt", False)
+        if interrupt is not False:
+            if (interrupt is not True or scroll is not None or text is not None or key is not None
+                    or steps is not None or enter is not False or paste is not False):
+                raise RelayError(400, "Unsupported interrupt input")
+        elif scroll is not None:
             if (scroll not in ("up", "down") or type(steps) is not int or not 1 <= steps <= 8
                     or text is not None or key is not None or enter is not False or paste is not False):
                 raise RelayError(400, "Unsupported scroll input")
@@ -229,7 +234,16 @@ class Mercury:
             if pane is None:
                 raise RelayError(404, "Pane is no longer available")
             try:
-                if scroll is not None:
+                if interrupt:
+                    target = ("-t", pane_id)
+                    shortcut = "Escape" if pane["role"] in AGENTS else "C-c"
+                    if pane["mode"] in ("copy-mode", "view-mode"):
+                        self.tmux("send-keys", *target, "-X", "cancel", ";", "send-keys", *target, shortcut)
+                    elif pane["mode"]:
+                        raise RelayError(409, "Close the pane's tmux menu before stopping it")
+                    else:
+                        self.tmux("send-keys", *target, shortcut)
+                elif scroll is not None:
                     if not pane["mouseScroll"]:
                         raise RelayError(409, "Pane is no longer handling scroll gestures")
                     code = 64 if scroll == "up" else 65

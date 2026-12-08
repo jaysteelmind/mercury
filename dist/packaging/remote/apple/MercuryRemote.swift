@@ -58,6 +58,53 @@ private struct RemoteError: LocalizedError {
 }
 
 #if os(macOS)
+private enum MacTokenStore {
+    private static func isPrivate(_ url: URL, type: mode_t) throws -> Bool {
+        var info = stat()
+        if lstat(url.path, &info) != 0 {
+            if errno == ENOENT { return false }
+            throw RemoteError("Could not inspect the local relay token storage.")
+        }
+        guard info.st_uid == getuid(), (info.st_mode & mode_t(S_IFMT)) == type,
+              (info.st_mode & 0o077) == 0 else {
+            throw RemoteError("The local relay token storage must be private to your Mac user.")
+        }
+        return true
+    }
+
+    private static func location(create: Bool) throws -> URL? {
+        let files = FileManager.default
+        let base = try files.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                 appropriateFor: nil, create: create)
+        let directory = base.appendingPathComponent("Mercury Remote", isDirectory: true)
+        let directoryExists = try isPrivate(directory, type: mode_t(S_IFDIR))
+        if !directoryExists {
+            guard create else { return nil }
+            try files.createDirectory(at: directory, withIntermediateDirectories: false,
+                                      attributes: [.posixPermissions: 0o700])
+        }
+        return directory.appendingPathComponent("relay-tokens.json")
+    }
+
+    static func read() throws -> [String: String] {
+        guard let file = try location(create: false), try isPrivate(file, type: mode_t(S_IFREG)) else { return [:] }
+        return try JSONDecoder().decode([String: String].self, from: Data(contentsOf: file))
+    }
+
+    static func write(_ tokens: [String: String]) throws {
+        guard let file = try location(create: true) else {
+            throw RemoteError("Could not open the local relay token storage.")
+        }
+        _ = try isPrivate(file, type: mode_t(S_IFREG))
+        let temporary = file.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        try JSONEncoder().encode(tokens).write(to: temporary, options: .withoutOverwriting)
+        guard chmod(temporary.path, 0o600) == 0, rename(temporary.path, file.path) == 0 else {
+            throw RemoteError("Could not save the local relay token.")
+        }
+    }
+}
+
 private struct PanelLocation {
     let host: String
     let session: String
@@ -147,7 +194,7 @@ private final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
 @MainActor
 private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelegate {
     #if os(macOS)
-    private static var sessionTokens: [String: String] = [:]
+    private static var savedTokens = (try? MacTokenStore.read()) ?? [:]
     private var paneWindows: [String: PaneWindow] = [:]
     fileprivate weak var paneWindow: PaneWindow?
     private weak var workspaceView: WKWebView?
@@ -286,7 +333,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         if action == "hosts" {
             return hosts.map { host -> [String: Any] in
                 #if os(macOS)
-                return ["address": host, "needsToken": Self.sessionTokens[host] == nil]
+                return ["address": host, "needsToken": Self.savedTokens[host] == nil]
                 #else
                 return ["address": host, "needsToken": false]
                 #endif
@@ -473,18 +520,24 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
 
     #if os(macOS)
     private func token(for host: String) throws -> String {
-        guard let token = Self.sessionTokens[host] else {
+        guard let token = Self.savedTokens[host] else {
             throw RemoteError("Enter the host access token in Hosts.")
         }
         return token
     }
 
     private func store(_ token: String, for host: String) throws {
-        Self.sessionTokens[host] = token
+        var tokens = Self.savedTokens
+        tokens[host] = token
+        try MacTokenStore.write(tokens)
+        Self.savedTokens = tokens
     }
 
     private func forgetToken(for host: String) throws {
-        Self.sessionTokens.removeValue(forKey: host)
+        var tokens = Self.savedTokens
+        guard tokens.removeValue(forKey: host) != nil else { return }
+        try MacTokenStore.write(tokens)
+        Self.savedTokens = tokens
     }
     #else
     private func keychainQuery(_ host: String) -> [String: Any] {

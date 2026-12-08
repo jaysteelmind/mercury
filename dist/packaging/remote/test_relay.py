@@ -1,5 +1,6 @@
 """Integration coverage with a private tmux socket and throwaway workspaces."""
 
+import gzip
 import json
 from pathlib import Path
 from datetime import datetime, timezone
@@ -161,6 +162,28 @@ class RelayTest(unittest.TestCase):
         beta = self.request("snapshot", session=sessions["mercury-beta"], reflow="agents")
         self.assertNotIn("messages", beta["panes"][0])
         self.assertEqual([message["text"] for message in beta["panes"][1]["messages"]], ["Current Codex response"])
+        with gzip.open(events.with_suffix(".ndjson.gz"), "wb") as archived:
+            archived.write(events.read_bytes())
+        events.unlink()
+        restored = self.request("snapshot", session=sessions["mercury-alpha"], reflow="agents")
+        self.assertEqual(restored["panes"][0]["messages"], alpha["panes"][0]["messages"])
+        self.assertEqual(restored["panes"][1]["messages"], alpha["panes"][1]["messages"])
+
+    def test_interrupt_leaves_tmux_copy_mode(self):
+        sessions = {record["name"]: record["id"] for record in self.request("sessions")["sessions"]}
+        alpha = sessions["mercury-alpha"]
+        self.tmux("set-option", "-w", "-t", self.first, "remain-on-exit", "on")
+        self.tmux("respawn-pane", "-k", "-t", self.first, "stty -echo -icanon; exec od -An -t x1 -N 1")
+        self.tmux("copy-mode", "-t", self.first)
+        self.assertEqual(self.tmux("display-message", "-p", "-t", self.first, "#{pane_mode}"), "copy-mode")
+        self.request("input", session=alpha, pane=self.first, input={"interrupt": True})
+        self.assertEqual(self.tmux("display-message", "-p", "-t", self.first, "#{pane_in_mode}"), "0")
+        for _ in range(15):
+            capture = self.tmux("capture-pane", "-pJ", "-t", self.first)
+            if re.search(r"\b1b\b", capture):
+                break
+            time.sleep(.1)
+        self.assertRegex(capture, r"\b1b\b")
 
     def test_fullscreen_scroll_is_delivered_as_mouse_input(self):
         sessions = {record["name"]: record["id"] for record in self.request("sessions")["sessions"]}
