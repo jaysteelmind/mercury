@@ -19,6 +19,7 @@
     <div class="top-actions">
       <button id="font-toggle" type="button" class="button" title="Choose font" aria-label="Choose font"><span data-icon="font"></span></button>
       <button id="open-code" type="button" class="button" title="Open project in VS Code" aria-label="Open project in VS Code" hidden><span data-icon="code"></span><span>VS Code</span></button>
+      <button id="open-review" type="button" class="button" title="Review working tree changes" aria-label="Code Review" hidden><span data-icon="code"></span><span>Code Review</span></button>
       <button id="assets-toggle" type="button" class="button" aria-expanded="false" title="Session assets"><span data-icon="folder"></span><span>Assets</span></button>
       <button id="hosts-toggle" type="button" class="button accent" title="Manage Mercury hosts"><span data-icon="server"></span><span>Hosts</span></button>
     </div>
@@ -34,6 +35,7 @@
       <div class="session-bar">
         <div class="session-identity"><span data-icon="terminal"></span><strong id="project"></strong><span id="host"></span></div>
         <div class="session-details"><span id="agents"></span><span id="lead"></span></div>
+        <button id="arrange-panes" type="button" class="button" hidden><span data-icon="panel"></span>Arrange panes</button>
       </div>
       <nav id="panels" class="panel-tabs" aria-label="Mercury panels" role="tablist"></nav>
       <div class="work-area">
@@ -48,6 +50,18 @@
         </aside>
       </div>
       <p id="notice" class="notice" role="status" hidden></p>
+    </section>
+    <section id="review" aria-label="Code Review" hidden>
+      <header class="review-head">
+        <div><h1>Code Review</h1><p id="review-session"></p></div>
+        <button id="review-refresh" type="button" class="button"><span data-icon="refresh"></span>Refresh</button>
+      </header>
+      <div class="review-files">
+        <label for="review-path">Changed file</label>
+        <select id="review-path" disabled></select>
+      </div>
+      <p id="review-status" class="review-status" role="status" hidden></p>
+      <pre id="review-output" class="review-diff" tabindex="0" aria-label="Working tree diff against Git HEAD"></pre>
     </section>
   </main>
   <dialog id="font-dialog" aria-labelledby="font-title">

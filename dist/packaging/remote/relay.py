@@ -2,6 +2,7 @@
 """Local HTTPS reverse-proxy backend for already-running Mercury tmux sessions."""
 
 import argparse
+import difflib
 import fcntl
 import hashlib
 import hmac
@@ -31,6 +32,7 @@ KEYS = {
     *(f"C-{letter}" for letter in "abcdefghijklmnopqrstuvwxyz"),
 }
 MAX_FILE = 16 * 1024 * 1024
+MAX_DIFF = 256 * 1024
 
 
 class RelayError(Exception):
@@ -80,6 +82,13 @@ class Mercury:
             return self.tmux("show-environment", "-t", session, key).rstrip("\n").removeprefix(key + "=")
         except TmuxError:
             return ""
+
+    def project_directory(self, session, collab=None):
+        target = session["target"]
+        repo = self.environment(target, "MERCURY_REPO") or (
+            self.environment(target, "MERCURY_COLLAB") if collab is None else collab
+        )
+        return Path(repo) if repo.startswith("/") and Path(repo).is_dir() else None
 
     def inventory(self):
         try:
@@ -204,9 +213,9 @@ class Mercury:
             for pane in views:
                 if "screen" in pane and pane["role"] in conversations:
                     pane["messages"] = conversations[pane["role"]]
-            repo = self.environment(target, "MERCURY_REPO") or collab
-            if repo.startswith("/") and Path(repo).is_dir():
-                result["projectPath"] = repo
+            repo = self.project_directory(session, collab)
+            if repo:
+                result["projectPath"] = str(repo)
         return result
 
     def send(self, session, pane_id, event):
@@ -349,6 +358,60 @@ def asset_bytes(roots, path):
         return data
 
 
+def git_review(root, path):
+    if not root:
+        raise RelayError(404, "This session has no Git project to review")
+
+    def git(*arguments):
+        # A Code Review window reads the current session's working tree without running diff drivers.
+        environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        environment.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
+        try:
+            result = subprocess.run(
+                ["git", "--no-pager", "--literal-pathspecs", "-C", str(root),
+                 "-c", "core.fsmonitor=false", "-c", "core.bigFileThreshold=1m", *arguments],
+                capture_output=True, env=environment, timeout=5, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise RelayError(503, "Git is unavailable or the review timed out") from error
+        if result.returncode:
+            raise RelayError(409, "Code Review requires a Git worktree with a HEAD commit")
+        return result.stdout
+
+    top = Path(os.fsdecode(git("rev-parse", "--show-toplevel").removesuffix(b"\n")))
+    if top.resolve() != root.resolve():
+        raise RelayError(404, "The Mercury project must point to the Git worktree root")
+    flags = ("--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--no-relative", "--ignore-submodules=dirty")
+    tracked = git("diff", *flags, "--name-status", "-z", "HEAD", "--").decode("utf-8", "replace").split("\0")
+    files = {name: status for status, name in zip(tracked[::2], tracked[1::2])}
+    for name in git("ls-files", "--others", "--exclude-standard", "-z").decode("utf-8", "replace").split("\0"):
+        if name:
+            files[name] = "?"
+    if not path:
+        entries = [{"path": name, "status": files[name]} for name in sorted(files)[:500]]
+        return {"files": entries, "truncated": len(files) > len(entries)}
+    if path not in files:
+        raise RelayError(404, "This file is no longer in the working tree changes")
+    if files[path] == "?":
+        with open_asset(root.resolve(), path.split("/"), False) as descriptor:
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode):
+                raise RelayError(404, "This file cannot be reviewed")
+            if info.st_size > MAX_DIFF:
+                raise RelayError(413, "This untracked file is too large to preview")
+            with os.fdopen(descriptor, "rb", closefd=False) as file:
+                data = file.read(MAX_DIFF + 1)
+        if len(data) > MAX_DIFF:
+            raise RelayError(413, "This untracked file is too large to preview")
+        if b"\0" in data:
+            return {"diff": "Binary file", "truncated": False}
+        lines = data.decode("utf-8", "replace").splitlines(keepends=True)
+        diff = "".join(difflib.unified_diff([], lines, fromfile="/dev/null", tofile=f"b/{path}")).encode()
+    else:
+        diff = git("diff", *flags, "HEAD", "--", path)
+    return {"diff": diff[:MAX_DIFF].decode("utf-8", "replace"), "truncated": len(diff) > MAX_DIFF}
+
+
 class Handler(BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
@@ -406,7 +469,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(200, {"sessions": sessions})
                 return
             if route not in {("GET", "/v1/snapshot"), ("POST", "/v1/input"),
-                             ("GET", "/v1/assets"), ("GET", "/v1/file")}:
+                             ("GET", "/v1/assets"), ("GET", "/v1/file"), ("GET", "/v1/changes")}:
                 raise RelayError(404, "Mercury Remote endpoint is unavailable")
             session = relay.get_session(value("session"))
             if route == ("GET", "/v1/snapshot"):
@@ -426,6 +489,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(200, {"ok": True})
             elif route == ("GET", "/v1/assets"):
                 self.send_json(200, browse(relay.asset_roots(session), value("path")))
+            elif route == ("GET", "/v1/changes"):
+                self.send_json(200, git_review(relay.project_directory(session), value("path")))
             else:
                 self.send_data(200, asset_bytes(relay.asset_roots(session), value("path")),
                                "application/octet-stream")

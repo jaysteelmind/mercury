@@ -1,6 +1,8 @@
 import Darwin
 import Foundation
+#if !os(visionOS)
 import QuickLook
+#endif
 #if os(macOS)
 import AppKit
 #else
@@ -12,23 +14,128 @@ import WebKit
 @main
 struct MercuryRemoteApp: App {
     var body: some Scene {
+        #if os(visionOS)
+        WindowGroup("Mercury Remote", id: "workspace") {
+            WorkspaceView()
+        }
+        .defaultSize(width: 930, height: 690)
+        WindowGroup("Mercury Agent", id: "agent", for: PanelLocation.self) { $location in
+            SpatialMercuryWindow(location: location)
+        }
+        .defaultSize(width: 690, height: 620)
+        .defaultWindowPlacement { _, context in
+            guard let workspace = context.windows.first(where: { $0.id == "workspace" }) else {
+                return WindowPlacement(nil)
+            }
+            return WindowPlacement(.trailing(workspace))
+        }
+        WindowGroup("Mercury Monitor", id: "monitor", for: PanelLocation.self) { $location in
+            SpatialMercuryWindow(location: location)
+        }
+        .defaultSize(width: 570, height: 315)
+        .defaultWindowPlacement { _, context in
+            guard let workspace = context.windows.first(where: { $0.id == "workspace" }) else {
+                return WindowPlacement(nil)
+            }
+            return WindowPlacement(.below(workspace))
+        }
+        WindowGroup("Mercury Code Review", id: "review", for: PanelLocation.self) { $location in
+            SpatialMercuryWindow(location: location)
+        }
+        .defaultSize(width: 900, height: 660)
+        .defaultWindowPlacement { _, context in
+            guard let workspace = context.windows.first(where: { $0.id == "workspace" }) else {
+                return WindowPlacement(nil)
+            }
+            return WindowPlacement(.leading(workspace))
+        }
+        #else
         WindowGroup("Mercury Remote") {
             WorkspaceView()
         }
         #if os(macOS)
         .defaultSize(width: 1220, height: 820)
         #endif
+        #endif
     }
 }
 
+#if os(visionOS)
+private struct SpatialMercuryWindow: View {
+    let location: PanelLocation?
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        if let location {
+            WorkspaceView(location: location)
+        } else {
+            Button("Open Mercury workspace") { openWindow(id: "workspace") }
+        }
+    }
+}
+
+private struct SpatialAssetPreview: View {
+    let file: URL
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text(file.lastPathComponent).font(.headline).lineLimit(1)
+                Spacer()
+                ShareLink(item: file)
+                Button("Done") { dismiss() }
+            }
+            if let image = UIImage(contentsOfFile: file.path) {
+                Image(uiImage: image).resizable().scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let contents = try? Data(contentsOf: file, options: .mappedIfSafe),
+                      let text = String(data: Data(contents.prefix(262_144)), encoding: .utf8) {
+                ScrollView {
+                    Text(text).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                ContentUnavailableView("Preview unavailable", systemImage: "doc")
+            }
+        }
+        .padding(24)
+        .frame(minWidth: 560, minHeight: 360)
+    }
+}
+#endif
+
+@MainActor
 private struct WorkspaceView: View {
+    #if os(visionOS)
+    @Environment(\.openWindow) private var openWindow
+    @StateObject private var bridge: RemoteBridge
+
+    init(location: PanelLocation? = nil) {
+        _bridge = StateObject(wrappedValue: RemoteBridge(spatialLocation: location))
+    }
+    #else
     @StateObject private var bridge = RemoteBridge()
+    #endif
 
     var body: some View {
         WorkspaceWebView(bridge: bridge)
+        #if !os(visionOS)
             .quickLookPreview($bridge.previewURL)
+        #endif
         #if os(macOS)
             .frame(minWidth: 570, minHeight: 420)
+        #endif
+        #if os(visionOS)
+            .sheet(isPresented: Binding(get: { bridge.previewURL != nil },
+                                        set: { if !$0 { bridge.previewURL = nil } })) {
+                if let file = bridge.previewURL { SpatialAssetPreview(file: file) }
+            }
+            .onAppear { [openWindow] in
+                bridge.openSpatialWindow = { scene, location in
+                    openWindow(id: scene, value: location)
+                }
+            }
         #endif
     }
 }
@@ -56,8 +163,8 @@ private struct RemoteError: LocalizedError {
     init(_ message: String) { errorDescription = message }
 }
 
-#if os(macOS)
-private struct PanelLocation {
+#if os(macOS) || os(visionOS)
+private struct PanelLocation: Codable, Hashable {
     let host: String
     let session: String
     let name: String
@@ -66,7 +173,9 @@ private struct PanelLocation {
     var key: String { host + "|" + session + "|" + pane }
     var fields: [String: String] { ["host": host, "session": session, "name": name, "pane": pane] }
 }
+#endif
 
+#if os(macOS)
 @MainActor
 private final class PaneWindow: NSObject, NSWindowDelegate {
     let location: PanelLocation
@@ -150,6 +259,15 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
     fileprivate weak var paneWindow: PaneWindow?
     private weak var workspaceView: WKWebView?
     #endif
+    #if os(visionOS)
+    private let spatialLocation: PanelLocation?
+    var openSpatialWindow: ((String, PanelLocation) -> Void)?
+
+    init(spatialLocation: PanelLocation?) {
+        self.spatialLocation = spatialLocation
+        super.init()
+    }
+    #endif
     private static let views = NSHashTable<WKWebView>.weakObjects()
     private let fontKey = "mercury-remote.font"
 
@@ -177,9 +295,14 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
 
     func makeView() -> WKWebView {
         let config = WKWebViewConfiguration()
-        #if os(iOS)
+        #if os(iOS) || os(visionOS)
+        #if os(visionOS)
+        let platform = "vision"
+        #else
+        let platform = "ios"
+        #endif
         config.userContentController.addUserScript(WKUserScript(
-            source: "window.mercuryPlatform = 'ios'",
+            source: "window.mercuryPlatform = '\(platform)'",
             injectionTime: .atDocumentStart, forMainFrameOnly: true
         ))
         #endif
@@ -190,7 +313,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         #if os(macOS)
         workspaceView = view
         #endif
-        #if os(iOS)
+        #if os(iOS) || os(visionOS)
         view.isOpaque = false
         view.scrollView.bounces = false
         #endif
@@ -239,6 +362,11 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
                 settings["detached"] = paneWindows.values.map { $0.location.fields }
             }
             #endif
+            #if os(visionOS)
+            if let spatialLocation {
+                settings[spatialLocation.pane.isEmpty ? "review" : "pane"] = spatialLocation.fields
+            }
+            #endif
             return settings
         }
         if action == "fonts" { return fontFamilies() }
@@ -280,6 +408,8 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         }
         #if os(macOS)
         if action == "pasteText" { return NSPasteboard.general.string(forType: .string) ?? "" }
+        #elseif os(visionOS)
+        if action == "pasteText" { return UIPasteboard.general.string ?? "" }
         #endif
         if action == "hosts" {
             return hosts.map { ["address": $0] }
@@ -297,6 +427,24 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         guard let host = payload["host"] as? String, hosts.contains(host) else {
             throw RemoteError("Add this host before connecting.")
         }
+        #if os(visionOS)
+        if action == "openSpatialWindow" {
+            guard spatialLocation == nil,
+                  let openSpatialWindow, let scene = payload["scene"] as? String,
+                  ["agent", "monitor", "review"].contains(scene),
+                  let session = payload["session"] as? String, !session.isEmpty,
+                  let name = payload["name"] as? String, !name.isEmpty else {
+                throw RemoteError("Choose a window in the Mercury workspace.")
+            }
+            let pane = payload["pane"] as? String ?? ""
+            guard scene == "review" ? pane.isEmpty :
+                    pane.range(of: #"^%[0-9]+$"#, options: .regularExpression) != nil else {
+                throw RemoteError("This Mercury pane could not be opened.")
+            }
+            openSpatialWindow(scene, PanelLocation(host: host, session: session, name: name, pane: pane))
+            return true
+        }
+        #endif
         #if os(macOS)
         if ["detachPane", "redockPane", "focusPane"].contains(action) {
             guard paneWindow == nil, let session = payload["session"] as? String, !session.isEmpty,
@@ -436,7 +584,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
     }
 
     private func request(_ route: String, _ host: String, _ payload: [String: Any]) async throws -> Data {
-        guard ["sessions", "snapshot", "input", "assets", "file"].contains(route),
+        guard ["sessions", "snapshot", "input", "assets", "file", "changes"].contains(route),
               var url = URLComponents(string: host) else {
             throw RemoteError("Unknown Mercury Remote request.")
         }

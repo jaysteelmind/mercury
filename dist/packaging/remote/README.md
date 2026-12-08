@@ -1,6 +1,6 @@
 # Mercury Remote
 
-A standalone macOS and iPhone app for existing Mercury sessions. Each Mercury host runs a small Python relay alongside tmux. The Apple apps connect to the relay over Tailscale HTTPS and keep each host/session pair in a separate tab.
+A standalone app for macOS, iPhone, and Apple Vision Pro. Each Mercury host runs a small Python relay alongside tmux. The Apple apps connect to it over Tailscale HTTPS and list sessions from every saved host.
 
 ## Set up each Mercury host
 
@@ -29,7 +29,7 @@ The **Assets** drawer shows the session collaboration directory's `artifacts/` s
 
 ## Build with Xcode
 
-Use Xcode 16 or newer. The app targets macOS 13+ and iOS 16+. There are no package dependencies. Build from a copy of the Apple project so Xcode's per-user files do not land inside Mercury's verified distribution tree:
+Use Xcode 16 or newer. The app targets macOS 13+, iOS 16+, and visionOS 2+. For visionOS development, use an Apple silicon Mac with the visionOS platform installed in Xcode. Build from a copy of the Apple project to keep Xcode's per-user files outside Mercury's verified distribution tree. [Apple's visionOS development guide](https://developer.apple.com/documentation/visionos/creating-your-first-visionos-app)
 
 ```sh
 mkdir -p ~/Dev/MercuryRemote
@@ -39,8 +39,9 @@ open ~/Dev/MercuryRemote/MercuryRemote.xcodeproj
 
 - **Mac.** Select the **Mercury Remote** scheme and **My Mac**, then Run. The built `Mercury Remote.app` can run independently of Xcode.
 - **iPhone.** Add your Apple Account under Xcode Settings → Accounts. In **Signing & Capabilities**, keep automatic signing and pick your Team or Personal Team. Change the bundle identifier if your team cannot register the default. Pair the iPhone, enable Developer Mode when prompted, select the device as the run destination, and Run. A free Personal Team installs directly for private use. Its profiles expire after seven days, so rebuild and run again to renew. [Apple developer account overview](https://developer.apple.com/help/account/basics/about-your-developer-account/) · [Enable Developer Mode](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)
+- **Vision Pro.** Use the **Mercury Remote** scheme and choose Apple Vision Pro Simulator or your paired Vision Pro in Xcode. Sign the app with your development team and follow Xcode's Developer Mode prompts for the physical device. [Run on a simulator or device](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices)
 
-Connect the Mac or iPhone to the same tailnet as the host before adding it in the app.
+Connect the Apple device to the same tailnet as the host before adding it in Mercury Remote.
 
 ## Using the workspace
 
@@ -66,10 +67,10 @@ Run the isolated relay integration tests on a machine that can create local sock
 python3 -B dist/packaging/remote/test_relay.py -v
 ```
 
-## Vision Pro follow-up
+## Vision Pro workspace
 
-**Try the Mac version first.** Mac Virtual Display puts the whole Mac workspace into one movable virtual display. Arrange multiple instances of Mercury Remote and your editor windows on that display. Use the MacBook keyboard and trackpad or accessories paired to the Mac. On supported Apple-silicon Macs, Ultrawide gives room for the Mercury workspace and code side by side. [Apple Mac Virtual Display guide](https://support.apple.com/en-us/118521)
+The native workspace opens the lead pane first. Choose **Arrange panes** to open another agent beside the workspace and Status below it when those panes are available. Select any tab and use its **Open in a window** icon to place it independently. Each window stays attached to its original host, session, and pane while you switch sessions in the main workspace. Move and resize windows using the visionOS window controls. [Apple's visionOS window guide](https://developer.apple.com/documentation/visionos/positioning-and-sizing-windows)
 
-**Build a native visionOS target for independent spatial windows.** Reuse the relay and HTTPS client and add a SwiftUI session navigator. Use value-based `WindowGroup` scenes keyed by host, session and pane. Open the lead terminal front and center, the reviewer beside it, and the status, live feed and assets in smaller windows below or off to the side. Let the operator move and resize each window. Start with flat windows in Shared Space for readable text and coexisting apps. A volume would be useful for a 3D representation of session relationships, and an immersive space is an option for an app-controlled arrangement if the shared workspace proves insufficient. Prototype a single session with a lead window and detachable reviewer before adding more windows. [Apple's multiwindow sample](https://developer.apple.com/documentation/visionos/creating-a-new-swiftui-window-in-visionos) · [Window placement and sizing](https://developer.apple.com/documentation/visionos/positioning-and-sizing-windows)
+Open **Code Review** to see changed files and inspect a color-coded, read-only diff against Git HEAD in a separate window. This includes staged, unstaged, and new unignored files from the session's Git project. Use **Refresh** to fetch the latest changes. For editing live files, open VS Code on the Mac and put Mac Virtual Display beside the native Mercury windows. [Apple Mac Virtual Display guide](https://support.apple.com/en-us/118521)
 
-**A MacBook is optional for native operation.** Vision Pro can pair with most Bluetooth keyboards and mice and with Magic Trackpad directly. Apple models with removable batteries are incompatible. With Tailscale on the headset, a native client can reach the Mercury host independently. Mac Virtual Display is still useful if you need your existing desktop editor or Mac-only tools open alongside the native windows. [Apple Bluetooth accessory support](https://support.apple.com/en-us/118516) · [Tailscale for Apple Vision](https://apps.apple.com/us/app/tailscale/id1470499037?platform=vision)
+Connect Tailscale on the headset to reach the relay directly. Pair a keyboard, mouse, or Magic Trackpad to the headset under **Settings → Bluetooth**. During a Mac Virtual Display session you can also use your MacBook's keyboard and trackpad. [Apple Bluetooth accessory support](https://support.apple.com/en-us/118516) · [Tailscale for Apple Vision](https://apps.apple.com/us/app/tailscale/id1470499037?platform=vision)

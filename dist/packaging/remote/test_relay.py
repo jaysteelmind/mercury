@@ -208,6 +208,35 @@ class RelayTest(unittest.TestCase):
         self.assertNotIn(long_line, legacy["screen"])
         self.assertNotIn("reflow", legacy)
 
+    def test_code_review_reports_working_tree_changes_and_scopes_files(self):
+        def git(*args):
+            return subprocess.run(["git", "-C", str(self.collab), *args], check=True, capture_output=True)
+
+        git("init", "-q")
+        tracked = self.collab / "agent + notes.py"
+        tracked.write_text("print('original')\n")
+        git("add", "--", tracked.name)
+        git("-c", "user.name=Mercury Test", "-c", "user.email=test@example.org",
+            "commit", "-qm", "Initial file")
+        tracked.write_text("print('updated')\n")
+        new = self.collab / "new.py"
+        new.write_text("answer = 42\n")
+        outside = self.collab / "outside.py"
+        outside.symlink_to(self.root / "token")
+
+        session = next(record["id"] for record in self.request("sessions")["sessions"]
+                       if record["name"] == "mercury-alpha")
+        entries = self.request("changes", session=session)["files"]
+        changes = {entry["path"]: entry["status"] for entry in entries}
+        self.assertEqual(changes[tracked.name], "M")
+        self.assertEqual(changes[new.name], "?")
+        self.assertIn("-print('original')\n+print('updated')", self.request("changes", session=session, path=tracked.name)["diff"])
+        self.assertIn("+answer = 42", self.request("changes", session=session, path=new.name)["diff"])
+        for invalid in ("../token", outside.name, ".git/config"):
+            with self.assertRaises(HTTPError) as error:
+                self.request("changes", session=session, path=invalid)
+            self.assertEqual(error.exception.code, 404)
+
     def test_transcript_is_bound_to_project_and_launch(self):
         day = datetime.now(timezone.utc).strftime("%Y/%m/%Y-%m-%d.ndjson")
         events = self.audit / "events" / day

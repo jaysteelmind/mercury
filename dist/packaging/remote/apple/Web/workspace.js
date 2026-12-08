@@ -1,6 +1,8 @@
 "use strict";
 
-if (window.mercuryPlatform === "ios") document.documentElement.dataset.platform = "ios";
+if (["ios", "vision"].includes(window.mercuryPlatform)) {
+  document.documentElement.dataset.platform = window.mercuryPlatform;
+}
 
 const paths = {
   server: "M4 5h16v6H4zM4 13h16v6H4zM7 8h1m-1 8h1m5-8h4m-4 8h4",
@@ -58,11 +60,13 @@ document.querySelectorAll("[data-icon]").forEach(node => node.append(symbol(node
 const agent = role => roleLabels[role] ?? roleLabels.terminal;
 const shortHost = host => new URL(host).hostname.split(".")[0];
 const ios = () => document.documentElement.dataset.platform === "ios";
+const spatial = () => document.documentElement.dataset.platform === "vision";
+const singlePane = () => ios() || spatial();
 const hostState = new Map();
 const paneNodes = new Map();
 const preferences = new Map();
 let selected, activePane, metadata, layoutSignature, assetPath = "", assetsOpen = false;
-let detachedPanel, chosenFont = "";
+let detachedPanel, reviewLocation, chosenFont = "";
 let scanRunning = false, snapshotRunning = false, pendingSnapshot = false, fileTicket = 0;
 let noticeTimer;
 
@@ -90,7 +94,7 @@ async function syncHosts() {
   for (const address of hostState.keys()) if (!addresses.has(address)) hostState.delete(address);
 }
 async function scan() {
-  if (detachedPanel || scanRunning || document.hidden) return;
+  if (detachedPanel || reviewLocation || scanRunning || document.hidden) return;
   scanRunning = true;
   try {
     await syncHosts();
@@ -198,6 +202,8 @@ function selectSession(session) {
   el("grid").replaceChildren();
   el("panels").replaceChildren();
   el("open-code").hidden = true;
+  el("open-review").hidden = true;
+  el("arrange-panes").hidden = true;
   el("lead").replaceChildren();
   el("agents").replaceChildren();
   notice(null);
@@ -237,7 +243,7 @@ async function refresh() {
   const query = { host: session.host, session: session.id, reflow };
   if (!history || history.length) query.history = "1";
   if (detachedPanel) query.pane = detachedPanel.pane;
-  else if (ios() && activePane) query.pane = activePane;
+  else if (singlePane() && activePane) query.pane = activePane;
   try {
     const data = await invoke("snapshot", query);
     if (session !== selected) return;
@@ -248,7 +254,7 @@ async function refresh() {
     setConnection("Reconnecting", "warning");
     for (const view of paneNodes.values()) {
       view.screen.setAttribute("aria-disabled", "true");
-      if (ios()) {
+      if (singlePane()) {
         view.draft.disabled = true;
         view.stop.disabled = true;
       }
@@ -268,20 +274,20 @@ async function refresh() {
 function setActive(pane) {
   if (activePane === pane) return;
   activePane = pane;
-  showMobilePanel();
+  showActivePane();
   refresh();
 }
-function showMobilePanel() {
-  if (!ios()) return;
+function showActivePane() {
+  if (!singlePane()) return;
   const grid = el("grid");
   const previous = paneNodes.get(grid.firstElementChild?.dataset.pane);
   const view = paneNodes.get(activePane);
   if (grid.firstElementChild !== (view?.panel ?? null)) {
-    if (previous) previous.mobileScroll = [previous.screen.scrollTop, previous.transcript.scrollTop];
+    if (previous) previous.savedScroll = [previous.screen.scrollTop, previous.transcript.scrollTop];
     grid.replaceChildren(...(view ? [view.panel] : []));
     if (view) {
-      view.screen.scrollTop = view.mobileScroll?.[0] ?? view.screen.scrollHeight;
-      view.transcript.scrollTop = view.mobileScroll?.[1] ?? view.transcript.scrollHeight;
+      view.screen.scrollTop = view.savedScroll?.[0] ?? view.screen.scrollHeight;
+      view.transcript.scrollTop = view.savedScroll?.[1] ?? view.transcript.scrollHeight;
     }
   }
   for (const node of el("panels").children) node.setAttribute("aria-selected", String(node.dataset.pane === activePane));
@@ -289,6 +295,10 @@ function showMobilePanel() {
 
 function panelAddress(pane, session = selected) {
   return { host: session.host, session: session.id, name: session.name, pane: pane.id };
+}
+function openSpatialPane(pane, session = selected) {
+  const scene = ["mercury-panel", "mercury-live"].includes(pane.role) ? "monitor" : "agent";
+  return invoke("openSpatialWindow", { ...panelAddress(pane, session), scene });
 }
 function paneState(view) {
   return { draft: view.draft.value, terminal: !!view.forceTerminal, scrollback: usesScrollback(view.pane) };
@@ -301,7 +311,7 @@ function restorePaneState(view, state) {
   updatePaneMode(view);
 }
 function syncDetachedState(view) {
-  if (detachedPanel) invoke("paneState", { state: paneState(view) }).catch(notice);
+  if (detachedPanel && !spatial()) invoke("paneState", { state: paneState(view) }).catch(notice);
 }
 async function detachPane(pane) {
   const session = selected;
@@ -363,8 +373,8 @@ function arrangePanes() {
       visible.find(pane => pane.role === "symi") ?? visible[0])?.id;
   }
   drawPanes(panes);
-  showMobilePanel();
-  if (ios() && chosen !== activePane) refresh();
+  showActivePane();
+  if (singlePane() && chosen !== activePane && !detachedPanel) refresh();
 }
 
 function adjustable(parent, before, after, axis, index, label) {
@@ -418,7 +428,7 @@ function drawPanes(panes) {
       pref().paneState.delete(pane.id);
     }
   }
-  if (ios()) {
+  if (singlePane()) {
     el("panels").replaceChildren(...panes.map(pane => {
       const [label, icon] = agent(pane.role);
       const tab = button(label, icon, () => setActive(pane.id), "tab");
@@ -559,18 +569,23 @@ function makePane(pane) {
   const [label, icon] = agent(pane.role);
   const session = selected;
   const mobile = ios();
+  const readOnly = mobile || (spatial() && icon !== "agent" && pane.role !== "terminal");
   const panel = create("section", "pane");
-  if (mobile) panel.dataset.pane = pane.id;
+  if (singlePane()) panel.dataset.pane = pane.id;
   const header = create("header", "pane-head");
   const name = create("div", "pane-name");
   name.append(symbol(icon), create("strong", "", label));
+  if (spatial() && detachedPanel) {
+    name.append(create("span", "pane-context", shortHost(session.host) + " / " + session.name));
+  }
   const status = create("div", "status");
   status.append(create("i"), create("span"));
   const screen = create("pre", "terminal");
   screen.tabIndex = 0;
   screen.setAttribute("aria-label", label + " terminal");
   screen.addEventListener("keydown", event => {
-    if (mobile || event.isComposing || event.keyCode === 229 || (event.altKey && !event.ctrlKey)) return;
+    if (readOnly || screen.getAttribute("aria-disabled") === "true" ||
+        event.isComposing || event.keyCode === 229 || (event.altKey && !event.ctrlKey)) return;
     if (event.metaKey) {
       if (!event.ctrlKey && !event.shiftKey && event.key.toLowerCase() === "v") {
         event.preventDefault();
@@ -600,7 +615,7 @@ function makePane(pane) {
     send(pane.id, data).catch(notice);
   });
   screen.addEventListener("paste", event => {
-    if (mobile) return;
+    if (readOnly || screen.getAttribute("aria-disabled") === "true") return;
     const text = event.clipboardData?.getData("text/plain");
     if (!text) return;
     event.preventDefault();
@@ -627,7 +642,7 @@ function makePane(pane) {
   draft.required = true;
   draft.addEventListener("input", () => syncDetachedState(view));
   bindPrompt(composer, draft, async text => {
-    if (mobile && (draft.disabled || activePane !== pane.id || selected !== session)) return false;
+    if (singlePane() && (draft.disabled || activePane !== pane.id || selected !== session)) return false;
     await send(pane.id, { text, paste: true, enter: true }, session);
     if (mobile && draft.value === text && document.activeElement === draft) draft.blur();
   }, notice);
@@ -649,6 +664,13 @@ function makePane(pane) {
   if (mobile) {
     panel.append(header, screen, transcript);
     if (icon === "agent") panel.append(composer);
+  } else if (spatial()) {
+    if (!detachedPanel) {
+      header.append(button("Open " + label + " in a window", "detach", () => openSpatialPane(pane, session).catch(notice)));
+    }
+    header.append(mode, copy);
+    panel.append(header, screen, transcript);
+    if (!readOnly) panel.append(composer);
   } else {
     if (detachedPanel) {
       const returnPane = hidden => invoke("redockSelf", { state: { ...paneState(view), hidden } }).catch(notice);
@@ -662,9 +684,9 @@ function makePane(pane) {
     header.append(mode, copy);
     panel.append(header, screen, transcript, keys, composer);
   }
-  const view = { pane, panel, status, screen, keys, transcript, composer, draft, mode, stop };
+  const view = { pane, panel, status, screen, keys, transcript, composer, draft, mode, stop, readOnly };
   paneNodes.set(pane.id, view);
-  if (!mobile) bindHostScroll(view, pane.id, session);
+  if (!readOnly) bindHostScroll(view, pane.id, session);
   return panel;
 }
 
@@ -672,7 +694,7 @@ function updatePaneMode(view) {
   const conversation = view.hasMessages && !view.forceTerminal;
   const opening = conversation && view.transcript.hidden;
   view.transcript.hidden = !conversation;
-  view.composer.hidden = !ios() && (!conversation || view.draft.disabled);
+  view.composer.hidden = !singlePane() && (!conversation || view.draft.disabled);
   view.screen.hidden = !!conversation;
   view.keys.hidden = !!conversation;
   view.mode.hidden = !view.hasMessages;
@@ -684,13 +706,15 @@ function renderWorkspace(snapshot) {
   const { lead } = snapshot;
   const panes = detachedPanel ? snapshot.panes.filter(pane => pane.id === detachedPanel.pane) : snapshot.panes;
   metadata = { ...snapshot, panes };
-  el("open-code").hidden = ios() || !snapshot.projectPath;
+  el("open-code").hidden = singlePane() || !snapshot.projectPath;
+  el("open-review").hidden = !spatial() || !!detachedPanel || !snapshot.projectPath;
+  el("arrange-panes").hidden = !spatial() || !!detachedPanel || panes.length < 2;
   const signature = JSON.stringify(panes.map(pane => [pane.id, pane.role, pane.top, pane.left]));
   if (signature !== layoutSignature) {
     layoutSignature = signature;
     arrangePanes();
   }
-  showMobilePanel();
+  showActivePane();
   const agentCount = panes.filter(pane => ["symi", "codex", "claude-code"].includes(pane.role) &&
     pane.status === "Running").length;
   el("agents").replaceChildren(symbol("agent"), document.createTextNode(agentCount + " running"));
@@ -705,7 +729,7 @@ function renderWorkspace(snapshot) {
     view.draft.disabled = pane.dead || (ios() && pane.status !== "Running");
     view.stop.disabled = view.draft.disabled;
     for (const control of view.keys.children) control.disabled = pane.dead;
-    if ((ios() && pane.id !== activePane) || typeof pane.screen !== "string") continue;
+    if ((singlePane() && pane.id !== activePane) || typeof pane.screen !== "string") continue;
     const history = usesScrollback(pane);
     const lines = pane.screen.replace(/\n$/, "").split("\n");
     const output = pane.reflow || history ? lines : lines.slice(-pane.height);
@@ -727,7 +751,7 @@ function renderWorkspace(snapshot) {
         replaceOutput(view.transcript, content);
       }
     }
-    const cursorRow = ios() ? undefined : pane.reflow ? pane.cursor?.row : output.length - pane.height + pane.y;
+    const cursorRow = view.readOnly ? undefined : pane.reflow ? pane.cursor?.row : output.length - pane.height + pane.y;
     const cursorColumn = pane.reflow ? pane.cursor?.column : pane.x;
     const signature = JSON.stringify([output, cursorColumn, cursorRow]);
     if (signature === view.signature || (window.getSelection()?.toString() &&
@@ -1018,6 +1042,82 @@ el("open-code").onclick = () => {
     invoke("editProject", { host: selected.host, path: metadata.projectPath }).catch(notice);
   }
 };
+el("open-review").onclick = () => {
+  if (!selected) return;
+  const { host, id: session, name } = selected;
+  invoke("openSpatialWindow", { host, session, name, scene: "review" }).catch(notice);
+};
+el("arrange-panes").onclick = async () => {
+  if (!selected || !metadata) return;
+  const session = selected;
+  const { panes, preferred, lead } = metadata;
+  const agents = panes.filter(pane => agent(pane.role)[1] === "agent");
+  const focus = agents.find(pane => pane.role === (preferred || lead)) ?? agents[0];
+  const reviewer = agents.find(pane => pane !== focus);
+  const status = panes.find(pane => pane.role === "mercury-panel");
+  if (focus) setActive(focus.id);
+  try {
+    await Promise.all([reviewer, status].filter(Boolean).map(pane => openSpatialPane(pane, session)));
+  } catch (error) { notice(error); }
+};
+
+let reviewRequest = 0, moreChanges = false;
+const fileSelect = el("review-path");
+const diffOutput = el("review-output");
+const diffLimit = 4000;
+const changeLabels = { A: "Added", D: "Deleted", M: "Modified", T: "Type changed", "?": "New" };
+async function showDiff() {
+  const ticket = ++reviewRequest;
+  const path = fileSelect.value;
+  diffOutput.replaceChildren();
+  if (!path) return;
+  displayError("review-status", "Loading diff…");
+  try {
+    const { diff, truncated } = await invoke("changes", { ...reviewLocation, path });
+    if (ticket !== reviewRequest) return;
+    const lines = diff.replace(/\n$/, "").split("\n");
+    const view = document.createDocumentFragment();
+    for (const line of lines.slice(0, diffLimit)) {
+      const style = line.startsWith("+++ ") || line.startsWith("--- ") || line.startsWith("@@ ") ? "diff-heading" :
+        line.startsWith("+") ? "diff-add" : line.startsWith("-") ? "diff-delete" : "";
+      view.append(create("span", style, line));
+    }
+    diffOutput.replaceChildren(view);
+    diffOutput.scrollTop = diffOutput.scrollLeft = 0;
+    displayError("review-status", truncated || lines.length > diffLimit ? "Showing part of this diff." :
+      moreChanges ? "Showing the first 500 changed files." : diff ? null : "No text changes in this file.");
+  } catch (error) {
+    if (ticket === reviewRequest) displayError("review-status", error);
+  }
+}
+async function refreshReview() {
+  const ticket = ++reviewRequest;
+  const previous = fileSelect.value;
+  fileSelect.disabled = true;
+  el("review-refresh").disabled = true;
+  displayError("review-status", "Loading changes…");
+  try {
+    const { files, truncated } = await invoke("changes", reviewLocation);
+    if (ticket !== reviewRequest) return;
+    moreChanges = truncated;
+    fileSelect.replaceChildren(...files.map(file =>
+      new Option((changeLabels[file.status] ?? "Changed") + " · " + file.path, file.path)));
+    if (files.some(file => file.path === previous)) fileSelect.value = previous;
+    fileSelect.disabled = !files.length;
+    if (files.length) await showDiff();
+    else {
+      diffOutput.replaceChildren();
+      displayError("review-status", "No working tree changes against Git HEAD.");
+    }
+  } catch (error) {
+    if (ticket !== reviewRequest) return;
+    diffOutput.replaceChildren();
+    displayError("review-status", error);
+  } finally { el("review-refresh").disabled = false; }
+}
+fileSelect.onchange = showDiff;
+el("review-refresh").onclick = refreshReview;
+
 const sessionPicker = el("session-picker");
 document.addEventListener("pointerdown", event => {
   if (!sessionPicker.contains(event.target)) sessionPicker.open = false;
@@ -1048,6 +1148,15 @@ async function start() {
   try {
     const settings = await invoke("workspaceSettings");
     window.mercuryFontChanged(settings.font);
+    if (spatial() && settings.review) {
+      reviewLocation = settings.review;
+      document.documentElement.dataset.review = "true";
+      el("review-session").textContent = shortHost(reviewLocation.host) + " / " + reviewLocation.name;
+      el("empty").hidden = true;
+      el("review").hidden = false;
+      await refreshReview();
+      return;
+    }
     if (settings.pane) {
       detachedPanel = settings.pane;
       const { host, session, name, pane } = detachedPanel;
