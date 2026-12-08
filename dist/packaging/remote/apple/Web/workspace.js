@@ -16,6 +16,7 @@ const paths = {
   live: "M2 12h4l3-7 4 14 3-7h6",
   panel: "M3 5h18v14H3zm0 5h18m-9 0v9",
   copy: "M8 8h12v12H8zM16 4H4v12",
+  check: "m5 12 4 4L19 6",
   code: "m8 6-6 6 6 6m8-12 6 6-6 6m-3-15-2 18",
   refresh: "M20 9a8 8 0 1 0 1 5m-1-10v5h-5",
   arrow: "M14 5l-7 7 7 7",
@@ -627,13 +628,38 @@ function makePane(pane) {
   transcript.hidden = true;
   transcript.setAttribute("aria-label", label + " conversation");
   transcript.tabIndex = 0;
-  const copy = button("Copy output", "copy", () => {
+  const copyFeedback = create("span", "copy-feedback");
+  copyFeedback.setAttribute("role", "status");
+  const copyArea = create("span", "copy-area");
+  let pointerSelection = "", copyTimer;
+  const copy = button("Copy output", "copy", async event => {
     const output = transcript.hidden ? screen : transcript;
-    invoke("copyText", { text: selectedText(output) || output.innerText }).catch(notice);
+    const selection = (event.detail > 0 && pointerSelection) || selectedText(output);
+    pointerSelection = "";
+    const text = selection || output.innerText;
+    clearTimeout(copyTimer);
+    copy.replaceChildren(symbol("copy"));
+    copyFeedback.textContent = "";
+    if (!selection && !text.trim()) {
+      notice("There is no output to copy from " + label + ".");
+      return;
+    }
+    try {
+      await invoke("copyText", { text });
+      copy.replaceChildren(symbol("check"));
+      copyFeedback.textContent = "Copied";
+      copyTimer = setTimeout(() => {
+        copy.replaceChildren(symbol("copy"));
+        copyFeedback.textContent = "";
+      }, 2000);
+    } catch (error) { notice(error); }
   });
+  copy.title = "Copy selected text or all pane output";
   copy.addEventListener("pointerdown", event => {
-    if (selectedText(transcript.hidden ? screen : transcript)) event.preventDefault();
+    pointerSelection = selectedText(transcript.hidden ? screen : transcript);
+    if (pointerSelection) event.preventDefault();
   });
+  copyArea.append(copy, copyFeedback);
   const composer = create("form", "composer");
   composer.hidden = true;
   const draft = create("textarea");
@@ -670,7 +696,7 @@ function makePane(pane) {
     if (!detachedPanel) {
       header.append(button("Open " + label + " in a window", "detach", () => openSpatialPane(pane, session).catch(notice)));
     }
-    header.append(mode, copy);
+    header.append(mode, copyArea);
     panel.append(header, screen, transcript);
     if (!readOnly) panel.append(composer);
   } else {
@@ -683,7 +709,7 @@ function makePane(pane) {
       header.append(button("Hide " + label, "hide", () => setPaneHidden(pane, true)),
         button("Detach " + label + " to a new window", "detach", () => detachPane(pane)));
     }
-    header.append(mode, copy);
+    header.append(mode, copyArea);
     panel.append(header, screen, transcript, keys, composer);
   }
   const view = { pane, panel, status, screen, keys, transcript, composer, draft, mode, stop, readOnly };

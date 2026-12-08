@@ -96,6 +96,13 @@ main, #workspace { flex: 1; min-height: 0; display: flex; flex-direction: column
 .pane-name { display: flex; align-items: center; gap: 7px; color: var(--text); flex: 1; min-width: 0; }
 .pane-name strong { font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .pane-name .icon { color: var(--mint); flex-shrink: 0; }
+.copy-area { position: relative; display: inline-flex; flex-shrink: 0; }
+.copy-feedback {
+  position: absolute; z-index: 1; inset: calc(100% + 5px) 0 auto auto;
+  padding: 4px 7px; border: 1px solid var(--bright-line); border-radius: 6px;
+  color: var(--mint); background: var(--raised); font-size: 12px; white-space: nowrap; pointer-events: none;
+}
+.copy-feedback:empty { opacity: 0; }
 .status { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 11px; }
 .status span { overflow: hidden; text-overflow: ellipsis; }
 .terminal, .transcript {
