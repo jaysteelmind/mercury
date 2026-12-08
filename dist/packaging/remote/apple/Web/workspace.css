@@ -174,16 +174,19 @@ form .button { justify-self: end; }
   .topbar .button > span:last-child:not(:first-child) { display: none; }
   .topbar .session-tabs { max-width: min(82vw, 310px); }
 }
-html[data-platform="ios"] .pane-detach { display: none; }
-html:not([data-platform="ios"]) .write-pane { display: none; }
-html[data-platform="ios"] .panel-tabs { display: flex; padding: 6px 8px 0; }
-html[data-platform="ios"] .pane-grid .split { display: none; }
-html[data-platform="ios"] .pane-grid, html[data-platform="ios"] .pane-row { padding: 0; }
-html[data-platform="ios"] .collapsed-panes { padding: 6px 6px 0; }
-html[data-platform="ios"] .pane-row { flex: 1 !important; }
-html[data-platform="ios"] .pane { margin: 6px; flex: 1 !important; }
-html[data-platform="ios"] .keys { padding: 5px 7px; }
-html[data-platform="ios"] .keys button, html[data-platform="ios"] .icon-button { min-height: 32px; }
+html[data-platform="ios"] #font-toggle,
+html[data-platform="ios"] #assets-toggle,
+html[data-platform="ios"] #lead { display: none; }
+html[data-platform="ios"] .topbar .button { min-height: 44px; }
+html[data-platform="ios"] .panel-tabs { display: flex; padding: 2px 8px; }
+html[data-platform="ios"] .panel-tabs .tab { min-height: 44px; }
+html[data-platform="ios"] .pane-grid { padding: 0; }
+html[data-platform="ios"] .pane { flex: 1; border-width: 1px 0 0; border-radius: 0; }
+html[data-platform="ios"] .pane-head { min-height: 30px; }
+html[data-platform="ios"] .terminal { cursor: auto; }
+html[data-platform="ios"] .composer { align-items: center; padding: 6px 8px; }
+html[data-platform="ios"] .composer textarea { min-height: 44px; }
+html[data-platform="ios"] .composer .button { min-height: 44px; }
 html[data-detached] .topbar, html[data-detached] .session-bar { display: none; }
 html[data-detached] .pane-grid { padding: 0; }
 html[data-detached] .pane { border: 0; border-radius: 0; }

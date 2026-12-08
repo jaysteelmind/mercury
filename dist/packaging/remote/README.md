@@ -36,9 +36,9 @@ The **Assets** drawer shows the session collaboration directory's `artifacts/` s
 Use Xcode 16 or newer. The app targets macOS 13+ and iOS 16+. There are no package dependencies. Build from a copy of the Apple project so Xcode's per-user files do not land inside Mercury's verified distribution tree:
 
 ```sh
-mkdir -p ~/Developer/MercuryRemote
-cp -R dist/packaging/remote/apple/. ~/Developer/MercuryRemote/
-open ~/Developer/MercuryRemote/MercuryRemote.xcodeproj
+mkdir -p ~/Dev/MercuryRemote
+cp -R dist/packaging/remote/apple/. ~/Dev/MercuryRemote/
+open ~/Dev/MercuryRemote/MercuryRemote.xcodeproj
 ```
 
 - **Mac.** Select the **Mercury Remote** scheme and **My Mac**, then Run. The built `Mercury Remote.app` can run independently of Xcode.
@@ -49,12 +49,12 @@ Connect the Mac or iPhone to the same tailnet as the host before adding it in th
 ## Using the workspace
 
 - **Sessions.** Open the Sessions menu beside the app title. It lists sessions from every connected host.
-- **Panels.** Use the hide icon in a pane header to collapse it. The collapsed header has a restore icon. On Mac, the pop-out icon opens the pane in a resizable window. Use the redock icon or close that window to return the pane and its draft to the original session.
+- **Mac panels.** Use the hide icon in a pane header to collapse it. The collapsed header has a restore icon. Use the pop-out icon to open the pane in a resizable window. Use the redock icon or close that window to return the pane and its draft to the original session.
 - **Font and colors.** Use the font button to choose an installed font family for the interface, prompts, conversations, and terminal text. The choice applies to docked and detached windows. Terminal text follows ANSI colors from tmux. Conversation text uses ANSI styling when the transcript carries it or a full line matches the visible terminal output.
 - **Conversations.** When the Mercury audit log has messages bound to the current launch, the agent pane shows those messages as selectable text with a composer. The relay reads current and compressed audit files from the launch date. The log updates on Mercury's collection interval. Use the terminal button for live status, approvals, and other interactive prompts.
 - **Prompt input.** Press Enter to send and Shift–Enter to insert a newline. Stop interrupts the selected pane. From a focused terminal, Shift–Enter opens the prompt editor to compose a multiline command before submitting it.
 - **Mac.** Drag the dividers to adjust the four-panel layout. Click a terminal to direct keyboard input to it. Shift–Escape releases direct keyboard focus. Agent panes show up to 300 lines of tmux scrollback when available. Scroll up to read earlier output and return to the bottom to follow new output.
-- **iPhone.** The saved Mercury team lead opens first. Symi is the fallback when it is present and there is no saved lead. Switch among agents, Status and Live Feed with the panel tabs. Open the keyboard button for typing or pasting a longer prompt.
+- **iPhone.** The app opens one pane at a time, starting with the saved team lead or Symi when present. Tap a tab to check another agent, Status, or Live Feed. Send a command to a running agent from the field at the bottom using **Send** on the keyboard. Use **Stop** to interrupt that agent.
 - **Sessions and status.** Discovery refreshes every four seconds. The selected workspace mirrors tmux screen snapshots about once a second, with a refresh after input. Agent indicators report whether the pane is running a foreground program, at a shell, or exited. Mercury's own status and live-feed panes show the project-specific details.
 - **Terminal behavior.** Text reflows to the app's pane width on Mac and iPhone. The relay joins lines wrapped by tmux and preserves explicit line breaks from terminal programs. Fullscreen programs such as Claude can receive wheel and swipe gestures when they enable SGR mouse reporting. On Mac, ⌘V pastes into a focused terminal. The copy button copies selected output or the visible view's full text when there is no selection.
 

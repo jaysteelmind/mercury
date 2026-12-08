@@ -228,8 +228,8 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         let config = WKWebViewConfiguration()
         #if os(iOS)
         config.userContentController.addUserScript(WKUserScript(
-            source: "document.documentElement.dataset.platform = 'ios'",
-            injectionTime: .atDocumentEnd, forMainFrameOnly: true
+            source: "window.mercuryPlatform = 'ios'",
+            injectionTime: .atDocumentStart, forMainFrameOnly: true
         ))
         #endif
         config.userContentController.addScriptMessageHandler(WeakBridge(self), contentWorld: .page, name: "mercury")

@@ -1,5 +1,7 @@
 "use strict";
 
+if (window.mercuryPlatform === "ios") document.documentElement.dataset.platform = "ios";
+
 const paths = {
   server: "M4 5h16v6H4zM4 13h16v6H4zM7 8h1m-1 8h1m5-8h4m-4 8h4",
   terminal: "M3 5h18v14H3zM7 9l3 3-3 3m6 0h4",
@@ -11,7 +13,6 @@ const paths = {
   lead: "m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2-5.5-2.9-5.5 2.9 1-6.2L3 9.6l6.2-.9z",
   live: "M2 12h4l3-7 4 14 3-7h6",
   panel: "M3 5h18v14H3zm0 5h18m-9 0v9",
-  keyboard: "M3 6h18v12H3zM6 10h1m2 0h1m2 0h1m2 0h1m2 0h.1M6 14h1m3 0h5m3 0h.1",
   copy: "M8 8h12v12H8zM16 4H4v12",
   code: "m8 6-6 6 6 6m8-12 6 6-6 6m-3-15-2 18",
   refresh: "M20 9a8 8 0 1 0 1 5m-1-10v5h-5",
@@ -250,8 +251,15 @@ async function refresh() {
   } catch (error) {
     if (session !== selected) return;
     setConnection("Reconnecting", "warning");
-    for (const pane of paneNodes.values()) pane.screen.setAttribute("aria-disabled", "true");
-    if (query.pane && (error.message ?? String(error)).includes("Pane is no longer available")) activePane = undefined;
+    for (const view of paneNodes.values()) {
+      view.screen.setAttribute("aria-disabled", "true");
+      if (ios()) {
+        view.draft.disabled = true;
+        view.stop.disabled = true;
+      }
+    }
+    if (query.pane && (error.message ?? String(error)).includes("Pane is no longer available") &&
+        activePane === query.pane) activePane = undefined;
     notice(error);
   } finally {
     snapshotRunning = false;
@@ -270,9 +278,16 @@ function setActive(pane) {
 }
 function showMobilePanel() {
   if (!ios()) return;
-  for (const [id, node] of paneNodes) node.panel.hidden = id !== activePane;
-  for (const row of el("grid").querySelectorAll(".pane-row")) {
-    row.hidden = ![...row.querySelectorAll(".pane")].some(panel => !panel.hidden);
+  const grid = el("grid");
+  const previous = paneNodes.get(grid.firstElementChild?.dataset.pane);
+  const view = paneNodes.get(activePane);
+  if (grid.firstElementChild !== (view?.panel ?? null)) {
+    if (previous) previous.mobileScroll = [previous.screen.scrollTop, previous.transcript.scrollTop];
+    grid.replaceChildren(...(view ? [view.panel] : []));
+    if (view) {
+      view.screen.scrollTop = view.mobileScroll?.[0] ?? view.screen.scrollHeight;
+      view.transcript.scrollTop = view.mobileScroll?.[1] ?? view.transcript.scrollHeight;
+    }
   }
   for (const node of el("panels").children) node.setAttribute("aria-selected", String(node.dataset.pane === activePane));
 }
@@ -326,12 +341,8 @@ window.mercuryPanelReturned = (panel, state) => {
 function setPaneHidden(pane, hidden) {
   const model = pref();
   if (hidden) model.hidden.add(pane.id);
-  else {
-    model.hidden.delete(pane.id);
-    if (ios()) activePane = pane.id;
-  }
+  else model.hidden.delete(pane.id);
   arrangePanes();
-  if (!hidden && ios()) refresh();
 }
 function collapsedPane(pane) {
   const [label, icon] = agent(pane.role);
@@ -353,7 +364,8 @@ function arrangePanes() {
   const visible = panes.filter(docked);
   const chosen = activePane;
   if (!visible.some(pane => pane.id === activePane)) {
-    activePane = (visible.find(pane => pane.role === (preferred || lead)) ?? visible[0])?.id;
+    activePane = (visible.find(pane => pane.role === (preferred || lead)) ??
+      visible.find(pane => pane.role === "symi") ?? visible[0])?.id;
   }
   drawPanes(panes);
   showMobilePanel();
@@ -403,16 +415,29 @@ function drawPanes(panes) {
   const grid = el("grid");
   const ids = new Set(panes.map(pane => pane.id));
   for (const [id] of paneNodes) if (!ids.has(id)) paneNodes.delete(id);
-  const rows = [];
   for (const pane of panes) {
-    if (!rows.length || rows.at(-1)[0].top !== pane.top) rows.push([]);
-    rows.at(-1).push(pane);
     if (paneNodes.get(pane.id)?.pane.role !== pane.role) {
       makePane(pane);
       const state = pref().paneState.get(pane.id);
       if (state) restorePaneState(paneNodes.get(pane.id), state);
       pref().paneState.delete(pane.id);
     }
+  }
+  if (ios()) {
+    el("panels").replaceChildren(...panes.map(pane => {
+      const [label, icon] = agent(pane.role);
+      const tab = button(label, icon, () => setActive(pane.id), "tab");
+      tab.append(create("span", "", label));
+      tab.dataset.pane = pane.id;
+      tab.setAttribute("role", "tab");
+      return tab;
+    }));
+    return;
+  }
+  const rows = [];
+  for (const pane of panes) {
+    if (!rows.length || rows.at(-1)[0].top !== pane.top) rows.push([]);
+    rows.at(-1).push(pane);
   }
   const rowViews = rows.map((panes, i) => {
     const visible = panes.filter(docked);
@@ -435,14 +460,6 @@ function drawPanes(panes) {
   if (rowViews.length === 2) {
     grid.insertBefore(adjustable(grid, ...rowViews, "y", 0, "Resize top and bottom rows"), rowViews[1]);
   } else for (const row of rowViews) row.style.flex = "1 1 0";
-  el("panels").replaceChildren(...panes.filter(docked).map(pane => {
-    const [label, icon] = agent(pane.role);
-    const tab = button(label, icon, () => setActive(pane.id), "tab");
-    tab.append(create("span", "", label));
-    tab.dataset.pane = pane.id;
-    tab.setAttribute("role", "tab");
-    return tab;
-  }));
 }
 function bindHostScroll(view, pane, session) {
   const screen = view.screen;
@@ -497,7 +514,7 @@ function replaceOutput(container, content) {
 }
 
 function bindPrompt(form, draft, submit, reportError) {
-  draft.enterKeyHint = "send";
+  draft.setAttribute("enterkeyhint", "send");
   draft.title = "Enter to send · Shift–Enter for a newline";
   draft.addEventListener("keydown", event => {
     if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
@@ -546,7 +563,9 @@ async function stopPane(pane, role, session) {
 function makePane(pane) {
   const [label, icon] = agent(pane.role);
   const session = selected;
+  const mobile = ios();
   const panel = create("section", "pane");
+  if (mobile) panel.dataset.pane = pane.id;
   const header = create("header", "pane-head");
   const name = create("div", "pane-name");
   name.append(symbol(icon), create("strong", "", label));
@@ -556,9 +575,9 @@ function makePane(pane) {
   screen.tabIndex = 0;
   screen.setAttribute("aria-label", label + " terminal");
   screen.addEventListener("keydown", event => {
-    if (event.isComposing || event.keyCode === 229 || (event.altKey && !event.ctrlKey)) return;
+    if (mobile || event.isComposing || event.keyCode === 229 || (event.altKey && !event.ctrlKey)) return;
     if (event.metaKey) {
-      if (!ios() && !event.ctrlKey && !event.shiftKey && event.key.toLowerCase() === "v") {
+      if (!event.ctrlKey && !event.shiftKey && event.key.toLowerCase() === "v") {
         event.preventDefault();
         invoke("pasteText").then(text => {
           if (text) return send(pane.id, { text, paste: true }, session);
@@ -586,12 +605,12 @@ function makePane(pane) {
     send(pane.id, data).catch(notice);
   });
   screen.addEventListener("paste", event => {
+    if (mobile) return;
     const text = event.clipboardData?.getData("text/plain");
     if (!text) return;
     event.preventDefault();
     send(pane.id, { text, paste: true }, session).catch(notice);
   });
-  const write = button("Write to " + label, "keyboard", () => showInput(pane.id), "icon-button write-pane");
   const transcript = create("div", "transcript");
   transcript.hidden = true;
   transcript.setAttribute("aria-label", label + " conversation");
@@ -608,11 +627,15 @@ function makePane(pane) {
   const draft = create("textarea");
   draft.setAttribute("aria-label", "Message " + label);
   draft.placeholder = "Message " + label;
-  draft.rows = 2;
+  draft.rows = mobile ? 1 : 2;
   draft.maxLength = 8192;
   draft.required = true;
   draft.addEventListener("input", () => syncDetachedState(view));
-  bindPrompt(composer, draft, text => send(pane.id, { text, paste: true, enter: true }, session), notice);
+  bindPrompt(composer, draft, async text => {
+    if (mobile && (draft.disabled || activePane !== pane.id || selected !== session)) return false;
+    await send(pane.id, { text, paste: true, enter: true }, session);
+    if (mobile && draft.value === text && document.activeElement === draft) draft.blur();
+  }, notice);
   const stop = button("Stop", null, () => stopPane(pane.id, pane.role, session).catch(notice), "button stop-button");
   composer.append(draft, stop);
   const keys = create("div", "keys");
@@ -628,21 +651,25 @@ function makePane(pane) {
   });
   mode.hidden = true;
   header.append(name, status);
-  if (detachedPanel) {
-    const returnPane = hidden => invoke("redockSelf", { state: { ...paneState(view), hidden } }).catch(notice);
-    header.append(button("Hide " + label, "hide", () => returnPane(true)),
-      button("Redock " + label, "dock", () => returnPane(false)),
-      button("Choose font", "font", showFontDialog));
+  if (mobile) {
+    panel.append(header, screen, transcript);
+    if (icon === "agent") panel.append(composer);
   } else {
-    header.append(button("Hide " + label, "hide", () => setPaneHidden(pane, true)),
-      button("Detach " + label + " to a new window", "detach",
-        () => detachPane(pane), "icon-button pane-detach"));
+    if (detachedPanel) {
+      const returnPane = hidden => invoke("redockSelf", { state: { ...paneState(view), hidden } }).catch(notice);
+      header.append(button("Hide " + label, "hide", () => returnPane(true)),
+        button("Redock " + label, "dock", () => returnPane(false)),
+        button("Choose font", "font", showFontDialog));
+    } else {
+      header.append(button("Hide " + label, "hide", () => setPaneHidden(pane, true)),
+        button("Detach " + label + " to a new window", "detach", () => detachPane(pane)));
+    }
+    header.append(mode, copy);
+    panel.append(header, screen, transcript, keys, composer);
   }
-  header.append(mode, copy, write);
-  panel.append(header, screen, transcript, keys, composer);
-  const view = { pane, panel, status, screen, keys, write, transcript, composer, draft, mode };
+  const view = { pane, panel, status, screen, keys, transcript, composer, draft, mode, stop };
   paneNodes.set(pane.id, view);
-  bindHostScroll(view, pane.id, session);
+  if (!mobile) bindHostScroll(view, pane.id, session);
   return panel;
 }
 
@@ -650,10 +677,9 @@ function updatePaneMode(view) {
   const conversation = view.hasMessages && !view.forceTerminal;
   const opening = conversation && view.transcript.hidden;
   view.transcript.hidden = !conversation;
-  view.composer.hidden = !conversation || view.draft.disabled;
+  view.composer.hidden = !ios() && (!conversation || view.draft.disabled);
   view.screen.hidden = !!conversation;
   view.keys.hidden = !!conversation;
-  view.write.hidden = !!conversation;
   view.mode.hidden = !view.hasMessages;
   view.mode.setAttribute("aria-pressed", String(!!conversation));
   if (opening) view.transcript.scrollTop = view.transcript.scrollHeight;
@@ -681,10 +707,10 @@ function renderWorkspace(snapshot) {
     view.status.title = pane.command || pane.status;
     view.status.lastElementChild.textContent = pane.status;
     view.screen.setAttribute("aria-disabled", String(pane.dead));
-    view.write.disabled = pane.dead;
-    view.draft.disabled = pane.dead;
+    view.draft.disabled = pane.dead || (ios() && pane.status !== "Running");
+    view.stop.disabled = view.draft.disabled;
     for (const control of view.keys.children) control.disabled = pane.dead;
-    if (typeof pane.screen !== "string") continue;
+    if ((ios() && pane.id !== activePane) || typeof pane.screen !== "string") continue;
     const history = usesScrollback(pane);
     const lines = pane.screen.replace(/\n$/, "").split("\n");
     const output = pane.reflow || history ? lines : lines.slice(-pane.height);
@@ -706,7 +732,7 @@ function renderWorkspace(snapshot) {
         replaceOutput(view.transcript, content);
       }
     }
-    const cursorRow = pane.reflow ? pane.cursor?.row : output.length - pane.height + pane.y;
+    const cursorRow = ios() ? undefined : pane.reflow ? pane.cursor?.row : output.length - pane.height + pane.y;
     const cursorColumn = pane.reflow ? pane.cursor?.column : pane.x;
     const signature = JSON.stringify([output, cursorColumn, cursorRow]);
     if (signature === view.signature || (window.getSelection()?.toString() &&
