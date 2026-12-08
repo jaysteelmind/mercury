@@ -125,6 +125,9 @@ private struct WorkspaceView: View {
         #endif
         #if os(macOS)
             .frame(minWidth: 570, minHeight: 420)
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                bridge.refreshOpenViews()
+            }
         #endif
         #if os(visionOS)
             .sheet(isPresented: Binding(get: { bridge.previewURL != nil },
@@ -582,6 +585,13 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
     }
 
     #if os(macOS)
+    func refreshOpenViews() {
+        for view in Self.views.allObjects {
+            view.callAsyncJavaScript("window.mercuryForeground?.()", arguments: [:], in: nil,
+                                     in: .page, completionHandler: nil)
+        }
+    }
+
     private func panelState(_ payload: [String: Any]) -> [String: Any] {
         let state = payload["state"] as? [String: Any] ?? [:]
         return ["draft": String((state["draft"] as? String ?? "").prefix(8192)),
@@ -640,7 +650,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
     }
 
     private func request(_ route: String, _ host: String, _ payload: [String: Any]) async throws -> Data {
-        guard ["sessions", "snapshot", "input", "assets", "file", "changes", "review"].contains(route),
+        guard ["sessions", "snapshot", "input", "assets", "file", "changes", "review", "dashboard", "sync"].contains(route),
               var url = URLComponents(string: host) else {
             throw RemoteError("Unknown Mercury Remote request.")
         }
@@ -651,12 +661,12 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let endpoint = url.url else { throw RemoteError("Invalid host address.") }
         var request = URLRequest(url: endpoint)
-        if route == "input", let input = payload["input"] {
+        if ["input", "dashboard"].contains(route), let input = payload["input"] {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: input)
         }
-        if route == "review" {
+        if route == "review" || route == "sync" {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }

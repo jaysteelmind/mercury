@@ -70,6 +70,7 @@ let selected, activePane, metadata, layoutSignature, assetPath = "", assetsOpen 
 let detachedPanel, reviewLocation;
 let display = { mode: "conversation", font: "", fontSize: spatial() ? 17 : 14, revision: -1 };
 let scanRunning = false, snapshotRunning = false, pendingSnapshot = false, fileTicket = 0;
+let liveSync, syncing = false;
 let noticeTimer;
 
 function invoke(action, data = {}) {
@@ -197,6 +198,7 @@ function selectSession(session) {
     }
   }
   selected = session;
+  liveSync = undefined;
   activePane = undefined;
   metadata = undefined;
   layoutSignature = undefined;
@@ -211,6 +213,7 @@ function selectSession(session) {
   el("lead").replaceChildren();
   el("agents").replaceChildren();
   notice(null);
+  el("sync-live").hidden = !session;
   assetPath = "";
   if (session) {
     el("project").textContent = session.project || session.name;
@@ -242,6 +245,7 @@ async function refresh() {
   }
   snapshotRunning = true;
   const session = selected;
+  const syncingThisSnapshot = liveSync;
   const history = metadata?.panes.filter(usesScrollback).map(pane => pane.id);
   const reflow = history ? history.join(",") || "visible" : "agents";
   const query = { host: session.host, session: session.id, reflow };
@@ -250,15 +254,34 @@ async function refresh() {
   else if (singlePane() && activePane) query.pane = activePane;
   try {
     const data = await invoke("snapshot", query);
-    if (session !== selected) return;
+    if (session !== selected || liveSync !== syncingThisSnapshot) return;
     setConnection("Live", "online");
+    if (syncingThisSnapshot) {
+      const selection = getSelection();
+      if (selection?.anchorNode?.parentElement?.closest(".terminal, .transcript, .dashboard")) {
+        selection.removeAllRanges();
+      }
+    }
     renderWorkspace(data);
+    if (syncingThisSnapshot) {
+      for (const view of paneNodes.values()) {
+        const output = view.transcript.hidden ? view.screen : view.transcript;
+        output.scrollTop = output.scrollHeight;
+      }
+      liveSync = undefined;
+      notice("Synced with the live Mercury session.");
+    }
   } catch (error) {
-    if (session !== selected) return;
+    if (session !== selected || liveSync !== syncingThisSnapshot) return;
     setConnection("Reconnecting", "warning");
     for (const view of paneNodes.values()) {
       view.screen.setAttribute("aria-disabled", "true");
       for (const control of view.keys.children) control.disabled = true;
+      if (view.dashboard) {
+        view.dashboard.root.setAttribute("aria-disabled", "true");
+        view.dashboard.newTask.disabled = true;
+        updateDashboardControls(view.dashboard);
+      }
       if (singlePane()) {
         view.draft.disabled = true;
         view.stop.disabled = true;
@@ -275,6 +298,22 @@ async function refresh() {
     }
   }
 }
+
+async function syncLive() {
+  if (!selected || syncing) return;
+  const session = selected;
+  syncing = true;
+  try {
+    await invoke("sync", { host: session.host, session: session.id });
+    if (session !== selected) return;
+    liveSync = {};
+    for (const view of paneNodes.values()) if (view.dashboard) view.dashboard.nextRead = 0;
+    await refresh();
+  } catch (error) {
+    if (session === selected) notice(error);
+  } finally { syncing = false; }
+}
+el("sync-live").onclick = syncLive;
 
 function setActive(pane) {
   if (activePane === pane) return;
@@ -569,11 +608,153 @@ async function stopPane(pane, role, session) {
   notice("Interrupt sent to " + agent(role)[0] + ".");
 }
 
+function taskPrompt(session) {
+  if (session === selected && metadata?.taskPane) {
+    showInput(metadata.taskPane.id, "", metadata.taskPane.role);
+  }
+}
+
+function makeDashboard(session) {
+  const root = create("section", "dashboard");
+  root.setAttribute("aria-label", "Mercury Status");
+  root.hidden = true;
+  const task = create("p", "dashboard-task", "Loading task…");
+  const newTask = button("New task", "plus", () => taskPrompt(session), "button");
+  const taskRow = create("div", "dashboard-task-row");
+  const taskLabel = create("div");
+  taskLabel.append(create("strong", "", "Task"), task);
+  taskRow.append(taskLabel, newTask);
+  const teamSummary = create("p", "dashboard-team");
+  const teamControls = create("div", "dashboard-team-controls");
+  const fields = {};
+  const message = create("p", "dashboard-message");
+  message.setAttribute("role", "status");
+  const details = create("dl", "dashboard-details");
+  root.append(taskRow, teamSummary, teamControls, message, details);
+  const dashboard = { root, task, newTask, teamSummary, teamControls, fields, message, details, nextRead: 0 };
+
+  for (const [operation, label] of [["mode", "Work mode"], ["lead", "Lead agent"]]) {
+    const row = create("div", "dashboard-control");
+    const title = create("label", "", label);
+    const select = create("select");
+    select.id = "dashboard-" + operation;
+    title.htmlFor = select.id;
+    const apply = button("Apply " + label.toLowerCase(), null, async () => {
+      if (!dashboard.canEdit || dashboard.saving || session !== selected) return;
+      const revision = dashboard.team.revision;
+      const value = select.value;
+      dashboard.saving = true;
+      dashboard.newTask.disabled = true;
+      dashboard.message.textContent = "Applying…";
+      updateDashboardControls(dashboard);
+      try {
+        const team = await invoke("dashboard", {
+          host: session.host, session: session.id, input: { operation, value, revision },
+        });
+        updateDashboardTeam(dashboard, team, dashboard.roles);
+        dashboard.message.textContent = "Applied.";
+        dashboard.nextRead = 0;
+      } catch (error) {
+        dashboard.message.textContent = error.message ?? String(error);
+      } finally {
+        dashboard.saving = false;
+        updateDashboardControls(dashboard);
+        if (session === selected) refresh();
+      }
+    }, "button");
+    const field = create("div", "dashboard-field");
+    field.append(title, select);
+    row.append(field, apply);
+    teamControls.append(row);
+    fields[operation] = { select, apply };
+    select.addEventListener("change", () => updateDashboardControls(dashboard));
+  }
+  return dashboard;
+}
+
+function updateDashboardControls(dashboard) {
+  const { fields, team, ready, saving, root, roles } = dashboard;
+  const canEdit = ready && Number.isInteger(team?.revision) && roles?.length &&
+    ["formed", "unassigned"].includes(team.phase) && root.getAttribute("aria-disabled") !== "true";
+  dashboard.canEdit = canEdit;
+  const mode = team?.workMode === "single" ? team.taskAgent : "dual";
+  fields.mode.select.disabled = !canEdit || !!saving;
+  fields.lead.select.disabled = !canEdit || !!saving || team.workMode !== "dual";
+  fields.mode.apply.disabled = fields.mode.select.disabled || !fields.mode.select.value || fields.mode.select.value === mode;
+  fields.lead.apply.disabled = fields.lead.select.disabled || !fields.lead.select.value || fields.lead.select.value === team?.lead;
+}
+
+function updateDashboardTeam(dashboard, team, roles) {
+  if (!team || (Number.isInteger(dashboard.team?.revision) &&
+      (!Number.isInteger(team.revision) || dashboard.team.revision > team.revision))) return;
+  const signature = JSON.stringify([team, roles]);
+  if (dashboard.signature !== signature) {
+    const { fields } = dashboard;
+    dashboard.signature = signature;
+    dashboard.team = team;
+    dashboard.roles = roles;
+    fields.mode.select.replaceChildren(new Option("Both agents", "dual"),
+      ...roles.map(role => new Option("Only " + agent(role)[0], role)));
+    fields.mode.select.options[0].disabled = roles.length < 2;
+    fields.mode.select.value = team.workMode === "single" ? team.taskAgent || "" : "dual";
+    fields.lead.select.replaceChildren(new Option("Choose an agent", ""),
+      ...roles.map(role => new Option(agent(role)[0], role)));
+    fields.lead.select.value = team.lead || "";
+    dashboard.teamSummary.textContent = team.workMode === "single"
+      ? (team.taskAgent ? agent(team.taskAgent)[0] + " is working solo" : "Single-agent mode")
+      : (team.lead ? agent(team.lead)[0] + " leads" + (team.reviewer ? " · " + agent(team.reviewer)[0] + " reviews" : "")
+        : "Lead and reviewer unassigned");
+  }
+  updateDashboardControls(dashboard);
+}
+
+async function readDashboard(dashboard, session) {
+  if (dashboard.reading || Date.now() < dashboard.nextRead) return;
+  dashboard.reading = true;
+  try {
+    const state = await invoke("dashboard", { host: session.host, session: session.id });
+    if (selected !== session) return;
+    dashboard.ready = true;
+    updateDashboardTeam(dashboard, state.team, dashboard.roles);
+    dashboard.task.textContent = state.task || "No task recorded";
+    const entries = [
+      ["Stage", state.stage], ["Next", state.next], ["Repository", state.repo],
+      ["Git", state.git], ["Coordinator", state.coordinator], ["Handoff", state.delivery],
+      ["Checks", state.checks], ["Review", state.review], ["Attention", state.attention],
+      ...Object.entries(state.agents || {}).map(([role, signal]) => [agent(role)[0], signal]),
+    ];
+    const signature = JSON.stringify(entries);
+    if (signature !== dashboard.detailSignature) {
+      dashboard.detailSignature = signature;
+      dashboard.details.replaceChildren(...entries.filter(([, value]) => value).map(([label, value]) => {
+        const row = create("div");
+        const detail = typeof value === "string" ? value : value.label;
+        const description = create("dd", "", detail);
+        if (typeof value === "object" && value.detail) description.title = value.detail;
+        row.append(create("dt", "", label), description);
+        return row;
+      }));
+    }
+    if (dashboard.readError && dashboard.message.textContent === dashboard.readError) dashboard.message.textContent = "";
+    dashboard.readError = "";
+  } catch (error) {
+    if (selected !== session) return;
+    dashboard.ready = false;
+    dashboard.readError = error.message ?? String(error);
+    dashboard.message.textContent = dashboard.readError;
+  } finally {
+    dashboard.nextRead = Date.now() + 2200;
+    dashboard.reading = false;
+    updateDashboardControls(dashboard);
+  }
+}
+
 function makePane(pane) {
   const [label, icon] = agent(pane.role);
   const session = selected;
   const mobile = ios();
   const dashboard = pane.role === "mercury-panel";
+  const dashboardView = dashboard ? makeDashboard(session) : undefined;
   const readOnly = mobile || (spatial() && icon !== "agent" && pane.role !== "terminal");
   const panel = create("section", "pane");
   if (singlePane()) panel.dataset.pane = pane.id;
@@ -635,7 +816,7 @@ function makePane(pane) {
   const copyArea = create("span", "copy-area");
   let pointerSelection = "", copyTimer;
   const copy = button("Copy output", "copy", async event => {
-    const output = transcript.hidden ? screen : transcript;
+    const output = dashboardView && !dashboardView.root.hidden ? dashboardView.root : transcript.hidden ? screen : transcript;
     const selection = (event.detail > 0 && pointerSelection) || selectedText(output);
     pointerSelection = "";
     const text = selection || output.innerText;
@@ -658,7 +839,8 @@ function makePane(pane) {
   });
   copy.title = "Copy selected text or all pane output";
   copy.addEventListener("pointerdown", event => {
-    pointerSelection = selectedText(transcript.hidden ? screen : transcript);
+    const output = dashboardView && !dashboardView.root.hidden ? dashboardView.root : transcript.hidden ? screen : transcript;
+    pointerSelection = selectedText(output);
     if (pointerSelection) event.preventDefault();
   });
   copyArea.append(copy, copyFeedback);
@@ -694,9 +876,7 @@ function makePane(pane) {
       control.setAttribute("aria-label", label);
       keys.append(control);
     }
-    newTask = button("New task", null, () => {
-      if (selected === session && metadata?.taskPane) showInput(metadata.taskPane.id, "", metadata.taskPane.role);
-    }, "new-task");
+    newTask = button("New task", null, () => taskPrompt(session), "new-task");
     keys.append(newTask);
   } else {
     keys.append(button("Stop", null, () => stopPane(pane.id, pane.role, session).catch(notice), "stop-button"));
@@ -733,13 +913,20 @@ function makePane(pane) {
     header.append(copyArea);
     panel.append(header, screen, transcript, keys, composer);
   }
-  const view = { pane, panel, status, screen, keys, transcript, composer, draft, stop, readOnly, newTask, viewScroll: new Map() };
+  if (dashboardView) header.after(dashboardView.root);
+  if (detachedPanel) header.append(button("Sync live", "refresh", syncLive));
+  const view = { pane, panel, status, screen, keys, transcript, composer, draft, stop, readOnly, newTask,
+    dashboard: dashboardView, viewScroll: new Map() };
   paneNodes.set(pane.id, view);
   if (!readOnly) bindHostScroll(view, pane.id, session);
   return panel;
 }
 
 function updatePaneMode(view) {
+  if (view.dashboard && !view.dashboard.root.hidden) {
+    view.transcript.hidden = view.screen.hidden = view.keys.hidden = view.composer.hidden = true;
+    return;
+  }
   const conversation = !!view.hasMessages && display.mode === "conversation";
   const previous = view.transcript.hidden ? view.screen : view.transcript;
   const next = conversation ? view.transcript : view.screen;
@@ -774,7 +961,10 @@ function renderWorkspace(snapshot) {
   const agentCount = panes.filter(pane => ["symi", "codex", "claude-code"].includes(pane.role) &&
     pane.status === "Running").length;
   el("agents").replaceChildren(symbol("agent"), document.createTextNode(agentCount + " running"));
-  el("lead").replaceChildren(...(lead ? [symbol("lead"), document.createTextNode(agent(lead)[0] + " lead")] : []));
+  const solo = snapshot.team?.workMode === "single";
+  const assigned = solo ? taskRole : lead;
+  el("lead").replaceChildren(...(assigned ? [symbol("lead"),
+    document.createTextNode(agent(assigned)[0] + (solo ? " solo" : " lead"))] : []));
   for (const pane of panes) {
     const view = paneNodes.get(pane.id);
     view.status.className = "status " + pane.status.toLowerCase();
@@ -782,6 +972,21 @@ function renderWorkspace(snapshot) {
     view.status.title = pane.command || pane.status;
     view.status.lastElementChild.textContent = pane.status;
     view.screen.setAttribute("aria-disabled", String(pane.dead));
+    if (view.dashboard) {
+      const dashboard = view.dashboard;
+      dashboard.root.hidden = !snapshot.dashboard;
+      dashboard.root.setAttribute("aria-disabled", String(pane.dead));
+      dashboard.newTask.disabled = pane.dead || !taskPane || !!dashboard.saving ||
+        dashboard.team?.revision > snapshot.team?.revision;
+      if (snapshot.dashboard) {
+        const roles = snapshot.panes.filter(item => !item.dead && agent(item.role)[1] === "agent")
+          .map(item => item.role);
+        updateDashboardTeam(dashboard, snapshot.team, roles);
+        updatePaneMode(view);
+        if (!pane.dead && dashboard.root.isConnected) readDashboard(dashboard, selected);
+        continue;
+      }
+    }
     view.draft.disabled = pane.dead || (ios() && pane.status !== "Running");
     view.stop.disabled = view.draft.disabled;
     for (const control of view.keys.children) control.disabled = pane.dead;
@@ -1293,7 +1498,14 @@ async function start() {
     await scan();
   } catch (error) { el("empty-message").textContent = error.message ?? String(error); }
 }
-document.addEventListener("visibilitychange", () => { if (!document.hidden) { scan(); refresh(); } });
+window.mercuryForeground = () => {
+  if (!document.hidden) {
+    scan();
+    refresh();
+  }
+};
+document.addEventListener("visibilitychange", window.mercuryForeground);
+window.addEventListener("focus", window.mercuryForeground);
 setInterval(scan, 4000);
-setInterval(refresh, 950);
+setInterval(refresh, 750);
 start();

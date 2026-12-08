@@ -9,6 +9,7 @@ import hmac
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -49,18 +50,31 @@ class TmuxError(Exception):
     pass
 
 
+def assignment_from_record(record, roles):
+    lead = record.get("lead")
+    active = record.get("active_agent") if record.get("work_mode") == "single" else lead
+    valid = lambda role: role if role in AGENTS and role in roles else None
+    return {
+        "lead": valid(lead), "taskAgent": valid(active), "reviewer": valid(record.get("reviewer")),
+        "workMode": "single" if record.get("work_mode") == "single" else "dual",
+        "revision": record.get("revision"), "phase": record.get("phase"),
+    }
+
+
 def read_assignment(collab, roles):
     if collab:
         for name in ("team", "registration"):
             try:
-                with open(Path(collab) / "state" / f"{name}.json", "rb") as handle:
-                    record = json.loads(handle.read(65536))
-                lead = record.get("lead")
-                active = record.get("active_agent") if record.get("work_mode") == "single" else lead
-                return tuple(role if role in AGENTS and role in roles else None for role in (lead, active))
-            except (OSError, ValueError, AttributeError, TypeError):
+                with open_asset(Path(collab), ["state", f"{name}.json"], False) as fd:
+                    info = os.fstat(fd)
+                    if not stat.S_ISREG(info.st_mode) or info.st_size > 2 * 1024 * 1024:
+                        continue
+                    with os.fdopen(fd, "rb", closefd=False) as handle:
+                        record = json.loads(handle.read(2 * 1024 * 1024 + 1))
+                return assignment_from_record(record, roles)
+            except (OSError, RelayError, ValueError, AttributeError, TypeError):
                 pass
-    return None, None
+    return assignment_from_record({}, roles)
 
 
 class Mercury:
@@ -214,9 +228,11 @@ class Mercury:
                     pane["screen"] = self.tmux("capture-pane", "-p", "-e", "-t", pane["id"], *args)
         roles = {pane["role"] for pane in views}
         collab = self.environment(session["target"], "MERCURY_COLLAB")
-        lead, task_agent = read_assignment(collab, roles)
-        preferred = lead or next((agent for agent in AGENTS if agent in roles), None)
-        result = {"panes": views, "lead": lead, "preferred": preferred, "taskAgent": task_agent}
+        team = read_assignment(collab, roles)
+        lead, task_agent = team["lead"], team["taskAgent"]
+        preferred = task_agent or next((agent for agent in AGENTS if agent in roles), None)
+        result = {"panes": views, "lead": lead, "preferred": preferred, "taskAgent": task_agent, "team": team,
+                  "dashboard": True}
         if reflow:
             conversations = self.conversation(session)
             for pane in views:
@@ -226,6 +242,113 @@ class Mercury:
             if repo:
                 result["projectPath"] = str(repo)
         return result
+
+    def dashboard_binding(self, session, panes):
+        panel = next((pane for pane in panes if pane["role"] == "mercury-panel" and not pane["dead"]), None)
+        if not panel:
+            raise RelayError(404, "The Mercury dashboard pane is no longer available")
+        launch = self.tmux("display-message", "-p", "-t", panel["id"], "#{pane_start_command}").strip()
+        try:
+            words = shlex.split(launch)
+            if len(words) == 1:
+                words = shlex.split(words[0])
+        except ValueError as error:
+            raise RelayError(409, "Could not identify this Mercury dashboard") from error
+        path = next((Path(word) for word in words if word.startswith("/") and word.endswith("/bin/mercury-panel")), None)
+        data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+        installs = (data / "mercury/versions").resolve()
+        root = path.resolve().parent.parent if path else None
+        if not root or (root != Path(__file__).resolve().parents[2] and root.parent != installs):
+            raise RelayError(409, "Could not identify the installed Mercury dashboard")
+        target = session["target"]
+        collab = Path(self.environment(target, "MERCURY_COLLAB"))
+        project = self.environment(target, "MERCURY_PROJECT_ID")
+        if not collab.is_absolute() or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", project) or (
+            collab.name != project or collab.parent.name != "projects"
+        ):
+            raise RelayError(409, "This session is not bound to a Mercury project dashboard")
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith("MERCURY_") and key not in ("TMUX", "TMUX_PANE")}
+        env.update(MERCURY_HOME=str(collab.parent.parent), MERCURY_COLLAB=str(collab), MERCURY_PROJECT_ID=project)
+        socket = self.tmux("display-message", "-p", "-t", panel["id"], "#{socket_path}").strip()
+        if socket:
+            env["TMUX"] = f"{socket},0,0"
+        arguments = [str(collab), project]
+        by_role = {pane["role"]: pane["id"] for pane in panes}
+        peer = by_role.get("symi") or by_role.get("codex")
+        if by_role.get("claude-code") and peer and session["launch"]:
+            arguments += [session["name"], by_role["claude-code"], peer, str(collab / "state/live"), session["launch"]]
+        return root, arguments, env
+
+    def dashboard_command(self, command, env):
+        try:
+            result = subprocess.run(command, env=env, capture_output=True, timeout=6, check=False)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise RelayError(503, "Mercury dashboard command unavailable or timed out") from error
+        if result.returncode:
+            message = result.stderr.decode("utf-8", "replace").partition("\n")[0].removeprefix("mercury team: ")
+            raise RelayError(409, message or "Mercury refused the dashboard request")
+        try:
+            record = json.loads(result.stdout)
+        except ValueError as error:
+            raise RelayError(503, "Mercury returned unreadable dashboard state") from error
+        if not isinstance(record, dict):
+            raise RelayError(503, "Mercury returned invalid dashboard state")
+        return record
+
+    def dashboard(self, session):
+        panes = self.panes(session)
+        root, arguments, env = self.dashboard_binding(session, panes)
+        record = self.dashboard_command(["perl", str(root / "packaging/panel-state.pl"), *arguments], env)
+        if record.get("project_id") != arguments[1] or record.get("error"):
+            raise RelayError(409, "Mercury dashboard state is unavailable for this project")
+        fields = ("name", "repo", "task", "stage", "next", "checks", "review", "delivery", "attention", "coordinator", "agents", "git")
+        result = {field: record[field] for field in fields if field in record}
+        roles = {pane["role"] for pane in panes}
+        team = read_assignment(arguments[0], roles)
+        if team["revision"] is None:
+            status = self.dashboard_command([str(root / "bin/mercury-team"), "status"], env)
+            team = assignment_from_record(status, roles)
+        result["team"] = team
+        return result
+
+    def set_team(self, session, event):
+        panes = self.panes(session)
+        roles = {pane["role"] for pane in panes if not pane["dead"] and pane["role"] in AGENTS}
+        root, arguments, env = self.dashboard_binding(session, panes)
+        if not isinstance(event, dict):
+            raise RelayError(400, "Choose a Mercury team setting")
+        operation, value, revision = event.get("operation"), event.get("value"), event.get("revision")
+        if type(revision) is not int or revision < 0 or not isinstance(value, str):
+            raise RelayError(400, "Choose a Mercury team setting")
+        if operation == "mode" and (value in roles or (value == "dual" and len(roles) >= 2)):
+            command = "mode"
+        elif operation == "lead" and value in roles:
+            current = read_assignment(arguments[0], roles)
+            if current["workMode"] != "dual":
+                raise RelayError(409, "Enable both agents before changing the lead")
+            command = "set"
+        else:
+            raise RelayError(400, "Choose an available Mercury agent")
+        result = self.dashboard_command(
+            [str(root / "bin/mercury-team"), command, value, "--expect-revision", str(revision),
+             "--operator-request", "Operator changed the Mercury team from Mercury Remote."],
+            env,
+        )
+        return assignment_from_record(result, roles)
+
+    def sync(self, session):
+        clients = self.tmux("list-clients", "-t", session["target"], "-F", "#{client_tty}\t#{client_control_mode}")
+        count = 0
+        for entry in clients.splitlines():
+            tty, _, control = entry.partition("\t")
+            if tty.startswith("/dev/") and control == "0":
+                try:
+                    self.tmux("refresh-client", "-t", tty)
+                    count += 1
+                except TmuxError:
+                    pass
+        return {"redrawnClients": count}
 
     def prepare_review(self, session, path):
         project = self.project_directory(session)
@@ -586,6 +709,12 @@ class Handler(BaseHTTPRequestHandler):
             if not hmac.compare_digest(provided, expected):
                 raise RelayError(401, "Check the host access token")
 
+    def read_input(self):
+        size = int(self.headers.get("Content-Length", "0"))
+        if not 0 < size <= 65536:
+            raise RelayError(400, "Invalid input size")
+        return json.loads(self.rfile.read(size))
+
     def dispatch(self, method):
         relay = self.server.mercury
         try:
@@ -602,7 +731,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if route not in {("GET", "/v1/snapshot"), ("POST", "/v1/input"),
                              ("GET", "/v1/assets"), ("GET", "/v1/file"), ("GET", "/v1/changes"),
-                             ("POST", "/v1/review")}:
+                             ("POST", "/v1/review"), ("GET", "/v1/dashboard"), ("POST", "/v1/dashboard"),
+                             ("POST", "/v1/sync")}:
                 raise RelayError(404, "Mercury Remote endpoint is unavailable")
             if method == "POST" and self.server.tailscale_users is not None and (
                 self.headers.get("Origin") is not None or
@@ -615,11 +745,14 @@ class Handler(BaseHTTPRequestHandler):
                     session, value("history") == "1", value("pane"), value("reflow")
                 ))
             elif route == ("POST", "/v1/input"):
-                size = int(self.headers.get("Content-Length", "0"))
-                if not 0 < size <= 65536:
-                    raise RelayError(400, "Invalid input size")
-                relay.send(session, value("pane"), json.loads(self.rfile.read(size)))
+                relay.send(session, value("pane"), self.read_input())
                 self.send_json(200, {"ok": True})
+            elif route == ("GET", "/v1/dashboard"):
+                self.send_json(200, relay.dashboard(session))
+            elif route == ("POST", "/v1/dashboard"):
+                self.send_json(200, relay.set_team(session, self.read_input()))
+            elif route == ("POST", "/v1/sync"):
+                self.send_json(200, relay.sync(session))
             elif route == ("GET", "/v1/assets"):
                 self.send_json(200, browse(relay.asset_roots(session), value("path")))
             elif route == ("GET", "/v1/changes"):
