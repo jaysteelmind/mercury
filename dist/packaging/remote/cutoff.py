@@ -10,6 +10,7 @@ DEFAULTS = {"total": 10_000_000, "rate": 750_000, "warnTotal": 5_000_000, "warnR
 METRICS = (("total", "total", "warnTotal"), ("rate", "perMinute", "warnRate"))
 MAX_TOKENS = 10_000_000_000
 OPTION = "@mercury-usage-cutoff"
+BUDGET_START = "@mercury-usage-budget-start"
 REASONS = ("total", "rate", "manual")
 
 
@@ -47,17 +48,26 @@ class Cutoff:
                 pending.unlink(missing_ok=True)
         self.overrides = updated
 
-    def exceeded(self, role, usage):
-        limits = self.limits(role)
-        return next((key for key, measurement, _ in METRICS
-                     if usage is not None and usage.get(measurement) is not None
-                     and usage[measurement] >= limits[key]), None)
+    @staticmethod
+    def measurement(usage, key, budget_start):
+        value = (usage or {}).get(key)
+        if key == "total" and value is not None and value >= budget_start:
+            return value - budget_start
+        return value
 
-    def meters(self, role, usage):
+    def exceeded(self, role, usage, budget_start=0):
+        limits = self.limits(role)
+        for key, measurement, _ in METRICS:
+            value = self.measurement(usage, measurement, budget_start)
+            if value is not None and value >= limits[key]:
+                return key
+        return None
+
+    def meters(self, role, usage, budget_start=0):
         limits = self.limits(role)
         result = {}
         for key, measurement, warning in METRICS:
-            value = (usage or {}).get(measurement)
+            value = self.measurement(usage, measurement, budget_start)
             level = "unknown"
             if value is not None:
                 # Give the yellow range room when the operator sets it near the cutoff.

@@ -91,17 +91,18 @@
       <p id="cutoff-app-update" class="field-hint" hidden>Rebuild Mercury Remote with the latest app source to use these controls.</p>
       <button id="cutoff-freeze" class="cutoff-button" type="button" disabled>Freeze</button>
       <button id="cutoff-resume" class="button" type="button" disabled>Resume agent</button>
+      <p id="cutoff-renew" class="field-hint" hidden></p>
+      <p id="cutoff-error" role="alert" hidden></p>
       <form id="cutoff-form">
-        <label for="usage-total">Warn at this many session tokens</label>
+        <label for="usage-total">Warn at this many tokens in the allowance</label>
         <input id="usage-total" type="number" min="0" max="10000000000" step="1" inputmode="numeric" required>
         <label for="usage-rate">Warn at this many tokens in 60 seconds</label>
         <input id="usage-rate" type="number" min="0" max="10000000000" step="1" inputmode="numeric" required>
-        <label for="cutoff-total">Freeze at this many session tokens</label>
+        <label for="cutoff-total">Freeze at this many tokens in the allowance</label>
         <input id="cutoff-total" type="number" min="1" max="10000000000" step="1" inputmode="numeric" required>
         <label for="cutoff-rate">Freeze at this many tokens in 60 seconds</label>
         <input id="cutoff-rate" type="number" min="1" max="10000000000" step="1" inputmode="numeric" required>
         <small class="field-hint">These values apply to this agent type on the Mercury host. Enter 0 to skip a yellow warning. Red means the agent is approaching the cutoff. The cutoff interrupts the agent and locks input. Cached tokens count toward both limits.</small>
-        <p id="cutoff-error" role="alert" hidden></p>
         <button id="cutoff-save" class="button accent" type="submit">Save host limits</button>
       </form>
     </section>

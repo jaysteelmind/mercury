@@ -1015,7 +1015,8 @@ function renderWorkspace(snapshot) {
     const frozen = isFrozen(pane);
     if (view.usageButton) {
       view.cutoff = pane.cutoffLimits ? { limits: pane.cutoffLimits, reason: frozen ? pane.cutoffReason : null,
-        meters: pane.usageMeters ?? view.cutoff?.meters, dead: pane.dead } : null;
+        meters: pane.usageMeters ?? view.cutoff?.meters, dead: pane.dead, budgetStart: pane.cutoffBudgetStart,
+        willRenew: pane.cutoffWillRenew ?? view.cutoff?.willRenew } : null;
       if (pane.usage || typeof pane.screen === "string") view.usage = pane.usage;
       view.frozenNotice.hidden = !frozen;
       if (frozen) {
@@ -1355,7 +1356,7 @@ function renderUsage(view) {
     button.title = "No usage telemetry for this pane yet";
   } else {
     const values = [
-      ["total", cutoff?.meters?.total ?? { value: reading.total }],
+      [cutoff?.budgetStart ? "since resume" : "total", cutoff?.meters?.total ?? { value: reading.total }],
       ["/min", cutoff?.meters?.rate ?? { value: reading.perMinute }],
     ];
     button.replaceChildren(...values.map(([unit, { level, value, max }]) => {
@@ -1367,7 +1368,7 @@ function renderUsage(view) {
         meter.min = 0;
         meter.max = max;
         meter.value = Math.min(value, max);
-        meter.setAttribute("aria-label", (unit === "total" ? "Session token usage" : "Tokens in the last minute") +
+        meter.setAttribute("aria-label", (unit === "/min" ? "Tokens in the last minute" : "Tokens used in the allowance") +
           (level === "red" ? ", near cutoff" : level === "yellow" ? ", warning" : ""));
         cell.append(meter);
       }
@@ -1391,7 +1392,7 @@ function updateUsageDetails(view) {
   const cutoff = view.cutoff;
   el("cutoff").hidden = !cutoff;
   if (!cutoff) return;
-  const { reason, dead } = cutoff;
+  const { reason, dead, willRenew, budgetStart, meters } = cutoff;
   el("cutoff-status").textContent = reason ? cutoffDescription(reason) : dead ? "Agent exited." :
     usage ? "Armed on the host." : "Waiting for host usage data.";
   el("cutoff-app-update").hidden = cutoffControls;
@@ -1400,7 +1401,20 @@ function updateUsageDetails(view) {
   freeze.disabled = disabled || !!reason;
   freeze.textContent = reason ? "Frozen" : "Freeze";
   freeze.toggleAttribute("data-frozen", !!reason);
-  el("cutoff-resume").disabled = disabled || !reason;
+  const resume = el("cutoff-resume");
+  resume.disabled = disabled || !reason;
+  resume.textContent = reason && willRenew ? "Resume with a fresh allowance" : "Resume agent";
+  const renewal = el("cutoff-renew");
+  renewal.hidden = !(reason && willRenew) && !budgetStart;
+  if (reason && willRenew) {
+    renewal.textContent = "Adds " + exactTokens.format(cutoff.limits.total) +
+      " tokens for this pane. The 60-second limit stays in effect.";
+  } else if (budgetStart && Number.isFinite(meters?.total?.value)) {
+    renewal.textContent = exactTokens.format(meters.total.value) + " of " + exactTokens.format(meters.total.max) +
+      " tokens used since the allowance was renewed.";
+  } else {
+    renewal.hidden = true;
+  }
   el("cutoff-save").disabled = disabled;
 }
 

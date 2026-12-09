@@ -24,7 +24,7 @@ from pathlib import Path
 from socketserver import ThreadingMixIn, UnixStreamServer
 from urllib.parse import parse_qs, urlsplit
 
-from cutoff import Cutoff, OPTION as CUTOFF_OPTION, REASONS as CUTOFF_REASONS, valid_limits
+from cutoff import BUDGET_START, Cutoff, OPTION as CUTOFF_OPTION, REASONS as CUTOFF_REASONS, valid_limits
 from transcript import Transcript
 from usage import Usage
 
@@ -180,7 +180,7 @@ class Mercury:
                   "cursor_y", "pane_dead", "pane_current_command", "alternate_on",
                   "mouse_any_flag", "mouse_sgr_flag", "pane_mode", "pane_input_off", "pane_pid")
         fields = [f"#{{{field}}}" for field in fields]
-        fields.append(f"#{{{CUTOFF_OPTION}}}")
+        fields.extend((f"#{{{CUTOFF_OPTION}}}", f"#{{{BUDGET_START}}}"))
         # The CLI may change its tmux title. Match the launcher binding without
         # transferring its command (which may also contain the startup prompt).
         fields.extend(f"#{{m:*MERCURY_AGENT={role} *,#{{pane_start_command}}}}" for role in AGENTS)
@@ -193,7 +193,7 @@ class Mercury:
             if len(parts) != len(fields):
                 continue
             (pane, left, top, width, height, x, y, dead, command, alternate, mouse, sgr, mode,
-             input_off, pid, reason, *binding, title) = parts
+             input_off, pid, reason, budget_start, *binding, title) = parts
             role = next((role for role, matched in zip(AGENTS, binding) if matched == "1"), None)
             if not role and title in ROLES:
                 role = title
@@ -201,6 +201,7 @@ class Mercury:
                               x=int(x), y=int(y), dead=dead == "1", command=command, role=role,
                               mode=mode, inputOff=input_off == "1", pid=pid,
                               cutoffReason=reason if reason in CUTOFF_REASONS else None,
+                              cutoffBudgetStart=int(budget_start) if re.fullmatch(r"[0-9]{1,16}", budget_start) else 0,
                               mouseScroll=alternate == mouse == sgr == "1"))
         panes.sort(key=lambda pane: (pane["top"], pane["left"]))
         peer = "symi" if any(pane["role"] == "symi" for pane in panes) else "codex"
@@ -279,7 +280,11 @@ class Mercury:
             if pane["role"] in AGENTS:
                 pane["cutoffLimits"] = self.cutoff.limits(pane["role"])
                 if "screen" in pane and reflow:
-                    pane["usageMeters"] = self.cutoff.meters(pane["role"], pane.get("usage"))
+                    meters = self.cutoff.meters(pane["role"], pane.get("usage"), pane["cutoffBudgetStart"])
+                    pane["usageMeters"] = meters
+                    total = meters["total"]
+                    pane["cutoffWillRenew"] = (pane["status"] == "Frozen" and total["value"] is not None
+                                               and total["value"] >= total["max"])
         return result
 
     def read_usage(self, session, pane, sources):
@@ -313,16 +318,20 @@ class Mercury:
         if not panes:
             return
         _, sources = self.conversation(session)
-        readings = {pane["id"]: (pane["pid"], self.read_usage(session, pane, sources)) for pane in panes}
+        readings = {pane["id"]: (pane["pid"], pane["cutoffBudgetStart"], self.read_usage(session, pane, sources))
+                    for pane in panes}
         with self.input_lock:
             for pane in self.panes(self.get_session(session["id"])):
-                if pane["dead"] or pane["id"] not in readings or readings[pane["id"]][0] != pane["pid"]:
+                available = readings.get(pane["id"])
+                if pane["dead"] or not available or available[:2] != (pane["pid"], pane["cutoffBudgetStart"]):
                     continue
+                usage = available[2]
+                budget_start = self.current_budget_start(pane, usage)
                 if pane["cutoffReason"]:
                     if not pane["inputOff"]:
                         self.freeze_agent(pane, pane["cutoffReason"])
                 elif not pane["inputOff"]:
-                    reason = self.cutoff.exceeded(pane["role"], readings[pane["id"]][1])
+                    reason = self.cutoff.exceeded(pane["role"], usage, budget_start)
                     if reason:
                         self.freeze_agent(pane, reason)
 
@@ -337,6 +346,14 @@ class Mercury:
             except (OSError, ValueError, RelayError, TmuxError) as error:
                 print(f"Knight Capital Cutoff check failed: {type(error).__name__}", file=sys.stderr, flush=True)
             done.wait(interval)
+
+    def current_budget_start(self, pane, reading):
+        budget_start = pane["cutoffBudgetStart"]
+        if reading is not None and reading["total"] < budget_start:
+            # A new provider conversation can reset its token counter without closing the pane.
+            self.tmux("set-option", "-pu", "-t", pane["id"], BUDGET_START)
+            return 0
+        return budget_start
 
     def set_cutoff(self, session, pane_id, event):
         if not isinstance(event, dict):
@@ -363,18 +380,20 @@ class Mercury:
             if action == "save" or (action == "resume" and pane["cutoffReason"]):
                 _, sources = self.conversation(session)
                 reading = self.read_usage(session, pane, sources)
-                reason = self.cutoff.exceeded(role, reading)
+                budget_start = self.current_budget_start(pane, reading)
+                reason = self.cutoff.exceeded(role, reading, budget_start)
                 if action == "save" and reason and not pane["inputOff"]:
                     self.freeze_agent(pane, reason)
                 if action == "resume":
-                    if reason == "total":
-                        raise RelayError(409, f"Raise the session cutoff above {reading['total']:,} tokens to resume.")
-                    if reason == "rate":
+                    rate = (reading or {}).get("perMinute")
+                    if rate is not None and rate >= self.cutoff.limits(role)["rate"]:
                         raise RelayError(409, "Wait for the 60-second token rate to fall below the cutoff or raise the rate limit.")
-                    measurement = "perMinute" if pane["cutoffReason"] == "rate" else "total"
-                    if pane["cutoffReason"] != "manual" and (reading or {}).get(measurement) is None:
+                    if (reason == "total" or pane["cutoffReason"] != "manual") and rate is None:
                         raise RelayError(409, "Wait for the host to recover usage data before resuming.")
-                    self.tmux("set-option", "-pu", *target, CUTOFF_OPTION, ";", "select-pane", "-e", *target)
+                    commands = []
+                    if reason == "total":
+                        commands.extend(("set-option", "-p", *target, BUDGET_START, str(reading["total"]), ";"))
+                    self.tmux(*commands, "set-option", "-pu", *target, CUTOFF_OPTION, ";", "select-pane", "-e", *target)
             return {"ok": True}
 
     def dashboard_binding(self, session, panes):

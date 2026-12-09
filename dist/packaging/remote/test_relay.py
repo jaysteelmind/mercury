@@ -468,18 +468,28 @@ class RelayTest(unittest.TestCase):
 
         wait_for(capture.exists)
         now = datetime.now(timezone.utc)
-        usage = {"input_tokens": 100, "cache_read_input_tokens": 799_700, "output_tokens": 200}
-        message = {"type": "assistant", "timestamp": now.isoformat(), "message": {"id": "busy", "usage": usage}}
-        data = (json.dumps(message) + "\n").encode()
-        digest = hashlib.sha256(data).hexdigest()
-        raw = self.audit / "raw" / "sha256" / digest[:2] / (digest + ".gz")
-        raw.parent.mkdir(parents=True)
-        raw.write_bytes(gzip.compress(data))
         events = self.audit / "events" / now.strftime("%Y/%m/%Y-%m-%d.ndjson")
         events.parent.mkdir(parents=True)
-        event = {"home": str(self.root), "project_id": "mercury-alpha", "launch_id": "l-test-2026",
-                 "kind": "agent-message", "source": {"kind": "claude-jsonl", "digest": "sha256:" + digest}}
-        events.write_text(json.dumps(event) + "\n")
+
+        def record_usage(request):
+            usage = {"input_tokens": 100, "cache_read_input_tokens": 799_700, "output_tokens": 200}
+            message = {"type": "assistant", "timestamp": datetime.now(timezone.utc).isoformat(),
+                       "message": {"id": request, "usage": usage}}
+            data = (json.dumps(message) + "\n").encode()
+            digest = hashlib.sha256(data).hexdigest()
+            raw = self.audit / "raw" / "sha256" / digest[:2] / (digest + ".gz")
+            raw.parent.mkdir(parents=True, exist_ok=True)
+            raw.write_bytes(gzip.compress(data))
+            event = {"home": str(self.root), "project_id": "mercury-alpha", "launch_id": "l-test-2026",
+                     "kind": "agent-message", "source": {"kind": "claude-jsonl", "digest": "sha256:" + digest}}
+            with events.open("a") as stream:
+                stream.write(json.dumps(event) + "\n")
+
+        def pane():
+            return next(pane for pane in self.request("snapshot", session=session, reflow="agents")["panes"]
+                        if pane["id"] == self.first)
+
+        record_usage("busy")
 
         # Nothing goes through HTTP while the independent host watcher discovers the usage burst.
         wait_for(lambda: state() == "1:rate")
@@ -511,17 +521,30 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(state(), "0:")
         self.tmux("send-keys", "-t", self.first, "-l", "resumed")
         wait_for(lambda: capture.read_bytes() == b"\x1bresumed")
-        cutoff("save", total=800_000, rate=1_000_000)
+        cutoff("save", total=800_000, rate=700_000)
         self.assertEqual(state(), "1:total")
-        with self.assertRaises(HTTPError) as total_reached:
+        self.assertTrue(pane()["cutoffWillRenew"])
+        with self.assertRaises(HTTPError) as rate_also_reached:
             cutoff("resume")
-        self.assertEqual(total_reached.exception.code, 409)
-        self.assertIn("800,000 tokens", json.load(total_reached.exception)["error"])
-        cutoff("save", total=1_000_000, rate=1_000_000)
+        self.assertEqual(rate_also_reached.exception.code, 409)
+        self.assertIn("60-second token rate", json.load(rate_also_reached.exception)["error"])
+        cutoff("save", total=800_000, rate=1_000_000)
         cutoff("resume")
+        reopened = pane()
+        self.assertEqual(state(), "0:")
+        self.assertEqual(reopened["cutoffBudgetStart"], 800_000)
+        self.assertEqual(reopened["usage"]["total"], 800_000)
+        self.assertEqual(reopened["usageMeters"]["total"]["value"], 0)
+        self.assertEqual(reopened["usageMeters"]["rate"]["value"], 800_000)
+        self.assertEqual(reopened["cutoffLimits"]["total"], 800_000)
         cutoff("freeze")
-        frozen = next(pane for pane in self.request("snapshot", session=session)["panes"] if pane["id"] == self.first)
+        frozen = pane()
         self.assertEqual((frozen["status"], frozen["cutoffReason"], state()), ("Frozen", "manual", "1:manual"))
+        cutoff("resume")
+        self.assertEqual(pane()["cutoffBudgetStart"], 800_000)
+        record_usage("next-request")
+        wait_for(lambda: state() == "1:total")
+        self.assertEqual(pane()["usage"]["total"], 1_600_000)
 
     def test_interrupt_leaves_tmux_copy_mode(self):
         sessions = {record["name"]: record["id"] for record in self.request("sessions")["sessions"]}
