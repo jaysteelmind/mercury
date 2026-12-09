@@ -2,28 +2,72 @@
 
 A standalone app for macOS, iPhone, and Apple Vision Pro. Each Mercury host runs a small Python relay alongside tmux. The Apple apps connect to it over Tailscale HTTPS and list sessions from every saved host.
 
-## Set up each Mercury host
+## Install on a Mac
 
-Run the relay as the same OS account that owns the Mercury tmux server. It needs Python 3.9+, tmux, and Tailscale 1.104.4 or newer for Serve with a Unix socket. For a custom tmux server, pass `--socket /absolute/path/to/socket`. Start Mercury normally on the host. [Tailscale Serve setup](https://tailscale.com/docs/features/tailscale-serve) · [Tailscale release requirement](https://tailscale.com/security-bulletins#ts-2026-016)
+Open the signed `MercuryRemote-<version>.pkg` to install **Mercury Remote** in **Applications**. It supports Apple silicon and Intel Macs running macOS 13 or later. Connect Tailscale and add a Mercury host from **Hosts**. Colleagues can use the installed app without Xcode. [Apple's macOS distribution guide](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)
 
-From this branch of the Mercury checkout:
+### Build the distribution package
+
+On a Mac with Xcode 16 or newer, install your organization's **Developer ID Application** and **Developer ID Installer** certificates with their private keys in your keychain. Store a notarization profile with `xcrun notarytool store-credentials mercury-remote` and follow Apple's prompts. Run these commands from the Mercury checkout, using the certificate names from your keychain. [Developer ID certificates](https://developer.apple.com/developer-id/) · [Apple's notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
 
 ```sh
-install -d -m 700 ~/.config/mercury-remote
-python3 -B dist/packaging/remote/relay.py \
-  --listen-unix ~/.config/mercury-remote/relay.sock
+export MERCURY_APP_SIGN_IDENTITY='Developer ID Application: Your Organization (TEAMID)'
+export MERCURY_PKG_SIGN_IDENTITY='Developer ID Installer: Your Organization (TEAMID)'
+export MERCURY_NOTARY_PROFILE='mercury-remote'
+bash dist/packaging/remote/build-macos-pkg.sh ~/Desktop
 ```
 
-Keep the relay running in a terminal, a dedicated tmux session, or a user service. In a second terminal, point Tailscale Serve at the private socket. The app uses port 8444 by default for device names.
+The script builds a universal app, signs the app and installer, submits the package to Apple for notarization, and attaches the ticket. `--unsigned` is available for build and install testing. Use the notarized package for normal installations by colleagues.
+
+## Install the Linux relay
+
+Set up one relay per Linux host. Run it as the same OS user who owns Mercury's tmux server. It needs Python 3.9+, tmux, and Tailscale 1.104.4 or newer for Serve with a Unix socket. Join the host to your tailnet and enable HTTPS certificates there. Start Mercury normally. [Tailscale Serve setup](https://tailscale.com/docs/features/tailscale-serve) · [Tailscale release requirement](https://tailscale.com/security-bulletins#ts-2026-016)
+
+On a new host, check out the Mercury Remote branch as that user. This requires access to the private repository.
+
+```sh
+git clone --branch feature/mercury-remote --single-branch \
+  https://github.com/jaysteelmind/mercury.git ~/mercury-remote
+install -d -m 700 ~/.config/mercury-remote ~/.config/systemd/user
+```
+
+On a systemd host, save this as `~/.config/systemd/user/mercury-remote.service`. Replace `you@example.com` with the exact Tailscale login that should be allowed to connect. Add one `--tailscale-user` argument per allowed colleague. If you are switching an existing relay from tmux to systemd, stop the old relay first so systemd can take over the socket.
+
+```ini
+[Unit]
+Description=Mercury Remote relay
+
+[Service]
+UMask=0077
+UnsetEnvironment=TMUX TMUX_PANE
+ExecStart=/usr/bin/python3 -B %h/mercury-remote/dist/packaging/remote/relay.py --listen-unix %h/.config/mercury-remote/relay.sock --tailscale-user you@example.com
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=default.target
+```
+
+Enable the service and allow the user service manager to start at boot without waiting for a login. The latter command requires host administrator access.
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now mercury-remote.service
+sudo loginctl enable-linger "$(id -un)"
+```
+
+If the host lacks systemd, run the same Python command in a dedicated tmux session or use the host's service manager. For a custom Mercury tmux server, append `--socket /absolute/path/to/tmux.sock` to the relay command.
+
+Check `tailscale serve status` for existing services, then point Serve at the private socket. Mercury Remote uses port 8444 by default for short device names.
 
 ```sh
 sudo tailscale serve --bg --https=8444 "unix:$HOME/.config/mercury-remote/relay.sock"
 tailscale serve status
 ```
 
-Connect Tailscale on the Mac or iPhone. In **Hosts**, enter the device name and select **Connect host**. The app uses MagicDNS to find the full HTTPS address. If port 8444 is already in use, choose a free port and include it with the name, for example `mercury-host:8445`. You can also enter the full HTTPS address printed by Serve. [MagicDNS documentation](https://tailscale.com/docs/features/magicdns)
+Connect Tailscale on a client device. Open the HTTPS address printed by Serve with `/v1/sessions` appended. A JSON session list confirms that the relay accepted the connection, including when the list is empty. Then enter the Serve address in Mercury Remote's **Hosts** menu. You can enter just the device name when MagicDNS resolves it. If port 8444 is occupied, choose a free port and enter the full Serve address with that port. For service logs, run `journalctl --user -u mercury-remote.service`. [MagicDNS documentation](https://tailscale.com/docs/features/magicdns)
 
-Serve authenticates the connecting Tailscale account. Access to the Serve port grants that account access to read Mercury sessions and send terminal input. Use tailnet grants or ACLs to control who can reach that port. For a host-level restriction, pass `--tailscale-user` with the exact login once per allowed account. Tagged clients without a user identity cannot connect. To migrate an older relay, use the private socket setup above and update the Apple app. [Tailscale Serve identity headers](https://tailscale.com/docs/features/tailscale-serve#identity-headers) · [Tailnet access controls](https://tailscale.com/docs/features/access-control)
+An allowed account can read Mercury sessions and send terminal input. The tailnet's access rules must also allow that account to reach the Serve port. Tagged clients without a user identity cannot authenticate to the relay. After updating the checkout, restart it with `systemctl --user restart mercury-remote.service` if using systemd. [Tailscale Serve identity headers](https://tailscale.com/docs/features/tailscale-serve#identity-headers) · [Tailnet access controls](https://tailscale.com/docs/features/access-control)
 
 The **Assets** drawer shows the session collaboration directory's `artifacts/` subfolder when present. To include an additional output directory, add a flag such as `--assets mercury-example=/absolute/path/to/output` when starting the relay. Repeat the flag for additional directories or sessions. Hidden entries and symlinks are excluded. Files up to 16 MB open using the OS Quick Look preview for supported formats.
 
@@ -43,6 +87,12 @@ open ~/Dev/MercuryRemote/MercuryRemote.xcodeproj
 
 Connect the Apple device to the same tailnet as the host before adding it in Mercury Remote.
 
+## Private iPhone distribution
+
+The publisher needs an Apple Developer Program team. For a small group testing the app, choose an iOS device destination in Xcode, use **Product → Archive**, and upload the build to your app in App Store Connect. In **TestFlight**, create an external testing group and invite colleagues by email. The first external build normally needs TestFlight review. Testers install Apple's TestFlight app and accept the invitation. Builds expire after 90 days, and TestFlight installations work with Developer Mode off. If the colleagues already have App Store Connect access, an internal testing group is also available. [TestFlight](https://developer.apple.com/testflight/) · [Developer Mode](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)
+
+For ongoing private production distribution, choose **Private** in App Store Connect and enter the recipient company's Apple Business organization ID. Submit the Custom App for App Review. After approval, the company can assign it to colleagues through device management or distribute redemption codes. There is no public App Store listing, and Developer Mode can stay off. You must choose the private distribution method before approval. [Apple's Custom App distribution settings](https://developer.apple.com/help/app-store-connect/manage-your-apps-availability/set-distribution-methods)
+
 ## Using the workspace
 
 - **Sessions.** Open the Sessions menu beside the app title. It lists sessions from every connected host.
@@ -61,6 +111,8 @@ Connect the Apple device to the same tailnet as the host before adding it in Mer
 Install VS Code's Remote–SSH extension on the Mac and connect to the host once in VS Code. Mercury Remote uses the Tailscale device's short name as the SSH alias. If you connect under a different name, open **Hosts** in Mercury Remote and click the VS Code icon beside that host to enter the alias from your Mac's SSH config.
 
 Click **VS Code** in a Git-backed session to open its project and the newest reviewable diff. The left side comes from the common ancestor with the parent's default branch. The right side is the live file on the SSH host, so you can edit it directly. Use **Changes** in Mercury Remote to open another file. The comparison includes commits and working-tree changes without fetching or editing the repository. It uses the local `upstream` refs first, then `origin`, then a local `main` or `master` branch. [VS Code Remote–SSH](https://code.visualstudio.com/docs/remote/ssh)
+
+In the VS Code diff editor, choose **… → Diff View → Inline** to highlight changes in one pane, or **Side by Side** for two panes. In a regular file editor, click a colored gutter marker to preview that change. [VS Code diff layouts](https://code.visualstudio.com/docs/sourcecontrol/staging-commits)
 
 For automatic review of ongoing working-tree edits, run **Extensions: Install from VSIX…** in the connected VS Code window and select `vscode/mercury-live-diffs.vsix`. Install **Mercury Live Diffs** on the SSH host when VS Code offers a location. Use **Mercury Remote: Show Editable Diff for Active File** to compare Git HEAD with the live file, or enable **Mercury Remote: Toggle Auto-Open Diffs** to open one preview after each burst of external changes.
 
