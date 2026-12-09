@@ -211,7 +211,7 @@ class Mercury:
             if role is None and len(panes) == 4:
                 role = ("claude-code", peer, "mercury-panel", "mercury-live")[index]
             pane["role"] = role or "terminal"
-            pane["status"] = ("Exited" if pane["dead"] else "Frozen" if pane["cutoffReason"] else
+            pane["status"] = ("Exited" if pane["dead"] else "Frozen" if pane["inputOff"] and pane["cutoffReason"] else
                               "Shell" if pane["command"] in SHELLS
                               else "Running")
         return panes
@@ -360,15 +360,20 @@ class Mercury:
                     self.cutoff.save(role, event)
                 except OSError:
                     raise RelayError(503, "Could not save the cutoff limits on this Mercury host") from None
-            if action in ("save", "resume"):
+            if action == "save" or (action == "resume" and pane["cutoffReason"]):
                 _, sources = self.conversation(session)
                 reading = self.read_usage(session, pane, sources)
                 reason = self.cutoff.exceeded(role, reading)
                 if action == "save" and reason and not pane["inputOff"]:
                     self.freeze_agent(pane, reason)
-                if action == "resume" and pane["cutoffReason"]:
-                    if reason or (reading is None and pane["cutoffReason"] != "manual"):
-                        raise RelayError(409, "Usage must be available and below both cutoff limits before resuming")
+                if action == "resume":
+                    if reason == "total":
+                        raise RelayError(409, f"Raise the session cutoff above {reading['total']:,} tokens to resume.")
+                    if reason == "rate":
+                        raise RelayError(409, "Wait for the 60-second token rate to fall below the cutoff or raise the rate limit.")
+                    measurement = "perMinute" if pane["cutoffReason"] == "rate" else "total"
+                    if pane["cutoffReason"] != "manual" and (reading or {}).get(measurement) is None:
+                        raise RelayError(409, "Wait for the host to recover usage data before resuming.")
                     self.tmux("set-option", "-pu", *target, CUTOFF_OPTION, ";", "select-pane", "-e", *target)
             return {"ok": True}
 

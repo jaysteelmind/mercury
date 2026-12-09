@@ -166,6 +166,10 @@ private struct RemoteError: LocalizedError {
     init(_ message: String) { errorDescription = message }
 }
 
+private enum RelayRoute: String {
+    case sessions, snapshot, input, assets, file, changes, review, dashboard, sync, cutoff
+}
+
 #if os(macOS)
 private struct CodeReview: Decodable {
     let project: String
@@ -394,7 +398,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
 
     private func handle(_ action: String, _ payload: [String: Any]) async throws -> Any {
         if action == "workspaceSettings" {
-            var settings: [String: Any] = ["display": displaySettings]
+            var settings: [String: Any] = ["display": displaySettings, "cutoffControls": true]
             #if os(macOS)
             if let paneWindow {
                 settings["pane"] = paneWindow.location.fields
@@ -695,24 +699,25 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         return endpoint.absoluteString
     }
 
-    private func request(_ route: String, _ host: String, _ payload: [String: Any]) async throws -> Data {
-        guard ["sessions", "snapshot", "input", "assets", "file", "changes", "review", "dashboard", "sync", "cutoff"].contains(route),
-              var url = URLComponents(string: host) else {
+    private func request(_ name: String, _ host: String, _ payload: [String: Any]) async throws -> Data {
+        guard let route = RelayRoute(rawValue: name) else {
             throw RemoteError("Unknown Mercury Remote request.")
         }
-        url.path = "/v1/" + route
+        guard var url = URLComponents(string: host) else { throw RemoteError("Invalid host address.") }
+        url.path = "/v1/" + route.rawValue
         url.queryItems = ["session", "pane", "history", "reflow", "path"].compactMap { key in
             (payload[key] as? String).map { URLQueryItem(name: key, value: $0) }
         }
         url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let endpoint = url.url else { throw RemoteError("Invalid host address.") }
         var request = URLRequest(url: endpoint)
-        if ["input", "dashboard", "cutoff"].contains(route), let input = payload["input"] {
+        let input = payload["input"]
+        if route == .input || route == .cutoff || (route == .dashboard && input != nil) {
+            guard let input else { throw RemoteError("Invalid Mercury Remote request body.") }
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: input)
-        }
-        if route == "review" || route == "sync" {
+        } else if route == .review || route == .sync {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }

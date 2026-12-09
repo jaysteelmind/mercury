@@ -495,6 +495,7 @@ class RelayTest(unittest.TestCase):
         with self.assertRaises(HTTPError) as still_hot:
             cutoff("resume")
         self.assertEqual(still_hot.exception.code, 409)
+        self.assertIn("60-second token rate", json.load(still_hot.exception)["error"])
         with self.assertRaises(HTTPError) as invalid:
             cutoff("save", total=0, rate=1_000_000)
         self.assertEqual(invalid.exception.code, 400)
@@ -512,6 +513,10 @@ class RelayTest(unittest.TestCase):
         wait_for(lambda: capture.read_bytes() == b"\x1bresumed")
         cutoff("save", total=800_000, rate=1_000_000)
         self.assertEqual(state(), "1:total")
+        with self.assertRaises(HTTPError) as total_reached:
+            cutoff("resume")
+        self.assertEqual(total_reached.exception.code, 409)
+        self.assertIn("800,000 tokens", json.load(total_reached.exception)["error"])
         cutoff("save", total=1_000_000, rate=1_000_000)
         cutoff("resume")
         cutoff("freeze")

@@ -70,6 +70,7 @@ const preferences = new Map();
 let selected, activePane, metadata, layoutSignature, assetPath = "", assetsOpen = false;
 let detachedPanel, reviewLocation;
 let display = { mode: "conversation", font: "", fontSize: spatial() ? 17 : 14, revision: -1 };
+let cutoffControls = false;
 let scanRunning = false, snapshotRunning = false, pendingSnapshot = false, fileTicket = 0;
 let liveSync, syncing = false;
 let noticeTimer;
@@ -942,12 +943,21 @@ function makePane(pane) {
   }
   if (dashboardView) header.after(dashboardView.root);
   const usageButton = icon === "agent" ? button(label + " token usage", null, () => showUsage(view, session), "usage-bar") : undefined;
-  if (usageButton) header.append(usageButton);
+  const frozenNotice = usageButton ? create("div", "pane-frozen") : undefined;
+  if (frozenNotice) {
+    frozenNotice.hidden = true;
+    const message = create("div", "pane-frozen-message");
+    message.setAttribute("role", "status");
+    message.append(create("strong", "", "FROZEN"), create("span"));
+    frozenNotice.append(message, button("Review cutoff", null, () => showUsage(view, session), "button"));
+    header.append(usageButton);
+    header.after(frozenNotice);
+  }
   if (detachedPanel) {
     header.append(makeModeControls(true), button("Sync live", "refresh", syncLive));
   }
   const view = { pane, panel, status, screen, keys, transcript, composer, draft, stop, readOnly, newTask,
-    dashboard: dashboardView, usageButton, viewScroll: new Map() };
+    dashboard: dashboardView, usageButton, frozenNotice, viewScroll: new Map() };
   paneNodes.set(pane.id, view);
   if (!readOnly) bindHostScroll(view, pane.id, session);
   return panel;
@@ -1002,18 +1012,25 @@ function renderWorkspace(snapshot) {
     view.mouseScroll = pane.mouseScroll;
     view.status.title = pane.command || pane.status;
     view.status.lastElementChild.textContent = pane.status;
+    const frozen = isFrozen(pane);
     if (view.usageButton) {
-      view.cutoff = pane.cutoffLimits ? { limits: pane.cutoffLimits, reason: pane.cutoffReason,
-        meters: pane.usageMeters ?? view.cutoff?.meters } : null;
+      view.cutoff = pane.cutoffLimits ? { limits: pane.cutoffLimits, reason: frozen ? pane.cutoffReason : null,
+        meters: pane.usageMeters ?? view.cutoff?.meters, dead: pane.dead } : null;
       if (pane.usage || typeof pane.screen === "string") view.usage = pane.usage;
+      view.frozenNotice.hidden = !frozen;
+      if (frozen) {
+        const detail = view.frozenNotice.querySelector(".pane-frozen-message span");
+        const reason = cutoffDescription(pane.cutoffReason);
+        if (detail.textContent !== reason) detail.textContent = reason;
+      }
       renderUsage(view);
     }
-    view.screen.setAttribute("aria-disabled", String(pane.dead));
+    view.screen.setAttribute("aria-disabled", String(pane.dead || frozen));
     if (view.dashboard) {
       const dashboard = view.dashboard;
       dashboard.root.hidden = !snapshot.dashboard;
       dashboard.root.setAttribute("aria-disabled", String(pane.dead));
-      dashboard.newTask.disabled = pane.dead || !taskPane || !!taskPane.cutoffReason || !!dashboard.saving ||
+      dashboard.newTask.disabled = pane.dead || !taskPane || isFrozen(taskPane) || !!dashboard.saving ||
         dashboard.team?.revision > snapshot.team?.revision;
       if (snapshot.dashboard) {
         const roles = snapshot.panes.filter(item => !item.dead && agent(item.role)[1] === "agent")
@@ -1024,11 +1041,11 @@ function renderWorkspace(snapshot) {
         continue;
       }
     }
-    view.draft.disabled = pane.dead || !!pane.cutoffReason || (ios() && pane.status !== "Running");
+    view.draft.disabled = pane.dead || frozen || (ios() && pane.status !== "Running");
     view.stop.disabled = view.draft.disabled;
-    for (const control of view.keys.children) control.disabled = pane.dead || !!pane.cutoffReason;
+    for (const control of view.keys.children) control.disabled = pane.dead || frozen;
     if (view.newTask) {
-      view.newTask.disabled = pane.dead || !taskPane || !!taskPane.cutoffReason;
+      view.newTask.disabled = pane.dead || !taskPane || isFrozen(taskPane);
       view.newTask.title = taskPane ? "New task for " + agent(taskPane.role)[0] : "Assign a lead or active agent first";
     }
     if ((singlePane() && pane.id !== activePane) || typeof pane.screen !== "string") continue;
@@ -1319,7 +1336,14 @@ el("font-toggle").before(makeModeControls());
 
 const compactTokens = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
 const exactTokens = new Intl.NumberFormat();
-let inspectedUsage, inspectedSession;
+let inspectedUsage, inspectedSession, cutoffPending;
+const isFrozen = pane => !pane.dead && pane.inputOff === true && !!pane.cutoffReason;
+
+function cutoffDescription(reason) {
+  if (reason === "total") return "Session token limit reached.";
+  if (reason === "rate") return "60-second token limit reached.";
+  return "Manually frozen.";
+}
 
 function renderUsage(view) {
   const { usage: reading, usageButton: button, cutoff } = view;
@@ -1367,14 +1391,17 @@ function updateUsageDetails(view) {
   const cutoff = view.cutoff;
   el("cutoff").hidden = !cutoff;
   if (!cutoff) return;
-  const { reason } = cutoff;
-  el("cutoff-status").textContent = reason === "manual" ? "Frozen manually." :
-    reason === "total" ? "Frozen at the session token limit." :
-    reason === "rate" ? "Frozen at the 60-second token limit." :
-    usage ? "Armed on the host." : "Waiting for host usage data. Manual freeze is available.";
-  el("cutoff-freeze").disabled = !!reason;
-  el("cutoff-freeze").textContent = reason ? "Agent frozen" : "Freeze agent now";
-  el("cutoff-resume").hidden = !reason;
+  const { reason, dead } = cutoff;
+  el("cutoff-status").textContent = reason ? cutoffDescription(reason) : dead ? "Agent exited." :
+    usage ? "Armed on the host." : "Waiting for host usage data.";
+  el("cutoff-app-update").hidden = cutoffControls;
+  const disabled = !cutoffControls || !!cutoffPending || dead;
+  const freeze = el("cutoff-freeze");
+  freeze.disabled = disabled || !!reason;
+  freeze.textContent = reason ? "Frozen" : "Freeze";
+  freeze.toggleAttribute("data-frozen", !!reason);
+  el("cutoff-resume").disabled = disabled || !reason;
+  el("cutoff-save").disabled = disabled;
 }
 
 function showUsage(view, session) {
@@ -1392,10 +1419,12 @@ function showUsage(view, session) {
 }
 el("usage-close").onclick = () => el("usage-dialog").close();
 
-async function changeCutoff(action, button, limits = {}) {
+async function changeCutoff(action, limits = {}) {
   const view = inspectedUsage, session = inspectedSession;
+  if (!cutoffControls || cutoffPending || !view?.cutoff || view.cutoff.dead || session !== selected) return;
   displayError("cutoff-error", null);
-  button.disabled = true;
+  cutoffPending = view;
+  updateUsageDetails(view);
   try {
     await invoke("cutoff", { host: session.host, session: session.id, pane: view.pane.id,
       input: { action, ...limits } });
@@ -1403,17 +1432,15 @@ async function changeCutoff(action, button, limits = {}) {
   } catch (error) {
     if (inspectedUsage === view) displayError("cutoff-error", error);
   } finally {
-    if (inspectedUsage === view) {
-      button.disabled = false;
-      updateUsageDetails(view);
-    }
+    cutoffPending = undefined;
+    if (inspectedUsage) updateUsageDetails(inspectedUsage);
   }
 }
-el("cutoff-freeze").onclick = event => changeCutoff("freeze", event.currentTarget);
-el("cutoff-resume").onclick = event => changeCutoff("resume", event.currentTarget);
+el("cutoff-freeze").onclick = () => changeCutoff("freeze");
+el("cutoff-resume").onclick = () => changeCutoff("resume");
 el("cutoff-form").onsubmit = event => {
   event.preventDefault();
-  return changeCutoff("save", event.submitter, { total: el("cutoff-total").valueAsNumber,
+  return changeCutoff("save", { total: el("cutoff-total").valueAsNumber,
     rate: el("cutoff-rate").valueAsNumber, warnTotal: el("usage-total").valueAsNumber,
     warnRate: el("usage-rate").valueAsNumber });
 };
@@ -1638,6 +1665,7 @@ el("host-form").onsubmit = async event => {
 async function start() {
   try {
     const settings = await invoke("workspaceSettings");
+    cutoffControls = settings.cutoffControls === true;
     window.mercuryDisplayChanged(settings.display);
     if (spatial() && settings.review) {
       reviewLocation = settings.review;
