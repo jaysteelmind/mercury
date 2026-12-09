@@ -91,8 +91,9 @@ function notice(error) {
 async function syncHosts() {
   const hosts = await invoke("hosts");
   const addresses = new Set(hosts.map(({ address }) => address));
-  for (const { address } of hosts) {
+  for (const { address, sshAlias } of hosts) {
     if (!hostState.has(address)) hostState.set(address, { sessions: [], status: "Connecting…" });
+    hostState.get(address).sshAlias = sshAlias || "";
   }
   for (const address of hostState.keys()) if (!addresses.has(address)) hostState.delete(address);
 }
@@ -123,7 +124,7 @@ async function scan() {
 }
 function renderHosts() {
   const list = el("host-list");
-  const signature = JSON.stringify([...hostState].map(([host, model]) => [host, model.status]));
+  const signature = JSON.stringify([...hostState].map(([host, model]) => [host, model.status, model.sshAlias]));
   if (list.dataset.signature === signature) return;
   list.dataset.signature = signature;
   list.replaceChildren();
@@ -132,6 +133,7 @@ function renderHosts() {
     const text = create("div");
     text.append(create("strong", "", new URL(host).host), create("small", "", model.status));
     row.append(symbol("server"), text);
+    if (!singlePane()) row.append(button("VS Code SSH host for " + shortHost(host), "code", () => showSSHSettings(host)));
     row.append(
       button("Remove " + shortHost(host), "close", async () => {
         try {
@@ -144,6 +146,29 @@ function renderHosts() {
     list.append(row);
   }
 }
+function showSSHSettings(host) {
+  const dialog = el("ssh-dialog");
+  dialog.dataset.host = host;
+  el("ssh-device").textContent = new URL(host).host;
+  el("ssh-alias").value = hostState.get(host)?.sshAlias || "";
+  el("ssh-alias").placeholder = shortHost(host);
+  displayError("ssh-error", null);
+  dialog.showModal();
+}
+el("ssh-close").onclick = () => el("ssh-dialog").close();
+el("ssh-form").onsubmit = async event => {
+  event.preventDefault();
+  const dialog = el("ssh-dialog"), host = dialog.dataset.host;
+  const submit = event.submitter;
+  if (submit) submit.disabled = true;
+  try {
+    await invoke("saveSSHAlias", { host, alias: el("ssh-alias").value });
+    await syncHosts();
+    renderHosts();
+    dialog.close();
+  } catch (error) { displayError("ssh-error", error); }
+  finally { if (submit) submit.disabled = false; }
+};
 function renderSessions() {
   const nav = el("sessions");
   const tabs = [...hostState].flatMap(([host, model]) =>
@@ -1351,9 +1376,19 @@ async function openCodeReview(path) {
       return choice;
     });
     if (review.more) files.push(create("span", "session-empty", "Showing up to 500 changed files."));
-    el("code-files").replaceChildren(...files);
-    picker.hidden = review.files.length < 2;
-    notice("Opening the diff against " + review.parent + " in VS Code.");
+    const context = create("p", "session-empty", "Compared with " + review.parent);
+    if (review.project) context.title = review.project;
+    el("code-files").replaceChildren(context, ...files);
+    picker.hidden = false;
+    if (review.launchError) {
+      const help = create("p", "session-empty", review.launchError);
+      el("code-files").append(help, button("Check VS Code SSH host", "server", () => showSSHSettings(session.host), "tab"));
+      picker.open = true;
+      notice(review.launchError);
+    } else {
+      notice("Sent " + review.selected + " to VS Code for a diff against " + review.parent +
+        (review.sshAlias ? " via SSH host " + review.sshAlias : "") + ".");
+    }
   } catch (error) {
     if (session === selected) {
       if (!path) picker.hidden = true;

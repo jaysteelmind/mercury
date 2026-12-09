@@ -319,6 +319,13 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         get { UserDefaults.standard.stringArray(forKey: hostsKey) ?? [] }
         set { UserDefaults.standard.set(newValue, forKey: hostsKey) }
     }
+    #if os(macOS)
+    private let sshAliasesKey = "mercury-remote.ssh-aliases"
+    private var sshAliases: [String: String] {
+        get { UserDefaults.standard.dictionary(forKey: sshAliasesKey) as? [String: String] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: sshAliasesKey) }
+    }
+    #endif
     private let network: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
@@ -464,7 +471,12 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         if action == "pasteText" { return UIPasteboard.general.string ?? "" }
         #endif
         if action == "hosts" {
+            #if os(macOS)
+            let aliases = sshAliases
+            return hosts.map { ["address": $0, "sshAlias": aliases[$0] ?? ""] }
+            #else
             return hosts.map { ["address": $0] }
+            #endif
         }
         if action == "save" {
             let host = try await normalize(payload["host"] as? String ?? "")
@@ -527,36 +539,38 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
             detached.window.makeKeyAndOrderFront(nil)
             return true
         }
+        if action == "saveSSHAlias" {
+            let alias = (payload["alias"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard alias.isEmpty || alias.range(of: #"^[A-Za-z0-9][A-Za-z0-9_.-]{0,252}\z"#,
+                                               options: .regularExpression) != nil else {
+                throw RemoteError("Enter the Host alias from your SSH config, such as spark1.")
+            }
+            sshAliases[host] = alias.isEmpty ? nil : alias
+            return alias
+        }
         if action == "openCodeReview" {
-            guard let alias = URLComponents(string: host)?.host?.split(separator: ".").first else {
+            guard let device = URLComponents(string: host)?.host?.split(separator: ".").first else {
                 throw RemoteError("This host does not have a valid SSH name.")
             }
-            guard let code = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.microsoft.VSCode") else {
-                throw RemoteError("Install Visual Studio Code to open the Mercury review.")
-            }
+            let alias = sshAliases[host] ?? String(device)
             let data = try await request("review", host, payload)
             let review = try JSONDecoder().decode(CodeReview.self, from: data)
-            func codeURI(_ path: String) -> String? {
-                guard path.hasPrefix("/") else { return nil }
-                var uri = URLComponents()
-                uri.scheme = "vscode-remote"
-                uri.host = "ssh-remote+" + String(alias)
-                uri.path = path
-                return uri.string
+            var response: [String: Any] = ["project": review.project, "parent": review.parent,
+                                           "selected": review.selected, "files": review.files,
+                                           "more": review.more, "sshAlias": alias]
+            do {
+                try await launchCodeReview(review, sshAlias: alias)
+            } catch {
+                response["launchError"] = error.localizedDescription
             }
-            guard let project = codeURI(review.project), let original = codeURI(review.original),
-                  let modified = codeURI(review.modified) else {
-                throw RemoteError("The host did not return a valid Mercury review.")
-            }
-            let process = Process()
-            process.executableURL = code.appendingPathComponent("Contents/Resources/app/bin/code")
-            process.arguments = ["--folder-uri", project, "--diff", "--file-uri", original, "--file-uri", modified]
-            try process.run()
-            return ["parent": review.parent, "selected": review.selected, "files": review.files, "more": review.more] as [String: Any]
+            return response
         }
         #endif
         if action == "remove" {
             hosts.removeAll { $0 == host }
+            #if os(macOS)
+            sshAliases.removeValue(forKey: host)
+            #endif
             return true
         }
         let data = try await request(action == "preview" ? "file" : action, host, payload)
@@ -585,6 +599,38 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
     }
 
     #if os(macOS)
+    private func launchCodeReview(_ review: CodeReview, sshAlias: String) async throws {
+        guard let code = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.microsoft.VSCode") else {
+            throw RemoteError("Install Visual Studio Code and its Remote – SSH extension to open the Mercury review.")
+        }
+        func remoteURI(_ path: String) -> String? {
+            guard path.hasPrefix("/") else { return nil }
+            var uri = URLComponents()
+            uri.scheme = "vscode-remote"
+            uri.host = "ssh-remote+" + sshAlias
+            uri.path = path
+            return uri.string
+        }
+        guard let project = remoteURI(review.project), let original = remoteURI(review.original),
+              let modified = remoteURI(review.modified) else {
+            throw RemoteError("The host did not return a valid Mercury review.")
+        }
+        let process = Process()
+        process.executableURL = code.appendingPathComponent("Contents/Resources/app/bin/code")
+        process.arguments = ["--folder-uri=\(project)", "--diff", "--file-uri=\(original)", "--file-uri=\(modified)"]
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            process.terminationHandler = { process in
+                if process.terminationStatus == 0 {
+                    continuation.resume()
+                } else {
+                    continuation.resume(throwing: RemoteError("VS Code rejected the launch. Check Remote – SSH and the host alias \(sshAlias)."))
+                }
+            }
+            do { try process.run() }
+            catch { continuation.resume(throwing: RemoteError("Could not run the VS Code launcher: \(error.localizedDescription)")) }
+        }
+    }
+
     func refreshOpenViews() {
         for view in Self.views.allObjects {
             view.callAsyncJavaScript("window.mercuryForeground?.()", arguments: [:], in: nil,

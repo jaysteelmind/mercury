@@ -251,8 +251,10 @@ class RelayTest(unittest.TestCase):
             self.assertEqual(error.exception.code, 404)
 
     def test_vscode_compares_committed_and_live_files_with_the_parent_repo(self):
+        repo = self.root / "session worktree"
+
         def git(*args):
-            return subprocess.run(["git", "-C", str(self.collab), *args], check=True, capture_output=True).stdout
+            return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True).stdout
 
         def commit(message, *files):
             git("add", "-A", "--", *files)
@@ -265,13 +267,20 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(missing.exception.code, 409)
         self.assertIn("no Git worktree", missing.exception.read().decode())
 
+        repo.mkdir()
+        record = self.root / "projects" / "mercury-alpha"
+        record.mkdir(parents=True)
+        (record / "project.md").write_text("state: ready\nrepo_dir: $MERCURY_HOME/session worktree\n\n# Project brief\n")
+        self.tmux("set-environment", "-t", "mercury-alpha", "MERCURY_COLLAB", str(record))
+        self.tmux("set-environment", "-t", "mercury-alpha", "-u", "MERCURY_REPO")
+        self.assertEqual(self.request("snapshot", session=session, reflow="agents")["projectPath"], str(repo))
+
         git("init", "-qb", "main")
-        code = self.collab / "agent + review.py"
-        deleted = self.collab / "obsolete.py"
+        code = repo / "agent + review.py"
+        deleted = repo / "obsolete.py"
         code.write_text("value = 'parent'\n")
         deleted.write_text("value = 'obsolete'\n")
-        (self.collab / ".gitignore").write_text("artifacts/\nexports/\nstate/\n")
-        commit("Parent", code.name, deleted.name, ".gitignore")
+        commit("Parent", code.name, deleted.name)
         parent = git("rev-parse", "HEAD").strip().decode()
         git("switch", "-qc", "agent-work")
         code.write_text("value = 'mercury commit'\n")
@@ -279,17 +288,18 @@ class RelayTest(unittest.TestCase):
         commit("Mercury work", code.name, deleted.name)
         git("update-ref", "refs/remotes/origin/main", "HEAD")
         git("switch", "-q", "main")
-        (self.collab / "upstream-only.py").write_text("value = 'unrelated parent update'\n")
+        (repo / "upstream-only.py").write_text("value = 'unrelated parent update'\n")
         commit("Parent moved", "upstream-only.py")
         git("update-ref", "refs/remotes/upstream/main", "HEAD")
         git("symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/main")
         git("switch", "-q", "agent-work")
-        untracked = self.collab / "new.py"
+        untracked = repo / "new.py"
         untracked.write_text("value = 'new file'\n")
         code.write_text("value = 'mercury commit plus live edits'\n")
         now = time.time()
         os.utime(code, (now + 1, now + 1))
         result = self.request("review", session=session, input={})
+        self.assertEqual(result["project"], str(repo))
         self.assertEqual(result["parent"], "upstream/main")
         self.assertEqual(set(result["files"]), {code.name, untracked.name, deleted.name})
         self.assertEqual(result["selected"], code.name)
@@ -299,6 +309,7 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(baseline.read_text(), "value = 'parent'\n")
         self.assertEqual(baseline.stat().st_mode & 0o777, 0o400)
         self.assertEqual(code.read_text(), "value = 'mercury commit plus live edits'\n")
+        self.tmux("set-environment", "-t", "mercury-alpha", "MERCURY_REPO", str(record))
         new_diff = self.request("review", session=session, path=untracked.name, input={})
         self.assertEqual(new_diff["modified"], str(untracked))
         self.assertEqual(Path(new_diff["original"]).read_bytes(), b"")

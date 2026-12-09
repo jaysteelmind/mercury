@@ -105,9 +105,24 @@ class Mercury:
 
     def project_directory(self, session, collab=None):
         target = session["target"]
-        repo = self.environment(target, "MERCURY_REPO") or self.environment(target, "MERCURY_PROJECT") or (
-            self.environment(target, "MERCURY_COLLAB") if collab is None else collab
-        )
+        if collab is None:
+            collab = self.environment(target, "MERCURY_COLLAB")
+        repo = self.environment(target, "MERCURY_REPO") or self.environment(target, "MERCURY_PROJECT")
+        # Registration can finalize in place after launch, when the tmux binding still points at the record folder.
+        if not repo or repo == collab:
+            record = Path(collab) / "project.md"
+            if record.is_absolute() and not record.is_symlink() and record.is_file():
+                resolver = Path(__file__).resolve().parents[2] / "bin/mercury-resolve.sh"
+                try:
+                    result = subprocess.run(
+                        ["bash", "--noprofile", "--norc", "-c", '. "$1" && mercury_project_field "$2" repo_dir',
+                         "mercury-remote", str(resolver), str(record)],
+                        capture_output=True, text=True, timeout=2, check=True,
+                    )
+                    repo = result.stdout.rstrip("\n") or repo
+                except (OSError, subprocess.SubprocessError):
+                    pass
+        repo = repo or collab
         return Path(repo) if repo.startswith("/") and Path(repo).is_dir() else None
 
     def conversation(self, session):

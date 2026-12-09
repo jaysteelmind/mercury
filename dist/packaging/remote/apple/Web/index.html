@@ -99,6 +99,18 @@
     </form>
     <div id="host-list" class="host-list"></div>
   </dialog>
+  <dialog id="ssh-dialog" aria-labelledby="ssh-title">
+    <div class="dialog-head"><div><h1 id="ssh-title">VS Code SSH host</h1><p id="ssh-device"></p></div>
+      <button id="ssh-close" type="button" class="icon-button" aria-label="Close SSH settings"><span data-icon="close"></span></button>
+    </div>
+    <form id="ssh-form">
+      <label for="ssh-alias">Host alias from your Mac’s SSH config</label>
+      <input id="ssh-alias" type="text" maxlength="253" aria-describedby="ssh-help" autocapitalize="none" spellcheck="false">
+      <small id="ssh-help" class="field-hint">Use the same alias you choose in VS Code Remote – SSH. Leave it blank to use the device name.</small>
+      <p id="ssh-error" role="alert" hidden></p>
+      <button class="button accent" type="submit">Save alias</button>
+    </form>
+  </dialog>
   <dialog id="input-dialog" aria-labelledby="input-title">
     <div class="dialog-head"><div><h1 id="input-title">Write to pane</h1><p id="input-target"></p></div>
       <button type="button" id="input-close" class="icon-button" aria-label="Close input"><span data-icon="close"></span></button>

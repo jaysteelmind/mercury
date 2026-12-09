@@ -58,7 +58,9 @@ Connect the Apple device to the same tailnet as the host before adding it in Mer
 
 ## Edit and review changes in VS Code
 
-Install VS Code's Remote–SSH extension on the Mac and configure the SSH alias for the host, such as `mercury-host`. From a Git-backed Mercury session, click **VS Code** to open an editable diff against the parent repository. The original comes from the common ancestor with the parent's default branch. The right side is the live remote file when it still exists. Choose another file using **Changes** in Mercury Remote. The comparison includes commits and working-tree changes without fetching or editing the repository. It uses the local `upstream` refs first, then `origin`, then a local `main` or `master` branch. [VS Code Remote–SSH](https://code.visualstudio.com/docs/remote/ssh)
+Install VS Code's Remote–SSH extension on the Mac and connect to the host once in VS Code. Mercury Remote uses the Tailscale device's short name as the SSH alias. If you connect under a different name, open **Hosts** in Mercury Remote and click the VS Code icon beside that host to enter the alias from your Mac's SSH config.
+
+Click **VS Code** in a Git-backed session to open its project and the newest reviewable diff. The left side comes from the common ancestor with the parent's default branch. The right side is the live file on the SSH host, so you can edit it directly. Use **Changes** in Mercury Remote to open another file. The comparison includes commits and working-tree changes without fetching or editing the repository. It uses the local `upstream` refs first, then `origin`, then a local `main` or `master` branch. [VS Code Remote–SSH](https://code.visualstudio.com/docs/remote/ssh)
 
 For automatic review of ongoing working-tree edits, run **Extensions: Install from VSIX…** in the connected VS Code window and select `vscode/mercury-live-diffs.vsix`. Install **Mercury Live Diffs** on the SSH host when VS Code offers a location. Use **Mercury Remote: Show Editable Diff for Active File** to compare Git HEAD with the live file, or enable **Mercury Remote: Toggle Auto-Open Diffs** to open one preview after each burst of external changes.
 
