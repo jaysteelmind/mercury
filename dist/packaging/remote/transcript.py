@@ -9,6 +9,8 @@ import re
 import threading
 import uuid
 
+from usage import timestamp
+
 SOURCE_AGENTS = {"claude-jsonl": "claude-code", "symi-rollout": "symi", "codex-rollout": "codex"}
 MESSAGE_KINDS = {"agent-message", "agent-input", "operator-prompt"}
 TEXT_BYTES = 64 * 1024
@@ -62,11 +64,11 @@ class Transcript:
 
     def recent(self, home, project, launch, created):
         if not (home and project and launch) or (self.store / "DISABLED").exists():
-            return {}
+            return {}, {}
         try:
             first_day = datetime.fromtimestamp(int(created), timezone.utc).date()
         except (OverflowError, OSError, TypeError, ValueError):
-            return {}
+            return {}, {}
         days = {}
         for path in self.store.glob("events/*/*/*.ndjson*"):
             if not path.name.endswith((".ndjson", ".ndjson.gz")):
@@ -79,11 +81,15 @@ class Transcript:
                 days[day] = path
         binding = (home, project, launch)
         result = defaultdict(lambda: deque(maxlen=RECENT_MESSAGES))
+        usage = defaultdict(dict)
         with self.lock:
             for path in sorted(days.values(), key=lambda path: path.name):
-                for role, events in self.read_file(path, binding).items():
+                groups, digests = self.read_file(path, binding)
+                for role, events in groups.items():
                     result[role].extend(events)
-        return {role: list(events) for role, events in result.items()}
+                for role, refs in digests.items():
+                    usage[role].update(refs)
+        return {role: list(events) for role, events in result.items()}, usage
 
     def read_file(self, path, binding):
         key = (path, binding)
@@ -91,15 +97,17 @@ class Transcript:
         try:
             stat = path.stat()
             signature = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
-            previous, offset, groups = self.files.get(key, (None, 0, None))
+            previous, offset, groups, digests = self.files.get(key, (None, 0, None, None))
             if signature == previous:
-                return groups
+                return groups, digests
             if archive or previous is None or previous[0] != stat.st_ino or stat.st_size <= previous[2]:
                 groups = defaultdict(lambda: deque(maxlen=RECENT_MESSAGES))
+                digests = defaultdict(dict)
                 offset = 0
             else:
                 groups = defaultdict(lambda: deque(maxlen=RECENT_MESSAGES),
                                      {role: events.copy() for role, events in groups.items()})
+                digests = defaultdict(dict, {role: refs.copy() for role, refs in digests.items()})
             opener = gzip.open if archive else open
             with opener(path, "rb") as handle:
                 if offset:
@@ -114,35 +122,27 @@ class Transcript:
                         continue
                     if not isinstance(event, dict) or not isinstance(event.get("kind"), str):
                         continue
-                    if event["kind"] not in MESSAGE_KINDS:
-                        continue
                     source = event.get("source") or {}
                     source_kind = source.get("kind") if isinstance(source, dict) else None
                     role = SOURCE_AGENTS.get(source_kind) if isinstance(source_kind, str) else None
                     if not role or binding != (event.get("home"), event.get("project_id"), event.get("launch_id")):
+                        continue
+                    digest = source.get("digest")
+                    if isinstance(digest, str) and digest.startswith("sha256:"):
+                        digests[role][digest[7:]] = None
+                    if event["kind"] not in MESSAGE_KINDS:
                         continue
                     text = self.visible_text(event.get("content"))
                     if text:
                         kind = event["kind"]
                         direction = "reply" if kind == "agent-message" else "prompt"
                         groups[role].append({"id": event.get("event_id"), "direction": direction, "text": text,
-                                             "operator": kind == "operator-prompt", "at": self.event_time(event)})
-            self.files[key] = (signature, offset, groups)
-            return groups
+                                             "operator": kind == "operator-prompt",
+                                             "at": timestamp(event.get("ts")) or timestamp(event.get("ingested"))})
+            self.files[key] = (signature, offset, groups, digests)
+            return groups, digests
         except (OSError, EOFError):
-            return self.files.get(key, (None, 0, {}))[2]
-
-    @staticmethod
-    def event_time(event):
-        for field in ("ts", "ingested"):
-            value = event.get(field)
-            if isinstance(value, str):
-                try:
-                    parsed = datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
-                    return (parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)).timestamp()
-                except (ValueError, OverflowError, OSError):
-                    pass
-        return None
+            return self.files.get(key, (None, 0, {}, {}))[2:]
 
     def visible_text(self, content):
         if not isinstance(content, dict) or not isinstance(content.get("inline"), str):

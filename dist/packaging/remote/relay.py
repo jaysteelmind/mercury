@@ -24,6 +24,7 @@ from socketserver import ThreadingMixIn, UnixStreamServer
 from urllib.parse import parse_qs, urlsplit
 
 from transcript import Transcript
+from usage import Usage
 
 SEPARATOR = "\t"
 AGENTS = ("symi", "claude-code", "codex")
@@ -83,6 +84,7 @@ class Mercury:
         self.exports = exports
         self.input_lock = threading.Lock()
         self.transcripts = Transcript(audit_store)
+        self.usage = Usage(audit_store)
         self.review_cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "mercury-remote" / "reviews"
 
     def tmux(self, *args, payload=None):
@@ -249,13 +251,21 @@ class Mercury:
         result = {"panes": views, "lead": lead, "preferred": preferred, "taskAgent": task_agent, "team": team,
                   "dashboard": True}
         if reflow:
-            conversations = self.conversation(session)
+            conversations, usage_sources = self.conversation(session)
             for pane in views:
                 if "screen" in pane and pane["role"] in AGENTS:
-                    messages = self.transcripts.with_sent_prompts(conversations.get(pane["role"], []),
+                    role = pane["role"]
+                    messages = self.transcripts.with_sent_prompts(conversations.get(role, []),
                                                                   session["id"], pane["id"])
                     if messages:
                         pane["messages"] = messages
+                    if role == "codex":
+                        pid = self.tmux("display-message", "-p", "-t", pane["id"], "#{pane_pid}").strip()
+                        usage = self.usage.codex(session["id"], pane["id"], pid)
+                    else:
+                        usage = self.usage.audited(role, usage_sources.get(role, {}), session["id"], session["created"])
+                    if usage is not None:
+                        pane["usage"] = usage
             repo = self.project_directory(session, collab)
             if repo:
                 result["projectPath"] = str(repo)

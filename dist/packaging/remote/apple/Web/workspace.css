@@ -115,6 +115,15 @@ main, #workspace { flex: 1; min-height: 0; display: flex; flex-direction: column
 .copy-feedback:empty { opacity: 0; }
 .status { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 11px; }
 .status span { overflow: hidden; text-overflow: ellipsis; }
+.usage-bar {
+  display: flex; align-items: center; gap: 13px; flex-shrink: 0; width: 100%;
+  background: var(--surface); border: 0; border-bottom: 1px solid var(--line); color: var(--muted);
+  font-size: 11px; text-align: left; padding: 3px 10px;
+}
+.usage-reading { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+.usage-reading meter { width: clamp(20px, 5vw, 58px); height: 7px; }
+.usage-reading[data-warning="true"], .usage-warning { color: var(--danger); font-weight: 700; }
+.usage-reading[data-warning="true"] meter::-webkit-meter-optimum-value { background: var(--danger); }
 .terminal, .transcript {
   flex: 1; min-height: 0; min-width: 0; width: 100%; overflow: auto;
   font: 400 var(--pane-size)/1.5 var(--pane-font); overflow-wrap: anywhere;

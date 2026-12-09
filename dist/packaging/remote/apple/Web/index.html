@@ -81,6 +81,20 @@
       <p id="font-error" role="alert" hidden></p>
     </form>
   </dialog>
+  <dialog id="usage-dialog" aria-labelledby="usage-title">
+    <div class="dialog-head"><div><h1 id="usage-title">Token usage</h1><p id="usage-details"></p></div>
+      <button id="usage-close" type="button" class="icon-button" aria-label="Close token usage"><span data-icon="close"></span></button>
+    </div>
+    <form id="usage-form">
+      <label for="usage-total">Warn at this many session tokens</label>
+      <input id="usage-total" type="number" min="0" max="10000000000" step="1" inputmode="numeric" required>
+      <label for="usage-rate">Warn at this many tokens in 60 seconds</label>
+      <input id="usage-rate" type="number" min="0" max="10000000000" step="1" inputmode="numeric" required>
+      <small class="field-hint">Enter 0 to disable a warning. Thresholds are per agent and do not stop its work.</small>
+      <p id="usage-error" role="alert" hidden></p>
+      <button class="button accent" type="submit">Save thresholds</button>
+    </form>
+  </dialog>
   <dialog id="hosts-dialog" aria-labelledby="hosts-title">
     <div class="dialog-head"><div><h1 id="hosts-title">Mercury hosts</h1><p>Mercury uses your existing Tailscale connection.</p></div>
       <button id="hosts-close" type="button" class="icon-button" aria-label="Close hosts"><span data-icon="close"></span></button>

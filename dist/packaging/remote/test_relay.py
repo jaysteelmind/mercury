@@ -1,6 +1,7 @@
 """Integration coverage with a private tmux socket and throwaway workspaces."""
 
 import gzip
+import hashlib
 import json
 import os
 from http.client import HTTPConnection
@@ -18,6 +19,8 @@ import unittest
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+
+from usage import Usage
 
 
 class UnixConnection(HTTPConnection):
@@ -389,6 +392,52 @@ class RelayTest(unittest.TestCase):
         received = snapshot()[0]["messages"]
         self.assertEqual([message["id"] for message in received], ["earlier", sent[0]["id"], sent[1]["id"], "reply"])
         self.assertEqual(received[1:3], sent)
+
+    def test_audit_usage_counts_provider_requests_not_message_blocks(self):
+        sessions = {item["name"]: item["id"] for item in self.request("sessions")["sessions"]}
+        now = datetime.now(timezone.utc)
+        events = self.audit / "events" / now.strftime("%Y/%m/%Y-%m-%d.ndjson")
+        events.parent.mkdir(parents=True)
+        rows = []
+
+        def capture(project, kind, records):
+            data = ("\n".join(map(json.dumps, records)) + "\n").encode()
+            digest = hashlib.sha256(data).hexdigest()
+            directory = self.audit / "raw" / "sha256" / digest[:2]
+            directory.mkdir(parents=True, exist_ok=True)
+            with gzip.open(directory / (digest + ".gz"), "wb") as stream:
+                stream.write(data)
+            rows.append(json.dumps({"home": str(self.root), "project_id": project, "launch_id": "l-test-2026",
+                                    "kind": "agent-message", "content": {"inline": "A reply"},
+                                    "source": {"kind": kind, "digest": "sha256:" + digest}}))
+
+        def claude(output):
+            return {"type": "assistant", "timestamp": now.isoformat(), "message": {"id": "same-request", "usage": {
+                "input_tokens": 40, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 20,
+                "output_tokens": output}}}
+
+        capture("mercury-alpha", "claude-jsonl", [claude(2), claude(8)])
+        capture("mercury-beta", "claude-jsonl", [claude(99)])
+        capture("mercury-alpha", "symi-rollout", [{"type": "assistant/message", "timestamp": now.isoformat(),
+                "data": {"usage": {"uncachedInputTokens": 5, "outputTokens": 10, "cacheReadTokens": 25}}}])
+        events.write_text("\n".join(rows) + "\n")
+        alpha = self.request("snapshot", session=sessions["mercury-alpha"], reflow="agents")["panes"]
+        self.assertEqual(alpha[0]["usage"], {"total": 168, "cached": 100, "perMinute": 168, "source": "Audit"})
+        self.assertEqual(alpha[1]["usage"], {"total": 40, "cached": 25, "perMinute": 40, "source": "Audit"})
+        beta = self.request("snapshot", session=sessions["mercury-beta"], reflow="agents")["panes"]
+        self.assertEqual(beta[0]["usage"]["total"], 259)
+        self.assertNotIn("usage", beta[1])
+
+    def test_codex_rate_uses_reported_cumulative_deltas(self):
+        rollout = self.root / "rollout-fixture.jsonl"
+        now = time.time()
+        rows = [{"type": "event_msg", "timestamp": datetime.fromtimestamp(now - age, timezone.utc).isoformat(),
+                 "payload": {"type": "token_count", "info": {"total_token_usage": {
+                     "total_tokens": total, "cached_input_tokens": cached}}}}
+                for age, total, cached in [(70, 1000, 750), (20, 3200, 2600), (5, 3200, 2600)]]
+        rollout.write_text("\n".join(map(json.dumps, rows)) + "\n")
+        self.assertEqual(Usage.codex_usage(rollout, now),
+                         {"total": 3200, "cached": 2600, "perMinute": 2200, "source": "Codex rollout"})
 
     def test_interrupt_leaves_tmux_copy_mode(self):
         sessions = {record["name"]: record["id"] for record in self.request("sessions")["sessions"]}

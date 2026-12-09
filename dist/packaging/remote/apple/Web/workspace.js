@@ -941,11 +941,13 @@ function makePane(pane) {
     panel.append(header, screen, transcript, keys, composer);
   }
   if (dashboardView) header.after(dashboardView.root);
+  const usageButton = icon === "agent" ? button(label + " token usage", null, () => showUsage(view), "usage-bar") : undefined;
+  if (usageButton) header.after(usageButton);
   if (detachedPanel) {
     header.append(makeModeControls(true), button("Sync live", "refresh", syncLive));
   }
   const view = { pane, panel, status, screen, keys, transcript, composer, draft, stop, readOnly, newTask,
-    dashboard: dashboardView, viewScroll: new Map() };
+    dashboard: dashboardView, usageButton, viewScroll: new Map() };
   paneNodes.set(pane.id, view);
   if (!readOnly) bindHostScroll(view, pane.id, session);
   return panel;
@@ -1000,6 +1002,10 @@ function renderWorkspace(snapshot) {
     view.mouseScroll = pane.mouseScroll;
     view.status.title = pane.command || pane.status;
     view.status.lastElementChild.textContent = pane.status;
+    if (view.usageButton && (pane.usage || typeof pane.screen === "string")) {
+      view.usage = pane.usage;
+      renderUsage(view);
+    }
     view.screen.setAttribute("aria-disabled", String(pane.dead));
     if (view.dashboard) {
       const dashboard = view.dashboard;
@@ -1309,6 +1315,75 @@ const sizeSelect = el("font-size");
 for (let size = 10; size <= 36; size++) sizeSelect.add(new Option(String(size)));
 el("font-toggle").before(makeModeControls());
 
+const defaultLimits = { total: 5000000, rate: 500000 };
+const compactTokens = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
+const exactTokens = new Intl.NumberFormat();
+const usageLimits = role => display.usageLimits?.[role] ?? defaultLimits;
+let inspectedUsage;
+
+function renderUsage(view) {
+  const limits = usageLimits(view.pane.role), reading = view.usage, button = view.usageButton;
+  const signature = JSON.stringify([reading, limits]);
+  if (button.dataset.signature === signature) return;
+  button.dataset.signature = signature;
+  if (!reading) {
+    button.replaceChildren(create("span", "", "Usage unavailable"));
+    button.title = "No usage telemetry for this pane yet";
+  } else {
+    const values = [[reading.total, limits.total, "total"], [reading.perMinute, limits.rate, "/ min"]];
+    const high = values.some(([value, limit]) => Number.isFinite(value) && limit > 0 && value >= limit);
+    button.replaceChildren(...values.map(([value, limit, unit]) => {
+      const cell = create("span", "usage-reading");
+      cell.append(create("span", "", (Number.isFinite(value) ? compactTokens.format(value) : "—") + " " + unit));
+      if (Number.isFinite(value) && limit > 0) {
+        const meter = create("meter");
+        meter.min = 0;
+        meter.max = limit;
+        meter.value = Math.min(value, limit);
+        meter.setAttribute("aria-label", unit === "total" ? "Session warning threshold" : "Token rate warning threshold");
+        cell.dataset.warning = String(value >= limit);
+        cell.append(meter);
+      }
+      return cell;
+    }));
+    if (high) button.append(create("span", "usage-warning", "High usage"));
+    button.title = (high ? "Usage warning. " : "") + exactTokens.format(reading.total) + " tokens total, including " +
+      exactTokens.format(reading.cached) + " cached. Click for thresholds.";
+  }
+  if (inspectedUsage === view && el("usage-dialog").open) updateUsageDetails(view);
+}
+
+function updateUsageDetails(view) {
+  const usage = view.usage;
+  el("usage-details").textContent = usage ? exactTokens.format(usage.total) + " total, including " +
+    exactTokens.format(usage.cached) + " cached · " + (Number.isFinite(usage.perMinute) ?
+      exactTokens.format(usage.perMinute) + " tokens in the last minute" : "rate unavailable") + " · " + usage.source
+    : "No usage telemetry for this pane yet.";
+}
+
+function showUsage(view) {
+  inspectedUsage = view;
+  const limits = usageLimits(view.pane.role);
+  el("usage-title").textContent = agent(view.pane.role)[0] + " token usage";
+  el("usage-total").value = limits.total;
+  el("usage-rate").value = limits.rate;
+  updateUsageDetails(view);
+  displayError("usage-error", null);
+  el("usage-dialog").showModal();
+}
+el("usage-close").onclick = () => el("usage-dialog").close();
+el("usage-form").onsubmit = async event => {
+  event.preventDefault();
+  const button = event.submitter;
+  if (button) button.disabled = true;
+  try {
+    const value = { role: inspectedUsage.pane.role, total: el("usage-total").valueAsNumber, rate: el("usage-rate").valueAsNumber };
+    window.mercuryDisplayChanged(await invoke("setDisplay", { setting: "usageLimits", value }));
+    el("usage-dialog").close();
+  } catch (error) { displayError("usage-error", error); }
+  finally { if (button) button.disabled = false; }
+};
+
 function makeModeControls(compact = false) {
   const group = create("div", compact ? "mode-toggle compact" : "mode-toggle");
   group.setAttribute("role", "group");
@@ -1331,6 +1406,7 @@ function syncDisplayControls() {
   for (const control of document.querySelectorAll(".mode-toggle button")) {
     control.setAttribute("aria-pressed", String(control.dataset.mode === display.mode));
   }
+  for (const view of paneNodes.values()) if (view.usageButton) renderUsage(view);
 }
 window.mercuryDisplayChanged = settings => {
   if (settings.revision <= display.revision) return;

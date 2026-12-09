@@ -105,8 +105,8 @@ tmux() {
 }
 if send_prompt_to_agent claude-code payload test key - workflow; then echo delivered; else echo "blocked:$?"; fi
 '''
-        for case,enters,outcome in [('dropped',2,'delivered'),('stuck',3,'blocked:2'),
-                                    ('modal',0,'blocked:2'),('postmodal',1,'blocked:2'),('edited',0,'blocked:2'),('stale',0,'blocked:2'),('hardwrap',1,'delivered'),('multiline',0,'blocked:2'),('gate-edit',0,'blocked:2')]:
+        for case,enters,outcome in [('dropped',2,'delivered'),('stuck',3,'blocked:6'),
+                                    ('modal',0,'blocked:2'),('postmodal',1,'blocked:6'),('edited',0,'blocked:2'),('stale',0,'blocked:2'),('hardwrap',1,'delivered'),('multiline',0,'blocked:2'),('gate-edit',0,'blocked:2')]:
             with self.subTest(case=case):
                 (self.h/'screen').write_text('❯\n───\n? for shortcuts\n')
                 for f in ['keys','audit']: (self.h/f).write_text('')
@@ -118,6 +118,21 @@ if send_prompt_to_agent claude-code payload test key - workflow; then echo deliv
                 self.assertNotIn('C-u',(self.h/'keys').read_text())
                 self.assertEqual(bool((self.h/'audit').read_text()),outcome=='delivered')
                 if outcome!='delivered': self.assertIn('❯ ',(self.h/'screen').read_text())
+
+    def test_unverified_wake_is_not_requeued_or_delivered_twice(self):
+        result = self.shell(r'''
+send_prompt_to_agent() { echo submitted >> "$HOME/submitted"; return 6; }
+shutdown_active() { return 1; }
+prompt_transport_allowed() { return 0; }
+deliver_or_queue_prompt claude-code notice payload - team:4:formed assignment
+test ! -s "$(queue_file claude-code)" || exit 1
+queue_prompt claude-code payload - team:4:formed assignment || exit 1
+flush_agent_queue claude-code
+flush_agent_queue claude-code
+test ! -s "$(queue_file claude-code)"
+''')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.h/'submitted').read_text().splitlines(), ['submitted', 'submitted'])
 
     def test_claude_feedback_is_a_named_blocker(self):
         (self.h/'screen').write_text('❯\n───\n✻ Bug report drafted: tool problem\n1 to review · 2 to send · 0 to dismiss\n')

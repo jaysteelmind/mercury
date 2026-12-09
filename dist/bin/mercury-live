@@ -1070,7 +1070,7 @@ ensure_symi_generated_prompt_submitted() {
 # Leaving the input box is transport evidence only; the workflow still requires
 # its durable receipt before considering a handoff accepted.
 submit_claude_wake() {
-  local pane="$1" text="$2" cap_key="$3" transport="$4" expected_fp="${5:--}" tries=0
+  local pane="$1" text="$2" cap_key="$3" transport="$4" expected_fp="${5:--}" tries=0 uncertain=2 gate_status
   pane_ready_for_auto_input "$pane" claude-code "$transport" || return 2
   remember_claude_wake "$pane" "$text" || return 2
   tmux send-keys -t "$pane" -l "$text" || return 1
@@ -1085,18 +1085,25 @@ submit_claude_wake() {
       # A submitted prompt normally disappears while Claude is working. Any
       # remaining draft, ambiguous footer, feedback dialog or input mode blocks.
       if [ "$tries" -gt 0 ] && [ "$PANE_READY_REASON" = no-prompt-glyph ]; then forget_claude_wake; return 0; fi
-      return 2
+      return "$uncertain"
     fi
-    [ "$tries" -lt 3 ] || return 2
-    team_delivery_gate "$cap_key" "$transport" || return $?
-    workflow_delivery_gate "$transport" "$cap_key" claude-code "$expected_fp" || return $?
-    if [ "$transport" != shutdown ] && shutdown_active; then return 2; fi
+    [ "$tries" -lt 3 ] || return "$uncertain"
+    if team_delivery_gate "$cap_key" "$transport" && workflow_delivery_gate "$transport" "$cap_key" claude-code "$expected_fp"; then
+      :
+    else
+      gate_status=$?
+      if [ "$tries" -gt 0 ]; then return 6; fi
+      return "$gate_status"
+    fi
+    if [ "$transport" != shutdown ] && shutdown_active; then return "$uncertain"; fi
     # Authorization checks may run subprocesses; inspect again before the key.
-    pane_ready_for_auto_input "$pane" claude-code submission "$text" || return 2
-    [ "$PANE_READY_REASON" = exact-wake-draft ] || return 2
-    pane_accepts_input "$pane" || return 2
-    tmux send-keys -t "$pane" C-m || return 1
+    pane_ready_for_auto_input "$pane" claude-code submission "$text" || return "$uncertain"
+    [ "$PANE_READY_REASON" = exact-wake-draft ] || return "$uncertain"
+    pane_accepts_input "$pane" || return "$uncertain"
+    tmux send-keys -t "$pane" C-m || return "$uncertain"
     tries=$((tries + 1))
+    # Enter was injected. An unrecognized screen is not permission to enqueue a new wake.
+    uncertain=6
     sleep 0.6
   done
 }
@@ -1521,7 +1528,18 @@ send_prompt_to_agent_locked() {
   workflow_delivery_gate "$transport" "$cap_key" "$agent" "$expected_fp" || return $?
   pane_accepts_input "$target" || return 2
   if [ "$agent" = claude-code ] && [ -n "$inbox_file" ] && [ "$transport" != shutdown ]; then
-    submit_claude_wake "$target" "$delivery_prompt" "$cap_key" "$transport" "$expected_fp" || return $?
+    local submission
+    if submit_claude_wake "$target" "$delivery_prompt" "$cap_key" "$transport" "$expected_fp"; then
+      submission=0
+    else
+      submission=$?
+    fi
+    if [ "$submission" -eq 6 ]; then
+      audit_journal "$COLLAB" mercury-wake --content "$delivery_prompt" outcome=submission-unverified wake_target="$agent" label="$label" \
+        fingerprint="${expected_fp:--}" cap_key="${cap_key:-}" transport="$transport" path="$inbox_file"
+      dispatch_log "wake-submission-unverified agent=$agent label=$label transport=$transport"
+    fi
+    [ "$submission" -eq 0 ] || return "$submission"
   else
     tmux send-keys -t "$target" C-u || return 1
     submit_text_to_agent "$agent" "$target" "$delivery_prompt" || return $?
@@ -1604,6 +1622,7 @@ deliver_or_queue_prompt() {
   else
     send_status=$?
   fi
+  if [ "$send_status" -eq 6 ]; then return 0; fi
   if [ "$send_status" -eq 5 ]; then
     dispatch_log "assignment-suppressed agent=$agent label=$label transport=$transport"
     return 0
@@ -1724,6 +1743,11 @@ flush_agent_queue() {
     return 0
   else
     send_status=$?
+  fi
+  if [ "$send_status" -eq 6 ]; then
+    drop_first_queue_entry "$file" drained submission-unverified
+    release_queue_lock "$agent"
+    return 0
   fi
   if [ "$send_status" -eq 5 ]; then
     drop_first_queue_entry "$file" dropped assignment-suppressed
