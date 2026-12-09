@@ -1,16 +1,18 @@
 """Read visible messages from Mercury's launch-bound audit events."""
 
-from collections import defaultdict, deque
+from collections import OrderedDict, defaultdict, deque
 from datetime import date, datetime, timezone
 import gzip
 import json
 from pathlib import Path
 import re
 import threading
+import uuid
 
 SOURCE_AGENTS = {"claude-jsonl": "claude-code", "symi-rollout": "symi", "codex-rollout": "codex"}
 MESSAGE_KINDS = {"agent-message", "agent-input", "operator-prompt"}
 TEXT_BYTES = 64 * 1024
+RECENT_MESSAGES = 80
 
 
 class Transcript:
@@ -18,6 +20,45 @@ class Transcript:
         self.store = Path(store)
         self.lock = threading.Lock()
         self.files = {}
+        self.prompt_lock = threading.Lock()
+        self.prompts = OrderedDict()
+
+    def remember_prompt(self, session, pane, text, sent_at):
+        key = (session, pane)
+        prompt = {"id": "remote-" + uuid.uuid4().hex, "direction": "prompt", "operator": True,
+                  "text": text, "at": sent_at}
+        with self.prompt_lock:
+            self.prompts.setdefault(key, deque(maxlen=RECENT_MESSAGES)).append(prompt)
+            self.prompts.move_to_end(key)
+            if len(self.prompts) > 64:
+                self.prompts.popitem(last=False)
+
+    def with_sent_prompts(self, messages, session, pane):
+        with self.prompt_lock:
+            sent = list(self.prompts.get((session, pane), ()))
+        if not sent:
+            return messages
+
+        def normalized(text):
+            return text.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+        available = {prompt["id"]: prompt for prompt in sent}
+        by_text = defaultdict(list)
+        for prompt in sent:
+            by_text[normalized(prompt["text"])].append(prompt)
+        merged = []
+        for message in messages:
+            at = message.get("at")
+            if message["direction"] == "prompt" and at is not None:
+                candidates = (prompt for prompt in by_text[normalized(message["text"])]
+                              if prompt["id"] in available and -3 <= at - prompt["at"] <= 120)
+                match = min(candidates, key=lambda prompt: abs(at - prompt["at"]), default=None)
+                if match:
+                    merged.append(available.pop(match["id"]))
+                    continue
+            merged.append(message)
+        merged.extend(available.values())
+        return sorted(merged, key=lambda message: message.get("at") or 0)[-RECENT_MESSAGES:]
 
     def recent(self, home, project, launch, created):
         if not (home and project and launch) or (self.store / "DISABLED").exists():
@@ -37,7 +78,7 @@ class Transcript:
             if day >= first_day and (day not in days or path.suffix == ".ndjson"):
                 days[day] = path
         binding = (home, project, launch)
-        result = defaultdict(lambda: deque(maxlen=80))
+        result = defaultdict(lambda: deque(maxlen=RECENT_MESSAGES))
         with self.lock:
             for path in sorted(days.values(), key=lambda path: path.name):
                 for role, events in self.read_file(path, binding).items():
@@ -54,10 +95,11 @@ class Transcript:
             if signature == previous:
                 return groups
             if archive or previous is None or previous[0] != stat.st_ino or stat.st_size <= previous[2]:
-                groups = defaultdict(lambda: deque(maxlen=80))
+                groups = defaultdict(lambda: deque(maxlen=RECENT_MESSAGES))
                 offset = 0
             else:
-                groups = defaultdict(lambda: deque(maxlen=80), {role: events.copy() for role, events in groups.items()})
+                groups = defaultdict(lambda: deque(maxlen=RECENT_MESSAGES),
+                                     {role: events.copy() for role, events in groups.items()})
             opener = gzip.open if archive else open
             with opener(path, "rb") as handle:
                 if offset:
@@ -81,12 +123,26 @@ class Transcript:
                         continue
                     text = self.visible_text(event.get("content"))
                     if text:
-                        direction = "reply" if event["kind"] == "agent-message" else "prompt"
-                        groups[role].append({"id": event.get("event_id"), "direction": direction, "text": text})
+                        kind = event["kind"]
+                        direction = "reply" if kind == "agent-message" else "prompt"
+                        groups[role].append({"id": event.get("event_id"), "direction": direction, "text": text,
+                                             "operator": kind == "operator-prompt", "at": self.event_time(event)})
             self.files[key] = (signature, offset, groups)
             return groups
         except (OSError, EOFError):
             return self.files.get(key, (None, 0, {}))[2]
+
+    @staticmethod
+    def event_time(event):
+        for field in ("ts", "ingested"):
+            value = event.get(field)
+            if isinstance(value, str):
+                try:
+                    parsed = datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+                    return (parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)).timestamp()
+                except (ValueError, OverflowError, OSError):
+                    pass
+        return None
 
     def visible_text(self, content):
         if not isinstance(content, dict) or not isinstance(content.get("inline"), str):

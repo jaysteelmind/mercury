@@ -349,6 +349,47 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(restored["panes"][0]["messages"], alpha["panes"][0]["messages"])
         self.assertEqual(restored["panes"][1]["messages"], alpha["panes"][1]["messages"])
 
+    def test_sent_prompts_are_visible_once_when_the_audit_catches_up(self):
+        sessions = {item["name"]: item["id"] for item in self.request("sessions")["sessions"]}
+        alpha, beta = sessions["mercury-alpha"], sessions["mercury-beta"]
+
+        def snapshot(session=alpha):
+            return self.request("snapshot", session=session, reflow="agents")["panes"]
+
+        self.request("input", session=alpha, pane=self.first, input={"text": "Unsent paste", "paste": True})
+        self.assertNotIn("messages", snapshot()[0])
+        with self.assertRaises(HTTPError):
+            self.request("input", session=alpha, pane=self.first, input={"text": "Rejected\0", "enter": True})
+        self.assertNotIn("messages", snapshot()[0])
+
+        text = "First line\nSecond line"
+        for _ in range(2):
+            self.request("input", session=alpha, pane=self.first, input={"text": text, "paste": True, "enter": True})
+        panes = snapshot()
+        sent = panes[0]["messages"]
+        self.assertEqual([message["text"] for message in sent], [text, text])
+        self.assertTrue(all(message["direction"] == "prompt" and message["operator"] for message in sent))
+        self.assertNotIn("messages", panes[1])
+        self.assertNotIn("messages", snapshot(beta)[0])
+
+        day = datetime.now(timezone.utc).strftime("%Y/%m/%Y-%m-%d.ndjson")
+        events = self.audit / "events" / day
+        events.parent.mkdir(parents=True)
+        audit = []
+        for name, kind, at, body in (
+            ("earlier", "operator-prompt", sent[0]["at"] - 240, text),
+            ("echo-one", "agent-input", sent[0]["at"], text.replace("\n", "\r\n")),
+            ("echo-two", "operator-prompt", sent[1]["at"], text),
+            ("reply", "agent-message", sent[1]["at"] + 1, "After both prompts"),
+        ):
+            audit.append(json.dumps({"event_id": name, "home": str(self.root), "project_id": "mercury-alpha",
+                                     "launch_id": "l-test-2026", "kind": kind, "source": {"kind": "claude-jsonl"},
+                                     "ts": datetime.fromtimestamp(at, timezone.utc).isoformat(), "content": {"inline": body}}))
+        events.write_text("\n".join(audit) + "\n")
+        received = snapshot()[0]["messages"]
+        self.assertEqual([message["id"] for message in received], ["earlier", sent[0]["id"], sent[1]["id"], "reply"])
+        self.assertEqual(received[1:3], sent)
+
     def test_interrupt_leaves_tmux_copy_mode(self):
         sessions = {record["name"]: record["id"] for record in self.request("sessions")["sessions"]}
         alpha = sessions["mercury-alpha"]

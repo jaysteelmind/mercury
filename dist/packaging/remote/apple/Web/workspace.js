@@ -7,6 +7,7 @@ if (["ios", "vision"].includes(window.mercuryPlatform)) {
 const paths = {
   server: "M4 5h16v6H4zM4 13h16v6H4zM7 8h1m-1 8h1m5-8h4m-4 8h4",
   terminal: "M3 5h18v14H3zM7 9l3 3-3 3m6 0h4",
+  conversation: "M4 5h16v12H10l-4 3v-3H4zM8 9h8m-8 4h5",
   folder: "M3 6h6l2 3h10v10H3z",
   file: "M6 3h8l4 4v14H6zM14 3v5h4m-9 5h6m-6 4h6",
   close: "M6 6l12 12M18 6 6 18",
@@ -211,8 +212,9 @@ function renderSessions() {
   }
 }
 function setConnection(label, status) {
-  el("connection").className = "connection " + status;
-  el("connection").lastElementChild.textContent = label;
+  const indicator = el("connection");
+  indicator.className = "connection " + status;
+  if (indicator.lastElementChild.textContent !== label) indicator.lastElementChild.textContent = label;
 }
 function selectSession(session) {
   if (selected?.key === session?.key) return;
@@ -939,7 +941,9 @@ function makePane(pane) {
     panel.append(header, screen, transcript, keys, composer);
   }
   if (dashboardView) header.after(dashboardView.root);
-  if (detachedPanel) header.append(button("Sync live", "refresh", syncLive));
+  if (detachedPanel) {
+    header.append(makeModeControls(true), button("Sync live", "refresh", syncLive));
+  }
   const view = { pane, panel, status, screen, keys, transcript, composer, draft, stop, readOnly, newTask,
     dashboard: dashboardView, viewScroll: new Map() };
   paneNodes.set(pane.id, view);
@@ -1032,10 +1036,11 @@ function renderWorkspace(snapshot) {
         view.messageSignature = signature;
         const content = document.createDocumentFragment();
         for (const message of pane.messages) {
-          const entry = create("article", "message " + message.direction);
+          const isPrompt = message.direction === "prompt";
+          const entry = create("article", isPrompt ? "message prompt" : "message reply");
           const text = create("p");
           text.append(renderMessage(message.text, colors));
-          entry.append(create("strong", "", message.direction === "prompt" ? "Input" : agent(pane.role)[0]), text);
+          entry.append(create("strong", "", isPrompt ? (message.operator ? "You" : "Input") : agent(pane.role)[0]), text);
           content.append(entry);
         }
         replaceOutput(view.transcript, content);
@@ -1302,11 +1307,30 @@ el("assets-close").onclick = () => setAssets(false);
 el("assets-refresh").onclick = () => loadAssets();
 const sizeSelect = el("font-size");
 for (let size = 10; size <= 36; size++) sizeSelect.add(new Option(String(size)));
+el("font-toggle").before(makeModeControls());
+
+function makeModeControls(compact = false) {
+  const group = create("div", compact ? "mode-toggle compact" : "mode-toggle");
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", "Output mode");
+  for (const [mode, name] of [["conversation", "Conversation"], ["terminal", "Terminal"]]) {
+    const control = button(name, mode, () => {
+      if (display.mode !== mode) setDisplay("mode", mode);
+    }, "button");
+    control.dataset.mode = mode;
+    control.setAttribute("aria-pressed", String(display.mode === mode));
+    control.append(create("span", "mode-label", name));
+    group.append(control);
+  }
+  return group;
+}
 
 function syncDisplayControls() {
   el("font-face").value = display.font;
-  el("output-mode").value = display.mode;
   sizeSelect.value = display.fontSize;
+  for (const control of document.querySelectorAll(".mode-toggle button")) {
+    control.setAttribute("aria-pressed", String(control.dataset.mode === display.mode));
+  }
 }
 window.mercuryDisplayChanged = settings => {
   if (settings.revision <= display.revision) return;
@@ -1353,10 +1377,10 @@ async function setDisplay(setting, value) {
     window.mercuryDisplayChanged(await invoke("setDisplay", { setting, value }));
   } catch (error) {
     syncDisplayControls();
-    displayError("font-error", error);
+    if (setting === "mode") notice(error);
+    else displayError("font-error", error);
   }
 }
-el("output-mode").onchange = event => setDisplay("mode", event.target.value);
 el("font-face").onchange = event => setDisplay("font", event.target.value);
 sizeSelect.onchange = event => setDisplay("fontSize", Number(event.target.value));
 async function openCodeReview(path) {

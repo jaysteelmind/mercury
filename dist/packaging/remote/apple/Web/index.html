@@ -15,7 +15,7 @@
       <summary class="button" aria-label="Sessions" title="Sessions"><span data-icon="terminal"></span><span>Sessions</span></summary>
       <nav id="sessions" class="session-tabs" aria-label="Mercury sessions" role="tablist"></nav>
     </details>
-    <div class="connection" id="connection"><i></i><span>Disconnected</span></div>
+    <div class="connection" id="connection" role="status"><i></i><span>Disconnected</span></div>
     <button id="sync-live" type="button" class="button" title="Refresh Mercury Remote and redraw the attached terminal" aria-label="Sync live" hidden><span data-icon="refresh"></span></button>
     <div class="top-actions">
       <button id="font-toggle" type="button" class="button" title="Display settings" aria-label="Display settings"><span data-icon="font"></span><span>Display</span></button>
@@ -74,11 +74,6 @@
       <button id="font-close" type="button" class="icon-button" aria-label="Close display settings"><span data-icon="close"></span></button>
     </div>
     <form>
-      <label for="output-mode">Pane view</label>
-      <select id="output-mode">
-        <option value="conversation">Conversation</option>
-        <option value="terminal">Terminal</option>
-      </select>
       <label for="font-face">Font family</label>
       <select id="font-face"><option value="">System default</option></select>
       <label for="font-size">Text size</label>

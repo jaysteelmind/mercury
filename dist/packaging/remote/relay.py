@@ -251,8 +251,11 @@ class Mercury:
         if reflow:
             conversations = self.conversation(session)
             for pane in views:
-                if "screen" in pane and pane["role"] in conversations:
-                    pane["messages"] = conversations[pane["role"]]
+                if "screen" in pane and pane["role"] in AGENTS:
+                    messages = self.transcripts.with_sent_prompts(conversations.get(pane["role"], []),
+                                                                  session["id"], pane["id"])
+                    if messages:
+                        pane["messages"] = messages
             repo = self.project_directory(session, collab)
             if repo:
                 result["projectPath"] = str(repo)
@@ -446,7 +449,10 @@ class Mercury:
                         self.tmux("delete-buffer", "-b", buffer)
                         raise
                     if enter:
+                        sent_at = time.time()
                         self.tmux("send-keys", "-t", pane_id, "Enter")
+                        if pane["role"] in AGENTS and text.strip():
+                            self.transcripts.remember_prompt(session["id"], pane_id, text, sent_at)
                 else:
                     self.tmux("send-keys", "-t", pane_id, key)
             except TmuxError:
