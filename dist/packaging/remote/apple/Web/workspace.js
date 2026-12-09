@@ -941,8 +941,8 @@ function makePane(pane) {
     panel.append(header, screen, transcript, keys, composer);
   }
   if (dashboardView) header.after(dashboardView.root);
-  const usageButton = icon === "agent" ? button(label + " token usage", null, () => showUsage(view), "usage-bar") : undefined;
-  if (usageButton) header.after(usageButton);
+  const usageButton = icon === "agent" ? button(label + " token usage", null, () => showUsage(view, session), "usage-bar") : undefined;
+  if (usageButton) header.append(usageButton);
   if (detachedPanel) {
     header.append(makeModeControls(true), button("Sync live", "refresh", syncLive));
   }
@@ -1002,8 +1002,10 @@ function renderWorkspace(snapshot) {
     view.mouseScroll = pane.mouseScroll;
     view.status.title = pane.command || pane.status;
     view.status.lastElementChild.textContent = pane.status;
-    if (view.usageButton && (pane.usage || typeof pane.screen === "string")) {
-      view.usage = pane.usage;
+    if (view.usageButton) {
+      view.cutoff = pane.cutoffLimits ? { limits: pane.cutoffLimits, reason: pane.cutoffReason,
+        meters: pane.usageMeters ?? view.cutoff?.meters } : null;
+      if (pane.usage || typeof pane.screen === "string") view.usage = pane.usage;
       renderUsage(view);
     }
     view.screen.setAttribute("aria-disabled", String(pane.dead));
@@ -1011,7 +1013,7 @@ function renderWorkspace(snapshot) {
       const dashboard = view.dashboard;
       dashboard.root.hidden = !snapshot.dashboard;
       dashboard.root.setAttribute("aria-disabled", String(pane.dead));
-      dashboard.newTask.disabled = pane.dead || !taskPane || !!dashboard.saving ||
+      dashboard.newTask.disabled = pane.dead || !taskPane || !!taskPane.cutoffReason || !!dashboard.saving ||
         dashboard.team?.revision > snapshot.team?.revision;
       if (snapshot.dashboard) {
         const roles = snapshot.panes.filter(item => !item.dead && agent(item.role)[1] === "agent")
@@ -1022,11 +1024,11 @@ function renderWorkspace(snapshot) {
         continue;
       }
     }
-    view.draft.disabled = pane.dead || (ios() && pane.status !== "Running");
+    view.draft.disabled = pane.dead || !!pane.cutoffReason || (ios() && pane.status !== "Running");
     view.stop.disabled = view.draft.disabled;
-    for (const control of view.keys.children) control.disabled = pane.dead;
+    for (const control of view.keys.children) control.disabled = pane.dead || !!pane.cutoffReason;
     if (view.newTask) {
-      view.newTask.disabled = pane.dead || !taskPane;
+      view.newTask.disabled = pane.dead || !taskPane || !!taskPane.cutoffReason;
       view.newTask.title = taskPane ? "New task for " + agent(taskPane.role)[0] : "Assign a lead or active agent first";
     }
     if ((singlePane() && pane.id !== activePane) || typeof pane.screen !== "string") continue;
@@ -1315,40 +1317,43 @@ const sizeSelect = el("font-size");
 for (let size = 10; size <= 36; size++) sizeSelect.add(new Option(String(size)));
 el("font-toggle").before(makeModeControls());
 
-const defaultLimits = { total: 5000000, rate: 500000 };
 const compactTokens = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
 const exactTokens = new Intl.NumberFormat();
-const usageLimits = role => display.usageLimits?.[role] ?? defaultLimits;
-let inspectedUsage;
+let inspectedUsage, inspectedSession;
 
 function renderUsage(view) {
-  const limits = usageLimits(view.pane.role), reading = view.usage, button = view.usageButton;
-  const signature = JSON.stringify([reading, limits]);
+  const { usage: reading, usageButton: button, cutoff } = view;
+  const signature = JSON.stringify([reading, cutoff]);
   if (button.dataset.signature === signature) return;
   button.dataset.signature = signature;
   if (!reading) {
     button.replaceChildren(create("span", "", "Usage unavailable"));
     button.title = "No usage telemetry for this pane yet";
   } else {
-    const values = [[reading.total, limits.total, "total"], [reading.perMinute, limits.rate, "/ min"]];
-    const high = values.some(([value, limit]) => Number.isFinite(value) && limit > 0 && value >= limit);
-    button.replaceChildren(...values.map(([value, limit, unit]) => {
+    const values = [
+      ["total", cutoff?.meters?.total ?? { value: reading.total }],
+      ["/min", cutoff?.meters?.rate ?? { value: reading.perMinute }],
+    ];
+    button.replaceChildren(...values.map(([unit, { level, value, max }]) => {
       const cell = create("span", "usage-reading");
+      cell.dataset.level = level ?? "unknown";
       cell.append(create("span", "", (Number.isFinite(value) ? compactTokens.format(value) : "—") + " " + unit));
-      if (Number.isFinite(value) && limit > 0) {
+      if (Number.isFinite(value) && Number.isFinite(max)) {
         const meter = create("meter");
         meter.min = 0;
-        meter.max = limit;
-        meter.value = Math.min(value, limit);
-        meter.setAttribute("aria-label", unit === "total" ? "Session warning threshold" : "Token rate warning threshold");
-        cell.dataset.warning = String(value >= limit);
+        meter.max = max;
+        meter.value = Math.min(value, max);
+        meter.setAttribute("aria-label", (unit === "total" ? "Session token usage" : "Tokens in the last minute") +
+          (level === "red" ? ", near cutoff" : level === "yellow" ? ", warning" : ""));
         cell.append(meter);
       }
       return cell;
     }));
-    if (high) button.append(create("span", "usage-warning", "High usage"));
-    button.title = (high ? "Usage warning. " : "") + exactTokens.format(reading.total) + " tokens total, including " +
-      exactTokens.format(reading.cached) + " cached. Click for thresholds.";
+    button.title = exactTokens.format(reading.total) + " tokens total, including " +
+      exactTokens.format(reading.cached) + " cached. Click for settings.";
+  }
+  if (cutoff?.reason) {
+    button.title = "Knight Capital Cutoff engaged. Click to review.";
   }
   if (inspectedUsage === view && el("usage-dialog").open) updateUsageDetails(view);
 }
@@ -1359,29 +1364,58 @@ function updateUsageDetails(view) {
     exactTokens.format(usage.cached) + " cached · " + (Number.isFinite(usage.perMinute) ?
       exactTokens.format(usage.perMinute) + " tokens in the last minute" : "rate unavailable") + " · " + usage.source
     : "No usage telemetry for this pane yet.";
+  const cutoff = view.cutoff;
+  el("cutoff").hidden = !cutoff;
+  if (!cutoff) return;
+  const { reason } = cutoff;
+  el("cutoff-status").textContent = reason === "manual" ? "Frozen manually." :
+    reason === "total" ? "Frozen at the session token limit." :
+    reason === "rate" ? "Frozen at the 60-second token limit." :
+    usage ? "Armed on the host." : "Waiting for host usage data. Manual freeze is available.";
+  el("cutoff-freeze").disabled = !!reason;
+  el("cutoff-freeze").textContent = reason ? "Agent frozen" : "Freeze agent now";
+  el("cutoff-resume").hidden = !reason;
 }
 
-function showUsage(view) {
+function showUsage(view, session) {
   inspectedUsage = view;
-  const limits = usageLimits(view.pane.role);
+  inspectedSession = session;
+  const limits = view.cutoff?.limits;
   el("usage-title").textContent = agent(view.pane.role)[0] + " token usage";
-  el("usage-total").value = limits.total;
-  el("usage-rate").value = limits.rate;
+  el("usage-total").value = limits?.warnTotal ?? "";
+  el("usage-rate").value = limits?.warnRate ?? "";
+  el("cutoff-total").value = limits?.total ?? "";
+  el("cutoff-rate").value = limits?.rate ?? "";
   updateUsageDetails(view);
-  displayError("usage-error", null);
+  displayError("cutoff-error", null);
   el("usage-dialog").showModal();
 }
 el("usage-close").onclick = () => el("usage-dialog").close();
-el("usage-form").onsubmit = async event => {
-  event.preventDefault();
-  const button = event.submitter;
-  if (button) button.disabled = true;
+
+async function changeCutoff(action, button, limits = {}) {
+  const view = inspectedUsage, session = inspectedSession;
+  displayError("cutoff-error", null);
+  button.disabled = true;
   try {
-    const value = { role: inspectedUsage.pane.role, total: el("usage-total").valueAsNumber, rate: el("usage-rate").valueAsNumber };
-    window.mercuryDisplayChanged(await invoke("setDisplay", { setting: "usageLimits", value }));
-    el("usage-dialog").close();
-  } catch (error) { displayError("usage-error", error); }
-  finally { if (button) button.disabled = false; }
+    await invoke("cutoff", { host: session.host, session: session.id, pane: view.pane.id,
+      input: { action, ...limits } });
+    await refresh();
+  } catch (error) {
+    if (inspectedUsage === view) displayError("cutoff-error", error);
+  } finally {
+    if (inspectedUsage === view) {
+      button.disabled = false;
+      updateUsageDetails(view);
+    }
+  }
+}
+el("cutoff-freeze").onclick = event => changeCutoff("freeze", event.currentTarget);
+el("cutoff-resume").onclick = event => changeCutoff("resume", event.currentTarget);
+el("cutoff-form").onsubmit = event => {
+  event.preventDefault();
+  return changeCutoff("save", event.submitter, { total: el("cutoff-total").valueAsNumber,
+    rate: el("cutoff-rate").valueAsNumber, warnTotal: el("usage-total").valueAsNumber,
+    warnRate: el("usage-rate").valueAsNumber });
 };
 
 function makeModeControls(compact = false) {

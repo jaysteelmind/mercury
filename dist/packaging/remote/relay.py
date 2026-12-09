@@ -13,6 +13,7 @@ import shlex
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -23,6 +24,7 @@ from pathlib import Path
 from socketserver import ThreadingMixIn, UnixStreamServer
 from urllib.parse import parse_qs, urlsplit
 
+from cutoff import Cutoff, OPTION as CUTOFF_OPTION, REASONS as CUTOFF_REASONS, valid_limits
 from transcript import Transcript
 from usage import Usage
 
@@ -79,12 +81,13 @@ def read_assignment(collab, roles):
 
 
 class Mercury:
-    def __init__(self, socket, exports, audit_store):
+    def __init__(self, socket, exports, audit_store, cutoff_path):
         self.prefix = ["tmux", "-u", "-S", socket] if socket else ["tmux", "-u"]
         self.exports = exports
         self.input_lock = threading.Lock()
         self.transcripts = Transcript(audit_store)
         self.usage = Usage(audit_store)
+        self.cutoff = Cutoff(cutoff_path)
         self.review_cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "mercury-remote" / "reviews"
 
     def tmux(self, *args, payload=None):
@@ -152,6 +155,7 @@ class Mercury:
             launch = self.environment(target, "MERCURY_LAUNCH_ID")
             key = f"{target}:{created}:{launch}"
             sessions[key] = {"id": key, "target": target, "name": name,
+                             "created": created, "launch": launch,
                              "project": self.environment(target, "MERCURY_PROJECT_NAME")}
         return sessions
 
@@ -174,8 +178,9 @@ class Mercury:
     def panes(self, session):
         fields = ("pane_id", "pane_left", "pane_top", "pane_width", "pane_height", "cursor_x",
                   "cursor_y", "pane_dead", "pane_current_command", "alternate_on",
-                  "mouse_any_flag", "mouse_sgr_flag", "pane_mode")
+                  "mouse_any_flag", "mouse_sgr_flag", "pane_mode", "pane_input_off", "pane_pid")
         fields = [f"#{{{field}}}" for field in fields]
+        fields.append(f"#{{{CUTOFF_OPTION}}}")
         # The CLI may change its tmux title. Match the launcher binding without
         # transferring its command (which may also contain the startup prompt).
         fields.extend(f"#{{m:*MERCURY_AGENT={role} *,#{{pane_start_command}}}}" for role in AGENTS)
@@ -187,12 +192,15 @@ class Mercury:
             parts = row.split(SEPARATOR, len(fields) - 1)
             if len(parts) != len(fields):
                 continue
-            pane, left, top, width, height, x, y, dead, command, alternate, mouse, sgr, mode, *binding, title = parts
+            (pane, left, top, width, height, x, y, dead, command, alternate, mouse, sgr, mode,
+             input_off, pid, reason, *binding, title) = parts
             role = next((role for role, matched in zip(AGENTS, binding) if matched == "1"), None)
             if not role and title in ROLES:
                 role = title
             panes.append(dict(id=pane, left=int(left), top=int(top), width=int(width), height=int(height),
-                              x=int(x), y=int(y), dead=dead == "1", command=command, role=role, mode=mode,
+                              x=int(x), y=int(y), dead=dead == "1", command=command, role=role,
+                              mode=mode, inputOff=input_off == "1", pid=pid,
+                              cutoffReason=reason if reason in CUTOFF_REASONS else None,
                               mouseScroll=alternate == mouse == sgr == "1"))
         panes.sort(key=lambda pane: (pane["top"], pane["left"]))
         peer = "symi" if any(pane["role"] == "symi" for pane in panes) else "codex"
@@ -203,7 +211,8 @@ class Mercury:
             if role is None and len(panes) == 4:
                 role = ("claude-code", peer, "mercury-panel", "mercury-live")[index]
             pane["role"] = role or "terminal"
-            pane["status"] = ("Exited" if pane["dead"] else "Shell" if pane["command"] in SHELLS
+            pane["status"] = ("Exited" if pane["dead"] else "Frozen" if pane["cutoffReason"] else
+                              "Shell" if pane["command"] in SHELLS
                               else "Running")
         return panes
 
@@ -259,17 +268,109 @@ class Mercury:
                                                                   session["id"], pane["id"])
                     if messages:
                         pane["messages"] = messages
-                    if role == "codex":
-                        pid = self.tmux("display-message", "-p", "-t", pane["id"], "#{pane_pid}").strip()
-                        usage = self.usage.codex(session["id"], pane["id"], pid)
-                    else:
-                        usage = self.usage.audited(role, usage_sources.get(role, {}), session["id"], session["created"])
+                    usage = self.read_usage(session, pane, usage_sources)
                     if usage is not None:
                         pane["usage"] = usage
             repo = self.project_directory(session, collab)
             if repo:
                 result["projectPath"] = str(repo)
+        for pane in views:
+            pane.pop("pid")
+            if pane["role"] in AGENTS:
+                pane["cutoffLimits"] = self.cutoff.limits(pane["role"])
+                if "screen" in pane and reflow:
+                    pane["usageMeters"] = self.cutoff.meters(pane["role"], pane.get("usage"))
         return result
+
+    def read_usage(self, session, pane, sources):
+        role = pane["role"]
+        if role == "codex":
+            return self.usage.codex(session["id"], pane["id"], pane["pid"])
+        return self.usage.audited(role, sources.get(role, {}), session["id"], session["created"])
+
+    def interrupt(self, pane):
+        target = ("-t", pane["id"])
+        shortcut = "Escape" if pane["role"] in AGENTS else "C-c"
+        if pane["mode"] in ("copy-mode", "view-mode"):
+            self.tmux("send-keys", *target, "-X", "cancel", ";", "send-keys", *target, shortcut)
+        elif pane["mode"]:
+            raise RelayError(409, "Close the pane's tmux menu before stopping it")
+        else:
+            self.tmux("send-keys", *target, shortcut)
+
+    def freeze_agent(self, pane, reason):
+        target = ("-t", pane["id"])
+        self.tmux("set-option", "-p", *target, CUTOFF_OPTION, reason)
+        if not pane["inputOff"]:
+            try:
+                self.interrupt(pane)
+            finally:
+                # tmux blocks attached clients, paste-buffer, and send-keys, including old coordinators.
+                self.tmux("select-pane", "-d", *target)
+
+    def guard_usage(self, session):
+        panes = [pane for pane in self.panes(session) if pane["role"] in AGENTS and not pane["dead"]]
+        if not panes:
+            return
+        _, sources = self.conversation(session)
+        readings = {pane["id"]: (pane["pid"], self.read_usage(session, pane, sources)) for pane in panes}
+        with self.input_lock:
+            for pane in self.panes(self.get_session(session["id"])):
+                if pane["dead"] or pane["id"] not in readings or readings[pane["id"]][0] != pane["pid"]:
+                    continue
+                if pane["cutoffReason"]:
+                    if not pane["inputOff"]:
+                        self.freeze_agent(pane, pane["cutoffReason"])
+                elif not pane["inputOff"]:
+                    reason = self.cutoff.exceeded(pane["role"], readings[pane["id"]][1])
+                    if reason:
+                        self.freeze_agent(pane, reason)
+
+    def watch_usage(self, done, interval=3):
+        while not done.is_set():
+            try:
+                for session in self.inventory().values():
+                    try:
+                        self.guard_usage(session)
+                    except TmuxError:
+                        continue  # Session or pane closed during sampling.
+            except (OSError, ValueError, RelayError, TmuxError) as error:
+                print(f"Knight Capital Cutoff check failed: {type(error).__name__}", file=sys.stderr, flush=True)
+            done.wait(interval)
+
+    def set_cutoff(self, session, pane_id, event):
+        if not isinstance(event, dict):
+            raise RelayError(400, "Expected a Knight Capital Cutoff request")
+        action = event.get("action")
+        if action not in ("save", "freeze", "resume") or (action == "save" and not valid_limits(event)):
+            raise RelayError(400, "Enter whole-token levels from 1 to 10 billion. Use 0 to skip a yellow warning.")
+        with self.input_lock:
+            pane = next((pane for pane in self.panes(session) if pane["id"] == pane_id
+                         and pane["role"] in AGENTS and not pane["dead"]), None)
+            if pane is None:
+                raise RelayError(404, "Agent pane is no longer available")
+            role = pane["role"]
+            target = ("-t", pane["id"])
+            if action == "freeze" and pane["inputOff"] and not pane["cutoffReason"]:
+                raise RelayError(409, "Input to this pane is already disabled in tmux")
+            if action == "freeze" and not pane["inputOff"]:
+                self.freeze_agent(pane, "manual")
+            if action == "save":
+                try:
+                    self.cutoff.save(role, event)
+                except OSError:
+                    raise RelayError(503, "Could not save the cutoff limits on this Mercury host") from None
+            if action in ("save", "resume"):
+                _, sources = self.conversation(session)
+                reading = self.read_usage(session, pane, sources)
+                reason = self.cutoff.exceeded(role, reading)
+                if action == "save" and reason and not pane["inputOff"]:
+                    self.freeze_agent(pane, reason)
+                if action == "resume" and pane["cutoffReason"]:
+                    if reason or (reading is None and pane["cutoffReason"] != "manual"):
+                        raise RelayError(409, "Usage must be available and below both cutoff limits before resuming")
+                    self.tmux("set-option", "-pu", *target, CUTOFF_OPTION, ";", "select-pane", "-e", *target)
+            return {"ok": True}
 
     def dashboard_binding(self, session, panes):
         panel = next((pane for pane in panes if pane["role"] == "mercury-panel" and not pane["dead"]), None)
@@ -431,16 +532,13 @@ class Mercury:
             pane = next((pane for pane in self.panes(session) if pane["id"] == pane_id and not pane["dead"]), None)
             if pane is None:
                 raise RelayError(404, "Pane is no longer available")
+            if pane["cutoffReason"] and scroll is None:
+                if interrupt:
+                    return
+                raise RelayError(409, "This agent is frozen by the Knight Capital Cutoff")
             try:
                 if interrupt:
-                    target = ("-t", pane_id)
-                    shortcut = "Escape" if pane["role"] in AGENTS else "C-c"
-                    if pane["mode"] in ("copy-mode", "view-mode"):
-                        self.tmux("send-keys", *target, "-X", "cancel", ";", "send-keys", *target, shortcut)
-                    elif pane["mode"]:
-                        raise RelayError(409, "Close the pane's tmux menu before stopping it")
-                    else:
-                        self.tmux("send-keys", *target, shortcut)
+                    self.interrupt(pane)
                 elif scroll is not None:
                     if not pane["mouseScroll"]:
                         raise RelayError(409, "Pane is no longer handling scroll gestures")
@@ -760,7 +858,7 @@ class Handler(BaseHTTPRequestHandler):
                             for session in relay.inventory().values()]
                 self.send_json(200, {"sessions": sessions})
                 return
-            if route not in {("GET", "/v1/snapshot"), ("POST", "/v1/input"),
+            if route not in {("GET", "/v1/snapshot"), ("POST", "/v1/input"), ("POST", "/v1/cutoff"),
                              ("GET", "/v1/assets"), ("GET", "/v1/file"), ("GET", "/v1/changes"),
                              ("POST", "/v1/review"), ("GET", "/v1/dashboard"), ("POST", "/v1/dashboard"),
                              ("POST", "/v1/sync")}:
@@ -778,6 +876,8 @@ class Handler(BaseHTTPRequestHandler):
             elif route == ("POST", "/v1/input"):
                 relay.send(session, value("pane"), self.read_input())
                 self.send_json(200, {"ok": True})
+            elif route == ("POST", "/v1/cutoff"):
+                self.send_json(200, relay.set_cutoff(session, value("pane"), self.read_input()))
             elif route == ("GET", "/v1/dashboard"):
                 self.send_json(200, relay.dashboard(session))
             elif route == ("POST", "/v1/dashboard"):
@@ -876,12 +976,19 @@ def main():
         listener = (private_listener(args.listen_unix) if args.listen_unix else
                     ThreadingHTTPServer(("127.0.0.1", args.port), Handler))
         with listener as server:
-            server.mercury = Mercury(args.socket, exports, args.audit_store)
+            cutoff_path = (args.listen_unix or args.token_file).parent / "cutoff-limits.json"
+            server.mercury = Mercury(args.socket, exports, args.audit_store, cutoff_path)
             server.tailscale_users = frozenset(args.tailscale_user) if args.listen_unix else None
             server.token = token
             endpoint = f"unix:{args.listen_unix}" if args.listen_unix else f"http://127.0.0.1:{server.server_port}"
             print(f"Mercury Remote listening on {endpoint}", flush=True)
-            server.serve_forever()
+            done = threading.Event()
+            watchdog = threading.Thread(target=server.mercury.watch_usage, args=(done,), daemon=True)
+            watchdog.start()
+            try:
+                server.serve_forever()
+            finally:
+                done.set()
     except (OSError, ValueError) as error:
         parser.error(str(error))
 

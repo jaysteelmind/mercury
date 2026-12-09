@@ -20,6 +20,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from cutoff import Cutoff
 from usage import Usage
 
 
@@ -423,6 +424,7 @@ class RelayTest(unittest.TestCase):
         events.write_text("\n".join(rows) + "\n")
         alpha = self.request("snapshot", session=sessions["mercury-alpha"], reflow="agents")["panes"]
         self.assertEqual(alpha[0]["usage"], {"total": 168, "cached": 100, "perMinute": 168, "source": "Audit"})
+        self.assertEqual(alpha[0]["usageMeters"]["total"], {"level": "green", "value": 168, "max": 10_000_000})
         self.assertEqual(alpha[1]["usage"], {"total": 40, "cached": 25, "perMinute": 40, "source": "Audit"})
         beta = self.request("snapshot", session=sessions["mercury-beta"], reflow="agents")["panes"]
         self.assertEqual(beta[0]["usage"]["total"], 259)
@@ -438,6 +440,83 @@ class RelayTest(unittest.TestCase):
         rollout.write_text("\n".join(map(json.dumps, rows)) + "\n")
         self.assertEqual(Usage.codex_usage(rollout, now),
                          {"total": 3200, "cached": 2600, "perMinute": 2200, "source": "Codex rollout"})
+
+    def test_host_cutoff_runs_without_app_requests_and_latches_until_resume(self):
+        sessions = {item["name"]: item["id"] for item in self.request("sessions")["sessions"]}
+        session = sessions["mercury-alpha"]
+        capture = self.root / "agent-keys"
+        receiver = ("import os,sys,tty; tty.setraw(0); f=open(sys.argv[1], 'wb', buffering=0)\n"
+                    "while True: f.write(os.read(0, 1024))")
+        self.tmux("respawn-pane", "-k", "-t", self.first, shlex.join([sys.executable, "-c", receiver, str(capture)]))
+
+        def wait_for(check):
+            deadline = time.monotonic() + 9
+            while time.monotonic() < deadline:
+                if check():
+                    return
+                time.sleep(0.05)
+            self.fail("Timed out waiting for the host cutoff")
+
+        def state():
+            return self.tmux("display-message", "-p", "-t", self.first,
+                             "#{pane_input_off}:#{@mercury-usage-cutoff}")
+
+        def cutoff(action, **limits):
+            if action == "save":
+                limits = {"warnTotal": 400_000, "warnRate": 500_000, **limits}
+            return self.request("cutoff", session=session, pane=self.first, input={"action": action, **limits})
+
+        wait_for(capture.exists)
+        now = datetime.now(timezone.utc)
+        usage = {"input_tokens": 100, "cache_read_input_tokens": 799_700, "output_tokens": 200}
+        message = {"type": "assistant", "timestamp": now.isoformat(), "message": {"id": "busy", "usage": usage}}
+        data = (json.dumps(message) + "\n").encode()
+        digest = hashlib.sha256(data).hexdigest()
+        raw = self.audit / "raw" / "sha256" / digest[:2] / (digest + ".gz")
+        raw.parent.mkdir(parents=True)
+        raw.write_bytes(gzip.compress(data))
+        events = self.audit / "events" / now.strftime("%Y/%m/%Y-%m-%d.ndjson")
+        events.parent.mkdir(parents=True)
+        event = {"home": str(self.root), "project_id": "mercury-alpha", "launch_id": "l-test-2026",
+                 "kind": "agent-message", "source": {"kind": "claude-jsonl", "digest": "sha256:" + digest}}
+        events.write_text(json.dumps(event) + "\n")
+
+        # Nothing goes through HTTP while the independent host watcher discovers the usage burst.
+        wait_for(lambda: state() == "1:rate")
+        wait_for(lambda: capture.read_bytes() == b"\x1b")
+        self.assertEqual(self.tmux("display-message", "-p", "-t", self.second, "#{pane_input_off}"), "0")
+        self.tmux("send-keys", "-t", self.first, "-l", "blocked wake")
+        self.tmux("set-buffer", "blocked paste")
+        self.tmux("paste-buffer", "-d", "-t", self.first)
+        with self.assertRaises(HTTPError) as blocked:
+            self.request("input", session=session, pane=self.first, input={"text": "blocked app", "enter": True})
+        self.assertEqual(blocked.exception.code, 409)
+        self.assertEqual(capture.read_bytes(), b"\x1b")
+        with self.assertRaises(HTTPError) as still_hot:
+            cutoff("resume")
+        self.assertEqual(still_hot.exception.code, 409)
+        with self.assertRaises(HTTPError) as invalid:
+            cutoff("save", total=0, rate=1_000_000)
+        self.assertEqual(invalid.exception.code, 400)
+
+        cutoff("save", total=1_000_000, rate=1_000_000)
+        self.assertEqual(state(), "1:rate")
+        self.assertEqual(json.loads((self.root / "cutoff-limits.json").read_text())["claude-code"],
+                         {"total": 1_000_000, "rate": 1_000_000, "warnTotal": 400_000, "warnRate": 500_000})
+        meters = Cutoff(self.root / "cutoff-limits.json").meters("claude-code", {"total": 910_000, "perMinute": 800_000})
+        self.assertEqual({name: reading["level"] for name, reading in meters.items()}, {"total": "red", "rate": "yellow"})
+        self.assertEqual(Cutoff(self.root / "cutoff-limits.json").limits("codex")["rate"], 750_000)
+        cutoff("resume")
+        self.assertEqual(state(), "0:")
+        self.tmux("send-keys", "-t", self.first, "-l", "resumed")
+        wait_for(lambda: capture.read_bytes() == b"\x1bresumed")
+        cutoff("save", total=800_000, rate=1_000_000)
+        self.assertEqual(state(), "1:total")
+        cutoff("save", total=1_000_000, rate=1_000_000)
+        cutoff("resume")
+        cutoff("freeze")
+        frozen = next(pane for pane in self.request("snapshot", session=session)["panes"] if pane["id"] == self.first)
+        self.assertEqual((frozen["status"], frozen["cutoffReason"], state()), ("Frozen", "manual", "1:manual"))
 
     def test_interrupt_leaves_tmux_copy_mode(self):
         sessions = {record["name"]: record["id"] for record in self.request("sessions")["sessions"]}

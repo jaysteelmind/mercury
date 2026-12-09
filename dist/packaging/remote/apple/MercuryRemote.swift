@@ -288,7 +288,6 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
     private let fontKey = "mercury-remote.font"
     private let fontSizeKey = "mercury-remote.font-size"
     private let modeKey = "mercury-remote.output-mode"
-    private let usageLimitsKey = "mercury-remote.usage-limits"
 
     private var displaySettings: [String: Any] {
         let defaults = UserDefaults.standard
@@ -302,7 +301,6 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
             "font": defaults.string(forKey: fontKey) ?? "",
             "fontSize": (10...36).contains(savedSize) ? savedSize : standardSize,
             "mode": defaults.string(forKey: modeKey) == "terminal" ? "terminal" : "conversation",
-            "usageLimits": defaults.dictionary(forKey: usageLimitsKey) ?? [:],
             "revision": Self.displayRevision,
         ]
     }
@@ -431,16 +429,6 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
                     throw RemoteError("Choose Conversation or Terminal.")
                 }
                 defaults.set(mode, forKey: modeKey)
-            case "usageLimits":
-                guard let values = payload["value"] as? [String: Any], let role = values["role"] as? String,
-                      ["claude-code", "codex", "symi"].contains(role),
-                      let total = values["total"] as? Int, (0...10_000_000_000).contains(total),
-                      let rate = values["rate"] as? Int, (0...10_000_000_000).contains(rate) else {
-                    throw RemoteError("Enter whole-token thresholds from 0 to 10 billion.")
-                }
-                var limits = defaults.dictionary(forKey: usageLimitsKey) ?? [:]
-                limits[role] = ["total": total, "rate": rate]
-                defaults.set(limits, forKey: usageLimitsKey)
             default:
                 throw RemoteError("Unknown display setting.")
             }
@@ -708,7 +696,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
     }
 
     private func request(_ route: String, _ host: String, _ payload: [String: Any]) async throws -> Data {
-        guard ["sessions", "snapshot", "input", "assets", "file", "changes", "review", "dashboard", "sync"].contains(route),
+        guard ["sessions", "snapshot", "input", "assets", "file", "changes", "review", "dashboard", "sync", "cutoff"].contains(route),
               var url = URLComponents(string: host) else {
             throw RemoteError("Unknown Mercury Remote request.")
         }
@@ -719,7 +707,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let endpoint = url.url else { throw RemoteError("Invalid host address.") }
         var request = URLRequest(url: endpoint)
-        if ["input", "dashboard"].contains(route), let input = payload["input"] {
+        if ["input", "dashboard", "cutoff"].contains(route), let input = payload["input"] {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: input)
