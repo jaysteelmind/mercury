@@ -986,7 +986,8 @@ function updatePaneMode(view) {
     view.viewScroll.set(previous, following ? null : previous.scrollTop);
   }
   view.transcript.hidden = !conversation;
-  view.composer.hidden = !singlePane() && (!conversation || view.draft.disabled);
+  const tabletAgent = ipad() && !!view.usageButton;
+  view.composer.hidden = !singlePane() && !tabletAgent && (!conversation || view.draft.disabled);
   view.screen.hidden = !!conversation;
   view.keys.hidden = !!conversation;
   if (previous !== next && next.isConnected) {

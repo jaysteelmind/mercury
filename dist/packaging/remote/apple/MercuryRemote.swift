@@ -84,7 +84,7 @@ struct MercuryRemoteApp: App {
         }
         ImmersiveSpace(id: "curved-workspace", for: SpatialLayout.self) { $layout in
             if let layout {
-                CurvedMercuryWorkspace(layout: layout)
+                CurvedMercuryWorkspace(layout: layout).id(layout)
             }
         }
         .immersionStyle(selection: .constant(.mixed), in: .mixed)
@@ -269,12 +269,14 @@ private struct WorkspaceView: View {
 
     var body: some View {
         WorkspaceWebView(bridge: bridge)
-            .onAppear {
+            .onAppear { [dismiss] in
                 bridge.closeReview = { dismiss() }
                 #if os(iOS)
-                bridge.openReview = { review = $0 }
+                let presentation = $review
+                bridge.openReview = { presentation.wrappedValue = $0 }
                 #else
-                bridge.openReview = { openWindow(id: "review", value: $0) }
+                let open = openWindow
+                bridge.openReview = { open(id: "review", value: $0) }
                 #endif
             }
         #if os(iOS)
@@ -294,7 +296,7 @@ private struct WorkspaceView: View {
                                         set: { if !$0 { bridge.previewURL = nil } })) {
                 if let file = bridge.previewURL { SpatialAssetPreview(file: file) }
             }
-            .onAppear {
+            .onAppear { [openWindow, dismissWindow, openImmersiveSpace] in
                 bridge.openSpatialWindow = { scene, location in
                     openWindow(id: scene, value: location)
                 }
