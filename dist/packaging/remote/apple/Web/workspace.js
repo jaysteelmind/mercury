@@ -64,13 +64,17 @@ const shortHost = host => new URL(host).hostname.split(".")[0];
 const ios = () => document.documentElement.dataset.platform === "ios";
 const ipad = () => document.documentElement.dataset.platform === "ipad";
 const spatial = () => document.documentElement.dataset.platform === "vision";
-const singlePane = () => ios() || spatial() || (ipad() && display.tabletLayout === "single");
+const singlePane = () => ios() || (spatial() && !!detachedPanel) || (ipad() && display.tabletLayout === "single");
 if (ios() || ipad()) document.querySelector(".session-bar").append(el("open-review"));
 const hostState = new Map();
 const paneNodes = new Map();
 const preferences = new Map();
 let selected, activePane, metadata, layoutSignature, assetPath = "", assetsOpen = false;
 let detachedPanel, reviewLocation, controlLocation;
+let preferredSessionKey;
+let inlineReview = false;
+let supportsReviewWindow = false, autoLaunchImmersive = false;
+let attemptedImmersiveLaunch = false, immersiveVisible = false;
 let display = { mode: "conversation", font: "", fontSize: spatial() ? 17 : 14, revision: -1 };
 let cutoffControls = false;
 let scanRunning = false, snapshotRunning = false, pendingSnapshot = false, fileTicket = 0;
@@ -178,7 +182,9 @@ function renderSessions() {
   const tabs = [...hostState].flatMap(([host, model]) =>
     model.sessions.map(session => ({ ...session, host, offline: model.offline, key: host + "|" + session.id })));
   if (!tabs.some(item => item.key === selected?.key)) {
-    selectSession(tabs.find(item => !item.offline) ?? tabs[0]);
+    selectSession(tabs.find(item => item.key === preferredSessionKey && !item.offline) ??
+      tabs.find(item => !item.offline) ?? tabs[0]);
+    if (selected) preferredSessionKey = undefined;
   }
   const signature = JSON.stringify(tabs.map(tab => [tab.key, tab.name, tab.offline, tab.key === selected?.key]));
   if (nav.dataset.signature !== signature) {
@@ -268,7 +274,7 @@ function usesScrollback(pane) {
   return pref().history.get(pane.id) ?? (agent(pane.role)[1] === "agent");
 }
 async function refresh() {
-  if (!selected || document.hidden) return;
+  if (!selected || reviewLocation || document.hidden) return;
   if (snapshotRunning) {
     pendingSnapshot = true;
     return;
@@ -986,8 +992,8 @@ function updatePaneMode(view) {
     view.viewScroll.set(previous, following ? null : previous.scrollTop);
   }
   view.transcript.hidden = !conversation;
-  const tabletAgent = ipad() && !!view.usageButton;
-  view.composer.hidden = !singlePane() && !tabletAgent && (!conversation || view.draft.disabled);
+  const touchAgent = (ipad() || spatial()) && !!view.usageButton;
+  view.composer.hidden = !singlePane() && !touchAgent && (!conversation || view.draft.disabled);
   view.screen.hidden = !!conversation;
   view.keys.hidden = !!conversation;
   if (previous !== next && next.isConnected) {
@@ -1011,6 +1017,14 @@ function renderWorkspace(snapshot) {
   el("controls-task").disabled = !taskPane || isFrozen(taskPane);
   el("controls-stop").disabled = !taskPane || isFrozen(taskPane);
   if (controlLocation) return;
+  if (spatial() && !detachedPanel && autoLaunchImmersive && !attemptedImmersiveLaunch && panes.length >= 4) {
+    attemptedImmersiveLaunch = true;
+    enterImmersive(true).catch(error => {
+      if (!document.documentElement.hasAttribute("data-immersive-active")) {
+        notice(error);
+      }
+    });
+  }
   const signature = JSON.stringify(panes.map(pane => [pane.id, pane.role, pane.top, pane.left]));
   if (signature !== layoutSignature) {
     layoutSignature = signature;
@@ -1636,10 +1650,23 @@ el("changes-form").onsubmit = async event => {
   event.preventDefault();
   const path = el("changes-path").value;
   if (!changesLocation || !path) return;
+  const location = { ...changesLocation, path };
+  const show = el("changes-show");
+  show.disabled = true;
   try {
-    await invoke("openReview", { ...changesLocation, path });
+    if (supportsReviewWindow) {
+      try {
+        await invoke("openReview", location);
+        el("changes-dialog").close();
+        return;
+      } catch (error) {
+        if (!/unknown mercury remote request/i.test(error.message ?? String(error))) throw error;
+      }
+    }
     el("changes-dialog").close();
+    await presentReview(location, true);
   } catch (error) { displayError("changes-status", error); }
+  finally { show.disabled = false; }
 };
 
 function spatialOrder() {
@@ -1662,11 +1689,25 @@ el("controls-open").onclick = () => {
   const { host, id: session, name } = selected;
   invoke("openSpatialWindow", { host, session, name, scene: "controls" }).catch(notice);
 };
-el("arc-open").onclick = () => {
-  if (!selected || !metadata) return;
+async function enterImmersive(automatic = false) {
+  if (!selected || !metadata || immersiveVisible) return;
   const { host, id: session, name } = selected;
   const panes = spatialOrder().slice(0, 4).map(pane => pane.id);
-  invoke("showArc", { host, session, name, panes }).catch(notice);
+  const control = el("arc-open");
+  control.disabled = true;
+  try {
+    await invoke("showArc", { host, session, name, panes, automatic });
+  } finally { control.disabled = immersiveVisible; }
+}
+el("arc-open").onclick = () => enterImmersive().catch(notice);
+window.mercuryImmersiveChanged = visible => {
+  const root = document.documentElement;
+  immersiveVisible = visible === true;
+  if (root.hasAttribute("data-main-spatial")) root.toggleAttribute("data-immersive-active", immersiveVisible);
+  if (spatial()) {
+    el("arc-open").textContent = immersiveVisible ? "Immersive workspace open" : "Enter immersive workspace";
+    el("arc-open").disabled = immersiveVisible;
+  }
 };
 el("review-hide").onclick = () => {
   if (selected) invoke("hideReviews", { host: selected.host }).catch(notice);
@@ -1792,8 +1833,36 @@ async function refreshReview() {
 }
 fileSelect.onchange = showDiff;
 el("review-refresh").onclick = refreshReview;
-el("review-close").onclick = () => invoke("closeReview")
-  .catch(error => displayError("review-status", error));
+async function presentReview(location, inPlace = false) {
+  reviewLocation = location;
+  inlineReview = inPlace;
+  const root = document.documentElement;
+  root.dataset.review = "true";
+  root.toggleAttribute("data-inline-review", inPlace);
+  el("review-session").textContent = shortHost(location.host) + " / " + location.name;
+  el("workspace").hidden = el("empty").hidden = true;
+  el("review").hidden = false;
+  el("review-glass").hidden = !spatial() || inPlace;
+  el("review-wrap").checked = ios() || ipad();
+  diffOutput.toggleAttribute("data-wrap", el("review-wrap").checked);
+  fileSelect.replaceChildren();
+  await refreshReview();
+}
+el("review-close").onclick = () => {
+  if (!inlineReview) {
+    invoke("closeReview").catch(error => displayError("review-status", error));
+    return;
+  }
+  reviewRequest++;
+  reviewLocation = undefined;
+  inlineReview = false;
+  delete document.documentElement.dataset.review;
+  delete document.documentElement.dataset.inlineReview;
+  el("review").hidden = true;
+  el("workspace").hidden = !selected;
+  el("empty").hidden = !!selected;
+  refresh();
+};
 el("review-glass").onclick = () => setDisplay("reviewGlass", !display.reviewGlass);
 el("review-wrap").onchange = event => diffOutput.toggleAttribute("data-wrap", event.target.checked);
 
@@ -1829,23 +1898,18 @@ async function start() {
   try {
     const settings = await invoke("workspaceSettings");
     cutoffControls = settings.cutoffControls === true;
+    supportsReviewWindow = settings.reviewWindow === true;
+    autoLaunchImmersive = settings.immersiveWorkspace === true && settings.immersiveAutoLaunch === true;
     window.mercuryDisplayChanged(settings.display);
     if (settings.review) {
-      reviewLocation = settings.review;
-      document.documentElement.dataset.review = "true";
-      el("review-session").textContent = shortHost(reviewLocation.host) + " / " + reviewLocation.name;
-      el("empty").hidden = true;
-      el("review").hidden = false;
-      el("review-glass").hidden = !spatial();
-      el("review-wrap").checked = ios() || ipad();
-      diffOutput.toggleAttribute("data-wrap", el("review-wrap").checked);
-      await refreshReview();
+      await presentReview(settings.review);
       return;
     }
     if (settings.controls) {
       controlLocation = settings.controls;
       const { host, session, name } = controlLocation;
       document.documentElement.dataset.controls = "true";
+      window.mercuryImmersiveChanged(settings.immersiveActive);
       selectSession({ host, id: session, name, key: host + "|" + session });
       el("workspace").hidden = false;
       el("empty").hidden = true;
@@ -1862,6 +1926,12 @@ async function start() {
       el("workspace").hidden = false;
       el("empty").hidden = true;
       return;
+    }
+    if (spatial()) {
+      document.documentElement.dataset.mainSpatial = "true";
+      window.mercuryImmersiveChanged(settings.immersiveActive);
+      const preferred = settings.preferredSession;
+      if (preferred) preferredSessionKey = preferred.host + "|" + preferred.session;
     }
     for (const panel of settings.detached ?? []) pref(panel.host + "|" + panel.session).detached.add(panel.pane);
     await syncHosts();

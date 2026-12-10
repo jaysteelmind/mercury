@@ -22,7 +22,8 @@ struct MercuryRemoteApp: App {
         WindowGroup("Mercury Remote", id: "workspace") {
             WorkspaceView()
         }
-        .defaultSize(width: 930, height: 690)
+        .windowStyle(.plain)
+        .defaultSize(width: 1120, height: 760)
         WindowGroup("Mercury Lead", id: "lead", for: PanelLocation.self) { $location in
             SpatialMercuryWindow(location: location)
         }
@@ -115,40 +116,62 @@ private struct ArcPaneAdjustment {
     var scale = 1.0
 }
 
+@MainActor
+private final class ImmersiveReview: ObservableObject {
+    static let shared = ImmersiveReview()
+    var workspace: PanelLocation?
+    var previousWorkspace: PanelLocation?
+    var restoreOverview = false
+    @Published var file: PanelLocation?
+
+    func show(_ location: PanelLocation) -> Bool {
+        guard workspace?.host == location.host, workspace?.session == location.session else { return false }
+        file = location
+        return true
+    }
+}
+
+private struct MonitorArc {
+    let radius: Float
+
+    func placement(at distance: Float, height: Float) -> (position: SIMD3<Float>, yaw: Float) {
+        let angle = radius >= 6 ? 0 : distance / radius
+        let x = angle == 0 ? distance : radius * sin(angle)
+        let z = -1.55 + radius * (1 - cos(angle))
+        return (SIMD3<Float>(x, height, z), -angle)
+    }
+}
+
+@MainActor
 private struct CurvedMercuryWorkspace: View {
     let layout: SpatialLayout
     @AppStorage("mercury-remote.monitor-radius") private var radius = 2.0
     @PhysicalMetric(from: .meters) private var panelWidth: CGFloat = 0.74
     @PhysicalMetric(from: .meters) private var panelHeight: CGFloat = 0.41
     @Environment(\.dismissImmersiveSpace) private var dismissSpace
+    @Environment(\.openWindow) private var openWindow
     @State private var adjustments: [String: ArcPaneAdjustment] = [:]
     @State private var adjustPanes = false
     @State private var selected = 0
+    @ObservedObject private var review = ImmersiveReview.shared
+    private let railSegments = 28
 
     var body: some View {
-        let monitorRadius = radius
+        let arc = MonitorArc(radius: Float(radius))
         let paneAdjustments = adjustments
-        RealityView { _, _ in
+        let reviewFile = review.file
+        RealityView { content, attachments in
+            content.add(makeRails(arc))
+            placePanes(arc, paneAdjustments, &content, attachments)
         } update: { content, attachments in
-            for (index, pane) in layout.panes.enumerated() {
-                guard let entity = attachments.entity(for: pane.pane) else { continue }
-                if !content.entities.contains(where: { $0 === entity }) {
-                    content.add(entity)
-                }
-                let offset: Float = index.isMultiple(of: 2) ? -0.42 : 0.42
-                let r = Float(monitorRadius)
-                let angle: Float = monitorRadius >= 6 ? 0 : offset / r
-                let x = angle == 0 ? offset : r * sin(angle)
-                let z: Float = -1.55 + r * (1 - cos(angle))
-                let adjustment = paneAdjustments[pane.pane] ?? ArcPaneAdjustment()
-                entity.position = SIMD3<Float>(x + Float(adjustment.horizontal),
-                    (index < 2 ? 1.52 : 1.02) + Float(adjustment.vertical), z + Float(adjustment.depth))
-                entity.orientation = simd_quatf(angle: -angle, axis: SIMD3<Float>(0, 1, 0))
-                entity.scale = SIMD3<Float>(repeating: Float(adjustment.scale))
+            placePanes(arc, paneAdjustments, &content, attachments)
+            if let rails = content.entities.first(where: { $0.name == "monitor-rails" }) {
+                positionRails(rails, arc)
             }
-            if let controls = attachments.entity(for: "arc-controls") {
-                if !content.entities.contains(where: { $0 === controls }) { content.add(controls) }
-                controls.position = SIMD3<Float>(0, adjustPanes ? 0.48 : 0.68, -1.26)
+            if let comparison = attachments.entity(for: "arc-review") {
+                if !content.entities.contains(where: { $0 === comparison }) { content.add(comparison) }
+                comparison.isEnabled = reviewFile != nil
+                comparison.position = SIMD3<Float>(0, 1.9, -1.12)
             }
         } attachments: {
             ForEach(layout.panes) { location in
@@ -161,7 +184,9 @@ private struct CurvedMercuryWorkspace: View {
             Attachment(id: "arc-controls") {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 12) {
-                        Text("Radius")
+                        Image(systemName: "macwindow.on.rectangle")
+                            .accessibilityHidden(true)
+                        Text("Monitor radius")
                         Slider(value: $radius, in: 0.65...6)
                             .accessibilityLabel("Monitor radius")
                             .frame(width: 150)
@@ -189,6 +214,69 @@ private struct CurvedMercuryWorkspace: View {
                 .padding(14)
                 .glassBackgroundEffect()
             }
+            Attachment(id: "arc-review") {
+                if let reviewFile {
+                    WorkspaceView(location: reviewFile, arcPanel: true)
+                        .id(reviewFile)
+                        .frame(width: 860, height: 460)
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                }
+            }
+        }
+        .onAppear {
+            review.workspace = layout.panes.first
+            review.previousWorkspace = review.workspace
+            RemoteBridge.setImmersiveWorkspaceVisible(true)
+        }
+        .onDisappear {
+            review.file = nil
+            review.workspace = nil
+            RemoteBridge.setImmersiveWorkspaceVisible(false)
+            if review.restoreOverview {
+                review.restoreOverview = false
+                openWindow(id: "workspace")
+            }
+        }
+    }
+
+    private func placePanes(_ arc: MonitorArc, _ paneAdjustments: [String: ArcPaneAdjustment],
+                            _ content: inout RealityViewContent, _ attachments: RealityViewAttachments) {
+        for (index, pane) in layout.panes.enumerated() {
+            guard let entity = attachments.entity(for: pane.pane) else { continue }
+            if !content.entities.contains(where: { $0 === entity }) { content.add(entity) }
+            let offset: Float = index.isMultiple(of: 2) ? -0.42 : 0.42
+            let place = arc.placement(at: offset, height: index < 2 ? 1.52 : 1.02)
+            let shift = paneAdjustments[pane.pane] ?? ArcPaneAdjustment()
+            entity.position = place.position + SIMD3<Float>(Float(shift.horizontal), Float(shift.vertical), Float(shift.depth))
+            entity.orientation = simd_quatf(angle: place.yaw, axis: SIMD3<Float>(0, 1, 0))
+            entity.scale = SIMD3<Float>(repeating: Float(shift.scale))
+        }
+        if let controls = attachments.entity(for: "arc-controls") {
+            if !content.entities.contains(where: { $0 === controls }) { content.add(controls) }
+            controls.position = SIMD3<Float>(0, adjustPanes ? 0.48 : 0.68, -1.26)
+        }
+    }
+
+    private func makeRails(_ arc: MonitorArc) -> Entity {
+        let rails = Entity()
+        rails.name = "monitor-rails"
+        let mesh = MeshResource.generateBox(size: 1)
+        let light = UnlitMaterial(color: UIColor(red: 0.18, green: 0.66, blue: 0.55, alpha: 1))
+        for _ in 0..<(railSegments * 2) {
+            rails.addChild(ModelEntity(mesh: mesh, materials: [light]))
+        }
+        positionRails(rails, arc)
+        return rails
+    }
+
+    private func positionRails(_ rails: Entity, _ arc: MonitorArc) {
+        let step = 1.68 / Float(railSegments)
+        for (index, segment) in rails.children.enumerated() {
+            let offset = -0.84 + (Float(index % railSegments) + 0.5) * step
+            let place = arc.placement(at: offset, height: index < railSegments ? 1.77 : 0.78)
+            segment.position = place.position
+            segment.orientation = simd_quatf(angle: place.yaw, axis: SIMD3<Float>(0, 1, 0))
+            segment.scale = SIMD3<Float>(step * 1.02, 0.003, 0.006)
         }
     }
 
@@ -261,22 +349,39 @@ private struct WorkspaceView: View {
     #if os(visionOS)
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.openImmersiveSpace) private var openImmersiveSpace
+    private let isOverview: Bool
     #endif
 
     init(location: PanelLocation? = nil, controlBar: Bool = false, arcPanel: Bool = false) {
+        #if os(visionOS)
+        isOverview = location == nil
+        #endif
         _bridge = StateObject(wrappedValue: RemoteBridge(location: location, controlBar: controlBar, arcPanel: arcPanel))
     }
 
     var body: some View {
         WorkspaceWebView(bridge: bridge)
             .onAppear { [dismiss] in
+                #if os(visionOS)
+                if bridge.displaysImmersiveReview {
+                    bridge.closeReview = { ImmersiveReview.shared.file = nil }
+                } else {
+                    bridge.closeReview = { dismiss() }
+                }
+                #else
                 bridge.closeReview = { dismiss() }
+                #endif
                 #if os(iOS)
                 let presentation = $review
                 bridge.openReview = { presentation.wrappedValue = $0 }
                 #else
                 let open = openWindow
-                bridge.openReview = { open(id: "review", value: $0) }
+                bridge.openReview = { location in
+                    #if os(visionOS)
+                    if ImmersiveReview.shared.show(location) { return }
+                    #endif
+                    open(id: "review", value: location)
+                }
                 #endif
             }
         #if os(iOS)
@@ -296,13 +401,22 @@ private struct WorkspaceView: View {
                                         set: { if !$0 { bridge.previewURL = nil } })) {
                 if let file = bridge.previewURL { SpatialAssetPreview(file: file) }
             }
-            .onAppear { [openWindow, dismissWindow, openImmersiveSpace] in
+            .onAppear { [openWindow, dismissWindow, openImmersiveSpace, isOverview] in
                 bridge.openSpatialWindow = { scene, location in
                     openWindow(id: scene, value: location)
                 }
-                bridge.hideReviews = { dismissWindow(id: "review") }
+                bridge.hideReviews = {
+                    ImmersiveReview.shared.file = nil
+                    dismissWindow(id: "review")
+                }
                 bridge.showArc = { layout in
                     if case .opened = await openImmersiveSpace(id: "curved-workspace", value: layout) {
+                        if isOverview, let first = layout.panes.first {
+                            ImmersiveReview.shared.restoreOverview = true
+                            openWindow(id: "controls", value: PanelLocation(host: first.host, session: first.session,
+                                                                          name: first.name, pane: ""))
+                            dismissWindow(id: "workspace")
+                        }
                         return
                     }
                     throw RemoteError("The curved workspace could not be opened. Close any other immersive space and try again.")
@@ -461,6 +575,17 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
     var hideReviews: (() -> Void)?
     var showArc: ((SpatialLayout) async throws -> Void)?
     private static var lastSpatialReview: [String: PanelLocation] = [:]
+    private static var immersiveWorkspaceVisible = false
+    private static var attemptedAutomaticImmersion = false
+    var displaysImmersiveReview: Bool { arcPanel && location?.pane.isEmpty == true }
+
+    fileprivate static func setImmersiveWorkspaceVisible(_ visible: Bool) {
+        immersiveWorkspaceVisible = visible
+        for view in views.allObjects {
+            view.callAsyncJavaScript("window.mercuryImmersiveChanged?.(visible)", arguments: ["visible": visible],
+                                     in: nil, in: .page, completionHandler: nil)
+        }
+    }
     #endif
 
     init(location: PanelLocation? = nil, controlBar: Bool = false, arcPanel: Bool = false) {
@@ -489,7 +614,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
             "mode": defaults.string(forKey: modeKey) == "terminal" ? "terminal" : "conversation",
             "revision": Self.displayRevision,
             "tabletLayout": defaults.string(forKey: "mercury-remote.tablet-layout") ?? "grid",
-            "reviewGlass": defaults.bool(forKey: "mercury-remote.review-glass"),
+            "reviewGlass": defaults.object(forKey: "mercury-remote.review-glass") as? Bool ?? true,
         ]
     }
 
@@ -546,11 +671,9 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         view.isOpaque = false
         view.scrollView.bounces = false
         #if os(visionOS)
-        if location?.pane.isEmpty == true && !controlBar {
-            view.underPageBackgroundColor = .clear
-            view.backgroundColor = .clear
-            view.scrollView.backgroundColor = .clear
-        }
+        view.underPageBackgroundColor = .clear
+        view.backgroundColor = .clear
+        view.scrollView.backgroundColor = .clear
         #endif
         #endif
         if let entry {
@@ -589,7 +712,15 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
 
     private func handle(_ action: String, _ payload: [String: Any]) async throws -> Any {
         if action == "workspaceSettings" {
-            var settings: [String: Any] = ["display": displaySettings, "cutoffControls": true]
+            var settings: [String: Any] = ["display": displaySettings, "cutoffControls": true, "reviewWindow": true]
+            #if os(visionOS)
+            settings["immersiveWorkspace"] = true
+            settings["immersiveActive"] = Self.immersiveWorkspaceVisible
+            settings["immersiveAutoLaunch"] = !Self.attemptedAutomaticImmersion && !Self.immersiveWorkspaceVisible
+            if location == nil, let previous = ImmersiveReview.shared.previousWorkspace {
+                settings["preferredSession"] = previous.fields
+            }
+            #endif
             #if os(macOS)
             if let paneWindow {
                 settings["pane"] = paneWindow.location.fields
@@ -735,6 +866,10 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
                     options: .regularExpression) != nil }) else {
                 throw RemoteError("Choose a Mercury session to place on the curve.")
             }
+            if payload["automatic"] as? Bool == true {
+                guard !Self.attemptedAutomaticImmersion, !Self.immersiveWorkspaceVisible else { return false }
+            }
+            Self.attemptedAutomaticImmersion = true
             try await showArc(SpatialLayout(panes: panes.map {
                 PanelLocation(host: host, session: session, name: name, pane: $0)
             }))
