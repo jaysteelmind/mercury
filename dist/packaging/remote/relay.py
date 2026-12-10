@@ -184,6 +184,66 @@ class Mercury:
                                        self.environment(target, "MERCURY_PROJECT_ID"),
                                        session["launch"], session["created"])
 
+    def live_claude_messages(self, session, collab):
+        target = session["target"]
+        since = self.transcripts.native_since(session["created"])
+        if since is None or not collab or not Path(collab).is_absolute() or not session["launch"]:
+            return []
+        try:
+            project = self.environment(target, "MERCURY_PROJECT_ID")
+            if not project or self.environment(target, "MERCURY_AUDIT") == "0":
+                return []
+            with open_asset(Path(collab), ["state", "conversations.tsv"], False) as descriptor:
+                info = os.fstat(descriptor)
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > 1024 * 1024:
+                    return []
+                with os.fdopen(descriptor, "rb", closefd=False) as handle:
+                    rows = handle.read(1024 * 1024).decode().splitlines()
+            ids = {row[0] for line in rows if len(row := line.split("\t")) == 6
+                   and row[1:5] == ["claude-code", project, collab, session["launch"]]
+                   and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", row[0])}
+            if len(ids) != 1:
+                return []
+            if os.path.lexists(Path(collab) / "state/audit/off.ndjson"):
+                with open_asset(Path(collab), ["state", "audit", "off.ndjson"], False) as descriptor:
+                    info = os.fstat(descriptor)
+                    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > MAX_FILE:
+                        return []
+                    with os.fdopen(descriptor, "rb", closefd=False) as handle:
+                        for line in handle:
+                            record = json.loads(line)
+                            if (record.get("scope") == "launch" and record.get("launch_id") == session["launch"]
+                                    and record.get("action") in {"start", "stop"}):
+                                return []
+            native_id = ids.pop()
+            config = self.environment(target, "CLAUDE_CONFIG_DIR") or os.environ.get("CLAUDE_CONFIG_DIR")
+            projects = (Path(config) if config else Path.home() / ".claude") / "projects"
+            paths = list(projects.glob(f"*/{native_id}.jsonl")) if projects.is_absolute() else []
+            if len(paths) != 1:
+                return []
+            wake_digests = set()
+            if os.path.lexists(Path(collab) / "state/audit/wake-digests"):
+                wake_digests = None
+                try:
+                    with open_asset(Path(collab), ["state", "audit", "wake-digests"], False) as descriptor:
+                        info = os.fstat(descriptor)
+                        if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_size < MAX_FILE:
+                            with os.fdopen(descriptor, "rb", closefd=False) as handle:
+                                data = handle.read(MAX_FILE)
+                                if len(data) < MAX_FILE:
+                                    wake_digests = set(data.splitlines())
+                except (OSError, RelayError):
+                    pass
+            path = paths[0]
+            with open_asset(projects, [path.parent.name, path.name], False) as descriptor:
+                info = os.fstat(descriptor)
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                    return []
+                with os.fdopen(descriptor, "rb", closefd=False) as handle:
+                    return self.transcripts.claude_messages(handle, native_id, since, wake_digests)
+        except (OSError, ValueError, AttributeError, RelayError):
+            return []
+
     def inventory(self):
         try:
             rows = self.tmux("list-sessions", "-F", SEPARATOR.join(
@@ -314,8 +374,11 @@ class Mercury:
             for pane in views:
                 if "screen" in pane and pane["role"] in AGENTS:
                     role = pane["role"]
-                    messages = self.transcripts.with_sent_prompts(conversations.get(role, []),
-                                                                  session["id"], pane["id"])
+                    messages = conversations.get(role, [])
+                    if role == "claude-code":
+                        native = self.live_claude_messages(session, collab)
+                        messages = self.transcripts.with_native_messages(messages, native)
+                    messages = self.transcripts.with_sent_prompts(messages, session["id"], pane["id"])
                     if messages:
                         pane["messages"] = messages
                     usage = self.read_usage(session, pane, usage_sources)

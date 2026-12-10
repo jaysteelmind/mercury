@@ -440,6 +440,80 @@ class RelayTest(unittest.TestCase):
         self.assertEqual([message["id"] for message in received], ["earlier", sent[0]["id"], sent[1]["id"], "reply"])
         self.assertEqual(received[1:3], sent)
 
+    def test_claude_conversation_shows_native_replies_before_audit_catches_up(self):
+        session = next(record["id"] for record in self.request("sessions")["sessions"]
+                       if record["name"] == "mercury-alpha")
+        native_id = "12345678-1234-4123-8123-123456789abc"
+        launch = "l-test-2026"
+        config = self.root / "claude-config"
+        directory = config / "projects" / "project"
+        directory.mkdir(parents=True)
+        self.tmux("set-environment", "-t", "mercury-alpha", "CLAUDE_CONFIG_DIR", str(config))
+        (self.collab / "state/conversations.tsv").write_text(
+            f"{native_id}\tclaude-code\tmercury-alpha\t{self.collab}\t{launch}\t2026-12-01T00:00:00Z\n")
+        native = directory / (native_id + ".jsonl")
+        audit = self.collab / "state/audit"
+        audit.mkdir()
+        (audit / "wake-digests").write_text(hashlib.sha256(b"Internal wake").hexdigest() + "\n")
+
+        now = time.time()
+
+        def row(key, content, **fields):
+            at = now + (key if isinstance(key, int) else 0)
+            parsed = datetime.fromtimestamp(at, timezone.utc)
+            return {"uuid": str(key), "sessionId": native_id, "type": "assistant", "timestamp": parsed.isoformat(),
+                    "message": {"content": content}, **fields}
+
+        def text(body):
+            return [{"type": "text", "text": body}]
+
+        prompt = {"type": "user", "origin": {"kind": "human"}, "promptSource": "typed"}
+        old = row(0, text("Previous launch"), timestamp="2026-12-01T00:00:00Z")
+        reply = row(2, text("Real answer") + [{"type": "tool_use", "name": "Read"}])
+        repeat = row(3, text("Real answer"))
+        records = [old, row(1, "Your question", **prompt), reply, repeat,
+                   row(4, [{"type": "thinking", "thinking": "Private"}]),
+                   row(5, text("Wrong session"), sessionId="unbound"),
+                   row(6, text("Subagent reply"), isSidechain=True),
+                   row(7, text("API status"), isApiErrorMessage=True),
+                   row(8, "Internal wake", **prompt)]
+        partial = json.dumps(row(9, text("Another answer")))
+        native.write_text("\n".join(map(json.dumps, records)) + "\n" + partial)
+
+        def snapshot():
+            return self.request("snapshot", session=session, reflow="agents")["panes"][0].get("messages", [])
+
+        self.assertEqual([message["text"] for message in snapshot()], ["Your question", "Real answer", "Real answer"])
+        self.assertTrue(snapshot()[0]["operator"])
+        day = datetime.now(timezone.utc).strftime("%Y/%m/%Y-%m-%d.ndjson")
+        events = self.audit / "events" / day
+        events.parent.mkdir(parents=True)
+        events.write_text(json.dumps({"event_id": "audit-reply", "home": str(self.root), "project_id": "mercury-alpha",
+                                      "launch_id": launch, "kind": "agent-message", "source": {"kind": "claude-jsonl"},
+                                      "ts": reply["timestamp"], "content": {"inline": "Real answer"}}) + "\n")
+        with native.open("a") as handle:
+            handle.write("\n")
+        self.assertEqual([message["text"] for message in snapshot()],
+                         ["Your question", "Real answer", "Real answer", "Another answer"])
+        self.assertAlmostEqual(snapshot()[1]["at"], now + 2, places=5)
+        self.tmux("set-environment", "-t", "mercury-alpha", "MERCURY_AUDIT", "0")
+        self.assertEqual([message["id"] for message in snapshot()], ["audit-reply"])
+        self.tmux("set-environment", "-t", "mercury-alpha", "-u", "MERCURY_AUDIT")
+        (self.audit / "DISABLED").touch()
+        self.assertEqual(snapshot(), [])
+        (self.audit / "DISABLED").unlink()
+        enable_at = now + 2.5
+        enable = json.dumps({"action": "enable", "boundary": "after-enable",
+                             "ts": datetime.fromtimestamp(enable_at, timezone.utc).isoformat()})
+        (self.audit / "switches.ndjson").write_text(enable + "\n")
+        boundaries = self.audit / "enable-boundaries"
+        boundaries.mkdir()
+        boundary = boundaries / (hashlib.sha256(enable.encode()).hexdigest() + ".json")
+        boundary.write_text("{}")
+        os.utime(boundary, (enable_at, enable_at))
+        self.assertEqual([message["text"] for message in snapshot()], ["Real answer", "Real answer", "Another answer"])
+        self.assertEqual(snapshot()[0]["id"], "audit-reply")
+
     def test_audit_usage_counts_provider_requests_not_message_blocks(self):
         sessions = {item["name"]: item["id"] for item in self.request("sessions")["sessions"]}
         now = datetime.now(timezone.utc)

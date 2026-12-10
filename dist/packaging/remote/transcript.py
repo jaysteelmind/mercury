@@ -1,20 +1,24 @@
 """Read visible messages from Mercury's launch-bound audit events."""
 
-from collections import OrderedDict, defaultdict, deque
+from collections import Counter, OrderedDict, defaultdict, deque
 from datetime import date, datetime, timezone
 import gzip
+import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import stat
 import threading
 import uuid
 
-from usage import timestamp
+from usage import json_lines, timestamp
 
 SOURCE_AGENTS = {"claude-jsonl": "claude-code", "symi-rollout": "symi", "codex-rollout": "codex"}
 MESSAGE_KINDS = {"agent-message", "agent-input", "operator-prompt"}
 TEXT_BYTES = 64 * 1024
 RECENT_MESSAGES = 80
+CLAUDE_TAIL_BYTES = 1024 * 1024
 
 
 class Transcript:
@@ -60,6 +64,100 @@ class Transcript:
                     continue
             merged.append(message)
         merged.extend(available.values())
+        return sorted(merged, key=lambda message: message.get("at") or 0)[-RECENT_MESSAGES:]
+
+    def native_since(self, created):
+        """Use the recorded enable boundary, skipping any interval with audit disabled."""
+        if os.environ.get("MERCURY_AUDIT") == "0" or any(
+            os.path.lexists(self.store / name) for name in ("DISABLED", "ENABLING")
+        ):
+            return None
+        history = self.store / "switches.ndjson"
+        if not os.path.lexists(history):
+            return int(created)
+        try:
+            with os.fdopen(os.open(history, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
+                info = os.fstat(handle.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                    return None
+                end = handle.seek(0, os.SEEK_END)
+                offset = max(0, end - 4 * CLAUDE_TAIL_BYTES)
+                handle.seek(offset)
+                if offset:
+                    handle.readline(4 * CLAUDE_TAIL_BYTES)
+                data = handle.read(4 * CLAUDE_TAIL_BYTES)
+                if not data.endswith(b"\n"):
+                    return None
+                line = data.splitlines()[-1]
+            entry = json.loads(line)
+            if entry.get("action") != "enable" or entry.get("boundary") != "after-enable":
+                return None
+            enabled = timestamp(entry.get("ts"))
+            boundary = self.store / "enable-boundaries" / (hashlib.sha256(line).hexdigest() + ".json")
+            info = boundary.lstat()
+            if enabled is None or not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                return None
+            return max(int(created), enabled, info.st_mtime)
+        except (OSError, ValueError, IndexError, AttributeError):
+            return None
+
+    @staticmethod
+    def claude_messages(reader, native_id, since, wake_digests):
+        size = reader.seek(0, os.SEEK_END)
+        offset = max(0, size - CLAUDE_TAIL_BYTES)
+        reader.seek(offset)
+        data = reader.read(CLAUDE_TAIL_BYTES)
+        if offset:
+            data = data.partition(b"\n")[2]
+        if not data.endswith(b"\n"):
+            data = data.rpartition(b"\n")[0]
+        messages = OrderedDict()
+        for record in json_lines(data):
+            if (record.get("sessionId") != native_id or record.get("isSidechain") or record.get("isMeta")
+                    or record.get("isApiErrorMessage")):
+                continue
+            at = timestamp(record.get("timestamp"))
+            message = record.get("message")
+            record_id = record.get("uuid")
+            if at is None or at < since or not isinstance(message, dict) or not isinstance(record_id, str):
+                continue
+            content = message.get("content")
+            direction = "reply"
+            if record.get("type") == "assistant" and message.get("model") != "<synthetic>" and isinstance(content, list):
+                blocks = [block.get("text") if isinstance(block, dict) and block.get("type") == "text" else None
+                          for block in content]
+            elif (record.get("type") == "user" and isinstance(content, str) and wake_digests is not None
+                  and record.get("promptSource") in ("typed", "suggestion_accepted")
+                  and isinstance(record.get("origin"), dict) and record["origin"].get("kind") == "human"
+                  and not content.startswith(("Mercury wake: read ", "You are claude-code in the Mercury collaboration."))
+                  and hashlib.sha256(content.encode("utf-8", "replace")).hexdigest().encode() not in wake_digests):
+                direction = "prompt"
+                blocks = [content]
+            else:
+                continue
+            for index, text in enumerate(blocks):
+                if not isinstance(text, str) or not text.strip():
+                    continue
+                key = f"claude-{record_id}-{index}"
+                encoded = text.encode("utf-8", "replace")
+                if len(encoded) > TEXT_BYTES:
+                    text = encoded[:TEXT_BYTES].decode(errors="replace") + "\n[…]"
+                messages[key] = {"id": key, "direction": direction, "operator": direction == "prompt", "text": text, "at": at}
+        return list(messages.values())[-RECENT_MESSAGES:]
+
+    @staticmethod
+    def with_native_messages(messages, native):
+        if not native:
+            return messages
+        duplicates = Counter((message["direction"], message["at"], message["text"]) for message in native)
+        merged = []
+        for message in messages:
+            key = (message["direction"], message.get("at"), message["text"])
+            if duplicates[key]:
+                duplicates[key] -= 1
+            else:
+                merged.append(message)
+        merged.extend(native)
         return sorted(merged, key=lambda message: message.get("at") or 0)[-RECENT_MESSAGES:]
 
     def recent(self, home, project, launch, created):
