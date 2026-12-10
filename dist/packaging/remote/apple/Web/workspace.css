@@ -434,7 +434,7 @@ html[data-controls] :is(.work-area, #panels, #session-picker, #sync-live, #asset
   .top-actions .mode-toggle, #font-toggle) { display: none; }
 html[data-controls] .session-bar { flex-wrap: wrap; }
 html[data-arc-panel] .pane-head .mode-toggle, html[data-arc-panel] .pane-head button[aria-label="Sync live"] { display: none; }
-html[data-review] .topbar, html[data-detached] .panel-tabs { display: none; }
+html[data-review] :is(.topbar, #workspace, #empty), html[data-detached] .panel-tabs { display: none; }
 html[data-detached] .topbar, html[data-detached] .session-bar { display: none; }
 html[data-detached] .pane-grid { padding: 0; }
 html[data-detached] .pane { border: 0; border-radius: 0; }

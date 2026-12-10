@@ -82,7 +82,7 @@ let teamSave, savedTeam;
 let detachedPanel, reviewLocation, controlLocation;
 let preferredSessionKey;
 let inlineReview = false;
-let supportsReviewWindow = false, supportsCodeReview = false, supportsGitHubLinks = false, autoLaunchImmersive = false;
+let supportsReviewWindow = false, supportsCodeReview = false, autoLaunchImmersive = false;
 let attemptedImmersiveLaunch = false, immersiveVisible = false;
 let display = { mode: "conversation", font: "", fontSize: spatial() ? 17 : 14, revision: -1 };
 let cutoffControls = false;
@@ -130,8 +130,10 @@ async function scan() {
         model.offline = true;
       }
     }));
-    renderHosts();
-    renderSessions();
+    if (!reviewLocation) {
+      renderHosts();
+      renderSessions();
+    }
   } catch (error) {
     if (selected) notice(error);
     else el("empty-message").textContent = error.message ?? String(error);
@@ -188,6 +190,7 @@ el("ssh-form").onsubmit = async event => {
   finally { if (submit) submit.disabled = false; }
 };
 function renderSessions() {
+  if (reviewLocation) return;
   const nav = el("sessions");
   const tabs = [...hostState].flatMap(([host, model]) =>
     model.sessions.map(session => ({ ...session, host, offline: model.offline, key: host + "|" + session.id })));
@@ -298,7 +301,7 @@ async function refresh() {
   else if (singlePane() && activePane) query.pane = activePane;
   try {
     const data = await invoke("snapshot", query);
-    if (session !== selected || liveSync !== syncingThisSnapshot) return;
+    if (reviewLocation || session !== selected || liveSync !== syncingThisSnapshot) return;
     setConnection("Live", "online");
     if (syncingThisSnapshot) {
       const selection = getSelection();
@@ -316,7 +319,7 @@ async function refresh() {
       notice("Synced with the live Mercury session.");
     }
   } catch (error) {
-    if (session !== selected || liveSync !== syncingThisSnapshot) return;
+    if (reviewLocation || session !== selected || liveSync !== syncingThisSnapshot) return;
     setConnection("Reconnecting", "warning");
     el("new-request").disabled = true;
     for (const view of paneNodes.values()) {
@@ -1728,6 +1731,8 @@ el("tablet-grid").onclick = () => setDisplay("tabletLayout", "grid");
 el("tablet-single").onclick = () => setDisplay("tabletLayout", "single");
 const changeLabels = { A: "Added", D: "Deleted", M: "Modified", T: "Type changed", "?": "New" };
 const changeQuery = location => ({ ...location, base: "parent" });
+const unknownRequest = error => /unknown mercury remote request/i.test(error.message ?? String(error));
+const reviewNeedsFile = error => /choose a changed file to review/i.test(error.message ?? String(error));
 el("open-review").onclick = async () => {
   const current = selected, control = el("open-review");
   if (!current) return;
@@ -1740,7 +1745,20 @@ el("open-review").onclick = async () => {
         await invoke("openReview", location);
         return;
       } catch (error) {
-        if (!/unknown mercury remote request|choose a changed file to review/i.test(error.message ?? String(error))) throw error;
+        if (reviewNeedsFile(error)) {
+          const { files } = await invoke("changes", changeQuery(location));
+          if (current !== selected) return;
+          if (files[0]) {
+            try {
+              await invoke("openReview", { ...location, path: files[0].path });
+              return;
+            } catch (retryError) {
+              if (!unknownRequest(retryError) && !reviewNeedsFile(retryError)) throw retryError;
+            }
+          }
+        } else if (!unknownRequest(error)) {
+          throw error;
+        }
       }
     }
     if (current === selected) await presentReview(location, true);
@@ -1813,13 +1831,40 @@ const reviewGitHub = el("review-github");
 const reviewSSH = el("review-ssh");
 
 reviewGitHub.onclick = async () => {
-  if (!reviewGitHubURL) return;
+  const url = reviewGitHubURL, ticket = reviewRequest;
+  if (!url) return;
+  clearReviewLaunch();
   try {
-    await invoke("openGitHub", { url: reviewGitHubURL });
+    await invoke("openGitHub", { url });
   } catch (error) {
-    displayError("review-launch-status", error);
+    if (ticket !== reviewRequest) return;
+    if (unknownRequest(error)) {
+      try {
+        await invoke("copyText", { text: url });
+        if (ticket === reviewRequest) {
+          displayError("review-launch-status", "Branch link copied. Paste it in your browser. Rebuild Mercury Remote to open it directly.");
+        }
+      } catch {
+        if (ticket === reviewRequest) displayError("review-launch-status", "Rebuild Mercury Remote to open GitHub links.");
+      }
+    } else {
+      displayError("review-launch-status", error);
+    }
   }
 };
+
+function updateReviewGitHub(address) {
+  reviewGitHubURL = undefined;
+  try {
+    const url = new URL(address);
+    if (url.origin === "https://github.com" && !url.username && !url.password && !url.search && !url.hash &&
+        /^\/[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+\/tree\/.+/.test(url.pathname)) {
+      reviewGitHubURL = url.href;
+    }
+  } catch {}
+  reviewGitHub.disabled = !reviewGitHubURL;
+  reviewGitHub.title = reviewGitHubURL ? "Open this branch on GitHub" : "This session has no GitHub branch link";
+}
 
 function clearReviewLaunch() {
   displayError("review-launch-status", null);
@@ -2029,8 +2074,7 @@ async function refreshReview() {
       host: reviewLocation.host, session: reviewLocation.session,
     }));
     if (ticket !== reviewRequest) return;
-    reviewGitHubURL = githubURL;
-    reviewGitHub.hidden = !supportsGitHubLinks || !githubURL;
+    updateReviewGitHub(githubURL);
     moreChanges = truncated;
     el("review-base").textContent = base ?? "Git HEAD";
     renderReviewFiles(files);
@@ -2044,6 +2088,7 @@ async function refreshReview() {
     }
   } catch (error) {
     if (ticket !== reviewRequest) return;
+    updateReviewGitHub();
     diffLines.replaceChildren();
     displayError("review-status", error);
   } finally {
@@ -2069,8 +2114,7 @@ async function presentReview(location, inPlace = false) {
   diffOutput.toggleAttribute("data-wrap", el("review-wrap").checked);
   setDiffSplit(50);
   reviewCode.hidden = !supportsCodeReview;
-  reviewGitHubURL = undefined;
-  reviewGitHub.hidden = true;
+  updateReviewGitHub();
   reviewPath = "";
   el("review-path").textContent = el("review-path").title = "";
   fileList.replaceChildren();
@@ -2088,8 +2132,7 @@ el("review-close").onclick = () => {
   delete document.documentElement.dataset.review;
   delete document.documentElement.dataset.inlineReview;
   el("review").hidden = true;
-  el("workspace").hidden = !selected;
-  el("empty").hidden = !!selected;
+  renderSessions();
   refresh();
 };
 el("review-glass").onclick = () => setDisplay("reviewGlass", !display.reviewGlass);
@@ -2126,8 +2169,7 @@ async function start() {
     const settings = await invoke("workspaceSettings");
     cutoffControls = settings.cutoffControls === true;
     supportsReviewWindow = settings.reviewWindow === true;
-    supportsCodeReview = settings.vscodeReview === true;
-    supportsGitHubLinks = settings.githubLinks === true;
+    supportsCodeReview = settings.vscodeReview ?? !(ios() || ipad() || spatial());
     autoLaunchImmersive = settings.immersiveWorkspace === true && settings.immersiveAutoLaunch === true;
     window.mercuryDisplayChanged(settings.display);
     if (settings.review) {
