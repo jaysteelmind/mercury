@@ -67,6 +67,7 @@
       <header class="review-head">
         <div><h1>Code Changes</h1><p id="review-session"></p></div>
         <button id="review-code" type="button" class="button accent" hidden disabled><span data-icon="code"></span>VS Code</button>
+        <button id="review-github" type="button" class="button" title="Open this branch on GitHub" hidden>GitHub</button>
         <button id="review-glass" type="button" class="button" aria-pressed="false" hidden>Transparent</button>
         <button id="review-display" type="button" class="icon-button" aria-label="Display settings" title="Display settings"><span data-icon="font"></span></button>
         <button id="review-refresh" type="button" class="icon-button" aria-label="Refresh changes" title="Refresh changes"><span data-icon="refresh"></span></button>
@@ -87,9 +88,18 @@
             <p id="review-launch-status" class="review-status" role="status" hidden></p>
             <button id="review-ssh" class="button" type="button" hidden>Check SSH host</button>
           </div>
-          <div id="review-output" class="review-diff" tabindex="0" aria-label="Read-only side-by-side comparison">
-            <div class="diff-columns"><span id="review-base">Before</span><span>Session files</span></div>
-            <div id="review-lines"></div>
+          <div id="review-comparison">
+            <div id="review-output" class="review-diff" tabindex="0" aria-label="Read-only side-by-side comparison">
+              <div class="diff-columns"><span id="review-base">Before</span><span>Session files</span></div>
+              <div id="review-lines"></div>
+            </div>
+            <div id="review-scrollbars">
+              <div id="review-before-scroll" tabindex="0" aria-label="Scroll before code horizontally"><div></div></div>
+              <div id="review-after-scroll" tabindex="0" aria-label="Scroll session code horizontally"><div></div></div>
+            </div>
+            <button id="review-divider" class="split" type="button" role="separator" aria-label="Resize before and after code"
+              aria-controls="review-lines" aria-orientation="vertical" aria-valuemin="20" aria-valuemax="80" aria-valuenow="50"
+              title="Drag to resize · Double-click to reset"></button>
           </div>
         </div>
       </div>
@@ -104,9 +114,7 @@
       <select id="font-face"><option value="">System default</option></select>
       <label for="font-size">Text size</label>
       <select id="font-size"></select>
-      <label for="display-theme">Theme</label>
-      <select id="display-theme" aria-describedby="display-theme-update" disabled><option value="light">Light</option><option value="dark" selected>Dark</option></select>
-      <small id="display-theme-update" class="field-hint" hidden>Update Mercury Remote to enable theme switching.</small>
+      <button id="display-theme" class="button" type="button">Use Light theme</button>
       <p id="font-error" role="alert" hidden></p>
     </form>
   </dialog>

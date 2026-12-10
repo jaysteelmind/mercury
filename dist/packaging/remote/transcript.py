@@ -15,10 +15,21 @@ import uuid
 from usage import json_lines, timestamp
 
 SOURCE_AGENTS = {"claude-jsonl": "claude-code", "symi-rollout": "symi", "codex-rollout": "codex"}
+PEER_AGENTS = frozenset(SOURCE_AGENTS.values())
 MESSAGE_KINDS = {"agent-message", "agent-input", "operator-prompt"}
 TEXT_BYTES = 64 * 1024
 RECENT_MESSAGES = 80
+RECENT_PEER_MESSAGES = 12
 CLAUDE_TAIL_BYTES = 1024 * 1024
+
+
+def recent_messages(messages):
+    order = lambda message: message.get("at") or 0
+    chats = deque(maxlen=RECENT_MESSAGES)
+    peers = deque(maxlen=RECENT_PEER_MESSAGES)
+    for message in sorted(messages, key=order):
+        (peers if message["direction"] == "peer" else chats).append(message)
+    return sorted([*chats, *peers], key=order)
 
 
 class Transcript:
@@ -64,7 +75,7 @@ class Transcript:
                     continue
             merged.append(message)
         merged.extend(available.values())
-        return sorted(merged, key=lambda message: message.get("at") or 0)[-RECENT_MESSAGES:]
+        return recent_messages(merged)
 
     def native_since(self, created):
         """Use the recorded enable boundary, skipping any interval with audit disabled."""
@@ -158,13 +169,63 @@ class Transcript:
             else:
                 merged.append(message)
         merged.extend(native)
-        return sorted(merged, key=lambda message: message.get("at") or 0)[-RECENT_MESSAGES:]
+        return recent_messages(merged)
+
+    @staticmethod
+    def peer_message(sender, recipient, text, at):
+        if (not isinstance(sender, str) or not isinstance(recipient, str) or sender not in PEER_AGENTS
+                or recipient not in PEER_AGENTS or sender == recipient or not text or at is None):
+            return None
+        key = json.dumps([sender, recipient, at, text])
+        return {"id": "peer-" + hashlib.sha256(key.encode()).hexdigest(), "direction": "peer",
+                "from": sender, "to": recipient, "text": text, "at": at}
+
+    @classmethod
+    def handoff_message(cls, document, since):
+        fields = dict(re.findall(r"^(from|to|updated|task|next|blocked_reason):[ \t]*([^\r\n]*)", document, re.M))
+        at = timestamp(fields.get("updated"))
+        if at is None or at < since:
+            return None
+        lines = (fields.get(name, "").strip() for name in ("task", "next", "blocked_reason"))
+        text = "\n".join(dict.fromkeys(line for line in lines if line))
+        return cls.peer_message(fields.get("from"), fields.get("to"), text, at)
+
+    @staticmethod
+    def add_recent_messages(messages, extra):
+        unique = {message["id"]: message for message in [*messages, *extra] if message.get("id")}
+        remaining = [message for message in messages if not message.get("id")]
+        return recent_messages([*remaining, *unique.values()])
+
+    def audit_peer_message(self, event, source, launch, since):
+        labels = event.get("labels")
+        if not isinstance(labels, dict):
+            return None
+        if event["kind"] == "baton" and source == "collab-snapshot" and labels.get("path") == "HANDOFF.md":
+            if not event.get("launch_id") or event["launch_id"] == launch:
+                return self.handoff_message(self.visible_text(event.get("content")), since)
+        if event["kind"] == "mercury-wake" and source == "mercury-journal" and event.get("launch_id") == launch:
+            label = labels.get("label")
+            outcome = labels.get("outcome")
+            if (not isinstance(label, str) or not label.startswith("peer update from ")
+                    or not (outcome == "inbox-written" or outcome == "delivered" and not labels.get("path"))):
+                return None
+            sender = label.removeprefix("peer update from ")
+            prefix = f"Mercury peer update from {sender} log: "
+            prompt = self.visible_text(event.get("content"))
+            if prompt.startswith(prefix):
+                text, separator, _ = prompt[len(prefix):].rpartition(" Read ")
+                if separator:
+                    at = timestamp(event.get("ts")) or timestamp(event.get("ingested"))
+                    if at is not None and at >= since:
+                        return self.peer_message(sender, labels.get("wake_target"), text.strip(), at)
+        return None
 
     def recent(self, home, project, launch, created):
         if not (home and project and launch) or (self.store / "DISABLED").exists():
             return {}, {}
         try:
-            first_day = datetime.fromtimestamp(int(created), timezone.utc).date()
+            since = int(created)
+            first_day = datetime.fromtimestamp(since, timezone.utc).date()
         except (OverflowError, OSError, TypeError, ValueError):
             return {}, {}
         days = {}
@@ -182,14 +243,19 @@ class Transcript:
         usage = defaultdict(dict)
         with self.lock:
             for path in sorted(days.values(), key=lambda path: path.name):
-                groups, digests = self.read_file(path, binding)
+                groups, digests = self.read_file(path, binding, since)
                 for role, events in groups.items():
                     result[role].extend(events)
                 for role, refs in digests.items():
                     usage[role].update(refs)
-        return {role: list(events) for role, events in result.items()}, usage
+        conversations = {}
+        for role in PEER_AGENTS:
+            messages = self.add_recent_messages(result.get(role, ()), result.get("peer:" + role, ()))
+            if messages:
+                conversations[role] = messages
+        return conversations, usage
 
-    def read_file(self, path, binding):
+    def read_file(self, path, binding, since):
         key = (path, binding)
         archive = path.suffix == ".gz"
         try:
@@ -223,7 +289,15 @@ class Transcript:
                     source = event.get("source") or {}
                     source_kind = source.get("kind") if isinstance(source, dict) else None
                     role = SOURCE_AGENTS.get(source_kind) if isinstance(source_kind, str) else None
-                    if not role or binding != (event.get("home"), event.get("project_id"), event.get("launch_id")):
+                    if binding[:2] != (event.get("home"), event.get("project_id")):
+                        continue
+                    if not role:
+                        peer = self.audit_peer_message(event, source_kind, binding[2], since)
+                        if peer:
+                            groups["peer:" + peer["from"]].append(peer)
+                            groups["peer:" + peer["to"]].append(peer)
+                        continue
+                    if binding[2] != event.get("launch_id"):
                         continue
                     digest = source.get("digest")
                     if isinstance(digest, str) and digest.startswith("sha256:"):

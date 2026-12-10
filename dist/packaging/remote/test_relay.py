@@ -174,6 +174,39 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(snapshot["lead"], "claude-code")
         self.assertEqual(snapshot["taskAgent"], "symi")
 
+    def test_dashboard_saves_work_mode_through_mercury_team(self):
+        distribution = Path(__file__).resolve().parents[2]
+        home = self.root / ".mercury"
+        environment = {**os.environ, "HOME": str(self.root), "MERCURY_HOME": str(home),
+                       "MERCURY_DISABLE_LOCAL_PROFILE": "1", "MERCURY_TELEMETRY_DISABLE": "1",
+                       "MERCURY_CLAUDE_BIN": "/bin/true", "MERCURY_SYMI_BIN": "/bin/true",
+                       "MERCURY_AUDIT": "0"}
+        subprocess.run([distribution / "bin/mercury-init", home], env=environment, check=True, capture_output=True)
+        project_result = subprocess.run([distribution / "bin/mercury", "add-project", "Mercury Alpha", self.collab],
+                                        env=environment, capture_output=True, text=True)
+        self.assertEqual(project_result.returncode, 0, project_result.stderr)
+        project = home / "projects/mercury-alpha"
+        for key, value in (("MERCURY_HOME", home), ("MERCURY_COLLAB", project)):
+            self.tmux("set-environment", "-t", "mercury-alpha", key, str(value))
+        session = next(record["id"] for record in self.request("sessions")["sessions"]
+                       if record["name"] == "mercury-alpha")
+        snapshot = self.request("snapshot", session=session)
+        panel = next(pane["id"] for pane in snapshot["panes"] if pane["role"] == "mercury-panel")
+        self.tmux("respawn-pane", "-k", "-t", panel, f": {shlex.quote(str(distribution / 'bin/mercury-panel'))} ; exec cat")
+        team = self.request("dashboard", session=session)["team"]
+        solo = self.request("dashboard", session=session,
+                            input={"operation": "mode", "value": "symi", "revision": team["revision"]})
+        self.assertEqual((solo["workMode"], solo["taskAgent"]), ("single", "symi"))
+        self.assertEqual(self.request("snapshot", session=session)["taskAgent"], "symi")
+        with self.assertRaises(HTTPError) as stale:
+            self.request("dashboard", session=session,
+                         input={"operation": "mode", "value": "dual", "revision": team["revision"]})
+        self.assertEqual(stale.exception.code, 409)
+        dual = self.request("dashboard", session=session,
+                            input={"operation": "mode", "value": "dual", "revision": solo["revision"]})
+        self.assertEqual(dual["workMode"], "dual")
+        self.assertEqual(self.request("dashboard", session=session)["team"], dual)
+
     def test_tailscale_identity_requires_an_allowed_login_on_a_private_socket(self):
         listener = self.root / "relay.sock"
         login = "owner@example.org"
@@ -304,6 +337,8 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(self.request("snapshot", session=session, reflow="agents")["projectPath"], str(repo))
 
         git("init", "-qb", "main")
+        git("remote", "add", "origin", "git@github.com:example/working-fork.git")
+        git("remote", "add", "upstream", "https://github.com/example/parent.git")
         code = repo / "agent + review.py"
         deleted = repo / "obsolete.py"
         code.write_text("value = 'parent'\n")
@@ -328,6 +363,10 @@ class RelayTest(unittest.TestCase):
         os.utime(code, (now + 1, now + 1))
         changes = self.request("changes", session=session, base="parent")
         self.assertEqual(changes["base"], "upstream/main")
+        self.assertEqual(changes["githubURL"], "https://github.com/example/working-fork/tree/agent-work")
+        git("config", "branch.agent-work.pushRemote", "upstream")
+        self.assertEqual(self.request("changes", session=session, base="parent")["githubURL"],
+                         "https://github.com/example/parent/tree/agent-work")
         self.assertEqual({row["path"]: row["status"] for row in changes["files"]},
                          {code.name: "M", deleted.name: "D", untracked.name: "?"})
         comparison = self.request("changes", session=session, base="parent", path=code.name)
@@ -439,6 +478,24 @@ class RelayTest(unittest.TestCase):
         received = snapshot()[0]["messages"]
         self.assertEqual([message["id"] for message in received], ["earlier", sent[0]["id"], sent[1]["id"], "reply"])
         self.assertEqual(received[1:3], sent)
+
+    def test_conversation_shows_peer_handoffs_in_both_agent_panes(self):
+        session = next(record["id"] for record in self.request("sessions")["sessions"]
+                       if record["name"] == "mercury-beta")
+        now = datetime.now(timezone.utc)
+        handoff = f"from: claude-code\nto: codex\ntask: Review the patch\nnext: Check cancellation.\nupdated: {now.isoformat()}\n"
+        (self.collab / "HANDOFF.md").write_text(handoff)
+        event = {"event_id": "same-handoff", "home": str(self.root), "project_id": "mercury-beta", "kind": "baton",
+                 "source": {"kind": "collab-snapshot"}, "labels": {"path": "HANDOFF.md"}, "content": {"inline": handoff}}
+        events = self.audit / "events" / now.strftime("%Y/%m/%Y-%m-%d.ndjson")
+        events.parent.mkdir(parents=True)
+        events.write_text(json.dumps(event) + "\n")
+        panes = self.request("snapshot", session=session, reflow="agents")["panes"]
+        for pane in panes[:2]:
+            message, = pane["messages"]
+            self.assertEqual((message["direction"], message["from"], message["to"]), ("peer", "claude-code", "codex"))
+            self.assertEqual(message["text"], "Review the patch\nCheck cancellation.")
+            self.assertEqual(message["at"], now.timestamp())
 
     def test_claude_conversation_shows_native_replies_before_audit_catches_up(self):
         session = next(record["id"] for record in self.request("sessions")["sessions"]
@@ -670,7 +727,13 @@ class RelayTest(unittest.TestCase):
         sessions = {record["name"]: record["id"] for record in self.request("sessions")["sessions"]}
         alpha = sessions["mercury-alpha"]
         self.tmux("set-option", "-w", "-t", self.first, "remain-on-exit", "on")
-        self.tmux("respawn-pane", "-k", "-t", self.first, "stty -echo -icanon; exec od -An -t x1 -N 1")
+        self.tmux("respawn-pane", "-k", "-t", self.first,
+                  "stty -echo -icanon; printf 'Ready\\n'; od -An -t x1 -N 1; exec sleep 10")
+        for _ in range(15):
+            if "Ready" in self.tmux("capture-pane", "-pJ", "-t", self.first):
+                break
+            time.sleep(.1)
+        self.assertIn("Ready", self.tmux("capture-pane", "-pJ", "-t", self.first))
         self.tmux("copy-mode", "-t", self.first)
         self.assertEqual(self.tmux("display-message", "-p", "-t", self.first, "#{pane_mode}"), "copy-mode")
         self.request("input", session=alpha, pane=self.first, input={"interrupt": True})

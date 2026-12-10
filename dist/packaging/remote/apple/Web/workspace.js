@@ -78,10 +78,11 @@ const hostState = new Map();
 const paneNodes = new Map();
 const preferences = new Map();
 let selected, activePane, metadata, layoutSignature, assetPath = "", assetsOpen = false;
+let teamSave, savedTeam;
 let detachedPanel, reviewLocation, controlLocation;
 let preferredSessionKey;
 let inlineReview = false;
-let supportsReviewWindow = false, supportsCodeReview = false, autoLaunchImmersive = false;
+let supportsReviewWindow = false, supportsCodeReview = false, supportsGitHubLinks = false, autoLaunchImmersive = false;
 let attemptedImmersiveLaunch = false, immersiveVisible = false;
 let display = { mode: "conversation", font: "", fontSize: spatial() ? 17 : 14, revision: -1 };
 let cutoffControls = false;
@@ -656,7 +657,7 @@ async function stopPane(pane, role, session) {
 }
 
 function taskPrompt(session) {
-  if (session === selected && metadata?.taskPane && !isFrozen(metadata.taskPane) &&
+  if (session === selected && teamSave !== session && metadata?.taskPane && !isFrozen(metadata.taskPane) &&
       !el("connection").classList.contains("warning")) {
     showInput(metadata.taskPane.id, "", metadata.taskPane.role);
   }
@@ -687,12 +688,15 @@ function makeDashboard(session) {
     const select = create("select");
     select.id = "dashboard-" + operation;
     title.htmlFor = select.id;
-    const apply = button("Apply " + label.toLowerCase(), null, async () => {
+    const save = async () => {
       if (!dashboard.canEdit || dashboard.saving || session !== selected) return;
       const revision = dashboard.team.revision;
       const value = select.value;
+      const previous = teamSelection(dashboard.team, operation);
+      if (!value || value === previous) return;
       dashboard.saving = true;
-      dashboard.newTask.disabled = true;
+      teamSave = session;
+      dashboard.newTask.disabled = el("new-request").disabled = true;
       dashboard.message.textContent = "Applying…";
       updateDashboardControls(dashboard);
       try {
@@ -700,25 +704,34 @@ function makeDashboard(session) {
           host: session.host, session: session.id, input: { operation, value, revision },
         });
         updateDashboardTeam(dashboard, team, dashboard.roles);
+        if (session === selected) savedTeam = { session, team };
         dashboard.message.textContent = dashboard.coordinatorPaused
           ? "Saved. Automatic handoffs are paused on the host." : "Applied.";
         dashboard.nextRead = 0;
       } catch (error) {
+        select.value = teamSelection(dashboard.team, operation);
         dashboard.message.textContent = error.message ?? String(error);
       } finally {
         dashboard.saving = false;
+        if (teamSave === session) teamSave = undefined;
         updateDashboardControls(dashboard);
         if (session === selected) refresh();
       }
-    }, "button");
+    };
     const field = create("div", "dashboard-field");
     field.append(title, select);
-    row.append(field, apply);
+    row.append(field);
+    const apply = operation === "lead" ? button("Apply lead agent", null, save, "button") : null;
+    if (apply) row.append(apply);
     teamControls.append(row);
     fields[operation] = { select, apply };
-    select.addEventListener("change", () => updateDashboardControls(dashboard));
+    select.addEventListener("change", apply ? () => updateDashboardControls(dashboard) : save);
   }
   return dashboard;
+}
+
+function teamSelection(team, operation) {
+  return operation === "mode" ? (team.workMode === "single" ? team.taskAgent || "" : "dual") : team.lead || "";
 }
 
 function updateDashboardControls(dashboard) {
@@ -726,10 +739,8 @@ function updateDashboardControls(dashboard) {
   const canEdit = ready && Number.isInteger(team?.revision) && roles?.length &&
     ["formed", "unassigned"].includes(team.phase) && root.getAttribute("aria-disabled") !== "true";
   dashboard.canEdit = canEdit;
-  const mode = team?.workMode === "single" ? team.taskAgent : "dual";
   fields.mode.select.disabled = !canEdit || !!saving;
   fields.lead.select.disabled = !canEdit || !!saving || team.workMode !== "dual";
-  fields.mode.apply.disabled = fields.mode.select.disabled || !fields.mode.select.value || fields.mode.select.value === mode;
   fields.lead.apply.disabled = fields.lead.select.disabled || !fields.lead.select.value || fields.lead.select.value === team?.lead;
 }
 
@@ -745,7 +756,7 @@ function updateDashboardTeam(dashboard, team, roles) {
     fields.mode.select.replaceChildren(new Option("Both agents", "dual"),
       ...roles.map(role => new Option("Only " + agent(role)[0], role)));
     fields.mode.select.options[0].disabled = roles.length < 2;
-    fields.mode.select.value = team.workMode === "single" ? team.taskAgent || "" : "dual";
+    fields.mode.select.value = teamSelection(team, "mode");
     fields.lead.select.replaceChildren(new Option("Choose an agent", ""),
       ...roles.map(role => new Option(agent(role)[0], role)));
     fields.lead.select.value = team.lead || "";
@@ -1020,6 +1031,14 @@ function updatePaneMode(view) {
 }
 
 function renderWorkspace(snapshot) {
+  if (savedTeam?.session === selected) {
+    const team = savedTeam.team;
+    if ((snapshot.team?.revision ?? -1) < team.revision) {
+      snapshot = { ...snapshot, team, lead: team.lead, taskAgent: team.taskAgent };
+    } else {
+      savedTeam = undefined;
+    }
+  }
   const { lead } = snapshot;
   const panes = detachedPanel ? snapshot.panes.filter(pane => pane.id === detachedPanel.pane) : snapshot.panes;
   const taskRole = snapshot.taskAgent === undefined ? lead : snapshot.taskAgent;
@@ -1031,7 +1050,7 @@ function renderWorkspace(snapshot) {
   el("controls-open").hidden = !!controlLocation;
   el("review-show-last").hidden = !controlLocation;
   el("controls-stop").hidden = !controlLocation;
-  el("new-request").disabled = !taskPane || isFrozen(taskPane);
+  el("new-request").disabled = teamSave === selected || !taskPane || isFrozen(taskPane);
   el("new-request").title = taskPane ? "New request for " + agent(taskPane.role)[0] :
     "Assign a lead or active agent first";
   el("controls-stop").disabled = !taskPane || isFrozen(taskPane);
@@ -1111,16 +1130,27 @@ function renderWorkspace(snapshot) {
     updatePaneMode(view);
     if (view.hasMessages && !selectedText(view.transcript)) {
       const colors = messageColors(view, pane.messages, output);
-      const signature = JSON.stringify([pane.messages, [...colors]]);
+      const signature = JSON.stringify([pane.messages, [...colors], lead, snapshot.team?.reviewer]);
       if (signature !== view.messageSignature) {
         view.messageSignature = signature;
         const content = document.createDocumentFragment();
         for (const message of pane.messages) {
           const isPrompt = message.direction === "prompt";
-          const entry = create("article", isPrompt ? "message prompt" : "message reply");
+          const peer = message.direction === "peer";
+          const entry = create("article", "message " + (isPrompt ? "prompt" : peer ? "peer" : "reply"));
           const header = create("header", "message-head");
-          header.append(create("strong", "", isPrompt ? (message.operator ? "You" : "Input") : agent(pane.role)[0]),
-            messageTime(message.at));
+          if (peer) {
+            const route = create("span", "message-route");
+            const direction = create("span", "", "→");
+            direction.setAttribute("aria-label", "to");
+            route.append(messageAgent(message.from, lead, snapshot.team?.reviewer), direction,
+              messageAgent(message.to, lead, snapshot.team?.reviewer));
+            header.append(route);
+          } else {
+            header.append(isPrompt ? create("strong", "", message.operator ? "You" : "Input") :
+              messageAgent(pane.role, lead, snapshot.team?.reviewer));
+          }
+          header.append(messageTime(message.at));
           const text = create("p");
           text.append(renderMessage(message.text, colors));
           entry.append(header, text);
@@ -1139,6 +1169,10 @@ function renderWorkspace(snapshot) {
     replaceOutput(view.screen, terminalText(output, cursorRow, cursorColumn, pane.messages ?? [],
       pane.cursor?.row ?? cursorRow));
   }
+}
+
+function messageAgent(role, lead, reviewer) {
+  return create("strong", role === lead ? "message-lead" : role === reviewer ? "message-reviewer" : "", agent(role)[0]);
 }
 
 function messageTime(at) {
@@ -1347,7 +1381,7 @@ const reportInputError = error => displayError("input-error", error);
 bindPrompt(el("input-form"), el("input-text"), async text => {
   const target = inputTarget;
   reportInputError(null);
-  if (target.task && (selected !== target.session || metadata?.taskPane?.id !== target.pane ||
+  if (target.task && (selected !== target.session || teamSave === target.session || metadata?.taskPane?.id !== target.pane ||
       el("connection").classList.contains("warning"))) {
     throw new Error("The recipient changed or disconnected. Reopen New request to check the current recipient.");
   }
@@ -1587,12 +1621,28 @@ function makeModeControls(compact = false) {
   return group;
 }
 
+const themeStorageKey = "mercury-remote.theme";
+const validTheme = theme => theme === "light" || theme === "dark";
+let localTheme = "dark";
+try {
+  if (localStorage.getItem(themeStorageKey) === "light") localTheme = "light";
+} catch {}
+const currentTheme = () => validTheme(display.theme) ? display.theme : localTheme;
+function syncTheme() {
+  const theme = currentTheme();
+  document.documentElement.dataset.theme = theme;
+  el("display-theme").textContent = theme === "light" ? "Use Dark theme" : "Use Light theme";
+}
+syncTheme();
+window.addEventListener("storage", event => {
+  if (event.key !== themeStorageKey || validTheme(display.theme)) return;
+  localTheme = event.newValue === "light" ? "light" : "dark";
+  syncTheme();
+});
+
 function syncDisplayControls() {
   el("font-face").value = display.font;
-  const themeAvailable = display.theme === "light" || display.theme === "dark";
-  el("display-theme").value = themeAvailable ? display.theme : "dark";
-  el("display-theme").disabled = !themeAvailable;
-  el("display-theme-update").hidden = themeAvailable || display.revision < 0;
+  syncTheme();
   sizeSelect.value = display.fontSize;
   for (const control of document.querySelectorAll(".mode-toggle button")) {
     control.setAttribute("aria-pressed", String(control.dataset.mode === display.mode));
@@ -1618,7 +1668,6 @@ window.mercuryDisplayChanged = settings => {
   display = settings;
   const root = document.documentElement;
   root.dataset.outputMode = display.mode;
-  root.dataset.theme = display.theme ?? "dark";
   root.toggleAttribute("data-tablet-single", ipad() && display.tabletLayout === "single");
   root.toggleAttribute("data-review-glass", spatial() && !!display.reviewGlass);
   if (display.font) root.style.setProperty("--chosen-font", JSON.stringify(display.font));
@@ -1662,7 +1711,19 @@ async function setDisplay(setting, value) {
 }
 el("font-face").onchange = event => setDisplay("font", event.target.value);
 sizeSelect.onchange = event => setDisplay("fontSize", Number(event.target.value));
-el("display-theme").onchange = event => setDisplay("theme", event.target.value);
+el("display-theme").onclick = async event => {
+  const next = currentTheme() === "dark" ? "light" : "dark";
+  if (validTheme(display.theme)) {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try { await setDisplay("theme", next); }
+    finally { button.disabled = false; }
+  } else {
+    localTheme = next;
+    try { localStorage.setItem(themeStorageKey, next); } catch {}
+    syncTheme();
+  }
+};
 el("tablet-grid").onclick = () => setDisplay("tabletLayout", "grid");
 el("tablet-single").onclick = () => setDisplay("tabletLayout", "single");
 const changeLabels = { A: "Added", D: "Deleted", M: "Modified", T: "Type changed", "?": "New" };
@@ -1745,9 +1806,20 @@ el("controls-stop").onclick = () => {
 };
 
 let reviewRequest = 0, reviewPath = "", moreChanges = false, reviewLaunching = false, reviewReady = false;
+let reviewGitHubURL;
 const fileList = el("review-files");
 const reviewCode = el("review-code");
+const reviewGitHub = el("review-github");
 const reviewSSH = el("review-ssh");
+
+reviewGitHub.onclick = async () => {
+  if (!reviewGitHubURL) return;
+  try {
+    await invoke("openGitHub", { url: reviewGitHubURL });
+  } catch (error) {
+    displayError("review-launch-status", error);
+  }
+};
 
 function clearReviewLaunch() {
   displayError("review-launch-status", null);
@@ -1805,16 +1877,65 @@ function renderReviewFiles(files) {
 }
 
 const diffOutput = el("review-output");
+const diffHeader = diffOutput.querySelector(".diff-columns");
 const diffLines = el("review-lines");
+const diffComparison = el("review-comparison");
+const diffDivider = el("review-divider");
+const diffScrollbars = [el("review-before-scroll"), el("review-after-scroll")];
+const diffSides = ["before", "after"];
 const diffLimit = 4000;
+let diffSplit = 50;
+
+function setDiffSplit(percent) {
+  diffSplit = Math.round(Math.min(80, Math.max(20, percent)));
+  diffComparison.style.setProperty("--diff-split", diffSplit + "%");
+  diffComparison.style.setProperty("--diff-ratio", diffSplit / 100);
+  diffDivider.setAttribute("aria-valuenow", diffSplit);
+}
+new ResizeObserver(() => {
+  diffComparison.style.setProperty("--diff-viewport", diffHeader.getBoundingClientRect().width + "px");
+  diffComparison.style.setProperty("--diff-height", diffOutput.clientHeight + "px");
+}).observe(diffOutput);
+diffDivider.addEventListener("pointerdown", event => {
+  if (event.button !== 0) return;
+  diffDivider.setPointerCapture(event.pointerId);
+  diffDivider.classList.add("dragging");
+});
+diffDivider.addEventListener("pointermove", event => {
+  if (diffDivider.hasPointerCapture(event.pointerId)) {
+    const bounds = diffHeader.getBoundingClientRect();
+    setDiffSplit((event.clientX - bounds.left) / bounds.width * 100);
+  }
+});
+diffDivider.addEventListener("lostpointercapture", () => diffDivider.classList.remove("dragging"));
+diffDivider.addEventListener("dblclick", () => setDiffSplit(50));
+diffDivider.addEventListener("keydown", event => {
+  const values = { ArrowLeft: diffSplit - 3, ArrowRight: diffSplit + 3, Home: 20, End: 80, Enter: 50 };
+  if (values[event.key] === undefined) return;
+  event.preventDefault();
+  setDiffSplit(values[event.key]);
+});
+diffScrollbars.forEach((rail, index) => {
+  rail.addEventListener("scroll", () => {
+    diffComparison.style.setProperty("--diff-" + diffSides[index] + "-offset", -rail.scrollLeft + "px");
+  });
+});
+diffOutput.addEventListener("wheel", event => {
+  if (diffOutput.hasAttribute("data-wrap") || Math.abs(event.deltaX) <= Math.abs(event.deltaY)) return;
+  const bounds = diffHeader.getBoundingClientRect();
+  const split = bounds.left + bounds.width * diffSplit / 100;
+  diffScrollbars[event.clientX < split ? 0 : 1].scrollLeft += event.deltaX * (event.deltaMode === 1 ? 16 : 1);
+  event.preventDefault();
+}, { passive: false });
 
 function sideBySide(diff) {
   const view = document.createDocumentFragment();
-  let left = [], right = [], before, after, columns = 0;
-  function cell(entry, style = "") {
+  let left = [], right = [], before, after;
+  const columns = [0, 0];
+  function cell(entry, style, index) {
     const item = create("div", "diff-cell " + (entry ? style : "diff-empty"));
     if (entry) {
-      columns = Math.max(columns, entry[1].replace(/\t/g, "    ").length);
+      columns[index] = Math.max(columns[index], entry[1].replace(/\t/g, "    ").length);
       item.append(create("span", "diff-line-number", String(entry[0])),
         create("code", "diff-code", entry[1] || "\u00a0"));
     }
@@ -1822,7 +1943,7 @@ function sideBySide(diff) {
   }
   function row(original, changed, oldStyle, newStyle) {
     const element = create("div", "diff-row");
-    element.append(cell(original, oldStyle), cell(changed, newStyle));
+    element.append(cell(original, oldStyle ?? "", 0), cell(changed, newStyle ?? "", 1));
     view.append(element);
   }
   function flush() {
@@ -1854,7 +1975,7 @@ function sideBySide(diff) {
     }
   }
   flush();
-  return { view, width: Math.min(columns + 10, 8192) * 2, truncated: lines.length > diffLimit };
+  return { view, columns, truncated: lines.length > diffLimit };
 }
 
 async function showDiff(path) {
@@ -1877,12 +1998,15 @@ async function showDiff(path) {
     const result = sideBySide(diff ?? "");
     const hasText = result.view.childNodes.length > 0;
     diffLines.replaceChildren(result.view);
-    diffOutput.style.setProperty("--diff-width", result.width + "ch");
+    diffSides.forEach((side, index) => {
+      diffComparison.style.setProperty("--diff-" + side + "-width", Math.min(result.columns[index] + 6, 8192) + "ch");
+      diffScrollbars[index].scrollLeft = 0;
+    });
     el("review-base").textContent = base ?? "Git HEAD";
     reviewReady = true;
     updateReviewCodeButton();
     if (spatial()) invoke("rememberReviewPath", { host: reviewLocation.host, path }).catch(() => {});
-    diffOutput.scrollTop = diffOutput.scrollLeft = 0;
+    diffOutput.scrollTop = 0;
     displayError("review-status", truncated || result.truncated ? "Showing part of this diff." :
       !hasText ? (/^Binary/m.test(diff ?? "") ? "This file has no text preview." : "No text changes in this file.") :
         moreChanges ? "Showing the first 500 changed files." : null);
@@ -1901,10 +2025,12 @@ async function refreshReview() {
   displayError("review-status", "Loading changes…");
   let path;
   try {
-    const { files, truncated, base } = await invoke("changes", changeQuery({
+    const { files, truncated, base, githubURL } = await invoke("changes", changeQuery({
       host: reviewLocation.host, session: reviewLocation.session,
     }));
     if (ticket !== reviewRequest) return;
+    reviewGitHubURL = githubURL;
+    reviewGitHub.hidden = !supportsGitHubLinks || !githubURL;
     moreChanges = truncated;
     el("review-base").textContent = base ?? "Git HEAD";
     renderReviewFiles(files);
@@ -1941,7 +2067,10 @@ async function presentReview(location, inPlace = false) {
   el("review-glass").hidden = !spatial() || inPlace;
   el("review-wrap").checked = ios() || ipad();
   diffOutput.toggleAttribute("data-wrap", el("review-wrap").checked);
+  setDiffSplit(50);
   reviewCode.hidden = !supportsCodeReview;
+  reviewGitHubURL = undefined;
+  reviewGitHub.hidden = true;
   reviewPath = "";
   el("review-path").textContent = el("review-path").title = "";
   fileList.replaceChildren();
@@ -1998,6 +2127,7 @@ async function start() {
     cutoffControls = settings.cutoffControls === true;
     supportsReviewWindow = settings.reviewWindow === true;
     supportsCodeReview = settings.vscodeReview === true;
+    supportsGitHubLinks = settings.githubLinks === true;
     autoLaunchImmersive = settings.immersiveWorkspace === true && settings.immersiveAutoLaunch === true;
     window.mercuryDisplayChanged(settings.display);
     if (settings.review) {

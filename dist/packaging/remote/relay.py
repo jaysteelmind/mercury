@@ -22,7 +22,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from socketserver import ThreadingMixIn, UnixStreamServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 from cutoff import BUDGET_START, Cutoff, OPTION as CUTOFF_OPTION, REASONS as CUTOFF_REASONS, valid_limits
 from transcript import Transcript
@@ -184,14 +184,48 @@ class Mercury:
                                        self.environment(target, "MERCURY_PROJECT_ID"),
                                        session["launch"], session["created"])
 
-    def live_claude_messages(self, session, collab):
-        target = session["target"]
+    def live_transcript_since(self, session, collab):
         since = self.transcripts.native_since(session["created"])
         if since is None or not collab or not Path(collab).is_absolute() or not session["launch"]:
+            return None
+        if self.environment(session["target"], "MERCURY_AUDIT") == "0":
+            return None
+        try:
+            if os.path.lexists(Path(collab) / "state/audit/off.ndjson"):
+                with open_asset(Path(collab), ["state", "audit", "off.ndjson"], False) as descriptor:
+                    info = os.fstat(descriptor)
+                    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > MAX_FILE:
+                        return None
+                    with os.fdopen(descriptor, "rb", closefd=False) as handle:
+                        for line in handle:
+                            record = json.loads(line)
+                            if (record.get("scope") == "launch" and record.get("launch_id") == session["launch"]
+                                    and record.get("action") in {"start", "stop"}):
+                                return None
+            return since
+        except (OSError, ValueError, AttributeError, RelayError):
+            return None
+
+    def live_handoff(self, collab, since):
+        if since is not None:
+            try:
+                with open_asset(Path(collab), ["HANDOFF.md"], False) as descriptor:
+                    info = os.fstat(descriptor)
+                    if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_size <= MAX_DIFF:
+                        with os.fdopen(descriptor, "rb", closefd=False) as handle:
+                            body = handle.read(MAX_DIFF).decode("utf-8", "replace")
+                        return self.transcripts.handoff_message(body, since)
+            except (OSError, RelayError):
+                pass
+        return None
+
+    def live_claude_messages(self, session, collab, since):
+        target = session["target"]
+        if since is None:
             return []
         try:
             project = self.environment(target, "MERCURY_PROJECT_ID")
-            if not project or self.environment(target, "MERCURY_AUDIT") == "0":
+            if not project:
                 return []
             with open_asset(Path(collab), ["state", "conversations.tsv"], False) as descriptor:
                 info = os.fstat(descriptor)
@@ -204,17 +238,6 @@ class Mercury:
                    and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", row[0])}
             if len(ids) != 1:
                 return []
-            if os.path.lexists(Path(collab) / "state/audit/off.ndjson"):
-                with open_asset(Path(collab), ["state", "audit", "off.ndjson"], False) as descriptor:
-                    info = os.fstat(descriptor)
-                    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > MAX_FILE:
-                        return []
-                    with os.fdopen(descriptor, "rb", closefd=False) as handle:
-                        for line in handle:
-                            record = json.loads(line)
-                            if (record.get("scope") == "launch" and record.get("launch_id") == session["launch"]
-                                    and record.get("action") in {"start", "stop"}):
-                                return []
             native_id = ids.pop()
             config = self.environment(target, "CLAUDE_CONFIG_DIR") or os.environ.get("CLAUDE_CONFIG_DIR")
             projects = (Path(config) if config else Path.home() / ".claude") / "projects"
@@ -371,13 +394,17 @@ class Mercury:
                   "dashboard": True}
         if reflow:
             conversations, usage_sources = self.conversation(session)
+            since = self.live_transcript_since(session, collab)
+            handoff = self.live_handoff(collab, since)
             for pane in views:
                 if "screen" in pane and pane["role"] in AGENTS:
                     role = pane["role"]
                     messages = conversations.get(role, [])
                     if role == "claude-code":
-                        native = self.live_claude_messages(session, collab)
+                        native = self.live_claude_messages(session, collab, since)
                         messages = self.transcripts.with_native_messages(messages, native)
+                    if handoff and role in (handoff["from"], handoff["to"]):
+                        messages = self.transcripts.add_recent_messages(messages, (handoff,))
                     messages = self.transcripts.with_sent_prompts(messages, session["id"], pane["id"])
                     if messages:
                         pane["messages"] = messages
@@ -846,12 +873,45 @@ class GitReview:
                     raise
         return "Git HEAD", self.head
 
+    def github_branch(self):
+        try:
+            branch = self.git("symbolic-ref", "--quiet", "--short", "HEAD").decode("utf-8").strip()
+        except (RelayError, UnicodeError):
+            return None
+        if not branch:
+            return None
+        remotes = []
+        for key in (f"branch.{branch}.pushRemote", "remote.pushDefault", f"branch.{branch}.remote"):
+            try:
+                remote = self.git("config", "--get", key).decode("utf-8").strip()
+                if remote and remote != "." and not remote.startswith("-"):
+                    remotes.append(remote)
+            except (RelayError, UnicodeError):
+                continue
+        for remote in dict.fromkeys([*remotes, "origin", "upstream"]):
+            try:
+                address = self.git("remote", "get-url", "--push", remote).decode("utf-8").strip()
+                if address.startswith("git@github.com:"):
+                    path = address.removeprefix("git@github.com:")
+                else:
+                    url = urlsplit(address)
+                    if url.hostname != "github.com" or url.scheme not in ("https", "ssh", "git"):
+                        continue
+                    path = url.path.lstrip("/")
+                project = path.rstrip("/").removesuffix(".git")
+                if re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", project) and project.split("/")[1] not in (".", ".."):
+                    return f"https://github.com/{project}/tree/{quote(branch, safe='/')}"
+            except (RelayError, ValueError):
+                continue
+        return None
+
     def inspect(self, path, against=""):
         parent, base = self.comparison_base(against)
         files = self.changes(base)
         if not path:
             entries = [{"path": name, "status": files[name]} for name in sorted(files)[:500]]
-            return {"files": entries, "truncated": len(files) > len(entries), "base": parent}
+            return {"files": entries, "truncated": len(files) > len(entries), "base": parent,
+                    "githubURL": self.github_branch()}
         if path not in files:
             raise RelayError(404, "This file is no longer in the working tree changes")
         if files[path] == "?":

@@ -714,7 +714,8 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
 
     private func handle(_ action: String, _ payload: [String: Any]) async throws -> Any {
         if action == "workspaceSettings" {
-            var settings: [String: Any] = ["display": displaySettings, "cutoffControls": true, "reviewWindow": true]
+            var settings: [String: Any] = ["display": displaySettings, "cutoffControls": true, "reviewWindow": true,
+                                          "githubLinks": true]
             #if os(visionOS)
             settings["immersiveWorkspace"] = true
             settings["immersiveActive"] = Self.immersiveWorkspaceVisible
@@ -739,6 +740,22 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
             return settings
         }
         if action == "fonts" { return fontFamilies() }
+        if action == "openGitHub" {
+            guard let address = payload["url"] as? String, let components = URLComponents(string: address),
+                  components.scheme == "https", components.host == "github.com", components.port == nil,
+                  components.user == nil, components.password == nil, components.query == nil, components.fragment == nil,
+                  components.path.range(of: #"^/[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+/tree/.+"#, options: .regularExpression) != nil,
+                  let url = components.url else {
+                throw RemoteError("This Mercury project has no GitHub branch link.")
+            }
+            #if os(macOS)
+            let opened = NSWorkspace.shared.open(url)
+            #else
+            let opened = await UIApplication.shared.open(url, options: [:])
+            #endif
+            guard opened else { throw RemoteError("Could not open the GitHub branch.") }
+            return true
+        }
         if action == "setDisplay" {
             let defaults = UserDefaults.standard
             switch payload["setting"] as? String {
