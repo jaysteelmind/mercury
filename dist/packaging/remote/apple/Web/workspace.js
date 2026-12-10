@@ -30,6 +30,13 @@ const roleLabels = {
   symi: ["Symi", "agent"], "claude-code": ["Claude Code", "agent"], codex: ["Codex", "agent"],
   "mercury-panel": ["Status", "panel"], "mercury-live": ["Live feed", "live"], terminal: ["Terminal", "terminal"],
 };
+const chatTime = new Intl.DateTimeFormat(undefined, {
+  month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit",
+});
+const fullChatTime = new Intl.DateTimeFormat(undefined, {
+  year: "numeric", month: "long", day: "numeric", hour: "numeric",
+  minute: "2-digit", second: "2-digit", timeZoneName: "short",
+});
 const el = id => document.getElementById(id);
 const create = (tag, className, text) => {
   const node = document.createElement(tag);
@@ -1111,9 +1118,12 @@ function renderWorkspace(snapshot) {
         for (const message of pane.messages) {
           const isPrompt = message.direction === "prompt";
           const entry = create("article", isPrompt ? "message prompt" : "message reply");
+          const header = create("header", "message-head");
+          header.append(create("strong", "", isPrompt ? (message.operator ? "You" : "Input") : agent(pane.role)[0]),
+            messageTime(message.at));
           const text = create("p");
           text.append(renderMessage(message.text, colors));
-          entry.append(create("strong", "", isPrompt ? (message.operator ? "You" : "Input") : agent(pane.role)[0]), text);
+          entry.append(header, text);
           content.append(entry);
         }
         replaceOutput(view.transcript, content);
@@ -1129,6 +1139,16 @@ function renderWorkspace(snapshot) {
     replaceOutput(view.screen, terminalText(output, cursorRow, cursorColumn, pane.messages ?? [],
       pane.cursor?.row ?? cursorRow));
   }
+}
+
+function messageTime(at) {
+  if (!Number.isFinite(at)) return create("span", "message-time", "Time unavailable");
+  const date = new Date(at * 1000);
+  if (!Number.isFinite(date.getTime())) return create("span", "message-time", "Time unavailable");
+  const time = create("time", "message-time", chatTime.format(date));
+  time.dateTime = date.toISOString();
+  time.title = fullChatTime.format(date);
+  return time;
 }
 
 const palette = ["#181c20", "#f17d7b", "#a5d68b", "#e6c47e", "#80a6e8", "#c59be9", "#77d7d4", "#dddeda",
