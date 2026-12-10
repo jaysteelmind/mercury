@@ -89,11 +89,10 @@ struct MercuryRemoteApp: App {
             }
         }
         .immersionStyle(selection: .constant(.mixed), in: .mixed)
-        #else
+        #elseif os(macOS)
         WindowGroup("Mercury Remote") {
             WorkspaceView()
         }
-        #if os(macOS)
         .defaultSize(width: 1220, height: 820)
         .commands {
             CommandGroup(replacing: .help) {
@@ -104,7 +103,10 @@ struct MercuryRemoteApp: App {
             if let location { WorkspaceView(location: location) }
         }
         .defaultSize(width: 980, height: 680)
-        #endif
+        #else
+        WindowGroup("Mercury Remote") {
+            WorkspaceView()
+        }
         #endif
     }
 }
