@@ -691,7 +691,8 @@ function makeDashboard(session) {
           host: session.host, session: session.id, input: { operation, value, revision },
         });
         updateDashboardTeam(dashboard, team, dashboard.roles);
-        dashboard.message.textContent = "Applied.";
+        dashboard.message.textContent = dashboard.coordinatorPaused
+          ? "Saved. Automatic handoffs are paused on the host." : "Applied.";
         dashboard.nextRead = 0;
       } catch (error) {
         dashboard.message.textContent = error.message ?? String(error);
@@ -754,6 +755,7 @@ async function readDashboard(dashboard, session) {
     const state = await invoke("dashboard", { host: session.host, session: session.id });
     if (selected !== session) return;
     dashboard.ready = true;
+    dashboard.coordinatorPaused = state.coordinator?.label === "PAUSED";
     updateDashboardTeam(dashboard, state.team, dashboard.roles);
     dashboard.task.textContent = state.task || "No task recorded";
     const entries = [
@@ -960,12 +962,19 @@ function makePane(pane) {
   if (dashboardView) header.after(dashboardView.root);
   const usageButton = icon === "agent" ? button(label + " token usage", null, () => showUsage(view, session), "usage-bar") : undefined;
   const frozenNotice = usageButton ? create("div", "pane-frozen") : undefined;
+  const resumeButton = frozenNotice ? button("Resume agent", null,
+    () => changeCutoff("resume", {}, view, session), "button accent") : undefined;
+  const cutoffError = frozenNotice ? create("div", "pane-frozen-error") : undefined;
   if (frozenNotice) {
     frozenNotice.hidden = true;
     const message = create("div", "pane-frozen-message");
     message.setAttribute("role", "status");
     message.append(create("strong", "", "FROZEN"), create("span"));
-    frozenNotice.append(message, button("Review cutoff", null, () => showUsage(view, session), "button"));
+    const actions = create("div", "pane-frozen-actions");
+    actions.append(resumeButton, button("Review cutoff", null, () => showUsage(view, session), "button"));
+    cutoffError.setAttribute("role", "alert");
+    cutoffError.hidden = true;
+    frozenNotice.append(message, actions, cutoffError);
     header.append(usageButton);
     header.after(frozenNotice);
   }
@@ -973,7 +982,7 @@ function makePane(pane) {
     header.append(makeModeControls(true), button("Sync live", "refresh", syncLive));
   }
   const view = { pane, panel, status, screen, keys, transcript, composer, draft, stop, readOnly, newTask,
-    dashboard: dashboardView, usageButton, frozenNotice, viewScroll: new Map() };
+    dashboard: dashboardView, usageButton, frozenNotice, resumeButton, cutoffError, viewScroll: new Map() };
   paneNodes.set(pane.id, view);
   if (!readOnly) bindHostScroll(view, pane.id, session);
   return panel;
@@ -1055,6 +1064,9 @@ function renderWorkspace(snapshot) {
         const detail = view.frozenNotice.querySelector(".pane-frozen-message span");
         const reason = cutoffDescription(pane.cutoffReason);
         if (detail.textContent !== reason) detail.textContent = reason;
+        updateResumeButton(view);
+      } else {
+        view.cutoffError.hidden = true;
       }
       renderUsage(view);
     }
@@ -1106,11 +1118,13 @@ function renderWorkspace(snapshot) {
     }
     const cursorRow = view.readOnly ? undefined : pane.reflow ? pane.cursor?.row : output.length - pane.height + pane.y;
     const cursorColumn = pane.reflow ? pane.cursor?.column : pane.x;
-    const signature = JSON.stringify([output, cursorColumn, cursorRow]);
+    const sourceKey = (pane.messages ?? []).map(message => message.text);
+    const signature = JSON.stringify([output, cursorColumn, cursorRow, sourceKey]);
     if (signature === view.signature || (window.getSelection()?.toString() &&
         view.screen.contains(window.getSelection().anchorNode))) continue;
     view.signature = signature;
-    replaceOutput(view.screen, terminalText(output, cursorRow, cursorColumn));
+    replaceOutput(view.screen, terminalText(output, cursorRow, cursorColumn, pane.messages ?? [],
+      pane.cursor?.row ?? cursorRow));
   }
 }
 
@@ -1192,11 +1206,31 @@ function addStyledText(fragment, text, style, cursor = false) {
   if (style.underline) span.style.textDecoration = "underline";
   fragment.append(span);
 }
-function terminalText(lines, cursorRow, cursorColumn) {
+function terminalText(lines, cursorRow, cursorColumn, messages = [], protectedRow = cursorRow) {
   const fragment = document.createDocumentFragment();
-  terminalRuns(lines).forEach((runs, row) => {
+  const parsed = terminalRuns(lines);
+  const normalized = text => text.trim().replace(/\s+/g, " ");
+  const source = messages.flatMap(message => message.text.split("\n").map(normalized)).join("\n");
+  const visible = parsed.map(runs => runs.map(run => run.text).join(""));
+  // Only join rows when the audit confirms they came from a single logical line.
+  const joins = visible.map((left, row) => {
+    const right = visible[row + 1];
+    if (!source || !right || row === protectedRow || row + 1 === protectedRow ||
+        /[\u2500-\u259f]/.test(left + right) || parsed[row].some(run => run.style.reverse || run.style.bg) ||
+        parsed[row + 1].some(run => run.style.reverse || run.style.bg)) return false;
+    const current = normalized(left.replace(/^\s*[●❯›•]\s+/, ""));
+    const next = normalized(right);
+    return current.length >= 24 && next.length >= 6 && source.includes(current + " " + next);
+  });
+  parsed.forEach((runs, row) => {
     let column = 0;
-    for (const { text, style } of runs) {
+    const left = joins[row - 1] ? visible[row].length - visible[row].trimStart().length : 0;
+    const right = joins[row] ? visible[row].trimEnd().length : visible[row].length;
+    let offset = 0;
+    for (const run of runs) {
+      const { style } = run;
+      const text = run.text.slice(Math.max(0, left - offset), Math.max(0, right - offset));
+      offset += run.text.length;
       const chars = Array.from(text);
       if (row === cursorRow && cursorColumn >= column && cursorColumn < column + chars.length) {
         const index = cursorColumn - column;
@@ -1210,7 +1244,7 @@ function terminalText(lines, cursorRow, cursorColumn) {
       fragment.append(" ".repeat(cursorColumn - column));
       addStyledText(fragment, " ", {}, true);
     }
-    if (row < lines.length - 1) fragment.append("\n");
+    if (row < lines.length - 1) fragment.append(joins[row] ? " " : "\n");
   });
   return fragment;
 }
@@ -1369,8 +1403,18 @@ el("font-toggle").before(makeModeControls());
 
 const compactTokens = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
 const exactTokens = new Intl.NumberFormat();
-let inspectedUsage, inspectedSession, cutoffPending;
+let inspectedUsage, inspectedSession;
+const cutoffPending = new Set();
 const isFrozen = pane => !pane.dead && pane.inputOff === true && !!pane.cutoffReason;
+
+function updateResumeButton(view) {
+  const title = view.cutoff?.willRenew ? "Resume with a fresh allowance" : "Resume agent";
+  view.resumeButton.hidden = !cutoffControls || !view.cutoff;
+  view.resumeButton.disabled = cutoffPending.has(view) || !!view.cutoff?.dead;
+  view.resumeButton.textContent = title;
+  view.resumeButton.setAttribute("aria-label", title);
+  view.resumeButton.title = title;
+}
 
 function cutoffDescription(reason) {
   if (reason === "total") return "Session token limit reached.";
@@ -1428,7 +1472,7 @@ function updateUsageDetails(view) {
   el("cutoff-status").textContent = reason ? cutoffDescription(reason) : dead ? "Agent exited." :
     usage ? "Armed on the host." : "Waiting for host usage data.";
   el("cutoff-app-update").hidden = cutoffControls;
-  const disabled = !cutoffControls || !!cutoffPending || dead;
+  const disabled = !cutoffControls || cutoffPending.has(view) || dead;
   const freeze = el("cutoff-freeze");
   freeze.disabled = disabled || !!reason;
   freeze.textContent = reason ? "Frozen" : "Freeze";
@@ -1465,21 +1509,30 @@ function showUsage(view, session) {
 }
 el("usage-close").onclick = () => el("usage-dialog").close();
 
-async function changeCutoff(action, limits = {}) {
-  const view = inspectedUsage, session = inspectedSession;
-  if (!cutoffControls || cutoffPending || !view?.cutoff || view.cutoff.dead || session !== selected) return;
-  displayError("cutoff-error", null);
-  cutoffPending = view;
-  updateUsageDetails(view);
+async function changeCutoff(action, limits = {}, view = inspectedUsage, session = inspectedSession) {
+  if (!cutoffControls || !view?.cutoff || cutoffPending.has(view) || view.cutoff.dead || session !== selected) return;
+  const dialogOpen = () => inspectedUsage === view && el("usage-dialog").open;
+  view.cutoffError.hidden = true;
+  cutoffPending.add(view);
+  updateResumeButton(view);
+  if (dialogOpen()) {
+    displayError("cutoff-error", null);
+    updateUsageDetails(view);
+  }
   try {
     await invoke("cutoff", { host: session.host, session: session.id, pane: view.pane.id,
       input: { action, ...limits } });
     await refresh();
   } catch (error) {
-    if (inspectedUsage === view) displayError("cutoff-error", error);
+    if (dialogOpen()) displayError("cutoff-error", error);
+    else if (!view.frozenNotice.hidden) {
+      view.cutoffError.textContent = error.message ?? String(error);
+      view.cutoffError.hidden = false;
+    } else if (session === selected) notice(error);
   } finally {
-    cutoffPending = undefined;
-    if (inspectedUsage) updateUsageDetails(inspectedUsage);
+    cutoffPending.delete(view);
+    updateResumeButton(view);
+    if (dialogOpen()) updateUsageDetails(view);
   }
 }
 el("cutoff-freeze").onclick = () => changeCutoff("freeze");

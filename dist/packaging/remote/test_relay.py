@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 import re
 import secrets
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -139,6 +140,28 @@ class RelayTest(unittest.TestCase):
         with self.assertRaises(HTTPError) as expired:
             self.request("snapshot", session=alpha)
         self.assertEqual(expired.exception.code, 404)
+
+    def test_running_agent_under_a_shell_is_available_to_mobile(self):
+        session = next(record["id"] for record in self.request("sessions")["sessions"]
+                       if record["name"] == "mercury-alpha")
+        agent = self.root / "claude"
+        shutil.copy2(shutil.which("sleep"), agent)
+        self.tmux("respawn-pane", "-k", "-t", self.first, "bash --noprofile --norc")
+
+        def snapshot():
+            return next(pane for pane in self.request("snapshot", session=session, pane=self.first)["panes"]
+                        if pane["id"] == self.first)
+
+        self.assertEqual(snapshot()["status"], "Shell")
+        command = shlex.join(["bash", "-c", f"{shlex.quote(str(agent))} 20; true"])
+        self.tmux("respawn-pane", "-k", "-t", self.first, command)
+        for _ in range(20):
+            pane = snapshot()
+            if pane["status"] == "Running":
+                break
+            time.sleep(.05)
+        self.assertEqual((pane["status"], pane["command"]), ("Running", "claude"))
+        self.assertEqual(self.tmux("display-message", "-p", "-t", self.first, "#{pane_current_command}"), "bash")
 
     def test_status_task_recipient_uses_single_mode_agent(self):
         team = self.collab / "state" / "team.json"

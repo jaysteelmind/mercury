@@ -124,6 +124,8 @@ main, #workspace { flex: 1; min-height: 0; display: flex; flex-direction: column
 .pane-frozen-message { display: flex; flex-direction: column; gap: 2px; }
 .pane-frozen-message strong { font: 800 clamp(23px, 3vw, 34px)/1.1 var(--system-font); }
 .pane-frozen-message span { font-size: 12px; }
+.pane-frozen-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.pane-frozen-error { flex-basis: 100%; font-size: 13px; }
 .usage-bar {
   display: flex; align-items: center; gap: 8px; flex-shrink: 0;
   background: var(--panel); border: 1px solid var(--line); border-radius: 6px; color: var(--muted);

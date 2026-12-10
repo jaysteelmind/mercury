@@ -32,6 +32,7 @@ SEPARATOR = "\t"
 AGENTS = ("symi", "claude-code", "codex")
 ROLES = (*AGENTS, "mercury-panel", "mercury-live")
 SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "login"}
+AGENT_PROCESSES = {"claude-code": {"claude", "claude-code"}, "codex": {"codex"}, "symi": {"symi"}}
 KEYS = {
     "Enter", "Escape", "Tab", "BTab", "BSpace", "DC", "Home", "End", "PPage", "NPage",
     "Up", "Down", "Left", "Right", "Space",
@@ -78,6 +79,53 @@ def read_assignment(collab, roles):
             except (OSError, RelayError, ValueError, AttributeError, TypeError):
                 pass
     return assignment_from_record({}, roles)
+
+
+def report_wrapped_agents(panes):
+    wrapped = [pane for pane in panes if pane["status"] == "Shell" and pane["role"] in AGENT_PROCESSES]
+    if not wrapped:
+        return
+    try:
+        rows = subprocess.check_output(["ps", "-eo", "pid=,ppid=,pgid=,tpgid=,stat=,comm="],
+                                       text=True, timeout=2, stderr=subprocess.DEVNULL).splitlines()
+    except (OSError, subprocess.SubprocessError):
+        return
+    children = {}
+    for row in rows:
+        fields = row.split(maxsplit=5)
+        if len(fields) == 6:
+            pid, parent, group, foreground, state, command = fields
+            children.setdefault(parent, []).append((pid, group == foreground and foreground != "-1",
+                                                    state, command))
+    for pane in wrapped:
+        descendants = children.get(pane["pid"], []).copy()
+        for pid, foreground, state, command in descendants:
+            descendants.extend(children.get(pid, ()))
+            if not foreground or state.startswith(("Z", "T", "t")):
+                continue
+            match = command in AGENT_PROCESSES[pane["role"]]
+            if pane["role"] == "symi" and command in {"node", "bun"}:
+                try:
+                    with Path("/proc", pid, "cmdline").open("rb") as process:
+                        args = process.read(4096).split(b"\0", 2)
+                    match = len(args) == 3 and args[1].rsplit(b"/", 1)[-1] == b"symi.mjs"
+                except OSError:
+                    continue
+            if match:
+                pane.update(status="Running", command=command)
+                break
+
+
+def coordinator_paused(collab):
+    try:
+        with open_asset(Path(collab), ["state", "live", "mercury-live.pid"], False) as descriptor:
+            pid = os.read(descriptor, 32).decode("ascii").strip()
+        if not pid.isdecimal():
+            return False
+        with Path("/proc", pid, "status").open() as status:
+            return any(re.match(r"^State:\s+[Tt]\b", line) for line in status)
+    except (OSError, RelayError, UnicodeError):
+        return False
 
 
 class Mercury:
@@ -244,6 +292,7 @@ class Mercury:
         views = self.panes(session)
         if pane_id and not any(pane["id"] == pane_id for pane in views):
             raise RelayError(404, "Pane is no longer available")
+        report_wrapped_agents(views)
         history_panes = set(reflow.split(","))
         for pane in views:
             if not pane_id or pane_id == pane["id"]:
@@ -457,6 +506,9 @@ class Mercury:
             raise RelayError(409, "Mercury dashboard state is unavailable for this project")
         fields = ("name", "repo", "task", "stage", "next", "checks", "review", "delivery", "attention", "coordinator", "agents", "git")
         result = {field: record[field] for field in fields if field in record}
+        if (result.get("coordinator") or {}).get("label") == "RUNNING" and coordinator_paused(arguments[0]):
+            result["coordinator"] = {"label": "PAUSED", "tone": "amber",
+                                     "detail": "Team settings can be saved. Automatic handoffs are paused."}
         roles = {pane["role"] for pane in panes}
         team = read_assignment(arguments[0], roles)
         if team["revision"] is None:
