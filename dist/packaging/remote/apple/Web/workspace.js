@@ -1,6 +1,6 @@
 "use strict";
 
-if (["ios", "vision"].includes(window.mercuryPlatform)) {
+if (["ios", "ipad", "vision"].includes(window.mercuryPlatform)) {
   document.documentElement.dataset.platform = window.mercuryPlatform;
 }
 
@@ -62,13 +62,15 @@ document.querySelectorAll("[data-icon]").forEach(node => node.append(symbol(node
 const agent = role => roleLabels[role] ?? roleLabels.terminal;
 const shortHost = host => new URL(host).hostname.split(".")[0];
 const ios = () => document.documentElement.dataset.platform === "ios";
+const ipad = () => document.documentElement.dataset.platform === "ipad";
 const spatial = () => document.documentElement.dataset.platform === "vision";
-const singlePane = () => ios() || spatial();
+const singlePane = () => ios() || spatial() || (ipad() && display.tabletLayout === "single");
+if (ios() || ipad()) document.querySelector(".session-bar").append(el("open-review"));
 const hostState = new Map();
 const paneNodes = new Map();
 const preferences = new Map();
 let selected, activePane, metadata, layoutSignature, assetPath = "", assetsOpen = false;
-let detachedPanel, reviewLocation;
+let detachedPanel, reviewLocation, controlLocation;
 let display = { mode: "conversation", font: "", fontSize: spatial() ? 17 : 14, revision: -1 };
 let cutoffControls = false;
 let scanRunning = false, snapshotRunning = false, pendingSnapshot = false, fileTicket = 0;
@@ -100,7 +102,7 @@ async function syncHosts() {
   for (const address of hostState.keys()) if (!addresses.has(address)) hostState.delete(address);
 }
 async function scan() {
-  if (detachedPanel || reviewLocation || scanRunning || document.hidden) return;
+  if (detachedPanel || reviewLocation || controlLocation || scanRunning || document.hidden) return;
   scanRunning = true;
   try {
     await syncHosts();
@@ -135,7 +137,7 @@ function renderHosts() {
     const text = create("div");
     text.append(create("strong", "", new URL(host).host), create("small", "", model.status));
     row.append(symbol("server"), text);
-    if (!singlePane()) row.append(button("VS Code SSH host for " + shortHost(host), "code", () => showSSHSettings(host)));
+    if (!ios() && !ipad() && !spatial()) row.append(button("VS Code SSH host for " + shortHost(host), "code", () => showSSHSettings(host)));
     row.append(
       button("Remove " + shortHost(host), "close", async () => {
         try {
@@ -237,7 +239,7 @@ function selectSession(session) {
   el("code-files-picker").hidden = true;
   el("code-files-picker").open = false;
   el("open-review").hidden = true;
-  el("arrange-panes").hidden = true;
+  el("spatial-tools").hidden = true;
   el("lead").replaceChildren();
   el("agents").replaceChildren();
   notice(null);
@@ -369,7 +371,8 @@ function panelAddress(pane, session = selected) {
   return { host: session.host, session: session.id, name: session.name, pane: pane.id };
 }
 function openSpatialPane(pane, session = selected) {
-  const scene = ["mercury-panel", "mercury-live"].includes(pane.role) ? "monitor" : "agent";
+  const scene = pane.role === "mercury-live" ? "feed" : pane.role === "mercury-panel" ? "monitor" :
+    pane.role === metadata?.lead ? "lead" : "agent";
   return invoke("openSpatialWindow", { ...panelAddress(pane, session), scene });
 }
 function paneState(view) {
@@ -501,7 +504,9 @@ function drawPanes(panes) {
   }
   if (singlePane()) {
     el("panels").replaceChildren(...panes.map(pane => {
-      const [label, icon] = agent(pane.role);
+      const [name, icon] = agent(pane.role);
+      const label = ipad() && pane.role === metadata.lead ? "Lead · " + name :
+        ipad() && pane.role === metadata.team?.reviewer ? "Review · " + name : name;
       const tab = button(label, icon, () => setActive(pane.id), "tab");
       tab.append(create("span", "", label));
       tab.dataset.pane = pane.id;
@@ -785,7 +790,7 @@ function makePane(pane) {
   const dashboardView = dashboard ? makeDashboard(session) : undefined;
   const readOnly = mobile || (spatial() && icon !== "agent" && pane.role !== "terminal");
   const panel = create("section", "pane");
-  if (singlePane()) panel.dataset.pane = pane.id;
+  panel.dataset.pane = pane.id;
   const header = create("header", "pane-head");
   const name = create("div", "pane-name");
   name.append(symbol(icon), create("strong", "", label));
@@ -918,6 +923,11 @@ function makePane(pane) {
     panel.append(header, screen, transcript);
     if (icon === "agent") panel.append(composer);
     if (dashboard) panel.append(keys);
+  } else if (ipad()) {
+    header.append(copyArea);
+    panel.append(header, screen, transcript);
+    if (icon === "agent") panel.append(composer);
+    if (dashboard) panel.append(keys);
   } else if (spatial()) {
     if (!detachedPanel) {
       header.append(button("Open " + label + " in a window", "detach", () => openSpatialPane(pane, session).catch(notice)));
@@ -990,9 +1000,16 @@ function renderWorkspace(snapshot) {
   const taskRole = snapshot.taskAgent === undefined ? lead : snapshot.taskAgent;
   const taskPane = snapshot.panes.find(pane => pane.role === taskRole && !pane.dead);
   metadata = { ...snapshot, panes, taskPane };
-  el("open-code").hidden = singlePane();
-  el("open-review").hidden = !spatial() || !!detachedPanel || !snapshot.projectPath;
-  el("arrange-panes").hidden = !spatial() || !!detachedPanel || panes.length < 2;
+  el("open-code").hidden = ios() || ipad() || spatial();
+  el("open-review").hidden = !!detachedPanel || !snapshot.projectPath;
+  el("tablet-layout").hidden = !ipad();
+  el("spatial-tools").hidden = !spatial() || !!detachedPanel || !panes.length;
+  el("controls-open").hidden = !!controlLocation;
+  el("review-show-last").hidden = !controlLocation;
+  el("controls-task").hidden = el("controls-stop").hidden = !controlLocation;
+  el("controls-task").disabled = !taskPane || isFrozen(taskPane);
+  el("controls-stop").disabled = !taskPane || isFrozen(taskPane);
+  if (controlLocation) return;
   const signature = JSON.stringify(panes.map(pane => [pane.id, pane.role, pane.top, pane.left]));
   if (signature !== layoutSignature) {
     layoutSignature = signature;
@@ -1482,10 +1499,14 @@ function syncDisplayControls() {
     control.setAttribute("aria-pressed", String(control.dataset.mode === display.mode));
   }
   for (const view of paneNodes.values()) if (view.usageButton) renderUsage(view);
+  el("tablet-grid").setAttribute("aria-pressed", String(display.tabletLayout !== "single"));
+  el("tablet-single").setAttribute("aria-pressed", String(display.tabletLayout === "single"));
+  el("review-glass").setAttribute("aria-pressed", String(!!display.reviewGlass));
 }
 window.mercuryDisplayChanged = settings => {
   if (settings.revision <= display.revision) return;
   const changingMode = display.mode !== settings.mode;
+  const changingLayout = ipad() && (display.tabletLayout === "single") !== (settings.tabletLayout === "single");
   const following = [];
   if (!changingMode) {
     for (const pane of paneNodes.values()) {
@@ -1498,11 +1519,17 @@ window.mercuryDisplayChanged = settings => {
   display = settings;
   const root = document.documentElement;
   root.dataset.outputMode = display.mode;
+  root.toggleAttribute("data-tablet-single", ipad() && display.tabletLayout === "single");
+  root.toggleAttribute("data-review-glass", spatial() && !!display.reviewGlass);
   if (display.font) root.style.setProperty("--chosen-font", JSON.stringify(display.font));
   else root.style.removeProperty("--chosen-font");
   root.style.setProperty("--pane-size", display.fontSize + "px");
   if (changingMode) {
     for (const pane of paneNodes.values()) updatePaneMode(pane);
+  }
+  if (changingLayout && metadata) {
+    arrangePanes();
+    refresh();
   }
   for (const output of following) output.scrollTop = output.scrollHeight;
   syncDisplayControls();
@@ -1528,12 +1555,15 @@ async function setDisplay(setting, value) {
     window.mercuryDisplayChanged(await invoke("setDisplay", { setting, value }));
   } catch (error) {
     syncDisplayControls();
-    if (setting === "mode") notice(error);
+    if (setting === "mode" || setting === "tabletLayout") notice(error);
+    else if (setting === "reviewGlass") displayError("review-status", error);
     else displayError("font-error", error);
   }
 }
 el("font-face").onchange = event => setDisplay("font", event.target.value);
 sizeSelect.onchange = event => setDisplay("fontSize", Number(event.target.value));
+el("tablet-grid").onclick = () => setDisplay("tabletLayout", "grid");
+el("tablet-single").onclick = () => setDisplay("tabletLayout", "single");
 async function openCodeReview(path) {
   if (!selected || !metadata) return;
   const session = selected, control = el("open-code");
@@ -1572,81 +1602,199 @@ async function openCodeReview(path) {
   } finally { control.disabled = false; }
 }
 el("open-code").onclick = () => openCodeReview("");
-el("open-review").onclick = () => {
+const changeLabels = { A: "Added", D: "Deleted", M: "Modified", T: "Type changed", "?": "New" };
+const changeQuery = location => ({ ...location, base: "parent" });
+const changeOptions = files => files.map(file =>
+  new Option((changeLabels[file.status] ?? "Changed") + " · " + file.path, file.path));
+let changesLocation;
+el("open-review").onclick = async () => {
   if (!selected) return;
   const { host, id: session, name } = selected;
-  invoke("openSpatialWindow", { host, session, name, scene: "review" }).catch(notice);
+  const location = changesLocation = { host, session, name };
+  const dialog = el("changes-dialog"), files = el("changes-path"), show = el("changes-show");
+  files.replaceChildren();
+  files.disabled = show.disabled = true;
+  el("changes-base").textContent = "";
+  displayError("changes-status", "Loading changed files…");
+  dialog.showModal();
+  try {
+    const result = await invoke("changes", changeQuery(location));
+    if (changesLocation !== location || !dialog.open) return;
+    files.replaceChildren(...changeOptions(result.files));
+    if (result.files.length) files.selectedIndex = 0;
+    files.disabled = show.disabled = !result.files.length;
+    el("changes-base").textContent = (result.base ?? "Git HEAD") + " · " + result.files.length +
+      (result.truncated ? "+" : "") + " changed files";
+    displayError("changes-status", result.files.length ? null : "No changed files.");
+  } catch (error) {
+    if (changesLocation === location) displayError("changes-status", error);
+  }
 };
+el("changes-close").onclick = () => el("changes-dialog").close();
+el("changes-form").onsubmit = async event => {
+  event.preventDefault();
+  const path = el("changes-path").value;
+  if (!changesLocation || !path) return;
+  try {
+    await invoke("openReview", { ...changesLocation, path });
+    el("changes-dialog").close();
+  } catch (error) { displayError("changes-status", error); }
+};
+
+function spatialOrder() {
+  const { panes, lead, preferred } = metadata;
+  const agents = panes.filter(pane => agent(pane.role)[1] === "agent");
+  const focus = agents.find(pane => pane.role === (lead || preferred)) ?? agents[0];
+  return [focus, ...agents.filter(pane => pane !== focus), ...panes.filter(pane => !agents.includes(pane))]
+    .filter(Boolean);
+}
+
 el("arrange-panes").onclick = async () => {
   if (!selected || !metadata) return;
   const session = selected;
-  const { panes, preferred, lead } = metadata;
-  const agents = panes.filter(pane => agent(pane.role)[1] === "agent");
-  const focus = agents.find(pane => pane.role === (preferred || lead)) ?? agents[0];
-  const reviewer = agents.find(pane => pane !== focus);
-  const status = panes.find(pane => pane.role === "mercury-panel");
-  if (focus) setActive(focus.id);
   try {
-    await Promise.all([reviewer, status].filter(Boolean).map(pane => openSpatialPane(pane, session)));
+    for (const pane of spatialOrder()) await openSpatialPane(pane, session);
   } catch (error) { notice(error); }
+};
+el("controls-open").onclick = () => {
+  if (!selected) return;
+  const { host, id: session, name } = selected;
+  invoke("openSpatialWindow", { host, session, name, scene: "controls" }).catch(notice);
+};
+el("arc-open").onclick = () => {
+  if (!selected || !metadata) return;
+  const { host, id: session, name } = selected;
+  const panes = spatialOrder().slice(0, 4).map(pane => pane.id);
+  invoke("showArc", { host, session, name, panes }).catch(notice);
+};
+el("review-hide").onclick = () => {
+  if (selected) invoke("hideReviews", { host: selected.host }).catch(notice);
+};
+el("review-show-last").onclick = async () => {
+  if (!selected) return;
+  try {
+    if (!await invoke("showLastReview", { host: selected.host, session: selected.id })) el("open-review").click();
+  } catch (error) { notice(error); }
+};
+el("controls-task").onclick = () => { if (selected) taskPrompt(selected); };
+el("controls-stop").onclick = () => {
+  if (selected && metadata?.taskPane) {
+    const { id, role } = metadata.taskPane;
+    stopPane(id, role, selected).catch(notice);
+  }
 };
 
 let reviewRequest = 0, moreChanges = false;
 const fileSelect = el("review-path");
 const diffOutput = el("review-output");
+const diffLines = el("review-lines");
 const diffLimit = 4000;
-const changeLabels = { A: "Added", D: "Deleted", M: "Modified", T: "Type changed", "?": "New" };
+
+function sideBySide(diff) {
+  const view = document.createDocumentFragment();
+  let left = [], right = [], before, after, columns = 0;
+  function cell(entry, style = "") {
+    const item = create("div", "diff-cell " + (entry ? style : "diff-empty"));
+    if (entry) {
+      columns = Math.max(columns, entry[1].replace(/\t/g, "    ").length);
+      item.append(create("span", "diff-line-number", String(entry[0])),
+        create("code", "diff-code", entry[1] || "\u00a0"));
+    }
+    return item;
+  }
+  function row(original, changed, oldStyle, newStyle) {
+    const element = create("div", "diff-row");
+    element.append(cell(original, oldStyle), cell(changed, newStyle));
+    view.append(element);
+  }
+  function flush() {
+    for (let i = 0; i < Math.max(left.length, right.length); i++) {
+      row(left[i], right[i], "diff-delete", "diff-add");
+    }
+    left = [];
+    right = [];
+  }
+  const lines = diff.replace(/\n$/, "").split("\n");
+  for (const line of lines.slice(0, diffLimit)) {
+    const match = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    if (match) {
+      flush();
+      before = Number(match[1]);
+      after = Number(match[2]);
+      view.append(create("div", "diff-heading", line));
+    } else if (before !== undefined) {
+      const text = line.slice(1);
+      if (line.startsWith("-")) left.push([before++, text]);
+      else if (line.startsWith("+")) right.push([after++, text]);
+      else if (line.startsWith(" ")) {
+        flush();
+        row([before++, text], [after++, text]);
+      } else if (line.startsWith("\\")) {
+        flush();
+        view.append(create("div", "diff-heading", line.slice(2)));
+      }
+    }
+  }
+  flush();
+  return { view, width: Math.min(columns + 10, 8192) * 2, truncated: lines.length > diffLimit };
+}
+
 async function showDiff() {
   const ticket = ++reviewRequest;
   const path = fileSelect.value;
-  diffOutput.replaceChildren();
+  diffLines.replaceChildren();
   if (!path) return;
   displayError("review-status", "Loading diff…");
   try {
-    const { diff, truncated } = await invoke("changes", { ...reviewLocation, path });
+    const { diff, truncated, base } = await invoke("changes", changeQuery({ ...reviewLocation, path }));
     if (ticket !== reviewRequest) return;
-    const lines = diff.replace(/\n$/, "").split("\n");
-    const view = document.createDocumentFragment();
-    for (const line of lines.slice(0, diffLimit)) {
-      const style = line.startsWith("+++ ") || line.startsWith("--- ") || line.startsWith("@@ ") ? "diff-heading" :
-        line.startsWith("+") ? "diff-add" : line.startsWith("-") ? "diff-delete" : "";
-      view.append(create("span", style, line));
-    }
-    diffOutput.replaceChildren(view);
+    const result = sideBySide(diff ?? "");
+    const hasText = result.view.childNodes.length > 0;
+    diffLines.replaceChildren(result.view);
+    diffOutput.style.setProperty("--diff-width", result.width + "ch");
+    el("review-base").textContent = base ?? "Git HEAD";
+    if (spatial()) invoke("rememberReviewPath", { host: reviewLocation.host, path }).catch(() => {});
     diffOutput.scrollTop = diffOutput.scrollLeft = 0;
-    displayError("review-status", truncated || lines.length > diffLimit ? "Showing part of this diff." :
-      moreChanges ? "Showing the first 500 changed files." : diff ? null : "No text changes in this file.");
+    displayError("review-status", truncated || result.truncated ? "Showing part of this diff." :
+      !hasText ? (/^Binary/m.test(diff ?? "") ? "This file has no text preview." : "No text changes in this file.") :
+        moreChanges ? "Showing the first 500 changed files." : null);
   } catch (error) {
     if (ticket === reviewRequest) displayError("review-status", error);
   }
 }
 async function refreshReview() {
   const ticket = ++reviewRequest;
-  const previous = fileSelect.value;
+  const previous = fileSelect.value || reviewLocation.path;
   fileSelect.disabled = true;
   el("review-refresh").disabled = true;
   displayError("review-status", "Loading changes…");
   try {
-    const { files, truncated } = await invoke("changes", reviewLocation);
+    const { files, truncated, base } = await invoke("changes", changeQuery({
+      host: reviewLocation.host, session: reviewLocation.session,
+    }));
     if (ticket !== reviewRequest) return;
     moreChanges = truncated;
-    fileSelect.replaceChildren(...files.map(file =>
-      new Option((changeLabels[file.status] ?? "Changed") + " · " + file.path, file.path)));
+    el("review-base").textContent = base ?? "Git HEAD";
+    fileSelect.replaceChildren(...changeOptions(files));
     if (files.some(file => file.path === previous)) fileSelect.value = previous;
     fileSelect.disabled = !files.length;
     if (files.length) await showDiff();
     else {
-      diffOutput.replaceChildren();
-      displayError("review-status", "No working tree changes against Git HEAD.");
+      diffLines.replaceChildren();
+      displayError("review-status", "No changed files against " + (base ?? "Git HEAD") + ".");
     }
   } catch (error) {
     if (ticket !== reviewRequest) return;
-    diffOutput.replaceChildren();
+    diffLines.replaceChildren();
     displayError("review-status", error);
   } finally { el("review-refresh").disabled = false; }
 }
 fileSelect.onchange = showDiff;
 el("review-refresh").onclick = refreshReview;
+el("review-close").onclick = () => invoke("closeReview")
+  .catch(error => displayError("review-status", error));
+el("review-glass").onclick = () => setDisplay("reviewGlass", !display.reviewGlass);
+el("review-wrap").onchange = event => diffOutput.toggleAttribute("data-wrap", event.target.checked);
 
 const sessionPicker = el("session-picker");
 document.addEventListener("pointerdown", event => {
@@ -1681,13 +1829,25 @@ async function start() {
     const settings = await invoke("workspaceSettings");
     cutoffControls = settings.cutoffControls === true;
     window.mercuryDisplayChanged(settings.display);
-    if (spatial() && settings.review) {
+    if (settings.review) {
       reviewLocation = settings.review;
       document.documentElement.dataset.review = "true";
       el("review-session").textContent = shortHost(reviewLocation.host) + " / " + reviewLocation.name;
       el("empty").hidden = true;
       el("review").hidden = false;
+      el("review-glass").hidden = !spatial();
+      el("review-wrap").checked = ios() || ipad();
+      diffOutput.toggleAttribute("data-wrap", el("review-wrap").checked);
       await refreshReview();
+      return;
+    }
+    if (settings.controls) {
+      controlLocation = settings.controls;
+      const { host, session, name } = controlLocation;
+      document.documentElement.dataset.controls = "true";
+      selectSession({ host, id: session, name, key: host + "|" + session });
+      el("workspace").hidden = false;
+      el("empty").hidden = true;
       return;
     }
     if (settings.pane) {
@@ -1695,6 +1855,7 @@ async function start() {
       const { host, session, name, pane } = detachedPanel;
       const key = host + "|" + session;
       document.documentElement.dataset.detached = "true";
+      if (settings.arcPanel) document.documentElement.dataset.arcPanel = "true";
       pref(key).paneState.set(pane, settings.state);
       selectSession({ host, id: session, name, key });
       el("workspace").hidden = false;

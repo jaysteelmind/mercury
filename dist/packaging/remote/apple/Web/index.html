@@ -24,7 +24,7 @@
         <summary class="button" title="Changed files" aria-label="Changed files"><span data-icon="file"></span><span>Changes</span></summary>
         <nav id="code-files" class="session-tabs" aria-label="Files changed against the parent repository"></nav>
       </details>
-      <button id="open-review" type="button" class="button" title="Review working tree changes" aria-label="Code Review" hidden><span data-icon="code"></span><span>Code Review</span></button>
+      <button id="open-review" type="button" class="button" title="Code changes" aria-label="Code Changes" hidden><span data-icon="code"></span><span>Code Changes</span></button>
       <button id="assets-toggle" type="button" class="button" aria-expanded="false" title="Session assets"><span data-icon="folder"></span><span>Assets</span></button>
       <button id="hosts-toggle" type="button" class="button accent" title="Manage Mercury hosts"><span data-icon="server"></span><span>Hosts</span></button>
     </div>
@@ -40,7 +40,19 @@
       <div class="session-bar">
         <div class="session-identity"><span data-icon="terminal"></span><strong id="project"></strong><span id="host"></span></div>
         <div class="session-details"><span id="agents"></span><span id="lead"></span></div>
-        <button id="arrange-panes" type="button" class="button" hidden><span data-icon="panel"></span>Arrange panes</button>
+        <div id="tablet-layout" class="mode-toggle" role="group" aria-label="iPad pane layout" hidden>
+          <button id="tablet-grid" type="button" class="button" aria-pressed="true">4 panes</button>
+          <button id="tablet-single" type="button" class="button" aria-pressed="false">Single pane</button>
+        </div>
+        <div id="spatial-tools" class="spatial-tools" hidden>
+          <button id="arrange-panes" type="button" class="button"><span data-icon="panel"></span>Open pane windows</button>
+          <button id="arc-open" type="button" class="button">Curved workspace</button>
+          <button id="controls-open" type="button" class="button">Control bar</button>
+          <button id="review-show-last" type="button" class="button" hidden>Show last diff</button>
+          <button id="review-hide" type="button" class="button">Hide diff</button>
+          <button id="controls-task" type="button" class="button" hidden>New task</button>
+          <button id="controls-stop" type="button" class="button" hidden>Stop active agent</button>
+        </div>
       </div>
       <nav id="panels" class="panel-tabs" aria-label="Mercury panels" role="tablist"></nav>
       <div class="work-area">
@@ -58,17 +70,35 @@
     </section>
     <section id="review" aria-label="Code Review" hidden>
       <header class="review-head">
-        <div><h1>Code Review</h1><p id="review-session"></p></div>
+        <div><h1>Code Changes</h1><p id="review-session"></p></div>
+        <button id="review-glass" type="button" class="button" aria-pressed="false" hidden>Transparent</button>
         <button id="review-refresh" type="button" class="button"><span data-icon="refresh"></span>Refresh</button>
+        <button id="review-close" type="button" class="icon-button" aria-label="Close diff"><span data-icon="close"></span></button>
       </header>
       <div class="review-files">
         <label for="review-path">Changed file</label>
         <select id="review-path" disabled></select>
+        <label class="review-wrap"><input id="review-wrap" type="checkbox"> Wrap</label>
       </div>
       <p id="review-status" class="review-status" role="status" hidden></p>
-      <pre id="review-output" class="review-diff" tabindex="0" aria-label="Working tree diff against Git HEAD"></pre>
+      <div id="review-output" class="review-diff" tabindex="0" aria-label="Read-only side-by-side comparison">
+        <div class="diff-columns" aria-hidden="true"><span id="review-base">Before</span><span>Session files</span></div>
+        <div id="review-lines"></div>
+      </div>
     </section>
   </main>
+  <dialog id="changes-dialog" aria-labelledby="changes-title">
+    <div class="dialog-head">
+      <div><h1 id="changes-title">Code Changes</h1><p id="changes-base"></p></div>
+      <button id="changes-close" type="button" class="icon-button" aria-label="Close code changes"><span data-icon="close"></span></button>
+    </div>
+    <form id="changes-form">
+      <label for="changes-path">Files to review</label>
+      <select id="changes-path" size="7" disabled></select>
+      <p id="changes-status" role="status" hidden></p>
+      <button id="changes-show" class="button accent" type="submit" disabled>Show Diff</button>
+    </form>
+  </dialog>
   <dialog id="font-dialog" aria-labelledby="font-title">
     <div class="dialog-head"><div><h1 id="font-title">Display</h1><p>These settings apply to all panes and windows.</p></div>
       <button id="font-close" type="button" class="icon-button" aria-label="Close display settings"><span data-icon="close"></span></button>

@@ -249,6 +249,7 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(changes[new.name], "?")
         self.assertIn("-print('original')\n+print('updated')", self.request("changes", session=session, path=tracked.name)["diff"])
         self.assertIn("+answer = 42", self.request("changes", session=session, path=new.name)["diff"])
+        self.assertEqual(self.request("changes", session=session, base="parent")["base"], "Git HEAD")
         for invalid in ("../token", outside.name, ".git/config"):
             with self.assertRaises(HTTPError) as error:
                 self.request("changes", session=session, path=invalid)
@@ -302,6 +303,17 @@ class RelayTest(unittest.TestCase):
         code.write_text("value = 'mercury commit plus live edits'\n")
         now = time.time()
         os.utime(code, (now + 1, now + 1))
+        changes = self.request("changes", session=session, base="parent")
+        self.assertEqual(changes["base"], "upstream/main")
+        self.assertEqual({row["path"]: row["status"] for row in changes["files"]},
+                         {code.name: "M", deleted.name: "D", untracked.name: "?"})
+        comparison = self.request("changes", session=session, base="parent", path=code.name)
+        self.assertIn("-value = 'parent'\n+value = 'mercury commit plus live edits'\n", comparison["diff"])
+        deleted_comparison = self.request("changes", session=session, base="parent", path=deleted.name)
+        self.assertIn("-value = 'obsolete'", deleted_comparison["diff"])
+        untracked.write_text("print('new file')")
+        new_comparison = self.request("changes", session=session, base="parent", path=untracked.name)
+        self.assertTrue(new_comparison["diff"].endswith("+print('new file')\n\\ No newline at end of file\n"))
         result = self.request("review", session=session, input={})
         self.assertEqual(result["project"], str(repo))
         self.assertEqual(result["parent"], "upstream/main")

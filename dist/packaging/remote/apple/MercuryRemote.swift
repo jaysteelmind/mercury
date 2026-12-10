@@ -10,6 +10,10 @@ import UIKit
 #endif
 import SwiftUI
 import WebKit
+#if os(visionOS)
+import RealityKit
+import simd
+#endif
 
 @main
 struct MercuryRemoteApp: App {
@@ -19,6 +23,16 @@ struct MercuryRemoteApp: App {
             WorkspaceView()
         }
         .defaultSize(width: 930, height: 690)
+        WindowGroup("Mercury Lead", id: "lead", for: PanelLocation.self) { $location in
+            SpatialMercuryWindow(location: location)
+        }
+        .defaultSize(width: 720, height: 620)
+        .defaultWindowPlacement { _, context in
+            guard let workspace = context.windows.first(where: { $0.id == "workspace" }) else {
+                return WindowPlacement(nil)
+            }
+            return WindowPlacement(.leading(workspace))
+        }
         WindowGroup("Mercury Agent", id: "agent", for: PanelLocation.self) { $location in
             SpatialMercuryWindow(location: location)
         }
@@ -39,28 +53,159 @@ struct MercuryRemoteApp: App {
             }
             return WindowPlacement(.below(workspace))
         }
+        WindowGroup("Mercury Feed", id: "feed", for: PanelLocation.self) { $location in
+            SpatialMercuryWindow(location: location)
+        }
+        .defaultSize(width: 570, height: 315)
+        .defaultWindowPlacement { _, context in
+            guard let next = context.windows.first(where: { $0.id == "agent" || $0.id == "lead" }) else {
+                return WindowPlacement(nil)
+            }
+            return WindowPlacement(.below(next))
+        }
+        WindowGroup("Mercury Controls", id: "controls", for: PanelLocation.self) { $location in
+            if let location {
+                WorkspaceView(location: location, controlBar: true)
+            }
+        }
+        .defaultSize(width: 810, height: 180)
+        .defaultWindowPlacement { _, _ in WindowPlacement(.utilityPanel) }
         WindowGroup("Mercury Code Review", id: "review", for: PanelLocation.self) { $location in
             SpatialMercuryWindow(location: location)
         }
+        .windowStyle(.plain)
         .defaultSize(width: 900, height: 660)
         .defaultWindowPlacement { _, context in
-            guard let workspace = context.windows.first(where: { $0.id == "workspace" }) else {
+            guard let workspace = context.windows.first(where: { $0.id == "workspace" })
+                    ?? context.windows.first(where: { $0.id == "controls" }) else {
                 return WindowPlacement(nil)
             }
-            return WindowPlacement(.leading(workspace))
+            return WindowPlacement(.above(workspace))
         }
+        ImmersiveSpace(id: "curved-workspace", for: SpatialLayout.self) { $layout in
+            if let layout {
+                CurvedMercuryWorkspace(layout: layout)
+            }
+        }
+        .immersionStyle(selection: .constant(.mixed), in: .mixed)
         #else
         WindowGroup("Mercury Remote") {
             WorkspaceView()
         }
         #if os(macOS)
         .defaultSize(width: 1220, height: 820)
+        WindowGroup("Mercury Code Review", id: "review", for: PanelLocation.self) { $location in
+            if let location { WorkspaceView(location: location) }
+        }
+        .defaultSize(width: 980, height: 680)
         #endif
         #endif
     }
 }
 
 #if os(visionOS)
+private struct SpatialLayout: Codable, Hashable {
+    let panes: [PanelLocation]
+}
+
+private struct ArcPaneAdjustment {
+    var horizontal = 0.0
+    var vertical = 0.0
+    var depth = 0.0
+    var scale = 1.0
+}
+
+private struct CurvedMercuryWorkspace: View {
+    let layout: SpatialLayout
+    @AppStorage("mercury-remote.monitor-radius") private var radius = 2.0
+    @PhysicalMetric(from: .meters) private var panelWidth: CGFloat = 0.74
+    @PhysicalMetric(from: .meters) private var panelHeight: CGFloat = 0.41
+    @Environment(\.dismissImmersiveSpace) private var dismissSpace
+    @State private var adjustments: [String: ArcPaneAdjustment] = [:]
+    @State private var adjustPanes = false
+    @State private var selected = 0
+
+    var body: some View {
+        let monitorRadius = radius
+        let paneAdjustments = adjustments
+        RealityView { _, _ in
+        } update: { content, attachments in
+            for (index, pane) in layout.panes.enumerated() {
+                guard let entity = attachments.entity(for: pane.pane) else { continue }
+                if !content.entities.contains(where: { $0 === entity }) {
+                    content.add(entity)
+                }
+                let offset: Float = index.isMultiple(of: 2) ? -0.42 : 0.42
+                let r = Float(monitorRadius)
+                let angle: Float = monitorRadius >= 6 ? 0 : offset / r
+                let x = angle == 0 ? offset : r * sin(angle)
+                let z: Float = -1.55 + r * (1 - cos(angle))
+                let adjustment = paneAdjustments[pane.pane] ?? ArcPaneAdjustment()
+                entity.position = SIMD3<Float>(x + Float(adjustment.horizontal),
+                    (index < 2 ? 1.52 : 1.02) + Float(adjustment.vertical), z + Float(adjustment.depth))
+                entity.orientation = simd_quatf(angle: -angle, axis: SIMD3<Float>(0, 1, 0))
+                entity.scale = SIMD3<Float>(repeating: Float(adjustment.scale))
+            }
+            if let controls = attachments.entity(for: "arc-controls") {
+                if !content.entities.contains(where: { $0 === controls }) { content.add(controls) }
+                controls.position = SIMD3<Float>(0, adjustPanes ? 0.48 : 0.68, -1.26)
+            }
+        } attachments: {
+            ForEach(layout.panes) { location in
+                Attachment(id: location.pane) {
+                    WorkspaceView(location: location, arcPanel: true)
+                        .frame(width: panelWidth, height: panelHeight)
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                }
+            }
+            Attachment(id: "arc-controls") {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 12) {
+                        Text("Radius")
+                        Slider(value: $radius, in: 0.65...6)
+                            .accessibilityLabel("Monitor radius")
+                            .frame(width: 150)
+                        Text(radius >= 6 ? "Flat" : radius.formatted(.number.precision(.fractionLength(2))) + " m")
+                            .monospacedDigit()
+                            .frame(minWidth: 70)
+                        Button(adjustPanes ? "Done" : "Adjust panes") { adjustPanes.toggle() }
+                        Button("Exit curve") { Task { await dismissSpace() } }
+                    }
+                    if adjustPanes {
+                        let pane = layout.panes[selected].pane
+                        Picker("Pane", selection: $selected) {
+                            ForEach(layout.panes.indices, id: \.self) { index in
+                                Text(["Lead", "Review", "Status", "Live feed"][index]).tag(index)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        adjustmentSlider("Left or right", adjustment(pane, \.horizontal), in: -0.5...0.5)
+                        adjustmentSlider("Up or down", adjustment(pane, \.vertical), in: -0.35...0.5)
+                        adjustmentSlider("Closer or farther", adjustment(pane, \.depth), in: -0.5...0.45)
+                        adjustmentSlider("Size", adjustment(pane, \.scale), in: 0.65...1.35)
+                        Button("Reset selected pane") { adjustments.removeValue(forKey: pane) }
+                    }
+                }
+                .padding(14)
+                .glassBackgroundEffect()
+            }
+        }
+    }
+
+    private func adjustment(_ pane: String, _ key: WritableKeyPath<ArcPaneAdjustment, Double>) -> Binding<Double> {
+        Binding(get: { (adjustments[pane] ?? ArcPaneAdjustment())[keyPath: key] }, set: {
+            adjustments[pane, default: ArcPaneAdjustment()][keyPath: key] = $0
+        })
+    }
+
+    private func adjustmentSlider(_ title: String, _ value: Binding<Double>, in range: ClosedRange<Double>) -> some View {
+        HStack {
+            Text(title).frame(width: 160, alignment: .leading)
+            Slider(value: value, in: range).accessibilityLabel(title)
+        }
+    }
+}
+
 private struct SpatialMercuryWindow: View {
     let location: PanelLocation?
     @Environment(\.openWindow) private var openWindow
@@ -107,19 +252,34 @@ private struct SpatialAssetPreview: View {
 
 @MainActor
 private struct WorkspaceView: View {
-    #if os(visionOS)
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismiss) private var dismiss
     @StateObject private var bridge: RemoteBridge
-
-    init(location: PanelLocation? = nil) {
-        _bridge = StateObject(wrappedValue: RemoteBridge(spatialLocation: location))
-    }
-    #else
-    @StateObject private var bridge = RemoteBridge()
+    #if os(iOS)
+    @State private var review: PanelLocation?
     #endif
+    #if os(visionOS)
+    @Environment(\.dismissWindow) private var dismissWindow
+    @Environment(\.openImmersiveSpace) private var openImmersiveSpace
+    #endif
+
+    init(location: PanelLocation? = nil, controlBar: Bool = false, arcPanel: Bool = false) {
+        _bridge = StateObject(wrappedValue: RemoteBridge(location: location, controlBar: controlBar, arcPanel: arcPanel))
+    }
 
     var body: some View {
         WorkspaceWebView(bridge: bridge)
+            .onAppear {
+                bridge.closeReview = { dismiss() }
+                #if os(iOS)
+                bridge.openReview = { review = $0 }
+                #else
+                bridge.openReview = { openWindow(id: "review", value: $0) }
+                #endif
+            }
+        #if os(iOS)
+            .sheet(item: $review) { WorkspaceView(location: $0) }
+        #endif
         #if !os(visionOS)
             .quickLookPreview($bridge.previewURL)
         #endif
@@ -134,9 +294,16 @@ private struct WorkspaceView: View {
                                         set: { if !$0 { bridge.previewURL = nil } })) {
                 if let file = bridge.previewURL { SpatialAssetPreview(file: file) }
             }
-            .onAppear { [openWindow] in
+            .onAppear {
                 bridge.openSpatialWindow = { scene, location in
                     openWindow(id: scene, value: location)
+                }
+                bridge.hideReviews = { dismissWindow(id: "review") }
+                bridge.showArc = { layout in
+                    if case .opened = await openImmersiveSpace(id: "curved-workspace", value: layout) {
+                        return
+                    }
+                    throw RemoteError("The curved workspace could not be opened. Close any other immersive space and try again.")
                 }
             }
         #endif
@@ -182,17 +349,21 @@ private struct CodeReview: Decodable {
 }
 #endif
 
-#if os(macOS) || os(visionOS)
-private struct PanelLocation: Codable, Hashable {
+private struct PanelLocation: Codable, Hashable, Identifiable {
     let host: String
     let session: String
     let name: String
     let pane: String
+    var path: String? = nil
 
     var key: String { host + "|" + session + "|" + pane }
-    var fields: [String: String] { ["host": host, "session": session, "name": name, "pane": pane] }
+    var id: String { key + "|" + (path ?? "") }
+    var fields: [String: String] {
+        var result = ["host": host, "session": session, "name": name, "pane": pane]
+        result["path"] = path
+        return result
+    }
 }
-#endif
 
 #if os(macOS)
 @MainActor
@@ -278,15 +449,24 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
     fileprivate weak var paneWindow: PaneWindow?
     private weak var workspaceView: WKWebView?
     #endif
+    private let location: PanelLocation?
+    private let controlBar: Bool
+    private let arcPanel: Bool
+    var openReview: ((PanelLocation) -> Void)?
+    var closeReview: (() -> Void)?
     #if os(visionOS)
-    private let spatialLocation: PanelLocation?
     var openSpatialWindow: ((String, PanelLocation) -> Void)?
+    var hideReviews: (() -> Void)?
+    var showArc: ((SpatialLayout) async throws -> Void)?
+    private static var lastSpatialReview: [String: PanelLocation] = [:]
+    #endif
 
-    init(spatialLocation: PanelLocation?) {
-        self.spatialLocation = spatialLocation
+    init(location: PanelLocation? = nil, controlBar: Bool = false, arcPanel: Bool = false) {
+        self.location = location
+        self.controlBar = controlBar
+        self.arcPanel = arcPanel
         super.init()
     }
-    #endif
     private static let views = NSHashTable<WKWebView>.weakObjects()
     private static var displayRevision = 0
     private let fontKey = "mercury-remote.font"
@@ -306,6 +486,8 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
             "fontSize": (10...36).contains(savedSize) ? savedSize : standardSize,
             "mode": defaults.string(forKey: modeKey) == "terminal" ? "terminal" : "conversation",
             "revision": Self.displayRevision,
+            "tabletLayout": defaults.string(forKey: "mercury-remote.tablet-layout") ?? "grid",
+            "reviewGlass": defaults.bool(forKey: "mercury-remote.review-glass"),
         ]
     }
 
@@ -344,7 +526,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         #if os(visionOS)
         let platform = "vision"
         #else
-        let platform = "ios"
+        let platform = UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "ios"
         #endif
         config.userContentController.addUserScript(WKUserScript(
             source: "window.mercuryPlatform = '\(platform)'",
@@ -361,6 +543,13 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         #if os(iOS) || os(visionOS)
         view.isOpaque = false
         view.scrollView.bounces = false
+        #if os(visionOS)
+        if location?.pane.isEmpty == true && !controlBar {
+            view.underPageBackgroundColor = .clear
+            view.backgroundColor = .clear
+            view.scrollView.backgroundColor = .clear
+        }
+        #endif
         #endif
         if let entry {
             view.loadFileURL(entry, allowingReadAccessTo: entry.deletingLastPathComponent())
@@ -407,11 +596,10 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
                 settings["detached"] = paneWindows.values.map { $0.location.fields }
             }
             #endif
-            #if os(visionOS)
-            if let spatialLocation {
-                settings[spatialLocation.pane.isEmpty ? "review" : "pane"] = spatialLocation.fields
+            if let location {
+                settings[controlBar ? "controls" : location.pane.isEmpty ? "review" : "pane"] = location.fields
             }
-            #endif
+            settings["arcPanel"] = arcPanel
             return settings
         }
         if action == "fonts" { return fontFamilies() }
@@ -433,6 +621,14 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
                     throw RemoteError("Choose Conversation or Terminal.")
                 }
                 defaults.set(mode, forKey: modeKey)
+            case "tabletLayout":
+                guard let layout = payload["value"] as? String, ["grid", "single"].contains(layout) else {
+                    throw RemoteError("Choose one pane or four panes.")
+                }
+                defaults.set(layout, forKey: "mercury-remote.tablet-layout")
+            case "reviewGlass":
+                guard let glass = payload["value"] as? Bool else { throw RemoteError("Choose a review background.") }
+                defaults.set(glass, forKey: "mercury-remote.review-glass")
             default:
                 throw RemoteError("Unknown display setting.")
             }
@@ -471,7 +667,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         }
         #if os(macOS)
         if action == "pasteText" { return NSPasteboard.general.string(forType: .string) ?? "" }
-        #elseif os(visionOS)
+        #else
         if action == "pasteText" { return UIPasteboard.general.string ?? "" }
         #endif
         if action == "hosts" {
@@ -492,20 +688,66 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
             if !hosts.contains(host) { hosts += [host] }
             return host
         }
+        if action == "closeReview" {
+            closeReview?()
+            return true
+        }
         guard let host = payload["host"] as? String, hosts.contains(host) else {
             throw RemoteError("Add this host before connecting.")
         }
+        if action == "openReview" {
+            guard let openReview, let session = payload["session"] as? String, !session.isEmpty,
+                  let name = payload["name"] as? String, !name.isEmpty,
+                  let path = payload["path"] as? String, !path.isEmpty else {
+                throw RemoteError("Choose a changed file to review.")
+            }
+            let review = PanelLocation(host: host, session: session, name: name, pane: "", path: path)
+            #if os(visionOS)
+            Self.lastSpatialReview[review.key] = review
+            #endif
+            openReview(review)
+            return true
+        }
         #if os(visionOS)
+        if action == "showLastReview" {
+            guard let session = payload["session"] as? String, let openReview,
+                  let review = Self.lastSpatialReview[host + "|" + session + "|"] else { return false }
+            openReview(review)
+            return true
+        }
+        if action == "rememberReviewPath", var review = location, review.pane.isEmpty, !controlBar,
+           let path = payload["path"] as? String, !path.isEmpty {
+            review.path = path
+            Self.lastSpatialReview[review.key] = review
+            return true
+        }
+        if action == "hideReviews" {
+            hideReviews?()
+            return true
+        }
+        if action == "showArc" {
+            guard let showArc, let session = payload["session"] as? String, !session.isEmpty,
+                  let name = payload["name"] as? String, !name.isEmpty,
+                  let panes = payload["panes"] as? [String], (1...4).contains(panes.count),
+                  Set(panes).count == panes.count, panes.allSatisfy({ $0.range(of: #"^%[0-9]+$"#,
+                    options: .regularExpression) != nil }) else {
+                throw RemoteError("Choose a Mercury session to place on the curve.")
+            }
+            try await showArc(SpatialLayout(panes: panes.map {
+                PanelLocation(host: host, session: session, name: name, pane: $0)
+            }))
+            return true
+        }
         if action == "openSpatialWindow" {
-            guard spatialLocation == nil,
+            guard location == nil || controlBar,
                   let openSpatialWindow, let scene = payload["scene"] as? String,
-                  ["agent", "monitor", "review"].contains(scene),
+                  ["lead", "agent", "monitor", "feed", "review", "controls"].contains(scene),
                   let session = payload["session"] as? String, !session.isEmpty,
                   let name = payload["name"] as? String, !name.isEmpty else {
                 throw RemoteError("Choose a window in the Mercury workspace.")
             }
             let pane = payload["pane"] as? String ?? ""
-            guard scene == "review" ? pane.isEmpty :
+            guard ["review", "controls"].contains(scene) ? pane.isEmpty :
                     pane.range(of: #"^%[0-9]+$"#, options: .regularExpression) != nil else {
                 throw RemoteError("This Mercury pane could not be opened.")
             }
@@ -705,7 +947,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         }
         guard var url = URLComponents(string: host) else { throw RemoteError("Invalid host address.") }
         url.path = "/v1/" + route.rawValue
-        url.queryItems = ["session", "pane", "history", "reflow", "path"].compactMap { key in
+        url.queryItems = ["session", "pane", "history", "reflow", "path", "base"].compactMap { key in
             (payload[key] as? String).map { URLQueryItem(name: key, value: $0) }
         }
         url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")

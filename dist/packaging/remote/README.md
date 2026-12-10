@@ -1,6 +1,6 @@
 # Mercury Remote
 
-A standalone app for macOS, iPhone, and Apple Vision Pro. Each Mercury host runs a small Python relay alongside tmux. The Apple apps connect to it over Tailscale HTTPS and list sessions from every saved host.
+A standalone app for macOS, iPhone, iPad, and Apple Vision Pro. Each Mercury host runs a small Python relay alongside tmux. The Apple apps connect to it over Tailscale HTTPS and list sessions from every saved host.
 
 ## Install on a Mac
 
@@ -82,7 +82,7 @@ open ~/Dev/MercuryRemote/MercuryRemote.xcodeproj
 ```
 
 - **Mac.** Select the **Mercury Remote** scheme and **My Mac**, then Run. The built `Mercury Remote.app` can run independently of Xcode.
-- **iPhone.** Add your Apple Account under Xcode Settings → Accounts. In **Signing & Capabilities**, keep automatic signing and pick your Team or Personal Team. Change the bundle identifier if your team cannot register the default. Pair the iPhone, enable Developer Mode when prompted, select the device as the run destination, and Run. A free Personal Team installs directly for private use. Its profiles expire after seven days, so rebuild and run again to renew. [Apple developer account overview](https://developer.apple.com/help/account/basics/about-your-developer-account/) · [Enable Developer Mode](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)
+- **iPhone and iPad.** Add your Apple Account under Xcode Settings → Accounts. In **Signing & Capabilities**, keep automatic signing and pick your Team or Personal Team. Change the bundle identifier if your team cannot register the default. Pair the device, enable Developer Mode when prompted, select it as the run destination, and Run. A free Personal Team installs directly for private use. Its profiles expire after seven days, so rebuild and run again to renew. [Apple developer account overview](https://developer.apple.com/help/account/basics/about-your-developer-account/) · [Enable Developer Mode](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)
 - **Vision Pro.** Use the **Mercury Remote** scheme and choose Apple Vision Pro Simulator or your paired Vision Pro in Xcode. Sign the app with your development team and follow Xcode's Developer Mode prompts for the physical device. [Run on a simulator or device](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices)
 
 Connect the Apple device to the same tailnet as the host before adding it in Mercury Remote.
@@ -105,8 +105,16 @@ For ongoing private production distribution, choose **Private** in App Store Con
 - **Prompt input.** Press Enter to send and Shift–Enter to insert a newline. Stop interrupts the selected pane. From a focused terminal, Shift–Enter opens the prompt editor to compose a multiline command before submitting it.
 - **Mac.** Drag the dividers to adjust the four-panel layout. Click a terminal to direct keyboard input to it. Shift–Escape releases direct keyboard focus. Agent panes show up to 300 lines of tmux scrollback when available. Scroll up to read earlier output and return to the bottom to follow new output.
 - **iPhone.** The app opens one pane at a time, starting with the saved team lead or Symi when present. Tap a tab to check another agent, Status, or Live Feed. Send a command to a running agent from the field at the bottom using **Send** on the keyboard. Use **Stop** to interrupt that agent.
+- **iPad.** Choose **4 panes** for a resizable grid or **Single pane** to switch among Lead, Review, Status, and Live Feed. The layout choice is saved on the device. The iPad also has the asset drawer, copy controls, and support for typing into the selected terminal with a hardware keyboard.
+- **Vision Pro.** **Open pane windows** opens the Mercury panes as independent visionOS windows. Move or resize them with the system window controls. **Control bar** opens a separate console with task, stop, window, and diff controls. **Curved workspace** opens the live panes along an arc in mixed reality. Use **Radius** for anything from a tight curve to flat. **Adjust panes** sets each pane's left/right position, height, depth, and size. [Apple window placement](https://developer.apple.com/documentation/visionos/positioning-and-sizing-windows)
 - **Sessions and status.** Discovery refreshes every four seconds. The selected workspace refreshes on foreground activation and after input, and captures tmux about once a second. Use **Sync live** to redraw attached terminals for that session and return Remote to the latest output. Agent indicators report whether the pane is running a foreground program, at a shell, or exited.
 - **Terminal behavior.** Text reflows to the app's pane width on Mac and iPhone. The relay joins lines wrapped by tmux and preserves explicit line breaks from terminal programs. Fullscreen programs such as Claude can receive wheel and swipe gestures when they enable SGR mouse reporting. On Mac, ⌘V pastes into a focused terminal. The copy button copies selected output or the visible view's full text when there is no selection.
+
+## Review code changes
+
+Choose **Code Changes**, select a file, and click **Show Diff**. The read-only comparison opens in a separate window on Mac and Vision Pro or a sheet on iPhone and iPad. Removed and added lines are highlighted in aligned, scrollable columns. Use the file list to switch files and **Wrap** to fit long lines on smaller screens. On Vision Pro, the window opens above the workspace. Use **Transparent** to see through it, and **Hide diff** or **Show last diff** in the Control Bar to dismiss or reopen it.
+
+The relay compares the committed and uncommitted session work with its common ancestor with the parent branch, using Git directly on the Mercury host. When the repository has no local parent reference, the display labels **Git HEAD** as the base.
 
 ## Edit and review changes in VS Code
 

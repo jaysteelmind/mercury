@@ -722,22 +722,35 @@ class GitReview:
             raise RelayError(413, "This file is too large to preview")
         return data
 
-    def inspect(self, path):
-        files = self.changes()
+    def inspect(self, path, against=""):
+        parent, base = "Git HEAD", self.head
+        if against == "parent":
+            try:
+                parent, base = self.parent_base()
+            except RelayError as error:
+                if error.status != 409:
+                    raise
+        files = self.changes(base)
         if not path:
             entries = [{"path": name, "status": files[name]} for name in sorted(files)[:500]]
-            return {"files": entries, "truncated": len(files) > len(entries)}
+            return {"files": entries, "truncated": len(files) > len(entries), "base": parent}
         if path not in files:
             raise RelayError(404, "This file is no longer in the working tree changes")
         if files[path] == "?":
             data = self.source(path, MAX_DIFF)
             if b"\0" in data:
                 return {"diff": "Binary file", "truncated": False}
-            lines = data.decode("utf-8", "replace").splitlines(keepends=True)
-            diff = "".join(difflib.unified_diff([], lines, fromfile="/dev/null", tofile=f"b/{path}")).encode()
+            content = data.decode("utf-8", "replace")
+            lines = content.splitlines(keepends=True)
+            if lines and not lines[-1].endswith("\n"):
+                lines[-1] += "\n"
+            diff = "".join(difflib.unified_diff([], lines, fromfile="/dev/null", tofile=f"b/{path}"))
+            if lines and not content.endswith("\n"):
+                diff += "\\ No newline at end of file\n"
+            diff = diff.encode()
         else:
-            diff = self.git("diff", *self.diff_flags, self.head, "--", path)
-        return {"diff": diff[:MAX_DIFF].decode("utf-8", "replace"), "truncated": len(diff) > MAX_DIFF}
+            diff = self.git("diff", *self.diff_flags, base, "--", path)
+        return {"diff": diff[:MAX_DIFF].decode("utf-8", "replace"), "truncated": len(diff) > MAX_DIFF, "base": parent}
 
     def parent_base(self):
         refs = set(self.git("for-each-ref", "--format=%(refname)", "refs/remotes").decode().splitlines())
@@ -911,7 +924,7 @@ class Handler(BaseHTTPRequestHandler):
             elif route == ("GET", "/v1/assets"):
                 self.send_json(200, browse(relay.asset_roots(session), value("path")))
             elif route == ("GET", "/v1/changes"):
-                self.send_json(200, GitReview(relay.project_directory(session)).inspect(value("path")))
+                self.send_json(200, GitReview(relay.project_directory(session)).inspect(value("path"), value("base")))
             elif route == ("POST", "/v1/review"):
                 self.send_json(200, relay.prepare_review(session, value("path")))
             else:
