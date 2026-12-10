@@ -80,6 +80,9 @@ button:disabled { cursor: default; opacity: .5; }
   box-shadow: 0 10px 22px #000a;
 }
 .session-tabs .tab { justify-content: flex-start; }
+.session-list { display: grid; gap: 4px; }
+.session-menu-actions { display: flex; flex-wrap: wrap; gap: 5px; padding-top: 5px; border-top: 1px solid var(--line); }
+.topbar .session-menu-actions .button > span:last-child:not(:first-child) { display: inline; }
 .session-empty { padding: 6px 9px; color: var(--muted); }
 .tab { background: transparent; padding: 5px 10px; color: var(--muted); font-size: 12px; min-height: 32px; }
 .tab[aria-selected="true"] { background: var(--selected); color: var(--mint); border-color: var(--accent-line); }
@@ -256,6 +259,11 @@ dialog::backdrop { background: #080a0bd9; }
 .dialog-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .dialog-head h1 { font-size: 19px; margin: 0 0 3px; }
 .dialog-head p { color: var(--muted); font-size: 13px; margin: 0 0 11px; }
+.help-versions { display: grid; gap: 7px; margin: 12px 0; }
+.help-versions > div { display: flex; flex-wrap: wrap; gap: 4px 10px; justify-content: space-between; }
+.help-versions dt { color: var(--muted); }
+.help-versions dd { margin: 0; font-variant-numeric: tabular-nums; }
+#help-dialog > p:last-child { margin-bottom: 0; }
 form { display: grid; gap: 6px; }
 form label { color: var(--muted); font-size: 12px; }
 .field-hint { color: var(--muted); margin: -6px 0 6px; }

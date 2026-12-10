@@ -95,6 +95,11 @@ struct MercuryRemoteApp: App {
         }
         #if os(macOS)
         .defaultSize(width: 1220, height: 820)
+        .commands {
+            CommandGroup(replacing: .help) {
+                Button("Mercury Remote Help") { RemoteBridge.showHelp() }
+            }
+        }
         WindowGroup("Mercury Code Review", id: "review", for: PanelLocation.self) { $location in
             if let location { WorkspaceView(location: location) }
         }
@@ -595,6 +600,30 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         super.init()
     }
     private static let views = NSHashTable<WKWebView>.weakObjects()
+    private static var appInfo: [String: String] {
+        ["version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+         "build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""]
+    }
+    #if os(macOS)
+    fileprivate static func showHelp() {
+        let window = NSApp.keyWindow ?? NSApp.mainWindow
+        let showVersion = {
+            let help = NSAlert()
+            let info = Self.appInfo
+            help.messageText = "Mercury Remote Help"
+            help.informativeText = "Version \(info["version"] ?? "") (build \(info["build"] ?? ""))"
+            if let window { help.beginSheetModal(for: window) }
+            else { _ = help.runModal() }
+        }
+        if let view = Self.views.allObjects.first(where: { $0.window == window && window != nil }) {
+            view.evaluateJavaScript("Boolean(window.mercuryShowHelp?.())") { result, _ in
+                if (result as? Bool) != true { showVersion() }
+            }
+        } else {
+            showVersion()
+        }
+    }
+    #endif
     private static var displayRevision = 0
     private let fontKey = "mercury-remote.font"
     private let fontSizeKey = "mercury-remote.font-size"
@@ -715,7 +744,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
     private func handle(_ action: String, _ payload: [String: Any]) async throws -> Any {
         if action == "workspaceSettings" {
             var settings: [String: Any] = ["display": displaySettings, "cutoffControls": true, "reviewWindow": true,
-                                          "githubLinks": true]
+                                          "githubLinks": true, "appInfo": Self.appInfo]
             #if os(visionOS)
             settings["immersiveWorkspace"] = true
             settings["immersiveActive"] = Self.immersiveWorkspaceVisible

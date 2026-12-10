@@ -24,6 +24,7 @@ const paths = {
   detach: "M13 4h7v7m0-7-9 9m7 1v6H4V6h6",
   dock: "M20 14v6H4V4h7m-3 8h4V8m0 4 8-8",
   hide: "M5 12h14",
+  help: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM9.1 9a3 3 0 1 1 5 2.2c-1.4 1-2.1 1.4-2.1 2.8m0 3h.01",
   font: "M3 19 9 5l6 14M5 15h8m1 4 4-10 4 10m-6-3h4",
 };
 const roleLabels = {
@@ -86,7 +87,7 @@ let supportsReviewWindow = false, supportsCodeReview = false, autoLaunchImmersiv
 let attemptedImmersiveLaunch = false, immersiveVisible = false;
 let display = { mode: "conversation", font: "", fontSize: spatial() ? 17 : 14, revision: -1 };
 let cutoffControls = false;
-let scanRunning = false, snapshotRunning = false, pendingSnapshot = false, fileTicket = 0;
+let scanInFlight, snapshotRunning = false, pendingSnapshot = false, fileTicket = 0;
 let liveSync, syncing = false;
 let noticeTimer;
 
@@ -114,9 +115,13 @@ async function syncHosts() {
   }
   for (const address of hostState.keys()) if (!addresses.has(address)) hostState.delete(address);
 }
-async function scan() {
-  if (detachedPanel || reviewLocation || controlLocation || scanRunning || document.hidden) return;
-  scanRunning = true;
+function scan() {
+  if (detachedPanel || reviewLocation || controlLocation || document.hidden) return;
+  if (!scanInFlight) scanInFlight = scanHosts().finally(() => { scanInFlight = undefined; });
+  return scanInFlight;
+}
+
+async function scanHosts() {
   try {
     await syncHosts();
     await Promise.all([...hostState].map(async ([host, model]) => {
@@ -137,8 +142,6 @@ async function scan() {
   } catch (error) {
     if (selected) notice(error);
     else el("empty-message").textContent = error.message ?? String(error);
-  } finally {
-    scanRunning = false;
   }
 }
 function renderHosts() {
@@ -2139,6 +2142,32 @@ el("review-glass").onclick = () => setDisplay("reviewGlass", !display.reviewGlas
 el("review-wrap").onchange = event => diffOutput.toggleAttribute("data-wrap", event.target.checked);
 
 const sessionPicker = el("session-picker");
+const helpDialog = el("help-dialog");
+const interfaceVersion = document.querySelector('meta[name="mercury-remote-interface"]').content;
+el("help-web-version").textContent = interfaceVersion;
+window.mercuryShowHelp = () => {
+  if (sessionPicker.open) {
+    sessionPicker.open = false;
+    sessionPicker.querySelector("summary").focus();
+  }
+  if (!helpDialog.open) helpDialog.showModal();
+  return true;
+};
+el("workspace-help").onclick = el("review-help").onclick = window.mercuryShowHelp;
+el("help-close").onclick = () => helpDialog.close();
+el("refresh-sessions").onclick = async event => {
+  const control = event.currentTarget;
+  const label = control.lastElementChild;
+  control.disabled = true;
+  label.textContent = "Refreshing…";
+  try {
+    await scanInFlight;
+    await scan();
+  } finally {
+    control.disabled = false;
+    label.textContent = "Refresh sessions";
+  }
+};
 document.addEventListener("pointerdown", event => {
   if (!sessionPicker.contains(event.target)) sessionPicker.open = false;
 });
@@ -2167,6 +2196,14 @@ el("host-form").onsubmit = async event => {
 async function start() {
   try {
     const settings = await invoke("workspaceSettings");
+    const { version, build } = settings.appInfo ?? {};
+    if (version) el("help-app-version").textContent = build ? version + " (build " + build + ")" : version;
+    const versionMessage = el("help-version-message");
+    if (version !== interfaceVersion) {
+      versionMessage.hidden = false;
+      versionMessage.textContent = version ? "The app and interface versions differ. Rebuild from the same revision." :
+        "The app version is unavailable here. Rebuild Mercury Remote to display it.";
+    }
     cutoffControls = settings.cutoffControls === true;
     supportsReviewWindow = settings.reviewWindow === true;
     supportsCodeReview = settings.vscodeReview ?? !(ios() || ipad() || spatial());

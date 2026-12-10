@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="mercury-remote-interface" content="0.3.9">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
   <title>Mercury Remote</title>
   <link rel="stylesheet" href="workspace.css">
@@ -13,7 +14,13 @@
     <div class="brand"><img src="mark.svg" width="36" height="36" alt=""><strong>Mercury<span> Remote</span></strong></div>
     <details id="session-picker">
       <summary class="button" aria-label="Sessions" title="Sessions"><span data-icon="terminal"></span><span>Sessions</span></summary>
-      <nav id="sessions" class="session-tabs" aria-label="Mercury sessions" role="tablist"></nav>
+      <div class="session-tabs">
+        <nav id="sessions" class="session-list" aria-label="Mercury sessions" role="tablist"></nav>
+        <div class="session-menu-actions">
+          <button id="refresh-sessions" class="button" type="button"><span data-icon="refresh"></span><span>Refresh sessions</span></button>
+          <button id="workspace-help" class="button" type="button"><span data-icon="help"></span>Help</button>
+        </div>
+      </div>
     </details>
     <div class="connection" id="connection" role="status"><i></i><span>Disconnected</span></div>
     <button id="sync-live" type="button" class="button" title="Refresh Mercury Remote and redraw the attached terminal" aria-label="Sync live" hidden><span data-icon="refresh"></span></button>
@@ -70,6 +77,7 @@
         <button id="review-github" type="button" class="button" title="Open this branch on GitHub" disabled>GitHub</button>
         <button id="review-glass" type="button" class="button" aria-pressed="false" hidden>Transparent</button>
         <button id="review-display" type="button" class="icon-button" aria-label="Display settings" title="Display settings"><span data-icon="font"></span></button>
+        <button id="review-help" type="button" class="icon-button" aria-label="Help" title="Help"><span data-icon="help"></span></button>
         <button id="review-refresh" type="button" class="icon-button" aria-label="Refresh changes" title="Refresh changes"><span data-icon="refresh"></span></button>
         <button id="review-close" type="button" class="icon-button" aria-label="Close diff"><span data-icon="close"></span></button>
       </header>
@@ -105,6 +113,19 @@
       </div>
     </section>
   </main>
+  <dialog id="help-dialog" aria-labelledby="help-title">
+    <div class="dialog-head">
+      <h1 id="help-title">Mercury Remote Help</h1>
+      <button id="help-close" type="button" class="icon-button" aria-label="Close Help"><span data-icon="close"></span></button>
+    </div>
+    <dl class="help-versions">
+      <div><dt>App version</dt><dd id="help-app-version">Unavailable</dd></div>
+      <div><dt>Interface version</dt><dd id="help-web-version"></dd></div>
+    </dl>
+    <p id="help-version-message" class="field-hint" hidden></p>
+    <p>New sessions appear automatically under <strong>Sessions</strong> on connected hosts. Choose <strong>Refresh sessions</strong> to check immediately.</p>
+    <p>Open <strong>Code Changes</strong> to find <strong>GitHub</strong> and, on Mac, <strong>VS Code</strong> in the review toolbar.</p>
+  </dialog>
   <dialog id="font-dialog" aria-labelledby="font-title">
     <div class="dialog-head"><div><h1 id="font-title">Display</h1><p>These settings apply to all panes and windows.</p></div>
       <button id="font-close" type="button" class="icon-button" aria-label="Close display settings"><span data-icon="close"></span></button>
