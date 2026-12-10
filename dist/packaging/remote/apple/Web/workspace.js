@@ -76,7 +76,7 @@ let preferredSessionKey;
 let inlineReview = false;
 let supportsReviewWindow = false, supportsCodeReview = false, autoLaunchImmersive = false;
 let attemptedImmersiveLaunch = false, immersiveVisible = false;
-let display = { mode: "conversation", font: "", fontSize: spatial() ? 17 : 14, theme: "dark", revision: -1 };
+let display = { mode: "conversation", font: "", fontSize: spatial() ? 17 : 14, revision: -1 };
 let cutoffControls = false;
 let scanRunning = false, snapshotRunning = false, pendingSnapshot = false, fileTicket = 0;
 let liveSync, syncing = false;
@@ -1569,7 +1569,10 @@ function makeModeControls(compact = false) {
 
 function syncDisplayControls() {
   el("font-face").value = display.font;
-  el("display-theme").value = display.theme ?? "dark";
+  const themeAvailable = display.theme === "light" || display.theme === "dark";
+  el("display-theme").value = themeAvailable ? display.theme : "dark";
+  el("display-theme").disabled = !themeAvailable;
+  el("display-theme-update").hidden = themeAvailable || display.revision < 0;
   sizeSelect.value = display.fontSize;
   for (const control of document.querySelectorAll(".mode-toggle button")) {
     control.setAttribute("aria-pressed", String(control.dataset.mode === display.mode));

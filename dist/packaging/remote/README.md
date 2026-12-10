@@ -87,6 +87,8 @@ open ~/Dev/MercuryRemote/MercuryRemote.xcodeproj
 
 Connect the Apple device to the same tailnet as the host before adding it in Mercury Remote.
 
+When updating an existing Xcode copy, copy both `MercuryRemote.swift` and the `Web` folder from the same revision. Then quit Mercury Remote, choose **Product → Clean Build Folder**, and run the app again. If Display asks you to update Mercury Remote, check that Xcode is building the updated copy in `~/Dev/MercuryRemote`.
+
 ## Private iPhone distribution
 
 The publisher needs an Apple Developer Program team. For a small group testing the app, choose an iOS device destination in Xcode, use **Product → Archive**, and upload the build to your app in App Store Connect. In **TestFlight**, create an external testing group and invite colleagues by email. The first external build normally needs TestFlight review. Testers install Apple's TestFlight app and accept the invitation. Builds expire after 90 days, and TestFlight installations work with Developer Mode off. If the colleagues already have App Store Connect access, an internal testing group is also available. [TestFlight](https://developer.apple.com/testflight/) · [Developer Mode](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)

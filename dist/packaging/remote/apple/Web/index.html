@@ -105,7 +105,8 @@
       <label for="font-size">Text size</label>
       <select id="font-size"></select>
       <label for="display-theme">Theme</label>
-      <select id="display-theme"><option value="light">Light</option><option value="dark">Dark</option></select>
+      <select id="display-theme" aria-describedby="display-theme-update" disabled><option value="light">Light</option><option value="dark" selected>Dark</option></select>
+      <small id="display-theme-update" class="field-hint" hidden>Update Mercury Remote to enable theme switching.</small>
       <p id="font-error" role="alert" hidden></p>
     </form>
   </dialog>
