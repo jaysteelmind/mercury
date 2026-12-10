@@ -66,6 +66,7 @@ const ipad = () => document.documentElement.dataset.platform === "ipad";
 const spatial = () => document.documentElement.dataset.platform === "vision";
 const singlePane = () => ios() || (spatial() && !!detachedPanel) || (ipad() && display.tabletLayout === "single");
 if (ios() || ipad()) document.querySelector(".session-bar").append(el("open-review"));
+if (ios()) document.querySelector(".session-bar").append(el("font-toggle"));
 const hostState = new Map();
 const paneNodes = new Map();
 const preferences = new Map();
@@ -73,9 +74,9 @@ let selected, activePane, metadata, layoutSignature, assetPath = "", assetsOpen 
 let detachedPanel, reviewLocation, controlLocation;
 let preferredSessionKey;
 let inlineReview = false;
-let supportsReviewWindow = false, autoLaunchImmersive = false;
+let supportsReviewWindow = false, supportsCodeReview = false, autoLaunchImmersive = false;
 let attemptedImmersiveLaunch = false, immersiveVisible = false;
-let display = { mode: "conversation", font: "", fontSize: spatial() ? 17 : 14, revision: -1 };
+let display = { mode: "conversation", font: "", fontSize: spatial() ? 17 : 14, theme: "dark", revision: -1 };
 let cutoffControls = false;
 let scanRunning = false, snapshotRunning = false, pendingSnapshot = false, fileTicket = 0;
 let liveSync, syncing = false;
@@ -156,6 +157,7 @@ function renderHosts() {
 }
 function showSSHSettings(host) {
   const dialog = el("ssh-dialog");
+  if (dialog.open) return;
   dialog.dataset.host = host;
   el("ssh-device").textContent = new URL(host).host;
   el("ssh-alias").value = hostState.get(host)?.sshAlias || "";
@@ -241,10 +243,8 @@ function selectSession(session) {
   paneNodes.clear();
   el("grid").replaceChildren();
   el("panels").replaceChildren();
-  el("open-code").hidden = true;
-  el("code-files-picker").hidden = true;
-  el("code-files-picker").open = false;
   el("open-review").hidden = true;
+  el("new-request").disabled = true;
   el("spatial-tools").hidden = true;
   el("lead").replaceChildren();
   el("agents").replaceChildren();
@@ -310,6 +310,7 @@ async function refresh() {
   } catch (error) {
     if (session !== selected || liveSync !== syncingThisSnapshot) return;
     setConnection("Reconnecting", "warning");
+    el("new-request").disabled = true;
     for (const view of paneNodes.values()) {
       view.screen.setAttribute("aria-disabled", "true");
       for (const control of view.keys.children) control.disabled = true;
@@ -648,7 +649,8 @@ async function stopPane(pane, role, session) {
 }
 
 function taskPrompt(session) {
-  if (session === selected && metadata?.taskPane) {
+  if (session === selected && metadata?.taskPane && !isFrozen(metadata.taskPane) &&
+      !el("connection").classList.contains("warning")) {
     showInput(metadata.taskPane.id, "", metadata.taskPane.role);
   }
 }
@@ -658,7 +660,7 @@ function makeDashboard(session) {
   root.setAttribute("aria-label", "Mercury Status");
   root.hidden = true;
   const task = create("p", "dashboard-task", "Loading task…");
-  const newTask = button("New task", "plus", () => taskPrompt(session), "button");
+  const newTask = button("New request", "plus", () => taskPrompt(session), "button");
   const taskRow = create("div", "dashboard-task-row");
   const taskLabel = create("div");
   taskLabel.append(create("strong", "", "Task"), task);
@@ -917,7 +919,7 @@ function makePane(pane) {
       control.setAttribute("aria-label", label);
       keys.append(control);
     }
-    newTask = button("New task", null, () => taskPrompt(session), "new-task");
+    newTask = button("New request", null, () => taskPrompt(session), "new-task");
     keys.append(newTask);
   } else {
     keys.append(button("Stop", null, () => stopPane(pane.id, pane.role, session).catch(notice), "stop-button"));
@@ -1014,16 +1016,17 @@ function renderWorkspace(snapshot) {
   const { lead } = snapshot;
   const panes = detachedPanel ? snapshot.panes.filter(pane => pane.id === detachedPanel.pane) : snapshot.panes;
   const taskRole = snapshot.taskAgent === undefined ? lead : snapshot.taskAgent;
-  const taskPane = snapshot.panes.find(pane => pane.role === taskRole && !pane.dead);
+  const taskPane = snapshot.panes.find(pane => pane.role === taskRole && !pane.dead && pane.status !== "Shell");
   metadata = { ...snapshot, panes, taskPane };
-  el("open-code").hidden = ios() || ipad() || spatial();
   el("open-review").hidden = !!detachedPanel || !snapshot.projectPath;
   el("tablet-layout").hidden = !ipad();
   el("spatial-tools").hidden = !spatial() || !!detachedPanel || !panes.length;
   el("controls-open").hidden = !!controlLocation;
   el("review-show-last").hidden = !controlLocation;
-  el("controls-task").hidden = el("controls-stop").hidden = !controlLocation;
-  el("controls-task").disabled = !taskPane || isFrozen(taskPane);
+  el("controls-stop").hidden = !controlLocation;
+  el("new-request").disabled = !taskPane || isFrozen(taskPane);
+  el("new-request").title = taskPane ? "New request for " + agent(taskPane.role)[0] :
+    "Assign a lead or active agent first";
   el("controls-stop").disabled = !taskPane || isFrozen(taskPane);
   if (controlLocation) return;
   if (spatial() && !detachedPanel && autoLaunchImmersive && !attemptedImmersiveLaunch && panes.length >= 4) {
@@ -1091,7 +1094,7 @@ function renderWorkspace(snapshot) {
     for (const control of view.keys.children) control.disabled = pane.dead || frozen;
     if (view.newTask) {
       view.newTask.disabled = pane.dead || !taskPane || isFrozen(taskPane);
-      view.newTask.title = taskPane ? "New task for " + agent(taskPane.role)[0] : "Assign a lead or active agent first";
+      view.newTask.title = taskPane ? "New request for " + agent(taskPane.role)[0] : "Assign a lead or active agent first";
     }
     if ((singlePane() && pane.id !== activePane) || typeof pane.screen !== "string") continue;
     const history = usesScrollback(pane);
@@ -1197,7 +1200,9 @@ function addStyledText(fragment, text, style, cursor = false) {
   if (!text) return;
   if (!cursor && !Object.values(style).some(Boolean)) { fragment.append(text); return; }
   const span = create("span", cursor ? "cursor" : "", text);
-  const fg = style.fg || "var(--terminal-text)", bg = style.bg || "var(--panel)";
+  const basicColor = style.bg ? -1 : palette.indexOf(style.fg);
+  const fg = basicColor < 0 ? style.fg || "var(--terminal-text)" : `var(--ansi-${basicColor}, ${style.fg})`;
+  const bg = style.bg || "var(--panel)";
   if (style.reverse || style.fg) span.style.color = style.reverse ? bg : fg;
   if (style.reverse || style.bg) span.style.backgroundColor = style.reverse ? fg : bg;
   if (style.bold) span.style.fontWeight = "bold";
@@ -1305,9 +1310,10 @@ let inputTarget;
 function showInput(pane, initial = "", taskRole) {
   const role = taskRole || metadata.panes.find(item => item.id === pane)?.role;
   inputTarget = { pane, role, session: selected, task: !!taskRole };
-  el("input-title").textContent = taskRole ? "New task" : "Write to pane";
-  el("input-label").textContent = taskRole ? "Task instructions" : "Terminal input";
+  el("input-title").textContent = taskRole ? "New request" : "Write to pane";
+  el("input-label").textContent = taskRole ? "Request" : "Terminal input";
   el("input-stop").hidden = !!taskRole;
+  el("request-input-help").hidden = !taskRole;
   el("input-target").textContent = agent(role)[0] + " · " + selected.name;
   const input = el("input-text");
   input.value = initial;
@@ -1323,8 +1329,9 @@ bindPrompt(el("input-form"), el("input-text"), async text => {
   reportInputError(null);
   if (target.task && (selected !== target.session || metadata?.taskPane?.id !== target.pane ||
       el("connection").classList.contains("warning"))) {
-    throw new Error("The task recipient changed or disconnected. Reopen New task to check the current recipient.");
+    throw new Error("The recipient changed or disconnected. Reopen New request to check the current recipient.");
   }
+  if (target.task && isFrozen(metadata.taskPane)) throw new Error("Resume the agent before sending a request.");
   await send(target.pane, { text, paste: true, enter: true }, target.session);
   if (inputTarget !== target) return false;
   if (el("input-text").value === text) el("input-dialog").close();
@@ -1399,7 +1406,7 @@ el("assets-close").onclick = () => setAssets(false);
 el("assets-refresh").onclick = () => loadAssets();
 const sizeSelect = el("font-size");
 for (let size = 10; size <= 36; size++) sizeSelect.add(new Option(String(size)));
-el("font-toggle").before(makeModeControls());
+el(ios() ? "assets-toggle" : "font-toggle").before(makeModeControls());
 
 const compactTokens = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
 const exactTokens = new Intl.NumberFormat();
@@ -1562,6 +1569,7 @@ function makeModeControls(compact = false) {
 
 function syncDisplayControls() {
   el("font-face").value = display.font;
+  el("display-theme").value = display.theme ?? "dark";
   sizeSelect.value = display.fontSize;
   for (const control of document.querySelectorAll(".mode-toggle button")) {
     control.setAttribute("aria-pressed", String(control.dataset.mode === display.mode));
@@ -1587,6 +1595,7 @@ window.mercuryDisplayChanged = settings => {
   display = settings;
   const root = document.documentElement;
   root.dataset.outputMode = display.mode;
+  root.dataset.theme = display.theme ?? "dark";
   root.toggleAttribute("data-tablet-single", ipad() && display.tabletLayout === "single");
   root.toggleAttribute("data-review-glass", spatial() && !!display.reviewGlass);
   if (display.font) root.style.setProperty("--chosen-font", JSON.stringify(display.font));
@@ -1614,7 +1623,7 @@ async function showFontDialog() {
     syncDisplayControls();
   } catch (error) { displayError("font-error", error); }
 }
-el("font-toggle").onclick = showFontDialog;
+el("font-toggle").onclick = el("review-display").onclick = showFontDialog;
 el("font-close").onclick = () => el("font-dialog").close();
 el("font-dialog").querySelector("form").onsubmit = event => event.preventDefault();
 async function setDisplay(setting, value) {
@@ -1630,96 +1639,29 @@ async function setDisplay(setting, value) {
 }
 el("font-face").onchange = event => setDisplay("font", event.target.value);
 sizeSelect.onchange = event => setDisplay("fontSize", Number(event.target.value));
+el("display-theme").onchange = event => setDisplay("theme", event.target.value);
 el("tablet-grid").onclick = () => setDisplay("tabletLayout", "grid");
 el("tablet-single").onclick = () => setDisplay("tabletLayout", "single");
-async function openCodeReview(path) {
-  if (!selected || !metadata) return;
-  const session = selected, control = el("open-code");
-  if (control.disabled) return;
-  const picker = el("code-files-picker");
-  picker.open = false;
-  control.disabled = true;
-  try {
-    const review = await invoke("openCodeReview", { host: session.host, session: session.id, path });
-    if (session !== selected) return;
-    const files = review.files.map(file => {
-      const choice = button(file, "file", () => openCodeReview(file), "tab");
-      choice.append(create("span", "", file));
-      if (file === review.selected) choice.setAttribute("aria-current", "true");
-      return choice;
-    });
-    if (review.more) files.push(create("span", "session-empty", "Showing up to 500 changed files."));
-    const context = create("p", "session-empty", "Compared with " + review.parent);
-    if (review.project) context.title = review.project;
-    el("code-files").replaceChildren(context, ...files);
-    picker.hidden = false;
-    if (review.launchError) {
-      const help = create("p", "session-empty", review.launchError);
-      el("code-files").append(help, button("Check VS Code SSH host", "server", () => showSSHSettings(session.host), "tab"));
-      picker.open = true;
-      notice(review.launchError);
-    } else {
-      notice("Sent " + review.selected + " to VS Code for a diff against " + review.parent +
-        (review.sshAlias ? " via SSH host " + review.sshAlias : "") + ".");
-    }
-  } catch (error) {
-    if (session === selected) {
-      if (!path) picker.hidden = true;
-      notice(error);
-    }
-  } finally { control.disabled = false; }
-}
-el("open-code").onclick = () => openCodeReview("");
 const changeLabels = { A: "Added", D: "Deleted", M: "Modified", T: "Type changed", "?": "New" };
 const changeQuery = location => ({ ...location, base: "parent" });
-const changeOptions = files => files.map(file =>
-  new Option((changeLabels[file.status] ?? "Changed") + " · " + file.path, file.path));
-let changesLocation;
 el("open-review").onclick = async () => {
-  if (!selected) return;
-  const { host, id: session, name } = selected;
-  const location = changesLocation = { host, session, name };
-  const dialog = el("changes-dialog"), files = el("changes-path"), show = el("changes-show");
-  files.replaceChildren();
-  files.disabled = show.disabled = true;
-  el("changes-base").textContent = "";
-  displayError("changes-status", "Loading changed files…");
-  dialog.showModal();
-  try {
-    const result = await invoke("changes", changeQuery(location));
-    if (changesLocation !== location || !dialog.open) return;
-    files.replaceChildren(...changeOptions(result.files));
-    if (result.files.length) files.selectedIndex = 0;
-    files.disabled = show.disabled = !result.files.length;
-    el("changes-base").textContent = (result.base ?? "Git HEAD") + " · " + result.files.length +
-      (result.truncated ? "+" : "") + " changed files";
-    displayError("changes-status", result.files.length ? null : "No changed files.");
-  } catch (error) {
-    if (changesLocation === location) displayError("changes-status", error);
-  }
-};
-el("changes-close").onclick = () => el("changes-dialog").close();
-el("changes-form").onsubmit = async event => {
-  event.preventDefault();
-  const path = el("changes-path").value;
-  if (!changesLocation || !path) return;
-  const location = { ...changesLocation, path };
-  const show = el("changes-show");
-  show.disabled = true;
+  const current = selected, control = el("open-review");
+  if (!current) return;
+  const { host, id: session, name } = current;
+  const location = { host, session, name };
+  control.disabled = true;
   try {
     if (supportsReviewWindow) {
       try {
         await invoke("openReview", location);
-        el("changes-dialog").close();
         return;
       } catch (error) {
-        if (!/unknown mercury remote request/i.test(error.message ?? String(error))) throw error;
+        if (!/unknown mercury remote request|choose a changed file to review/i.test(error.message ?? String(error))) throw error;
       }
     }
-    el("changes-dialog").close();
-    await presentReview(location, true);
-  } catch (error) { displayError("changes-status", error); }
-  finally { show.disabled = false; }
+    if (current === selected) await presentReview(location, true);
+  } catch (error) { notice(error); }
+  finally { control.disabled = false; }
 };
 
 function spatialOrder() {
@@ -1771,7 +1713,7 @@ el("review-show-last").onclick = async () => {
     if (!await invoke("showLastReview", { host: selected.host, session: selected.id })) el("open-review").click();
   } catch (error) { notice(error); }
 };
-el("controls-task").onclick = () => { if (selected) taskPrompt(selected); };
+el("new-request").onclick = () => { if (selected) taskPrompt(selected); };
 el("controls-stop").onclick = () => {
   if (selected && metadata?.taskPane) {
     const { id, role } = metadata.taskPane;
@@ -1779,8 +1721,66 @@ el("controls-stop").onclick = () => {
   }
 };
 
-let reviewRequest = 0, moreChanges = false;
-const fileSelect = el("review-path");
+let reviewRequest = 0, reviewPath = "", moreChanges = false, reviewLaunching = false, reviewReady = false;
+const fileList = el("review-files");
+const reviewCode = el("review-code");
+const reviewSSH = el("review-ssh");
+
+function clearReviewLaunch() {
+  displayError("review-launch-status", null);
+  reviewSSH.hidden = true;
+}
+reviewSSH.onclick = async () => {
+  const location = reviewLocation;
+  if (!location) return;
+  try {
+    if (!hostState.has(location.host)) await syncHosts();
+    if (location === reviewLocation) showSSHSettings(location.host);
+  } catch (error) {
+    if (location === reviewLocation) displayError("review-launch-status", error);
+  }
+};
+reviewCode.onclick = async () => {
+  const location = reviewLocation, path = reviewPath, ticket = reviewRequest;
+  if (!location || !path || reviewLaunching) return;
+  reviewLaunching = reviewCode.disabled = true;
+  displayError("review-launch-status", "Opening VS Code…");
+  reviewSSH.hidden = true;
+  try {
+    const result = await invoke("openCodeReview", { host: location.host, session: location.session, path });
+    if (ticket !== reviewRequest) return;
+    displayError("review-launch-status", result.launchError || null);
+    reviewSSH.hidden = !result.launchError;
+  } catch (error) {
+    if (ticket === reviewRequest) displayError("review-launch-status", error);
+  } finally {
+    reviewLaunching = false;
+    updateReviewCodeButton();
+  }
+};
+function updateReviewCodeButton() {
+  reviewCode.disabled = reviewLaunching || !reviewReady;
+}
+
+function renderReviewFiles(files) {
+  fileList.replaceChildren(...files.map(file => {
+    const parts = file.path.split("/");
+    const name = parts.pop();
+    const status = changeLabels[file.status] ?? "Changed";
+    const entry = button(status + " " + file.path, null, () => showDiff(file.path), "review-file");
+    entry.title = file.path + " · " + status;
+    const badge = create("span", "review-file-status", file.status);
+    badge.dataset.status = file.status;
+    badge.setAttribute("aria-hidden", "true");
+    const label = create("span", "review-file-label");
+    label.append(create("strong", "", name));
+    if (parts.length) label.append(create("small", "", parts.join("/")));
+    entry.replaceChildren(badge, label);
+    entry.dataset.path = file.path;
+    return entry;
+  }));
+}
+
 const diffOutput = el("review-output");
 const diffLines = el("review-lines");
 const diffLimit = 4000;
@@ -1834,11 +1834,19 @@ function sideBySide(diff) {
   return { view, width: Math.min(columns + 10, 8192) * 2, truncated: lines.length > diffLimit };
 }
 
-async function showDiff() {
+async function showDiff(path) {
   const ticket = ++reviewRequest;
-  const path = fileSelect.value;
+  reviewPath = path;
+  reviewReady = false;
+  updateReviewCodeButton();
+  clearReviewLaunch();
+  for (const entry of fileList.children) {
+    if (entry.dataset.path === path) entry.setAttribute("aria-current", "true");
+    else entry.removeAttribute("aria-current");
+  }
+  el("review-path").textContent = path;
+  el("review-path").title = path;
   diffLines.replaceChildren();
-  if (!path) return;
   displayError("review-status", "Loading diff…");
   try {
     const { diff, truncated, base } = await invoke("changes", changeQuery({ ...reviewLocation, path }));
@@ -1848,6 +1856,8 @@ async function showDiff() {
     diffLines.replaceChildren(result.view);
     diffOutput.style.setProperty("--diff-width", result.width + "ch");
     el("review-base").textContent = base ?? "Git HEAD";
+    reviewReady = true;
+    updateReviewCodeButton();
     if (spatial()) invoke("rememberReviewPath", { host: reviewLocation.host, path }).catch(() => {});
     diffOutput.scrollTop = diffOutput.scrollLeft = 0;
     displayError("review-status", truncated || result.truncated ? "Showing part of this diff." :
@@ -1859,10 +1869,14 @@ async function showDiff() {
 }
 async function refreshReview() {
   const ticket = ++reviewRequest;
-  const previous = fileSelect.value || reviewLocation.path;
-  fileSelect.disabled = true;
+  const previous = reviewPath || reviewLocation.path;
+  reviewReady = false;
+  updateReviewCodeButton();
+  clearReviewLaunch();
+  fileList.inert = true;
   el("review-refresh").disabled = true;
   displayError("review-status", "Loading changes…");
+  let path;
   try {
     const { files, truncated, base } = await invoke("changes", changeQuery({
       host: reviewLocation.host, session: reviewLocation.session,
@@ -1870,11 +1884,12 @@ async function refreshReview() {
     if (ticket !== reviewRequest) return;
     moreChanges = truncated;
     el("review-base").textContent = base ?? "Git HEAD";
-    fileSelect.replaceChildren(...changeOptions(files));
-    if (files.some(file => file.path === previous)) fileSelect.value = previous;
-    fileSelect.disabled = !files.length;
-    if (files.length) await showDiff();
-    else {
+    renderReviewFiles(files);
+    if (files.length) {
+      path = files.some(file => file.path === previous) ? previous : files[0].path;
+    } else {
+      reviewPath = "";
+      el("review-path").textContent = el("review-path").title = "";
       diffLines.replaceChildren();
       displayError("review-status", "No changed files against " + (base ?? "Git HEAD") + ".");
     }
@@ -1882,9 +1897,14 @@ async function refreshReview() {
     if (ticket !== reviewRequest) return;
     diffLines.replaceChildren();
     displayError("review-status", error);
-  } finally { el("review-refresh").disabled = false; }
+  } finally {
+    if (ticket === reviewRequest) {
+      el("review-refresh").disabled = false;
+      fileList.inert = false;
+    }
+  }
+  if (path) await showDiff(path);
 }
-fileSelect.onchange = showDiff;
 el("review-refresh").onclick = refreshReview;
 async function presentReview(location, inPlace = false) {
   reviewLocation = location;
@@ -1898,7 +1918,11 @@ async function presentReview(location, inPlace = false) {
   el("review-glass").hidden = !spatial() || inPlace;
   el("review-wrap").checked = ios() || ipad();
   diffOutput.toggleAttribute("data-wrap", el("review-wrap").checked);
-  fileSelect.replaceChildren();
+  reviewCode.hidden = !supportsCodeReview;
+  reviewPath = "";
+  el("review-path").textContent = el("review-path").title = "";
+  fileList.replaceChildren();
+  diffLines.replaceChildren();
   await refreshReview();
 }
 el("review-close").onclick = () => {
@@ -1922,8 +1946,6 @@ el("review-wrap").onchange = event => diffOutput.toggleAttribute("data-wrap", ev
 const sessionPicker = el("session-picker");
 document.addEventListener("pointerdown", event => {
   if (!sessionPicker.contains(event.target)) sessionPicker.open = false;
-  const codePicker = el("code-files-picker");
-  if (!codePicker.contains(event.target)) codePicker.open = false;
 });
 sessionPicker.addEventListener("keydown", event => {
   if (event.key !== "Escape") return;
@@ -1952,6 +1974,7 @@ async function start() {
     const settings = await invoke("workspaceSettings");
     cutoffControls = settings.cutoffControls === true;
     supportsReviewWindow = settings.reviewWindow === true;
+    supportsCodeReview = settings.vscodeReview === true;
     autoLaunchImmersive = settings.immersiveWorkspace === true && settings.immersiveAutoLaunch === true;
     window.mercuryDisplayChanged(settings.display);
     if (settings.review) {

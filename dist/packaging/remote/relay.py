@@ -563,7 +563,7 @@ class Mercury:
             if error.status in (404, 409):
                 raise RelayError(409, "This session has no Git worktree. Start Mercury from the project you want to compare.") from error
             raise
-        parent, base = review.parent_base()
+        parent, base = review.comparison_base("parent")
         files = review.changes(base)
         compared = review.editable_comparison(files, path, base)
         if not compared:
@@ -571,7 +571,7 @@ class Mercury:
             raise RelayError(404, message)
         selected, original, deleted = compared
         suffix = Path(selected).suffix[:16]
-        baseline_name = f"Parent {base[:8]}{suffix}"
+        baseline_name = f"Base {base[:8]}{suffix}"
         snapshots = {baseline_name: original}
         if deleted:
             snapshots[f"Deleted{suffix}"] = b""
@@ -774,14 +774,17 @@ class GitReview:
             raise RelayError(413, "This file is too large to preview")
         return data
 
-    def inspect(self, path, against=""):
-        parent, base = "Git HEAD", self.head
+    def comparison_base(self, against):
         if against == "parent":
             try:
-                parent, base = self.parent_base()
+                return self.parent_base()
             except RelayError as error:
                 if error.status != 409:
                     raise
+        return "Git HEAD", self.head
+
+    def inspect(self, path, against=""):
+        parent, base = self.comparison_base(against)
         files = self.changes(base)
         if not path:
             entries = [{"path": name, "status": files[name]} for name in sorted(files)[:500]]
@@ -791,7 +794,7 @@ class GitReview:
         if files[path] == "?":
             data = self.source(path, MAX_DIFF)
             if b"\0" in data:
-                return {"diff": "Binary file", "truncated": False}
+                return {"diff": "Binary file", "truncated": False, "base": parent}
             content = data.decode("utf-8", "replace")
             lines = content.splitlines(keepends=True)
             if lines and not lines[-1].endswith("\n"):

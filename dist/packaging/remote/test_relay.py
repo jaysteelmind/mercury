@@ -357,6 +357,17 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(Path(deletion["modified"]).read_bytes(), b"")
         self.assertFalse(deleted.exists())
 
+        git("symbolic-ref", "--delete", "refs/remotes/upstream/HEAD")
+        git("update-ref", "-d", "refs/remotes/upstream/main")
+        git("update-ref", "-d", "refs/remotes/origin/main")
+        git("branch", "-D", "main")
+        local_changes = self.request("changes", session=session, base="parent", path=code.name)
+        local_review = self.request("review", session=session, path=code.name, input={})
+        self.assertEqual(local_changes["base"], "Git HEAD")
+        self.assertEqual(local_review["parent"], local_changes["base"])
+        self.assertEqual(local_review["modified"], str(code))
+        self.assertEqual(Path(local_review["original"]).read_text(), "value = 'mercury commit'\n")
+
     def test_transcript_is_bound_to_project_and_launch(self):
         day = datetime.now(timezone.utc).strftime("%Y/%m/%Y-%m-%d.ndjson")
         events = self.audit / "events" / day

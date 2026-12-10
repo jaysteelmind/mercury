@@ -599,6 +599,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
     private let fontKey = "mercury-remote.font"
     private let fontSizeKey = "mercury-remote.font-size"
     private let modeKey = "mercury-remote.output-mode"
+    private let themeKey = "mercury-remote.theme"
 
     private var displaySettings: [String: Any] {
         let defaults = UserDefaults.standard
@@ -612,6 +613,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
             "font": defaults.string(forKey: fontKey) ?? "",
             "fontSize": (10...36).contains(savedSize) ? savedSize : standardSize,
             "mode": defaults.string(forKey: modeKey) == "terminal" ? "terminal" : "conversation",
+            "theme": defaults.string(forKey: themeKey) == "light" ? "light" : "dark",
             "revision": Self.displayRevision,
             "tabletLayout": defaults.string(forKey: "mercury-remote.tablet-layout") ?? "grid",
             "reviewGlass": defaults.object(forKey: "mercury-remote.review-glass") as? Bool ?? true,
@@ -722,6 +724,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
             }
             #endif
             #if os(macOS)
+            settings["vscodeReview"] = true
             if let paneWindow {
                 settings["pane"] = paneWindow.location.fields
                 settings["state"] = paneWindow.state
@@ -754,6 +757,11 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
                     throw RemoteError("Choose Conversation or Terminal.")
                 }
                 defaults.set(mode, forKey: modeKey)
+            case "theme":
+                guard let theme = payload["value"] as? String, ["light", "dark"].contains(theme) else {
+                    throw RemoteError("Choose Light or Dark.")
+                }
+                defaults.set(theme, forKey: themeKey)
             case "tabletLayout":
                 guard let layout = payload["value"] as? String, ["grid", "single"].contains(layout) else {
                     throw RemoteError("Choose one pane or four panes.")
@@ -830,11 +838,10 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         }
         if action == "openReview" {
             guard let openReview, let session = payload["session"] as? String, !session.isEmpty,
-                  let name = payload["name"] as? String, !name.isEmpty,
-                  let path = payload["path"] as? String, !path.isEmpty else {
-                throw RemoteError("Choose a changed file to review.")
+                  let name = payload["name"] as? String, !name.isEmpty else {
+                throw RemoteError("Choose a Mercury session to review.")
             }
-            let review = PanelLocation(host: host, session: session, name: name, pane: "", path: path)
+            let review = PanelLocation(host: host, session: session, name: name, pane: "", path: payload["path"] as? String)
             #if os(visionOS)
             Self.lastSpatialReview[review.key] = review
             #endif
@@ -1000,7 +1007,9 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         }
         let process = Process()
         process.executableURL = code.appendingPathComponent("Contents/Resources/app/bin/code")
-        process.arguments = ["--folder-uri=\(project)", "--diff", "--file-uri=\(original)", "--file-uri=\(modified)"]
+        // File URIs also identify extensionless files, which VS Code treats as folders by default.
+        process.arguments = ["--remote", "ssh-remote+" + sshAlias, "--folder-uri=\(project)",
+                             "--diff", "--file-uri=\(original)", "--file-uri=\(modified)"]
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             process.terminationHandler = { process in
                 if process.terminationStatus == 0 {
