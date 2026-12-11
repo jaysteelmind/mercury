@@ -768,6 +768,16 @@ class RelayTest(unittest.TestCase):
             db.executemany("INSERT INTO threads VALUES(?,?,?,0)", [("one", str(one), str(self.root)), ("two", str(two), str(self.root))])
         screen = "• " + reply.replace(" ", "\n ") + "\n› Enter a command"
         self.assertEqual(resolve_index(home, self.root, screen), one)
+        old_name = self.root / "old-project-name"
+        old_name.symlink_to(self.root, target_is_directory=True)
+        with sqlite3.connect(home / "state_5.sqlite") as db:
+            db.execute("UPDATE threads SET cwd=? WHERE id='one'", (str(old_name),))
+        rows = one.read_text().splitlines()
+        metadata = json.loads(rows[0])
+        metadata["payload"]["cwd"] = str(old_name)
+        rows[0] = json.dumps(metadata)
+        one.write_text("\n".join(rows) + "\n")
+        self.assertEqual(resolve_index(home, self.root, screen), one)
         self.assertIsNone(resolve_index(home, self.root, "A generic empty terminal"))
         self.assertIsNone(resolve_index(home, self.collab, screen))
         messages = public_messages(one, now - 90)

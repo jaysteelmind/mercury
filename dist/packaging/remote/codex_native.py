@@ -86,8 +86,18 @@ def resolve_index(home, cwd, screen):
         if not stat.S_ISREG(index.lstat().st_mode) or index.stat().st_uid != os.getuid():
             return None
         with sqlite3.connect(index.as_uri() + '?mode=ro', uri=True, timeout=.2) as db:
-            rows = db.execute('SELECT id, rollout_path FROM threads WHERE cwd=? AND archived=0 LIMIT 33',
-                              (str(cwd),)).fetchall()
+            # A running project may be moved while the old path remains a symlink.
+            # Resolve directory identity before filtering; never fall back to newest.
+            directories = db.execute('SELECT DISTINCT cwd FROM threads WHERE archived=0 LIMIT 1025').fetchall()
+            if len(directories) > 1024:
+                return None
+            aliases = [value for (value,) in directories if isinstance(value, str) and Path(value).is_absolute()
+                       and Path(value).resolve() == Path(cwd).resolve()]
+            if not aliases:
+                return None
+            slots = ','.join('?' for _ in aliases)
+            rows = db.execute(f'SELECT id, rollout_path FROM threads WHERE cwd IN ({slots}) AND archived=0 LIMIT 33',
+                              aliases).fetchall()
         if len(rows) > 32:
             return None
         visible = normalized(screen)
@@ -105,7 +115,7 @@ def resolve_index(home, cwd, screen):
                     meta = json.loads(reader.readline(1024 * 1024))
                 payload = meta.get('payload', {})
                 if (meta.get('type') != 'session_meta' or payload.get('id') != native_id
-                        or payload.get('cwd') != str(cwd)):
+                        or payload.get('cwd') not in aliases):
                     continue
             except (OSError, ValueError, AttributeError):
                 continue
