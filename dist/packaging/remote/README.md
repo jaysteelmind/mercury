@@ -14,7 +14,7 @@ For shared-server Codex, suspending the terminal does **not** suspend the shared
 
 ## Install on a Mac
 
-1. Download the `.pkg` and `SHA256SUMS.txt` from the [Mercury Remote GitHub release](https://github.com/jaysteelmind/mercury/releases/tag/mercury-remote-v0.3.18-build44). Sign in to GitHub with an account that can access this private repository.
+1. Download the `.pkg` and `SHA256SUMS.txt` from the [Mercury Remote GitHub release](https://github.com/jaysteelmind/mercury/releases/tag/mercury-remote-v0.3.19-build45). Sign in to GitHub with an account that can access this private repository.
 2. Put both files in the same folder and run `shasum -a 256 -c SHA256SUMS.txt` there to verify the download.
 3. Open the package to install **Mercury Remote** in **Applications**. The universal package supports Apple silicon and Intel Macs running macOS 13 or later. Xcode is only needed to build it from source.
 4. Connect Tailscale, launch Mercury Remote, and choose **Hosts** to add the relay's Tailscale device name or its full HTTPS Serve address. Use the Tailscale account allowed by the relay. [Install the relay below](#install-the-linux-relay).

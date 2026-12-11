@@ -99,10 +99,6 @@ struct MercuryRemoteApp: App {
                 Button("Mercury Remote Help") { RemoteBridge.showHelp() }
             }
         }
-        WindowGroup("Mercury Code Review", id: "review", for: PanelLocation.self) { $location in
-            if let location { WorkspaceView(location: location) }
-        }
-        .defaultSize(width: 980, height: 680)
         #else
         WindowGroup("Mercury Remote") {
             WorkspaceView()
@@ -381,6 +377,8 @@ private struct WorkspaceView: View {
                 #if os(iOS)
                 let presentation = $review
                 bridge.openReview = { presentation.wrappedValue = $0 }
+                #elseif os(macOS)
+                bridge.openReview = { ReviewWindow.open($0) }
                 #else
                 let open = openWindow
                 bridge.openReview = { location in
@@ -489,6 +487,51 @@ private struct PanelLocation: Codable, Hashable, Identifiable {
 }
 
 #if os(macOS)
+// Reviews are auxiliary windows, not launchable/restorable app scenes. A saved
+// review must never replace the main workspace when the Mac app starts.
+@MainActor
+private final class ReviewWindow: NSObject, NSWindowDelegate {
+    private static var windows: [PanelLocation: ReviewWindow] = [:]
+    private let location: PanelLocation
+    private let window: NSWindow
+    private let bridge: RemoteBridge
+
+    static func open(_ location: PanelLocation) {
+        let review: ReviewWindow
+        if let existing = windows[location] {
+            review = existing
+        } else {
+            review = ReviewWindow(location: location)
+            windows[location] = review
+        }
+        if review.window.isMiniaturized { review.window.deminiaturize(nil) }
+        review.window.makeKeyAndOrderFront(nil)
+    }
+
+    private init(location: PanelLocation) {
+        self.location = location
+        bridge = RemoteBridge(location: location)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 980, height: 680),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                          backing: .buffered, defer: false)
+        super.init()
+        window.isReleasedWhenClosed = false
+        window.isRestorable = false
+        window.tabbingMode = .disallowed
+        window.minSize = NSSize(width: 570, height: 420)
+        window.title = "Mercury Code Review"
+        window.delegate = self
+        bridge.openReview = { Self.open($0) }
+        bridge.closeReview = { [weak self] in self?.window.close() }
+        window.contentView = bridge.makeView()
+        window.center()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        Self.windows.removeValue(forKey: location)
+    }
+}
+
 @MainActor
 private final class PaneWindow: NSObject, NSWindowDelegate {
     let location: PanelLocation

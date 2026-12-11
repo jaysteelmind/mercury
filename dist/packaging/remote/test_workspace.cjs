@@ -34,7 +34,7 @@ const { webkit } = require(process.argv[2] || "playwright");
           calls.push(request);
           switch (request.action) {
             case "workspaceSettings": return {display, cutoffControls: true, reviewWindow: true,
-              appInfo: {version: "0.3.18", build: "44"},
+              appInfo: {version: "0.3.19", build: "45"},
               immersiveWorkspace: platform === "vision", immersiveAutoLaunch: false};
             case "hosts": return [{address: host}];
             case "sessions": return {sessions: [{id: session, name: "Example"}]};
@@ -69,8 +69,8 @@ const { webkit } = require(process.argv[2] || "playwright");
       await page.locator("#session-picker summary").click();
       await page.getByRole("button", {name: "Help & version", exact: true}).click();
       assert.ok(await page.locator("#help-dialog").isVisible());
-      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.18 (build 44)");
-      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.18");
+      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.19 (build 45)");
+      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.19");
       assert.ok(await page.locator("#help-version-message").isHidden());
       await page.getByRole("button", {name: "Close Help", exact: true}).click();
       const lead = page.locator('[data-pane="%0"]');
