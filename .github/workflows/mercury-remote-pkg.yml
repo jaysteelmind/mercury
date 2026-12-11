@@ -1,0 +1,53 @@
+name: Mercury Remote macOS installer
+on:
+  push:
+    branches: [build/mercury-remote-0.3.15-41]
+    paths:
+      - .github/workflows/mercury-remote-pkg.yml
+
+permissions:
+  contents: read
+
+env:
+  SOURCE_COMMIT: c7b3becb20e66060746a02bdfdce6810cd72e8b6
+
+jobs:
+  installer:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@v4
+        with:
+          ref: c7b3becb20e66060746a02bdfdce6810cd72e8b6
+          persist-credentials: false
+
+      - name: Verify source and build the universal installer
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          bash dist/bin/mercury-package verify-commit . HEAD
+          xcodebuild -version
+          bash dist/packaging/remote/build-macos-pkg.sh --unsigned package-output
+
+      - name: Verify the installer payload
+        run: |
+          pkg=package-output/MercuryRemote-0.3.15-unsigned.pkg
+          expanded="$RUNNER_TEMP/mercury-installer"
+          pkgutil --expand-full "$pkg" "$expanded"
+          app="$(find "$expanded" -type d -name 'Mercury Remote.app' -print -quit)"
+          test -n "$app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = 0.3.15
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")" = 41
+          codesign --verify --deep --strict "$app"
+          test -s "$app/Contents/Resources/Web/index.html"
+          cd package-output
+          shasum -a 256 MercuryRemote-0.3.15-unsigned.pkg > SHA256SUMS.txt
+
+      - name: Upload the installer and checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: mercury-remote-macos-0.3.15-41
+          path: |
+            package-output/MercuryRemote-0.3.15-unsigned.pkg
+            package-output/SHA256SUMS.txt
+          if-no-files-found: error
