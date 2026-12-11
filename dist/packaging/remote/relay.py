@@ -720,15 +720,94 @@ class Mercury:
                     pass
         return {"redrawnClients": count}
 
-    def prepare_review(self, session, path):
+    def review_selection(self, session, scope, context=""):
+        if scope not in ("", "parent", "task", "branch", "uncommitted"):
+            raise RelayError(400, "Choose This task, Whole branch, or Uncommitted")
         project = self.project_directory(session)
+        task = None
+        branch = ""
+        if scope in ("task", "branch", "uncommitted"):
+            collab = self.environment(session["target"], "MERCURY_COLLAB")
+            workflow = read_team_record(collab, "workflow") or {}
+            candidate = workflow.get("task")
+            if isinstance(candidate, dict) and candidate.get("launch") == session["launch"]:
+                fields = {}
+                try:
+                    with open_asset(Path(collab), ["HANDOFF.md"], False) as fd:
+                        info = os.fstat(fd)
+                        if not stat.S_ISREG(info.st_mode) or info.st_size > 2 * 1024 * 1024:
+                            raise RelayError(409, "Task handoff is too large to read")
+                        with os.fdopen(fd, "rb", closefd=False) as handle:
+                            for line in handle.read(2 * 1024 * 1024).decode("utf-8").splitlines():
+                                key, sep, value = line.partition(":")
+                                if sep and key in ("task_id", "plan_id", "working_tree", "branch", "review_base"):
+                                    if key in fields:
+                                        raise RelayError(409, "Task handoff has duplicate review fields")
+                                    fields[key] = value.strip()
+                except (OSError, UnicodeError):
+                    pass
+                except RelayError as error:
+                    if error.status != 404:
+                        raise
+                if (fields.get("plan_id") or fields.get("task_id")) == candidate.get("id"):
+                    task = {**candidate, "review_base": fields.get("review_base", "")}
+                    worktree = fields.get("working_tree")
+                    if worktree:
+                        original = GitReview(project)
+                        target = GitReview(Path(worktree)) if Path(worktree).is_absolute() else None
+                        if target is None or target.common_directory() != original.common_directory():
+                            raise RelayError(409, "The task worktree does not belong to this Mercury repository")
+                        project = target.root
+                    branch = fields.get("branch", "").split(" ", 1)[0]
         try:
             review = GitReview(project)
         except RelayError as error:
             if error.status in (404, 409):
                 raise RelayError(409, "This session has no Git worktree. Start Mercury from the project you want to compare.") from error
             raise
-        parent, base = review.comparison_base("parent")
+        active = review.git("rev-parse", "--abbrev-ref", "HEAD").decode().strip()
+        if task and branch and branch != active:
+            raise RelayError(409, "The task worktree changed branches. Refresh Mercury's task handoff before reviewing")
+        if scope == "task":
+            if not task or not branch or active == "HEAD":
+                raise RelayError(409, "This task has no verified branch baseline. Choose Whole branch or Uncommitted")
+            explicit = task.get("review_base")
+            start, _ = review.branch_start(active)
+            base = explicit or start
+            if not base or not re.fullmatch(r"[0-9a-f]{40,64}", base):
+                raise RelayError(409, "Task branch start is unavailable. Record review_base as a full starting commit in HANDOFF.md, or choose another scope")
+            try:
+                review.git("merge-base", "--is-ancestor", base, review.head)
+            except RelayError:
+                raise RelayError(409, "The task baseline is no longer an ancestor of this branch. Update review_base after the rebase") from None
+            parent = f"Task {task['id']} · {'recorded base' if explicit else 'branch start'} {base[:8]}"
+        elif scope == "branch":
+            _, source = review.branch_start(active)
+            try:
+                if not source or source == "HEAD" or source == active:
+                    raise RelayError(409, "No recorded parent branch")
+                ref = review.git("rev-parse", "--verify", "--end-of-options", source + "^{commit}").decode().strip()
+                base = review.git("merge-base", review.head, ref).decode().strip()
+                parent = source
+            except RelayError:
+                parent, base = review.comparison_base("parent")
+        else:
+            parent, base = review.comparison_base("parent" if scope == "parent" else "")
+        identity = hashlib.sha256(json.dumps([str(review.root), active, base,
+            task.get("id") if task else None, session["launch"], scope]).encode()).hexdigest()
+        if context and context != identity:
+            raise RelayError(409, "The task, branch, or comparison baseline changed. Refresh Code Changes")
+        return review, parent, base, identity
+
+    def inspect_changes(self, session, path, scope, context=""):
+        review, parent, base, identity = self.review_selection(session, scope, context)
+        result = review.inspect(path, resolved=(parent, base))
+        result.update(scope=scope, context=identity, project=str(review.root))
+        return result
+
+    def prepare_review(self, session, path, scope="parent", context=""):
+        review, parent, base, _ = self.review_selection(session, scope, context)
+        project = review.root
         files = review.changes(base)
         compared = review.editable_comparison(files, path, base)
         if not compared:
@@ -916,6 +995,22 @@ class GitReview:
             raise RelayError(409, "Git could not read the project history or working tree")
         return result.stdout
 
+    def common_directory(self):
+        return Path(os.fsdecode(self.git("rev-parse", "--path-format=absolute", "--git-common-dir").strip())).resolve()
+
+    def branch_start(self, branch):
+        if branch == "HEAD":
+            return None, None
+        try:
+            entries = self.git("reflog", "show", "--format=%H%x09%gs", "refs/heads/" + branch).decode().splitlines()
+        except RelayError:
+            return None, None
+        for entry in reversed(entries):
+            commit, _, message = entry.partition("\t")
+            if message.startswith("branch: Created from "):
+                return commit, message.removeprefix("branch: Created from ")
+        return None, None
+
     def changes(self, base=None):
         tracked = self.git("diff", *self.diff_flags, "--name-status", "-z", base or self.head, "--")
         fields = tracked.decode("utf-8", "replace").split("\0")
@@ -980,8 +1075,8 @@ class GitReview:
                 continue
         return None
 
-    def inspect(self, path, against=""):
-        parent, base = self.comparison_base(against)
+    def inspect(self, path, against="", resolved=None):
+        parent, base = resolved or self.comparison_base(against)
         files = self.changes(base)
         if not path:
             entries = [{"path": name, "status": files[name]} for name in sorted(files)[:500]]
@@ -1186,9 +1281,9 @@ class Handler(BaseHTTPRequestHandler):
             elif route == ("GET", "/v1/assets"):
                 self.send_json(200, browse(relay.asset_roots(session), value("path")))
             elif route == ("GET", "/v1/changes"):
-                self.send_json(200, GitReview(relay.project_directory(session)).inspect(value("path"), value("base")))
+                self.send_json(200, relay.inspect_changes(session, value("path"), value("base"), value("context")))
             elif route == ("POST", "/v1/review"):
-                self.send_json(200, relay.prepare_review(session, value("path")))
+                self.send_json(200, relay.prepare_review(session, value("path"), value("base") or "parent", value("context")))
             else:
                 self.send_data(200, asset_bytes(relay.asset_roots(session), value("path")),
                                "application/octet-stream")

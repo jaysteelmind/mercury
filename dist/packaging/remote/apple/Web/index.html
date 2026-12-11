@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="mercury-remote-interface" content="0.3.20">
+  <meta name="mercury-remote-interface" content="0.3.21">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
   <title>Mercury Remote</title>
   <link rel="stylesheet" href="workspace.css">
@@ -81,6 +81,14 @@
         <button id="review-refresh" type="button" class="icon-button" aria-label="Refresh changes" title="Refresh changes"><span data-icon="refresh"></span></button>
         <button id="review-close" type="button" class="icon-button" aria-label="Close diff"><span data-icon="close"></span></button>
       </header>
+      <div class="review-scope-bar">
+        <div id="review-scopes" class="mode-toggle" role="group" aria-label="Changes to display">
+          <button class="button" type="button" data-scope="task" aria-pressed="true">This task</button>
+          <button class="button" type="button" data-scope="branch" aria-pressed="false">Whole branch</button>
+          <button class="button" type="button" data-scope="uncommitted" aria-pressed="false">Uncommitted</button>
+        </div>
+        <span id="review-scope-detail" role="status"></span>
+      </div>
       <div class="review-body">
         <aside class="review-sidebar">
           <h2>Files</h2>

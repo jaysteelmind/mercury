@@ -14,7 +14,7 @@ For shared-server Codex, suspending the terminal does **not** suspend the shared
 
 ## Install on a Mac
 
-1. Download the `.pkg` and `SHA256SUMS.txt` from the [Mercury Remote GitHub release](https://github.com/jaysteelmind/mercury/releases/tag/mercury-remote-v0.3.20-build46). Sign in to GitHub with an account that can access this private repository.
+1. Download the `.pkg` and `SHA256SUMS.txt` from the [Mercury Remote GitHub release](https://github.com/jaysteelmind/mercury/releases/tag/mercury-remote-v0.3.21-build47). Sign in to GitHub with an account that can access this private repository.
 2. Put both files in the same folder and run `shasum -a 256 -c SHA256SUMS.txt` there to verify the download.
 3. Open the package to install **Mercury Remote** in **Applications**. The universal package supports Apple silicon and Intel Macs running macOS 13 or later. Xcode is only needed to build it from source.
 4. Connect Tailscale, launch Mercury Remote, and choose **Hosts** to add the relay's Tailscale device name or its full HTTPS Serve address. Use the Tailscale account allowed by the relay. [Install the relay below](#install-the-linux-relay).
@@ -171,3 +171,15 @@ The native workspace opens the lead pane first. Choose **Arrange panes** to open
 Open **Code Changes** to see changed files and inspect a color-coded, read-only diff against the parent branch. This includes staged, unstaged, and new unignored files from the session's Git project. Use **Refresh** to fetch the latest changes. For editing live files, open VS Code on the Mac and put Mac Virtual Display beside the native Mercury windows. [Apple Mac Virtual Display guide](https://support.apple.com/en-us/118521)
 
 Connect Tailscale on the headset to reach the relay directly. Pair a keyboard, mouse, or Magic Trackpad to the headset under **Settings → Bluetooth**. During a Mac Virtual Display session you can also use your MacBook's keyboard and trackpad. [Apple Bluetooth accessory support](https://support.apple.com/en-us/118516) · [Tailscale for Apple Vision](https://apps.apple.com/us/app/tailscale/id1470499037?platform=vision)
+
+### Code Changes comparison scopes
+
+The buttons above the diff choose **This task** (default), **Whole branch**, or **Uncommitted**. All Apple platforms use the same host-side comparison; the Mac VS Code button opens that same baseline and worktree. The file list clears when switching, and the first available file is selected.
+
+- **This task** uses the current workflow task and its matching `HANDOFF.md` branch/worktree. It compares against an explicit `review_base: FULL_COMMIT_SHA` in that handoff, or the task branch's creation commit from its Git reflog. It includes committed changes, current edits, and untracked files relative to that commit. The label shows which baseline was used. It does not infer task ownership from file modification times.
+- **Whole branch** compares the selected worktree with its recorded parent branch's merge base, falling back to the configured default-branch discovery when the branch's origin is unavailable. This does not fetch remote refs or query a PR's base.
+- **Uncommitted** compares the same worktree with its current HEAD, including staged, unstaged, and untracked files.
+
+A linked task worktree must belong to the session repository and match the recorded task branch. If task metadata or a trustworthy baseline is missing, This task explains why instead of silently showing a different comparison. An older relay must be updated before using these controls.
+
+For an existing/reused branch, record the intended starting commit in the task's handoff as `review_base`. After a rebase that removes the baseline from the branch's ancestry, update that value. A commit baseline cannot distinguish edits already uncommitted before the task started; automatic dirty-worktree snapshots are not implemented. Use a clean task worktree for accurate task isolation.

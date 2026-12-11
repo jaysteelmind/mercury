@@ -4,6 +4,8 @@ Reviewed December 10, 2026, across the full companion app: Swift scenes and nati
 
 ## Findings addressed
 
+- **0.3.21 — review scopes.** Added This task / Whole branch / Uncommitted controls to the shared review window. The relay follows matching task handoff worktrees within the same Git repository, resolves a recorded or branch-creation baseline, and pins the comparison identity between file listing, diffs, and VS Code. Missing task baselines fail clearly; obsolete responses and previous file lists cannot overwrite a newer scope. Existing dirty edits at task start are not isolated without a clean task worktree.
+
 - **0.3.20 — terminal scrollback.** Removed the relay's fixed 300-line capture cutoff, including input echo, so available tmux history is retained. Fullscreen wheel/swipe navigation requests immediate screen echo; scrollbar edge drags send one bounded navigation batch per edge, and Older / Newer controls expose the agent-owned history. Regression checks cover history beyond 300 lines, cursor placement, wheel forwarding, and preventing repaint-driven scroll loops across all four layouts.
 
 - **0.3.19 — Mac launch window.** Code Review was a restorable SwiftUI scene and could return as the only window at launch. On Mac it is now an explicitly opened, nonrestorable auxiliary window, leaving the main workspace as the only app scene. Existing review windows are reused, minimized reviews are restored when requested, and closed reviews release their controller. iPhone/iPad sheets and Vision Pro scenes retain their existing behavior.

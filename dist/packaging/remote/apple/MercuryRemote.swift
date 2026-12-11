@@ -1201,7 +1201,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         }
         guard var url = URLComponents(string: host) else { throw RemoteError("Invalid host address.") }
         url.path = "/v1/" + route.rawValue
-        url.queryItems = ["session", "pane", "history", "reflow", "path", "base"].compactMap { key in
+        url.queryItems = ["session", "pane", "history", "reflow", "path", "base", "context"].compactMap { key in
             (payload[key] as? String).map { URLQueryItem(name: key, value: $0) }
         }
         url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")

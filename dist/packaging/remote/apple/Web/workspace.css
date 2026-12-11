@@ -387,6 +387,8 @@ html[data-immersive-active]:not([data-review]) .work-area { display: none; }
 .review-head p, .review-status { color: var(--muted); margin: 0; font-size: 13px; }
 .review-head p, #review-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .review-body { display: grid; grid-template-columns: clamp(155px, 23%, 270px) minmax(0, 1fr); flex: 1; min-height: 0; }
+.review-scope-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 6px 12px; border-bottom: 1px solid var(--line); }
+#review-scope-detail { min-width: 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .review-sidebar { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); background: var(--surface); }
 .review-sidebar h2 { margin: 0; padding: 10px 11px 5px; font-size: 13px; color: var(--muted); }
 #review-files { min-height: 0; overflow: auto; padding: 3px 5px 8px; scrollbar-width: thin; }

@@ -34,7 +34,7 @@ const { webkit } = require(process.argv[2] || "playwright");
           calls.push(request);
           switch (request.action) {
             case "workspaceSettings": return {display, cutoffControls: true, reviewWindow: true,
-              appInfo: {version: "0.3.20", build: "46"},
+              appInfo: {version: "0.3.21", build: "47"},
               immersiveWorkspace: platform === "vision", immersiveAutoLaunch: false};
             case "hosts": return [{address: host}];
             case "sessions": return {sessions: [{id: session, name: "Example"}]};
@@ -49,6 +49,26 @@ const { webkit } = require(process.argv[2] || "playwright");
                   lead: "claude-code", reviewer: "codex", at: 1700000000}] : undefined,
               }))};
             case "fonts": return ["monospace"];
+            case "openReview": {
+              const {action, ...location} = request;
+              await window.presentReview(location); return {ok: true};
+            }
+            case "changes": {
+              if (window.noTask && request.base === "task") throw Error("This task has no verified branch baseline.");
+              const scope = request.base;
+              const files = scope === "task" ? ["task.js"] : scope === "branch" ? ["earlier.js", "task.js"] :
+                window.noEdits ? [] : ["live.js"];
+              const result = {scope: window.oldRelay ? undefined : scope, context: "context-" + scope,
+                project: "/project/task-worktree", base: scope === "task" ? "Task T-1 · branch start abc12345" : scope,
+                files: files.map(path => ({path, status: "M"})), githubURL: "https://github.com/example/project/tree/task",
+                diff: "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-before\n+" + scope + " after\n"};
+              if (window.delayTask && scope === "task" && !request.path) {
+                window.delayTask = false;
+                return new Promise(resolve => {window.finishOldTask = () => resolve(result);});
+              }
+              return result;
+            }
+            case "openCodeReview": return {ok: true};
             case "setDisplay": display = {...display, [request.setting]: request.value, revision: display.revision + 1}; return display;
             case "detachPane": detached.set(request.pane, request); return true;
             case "redockPane": window.mercuryPanelReturned(detached.get(request.pane), detached.get(request.pane).state); return true;
@@ -63,7 +83,7 @@ const { webkit } = require(process.argv[2] || "playwright");
                 return new Promise((resolve, reject) => {window.rejectInput = () => reject(Error("Input connection failed"));});
               }
               return {ok: true};
-            case "openWebLink": case "copyText": case "openSpatialWindow": case "showArc": case "openReview": return {ok: true};
+            case "openWebLink": case "copyText": case "openSpatialWindow": case "showArc": case "rememberReviewPath": return {ok: true};
             default: throw Error("Unexpected request: " + request.action);
           }
         }}}};
@@ -76,8 +96,8 @@ const { webkit } = require(process.argv[2] || "playwright");
       await page.locator("#session-picker summary").click();
       await page.getByRole("button", {name: "Help & version", exact: true}).click();
       assert.ok(await page.locator("#help-dialog").isVisible());
-      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.20 (build 46)");
-      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.20");
+      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.21 (build 47)");
+      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.21");
       assert.ok(await page.locator("#help-version-message").isHidden());
       await page.getByRole("button", {name: "Close Help", exact: true}).click();
       const lead = page.locator('[data-pane="%0"]');
@@ -228,6 +248,44 @@ const { webkit } = require(process.argv[2] || "playwright");
       await page.getByRole("button", {name: "Conversation", exact: true}).click();
       await lead.getByLabel("Claude Code conversation", {exact: true}).waitFor();
       assert.ok(await lead.getByLabel("Claude Code terminal", {exact: true}).isHidden());
+      await page.getByRole("button", {name: "Code Changes", exact: true}).click();
+      const taskScope = page.getByRole("button", {name: "This task", exact: true});
+      const branchScope = page.getByRole("button", {name: "Whole branch", exact: true});
+      const liveScope = page.getByRole("button", {name: "Uncommitted", exact: true});
+      await taskScope.waitFor();
+      assert.equal(await taskScope.getAttribute("aria-pressed"), "true");
+      await page.waitForFunction(() => document.querySelector("#review-lines").textContent.includes("task after"));
+      assert.equal(await page.locator("#review-files .review-file").count(), 1);
+      assert.equal(await page.locator("#review-path").textContent(), "task.js");
+      if (!platform) {
+        await page.getByRole("button", {name: "VS Code", exact: true}).click();
+        const request = await page.evaluate(() => calls.findLast(c => c.action === "openCodeReview"));
+        assert.equal(request.base, "task"); assert.equal(request.context, "context-task"); assert.equal(request.path, "task.js");
+      }
+      await branchScope.click();
+      await page.waitForFunction(() => document.querySelectorAll("#review-files .review-file").length === 2);
+      await page.evaluate(() => {window.delayTask = true;});
+      await taskScope.click();
+      await page.waitForFunction(() => window.finishOldTask);
+      assert.equal(await page.locator("#review-files .review-file").count(), 0);
+      await liveScope.click();
+      await page.waitForFunction(() => document.querySelector("#review-path").textContent === "live.js");
+      await page.evaluate(() => window.finishOldTask());
+      assert.equal(await page.locator("#review-path").textContent(), "live.js");
+      await page.evaluate(() => {window.noEdits = true;});
+      await page.getByRole("button", {name: "Refresh changes", exact: true}).click();
+      await page.waitForFunction(() => document.querySelector("#review-status").textContent.startsWith("No changed files"));
+      assert.equal(await page.locator("#review-files .review-file").count(), 0);
+      assert.equal(await page.locator("#review-lines").textContent(), "");
+      await page.evaluate(() => {window.noTask = true;});
+      await taskScope.click();
+      await page.getByText("This task has no verified branch baseline.", {exact: true}).waitFor();
+      assert.equal(await page.locator("#review-files .review-file").count(), 0);
+      await page.evaluate(() => {window.oldRelay = true;});
+      await branchScope.click();
+      await page.getByText("Update this host's Mercury relay to choose a comparison scope.", {exact: true}).waitFor();
+      assert.equal(await page.locator("#review-files .review-file").count(), 0);
+      assert.ok(await page.locator("#review-code").isDisabled());
       assert.deepEqual(errors, []);
       console.log((platform || "mac") + ": input, layout, display settings, and output modes passed");
       await page.close();

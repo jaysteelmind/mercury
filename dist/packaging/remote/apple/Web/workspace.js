@@ -1997,7 +1997,25 @@ el("display-theme").onclick = async event => {
 el("tablet-grid").onclick = () => setDisplay("tabletLayout", "grid");
 el("tablet-single").onclick = () => setDisplay("tabletLayout", "single");
 const changeLabels = { A: "Added", D: "Deleted", M: "Modified", T: "Type changed", "?": "New" };
-const changeQuery = location => ({ ...location, base: "parent" });
+let reviewScope = "task", reviewContext;
+const changeQuery = location => ({ ...location, base: reviewScope,
+  ...(location.path && reviewContext ? { context: reviewContext } : {}) });
+function verifyReviewScope(result) {
+  if (result.scope !== reviewScope || !result.context) {
+    throw new Error("Update this host's Mercury relay to choose a comparison scope.");
+  }
+}
+for (const control of el("review-scopes").children) {
+  control.onclick = () => {
+    if (reviewScope === control.dataset.scope) return;
+    reviewScope = control.dataset.scope;
+    reviewPath = "";
+    for (const button of el("review-scopes").children) {
+      button.setAttribute("aria-pressed", String(button === control));
+    }
+    refreshReview();
+  };
+}
 const unknownRequest = error => /unknown mercury remote request/i.test(error.message ?? String(error));
 const reviewNeedsFile = error => /choose a changed file to review/i.test(error.message ?? String(error));
 el("open-review").onclick = async () => {
@@ -2154,7 +2172,7 @@ reviewCode.onclick = async () => {
   displayError("review-launch-status", "Opening VS Code…");
   reviewSSH.hidden = true;
   try {
-    const result = await invoke("openCodeReview", { host: location.host, session: location.session, path });
+    const result = await invoke("openCodeReview", changeQuery({ host: location.host, session: location.session, path }));
     if (ticket !== reviewRequest) return;
     displayError("review-launch-status", result.launchError || null);
     reviewSSH.hidden = !result.launchError;
@@ -2305,8 +2323,10 @@ async function showDiff(path) {
   diffLines.replaceChildren();
   displayError("review-status", "Loading diff…");
   try {
-    const { diff, truncated, base } = await invoke("changes", changeQuery({ ...reviewLocation, path }));
+    const response = await invoke("changes", changeQuery({ ...reviewLocation, path }));
     if (ticket !== reviewRequest) return;
+    verifyReviewScope(response);
+    const { diff, truncated, base } = response;
     const result = sideBySide(diff ?? "");
     const hasText = result.view.childNodes.length > 0;
     diffLines.replaceChildren(result.view);
@@ -2329,18 +2349,30 @@ async function showDiff(path) {
 async function refreshReview() {
   const ticket = ++reviewRequest;
   const previous = reviewPath || reviewLocation.path;
+  reviewContext = undefined;
+  reviewPath = "";
   reviewReady = false;
   updateReviewCodeButton();
   clearReviewLaunch();
   fileList.inert = true;
+  fileList.replaceChildren();
+  diffLines.replaceChildren();
+  el("review-path").textContent = el("review-path").title = "";
+  el("review-scope-detail").textContent = "";
+  updateReviewGitHub();
   el("review-refresh").disabled = true;
   displayError("review-status", "Loading changes…");
   let path;
   try {
-    const { files, truncated, base, githubURL } = await invoke("changes", changeQuery({
+    const response = await invoke("changes", changeQuery({
       host: reviewLocation.host, session: reviewLocation.session,
     }));
     if (ticket !== reviewRequest) return;
+    verifyReviewScope(response);
+    const { files, truncated, base, githubURL, context, project } = response;
+    reviewContext = context;
+    el("review-scope-detail").textContent = base;
+    el("review-scope-detail").title = project ?? "";
     updateReviewGitHub(githubURL);
     moreChanges = truncated;
     el("review-base").textContent = base ?? "Git HEAD";
@@ -2369,6 +2401,11 @@ async function refreshReview() {
 el("review-refresh").onclick = refreshReview;
 async function presentReview(location, inPlace = false) {
   reviewLocation = location;
+  reviewScope = "task";
+  reviewContext = undefined;
+  for (const control of el("review-scopes").children) {
+    control.setAttribute("aria-pressed", String(control.dataset.scope === reviewScope));
+  }
   inlineReview = inPlace;
   const root = document.documentElement;
   root.dataset.review = "true";

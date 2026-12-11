@@ -383,6 +383,69 @@ class RelayTest(unittest.TestCase):
                 self.request("changes", session=session, path=invalid)
             self.assertEqual(error.exception.code, 404)
 
+    def test_review_scopes_follow_the_task_worktree_and_share_vscode_baseline(self):
+        repo = self.root / "scope-repo"
+        repo.mkdir()
+        def git(path, *args):
+            return subprocess.run(["git", "-C", str(path), *args], check=True, capture_output=True).stdout.decode().strip()
+        def commit(path, name, text):
+            (path / name).write_text(text)
+            git(path, "add", name)
+            git(path, "-c", "user.name=Test", "-c", "user.email=t@example.org", "commit", "-qm", name)
+            return git(path, "rev-parse", "HEAD")
+        git(repo, "init", "-qb", "main")
+        commit(repo, "root.txt", "root\n")
+        git(repo, "switch", "-qc", "tasks")
+        start = commit(repo, "prior-task.txt", "unrelated earlier task\n")
+        work = self.root / "task worktree"
+        git(repo, "worktree", "add", "-qb", "task-one", str(work), "tasks")
+        first = commit(work, "first.txt", "task commit one\n")
+        commit(work, "second.txt", "task commit two\n")
+        (work / "second.txt").write_text("task commit two plus current edits\n")
+        (work / "new.txt").write_text("untracked\n")
+        self.tmux("set-environment", "-t", "mercury-alpha", "MERCURY_REPO", str(repo))
+        workflow = {"task": {"id": "T-1", "launch": "l-test-2026", "status": "active"}}
+        (self.collab / "state/workflow.json").write_text(json.dumps(workflow))
+        handoff = f"task_id: T-1\nworking_tree: {work}\nbranch: task-one (local changes)\n"
+        (self.collab / "HANDOFF.md").write_text(handoff)
+        session = next(s["id"] for s in self.request("sessions")["sessions"] if s["name"] == "mercury-alpha")
+        before = git(work, "status", "--porcelain")
+        task = self.request("changes", session=session, base="task")
+        self.assertEqual(task["scope"], "task")
+        self.assertEqual(task["project"], str(work))
+        self.assertIn(start[:8], task["base"])
+        self.assertEqual({f["path"] for f in task["files"]}, {"first.txt", "second.txt", "new.txt"})
+        branch = self.request("changes", session=session, base="branch")
+        self.assertEqual(branch["base"], "tasks")
+        live = self.request("changes", session=session, base="uncommitted")
+        self.assertEqual({f["path"] for f in live["files"]}, {"second.txt", "new.txt"})
+        diff = self.request("changes", session=session, base="uncommitted", path="second.txt", context=live["context"])
+        self.assertIn("-task commit two", diff["diff"])
+        code = self.request("review", session=session, base="uncommitted", path="second.txt", context=live["context"], input={})
+        self.assertEqual(Path(code["original"]).read_text(), "task commit two\n")
+        self.assertEqual(code["modified"], str(work / "second.txt"))
+        self.assertEqual(code["project"], str(work))
+        self.assertEqual(git(work, "status", "--porcelain"), before)
+        # An explicit baseline can narrow a task further, without hiding branch commits.
+        (self.collab / "HANDOFF.md").write_text(handoff + f"review_base: {first}\n")
+        narrowed = self.request("changes", session=session, base="task")
+        self.assertEqual({f["path"] for f in narrowed["files"]}, {"second.txt", "new.txt"})
+        with self.assertRaises(HTTPError) as stale:
+            self.request("review", session=session, base="task", path="second.txt", context=task["context"], input={})
+        self.assertEqual(stale.exception.code, 409)
+        (self.collab / "HANDOFF.md").write_text(handoff.replace("T-1", "OTHER"))
+        with self.assertRaises(HTTPError) as missing:
+            self.request("changes", session=session, base="task")
+        self.assertEqual(missing.exception.code, 409)
+        foreign = self.root / "other-repo"
+        foreign.mkdir()
+        git(foreign, "init", "-qb", "task-one")
+        commit(foreign, "secret.txt", "not part of this project\n")
+        (self.collab / "HANDOFF.md").write_text(handoff.replace(str(work), str(foreign)))
+        with self.assertRaises(HTTPError) as wrong:
+            self.request("changes", session=session, base="task")
+        self.assertEqual(wrong.exception.code, 409)
+
     def test_vscode_compares_committed_and_live_files_with_the_parent_repo(self):
         repo = self.root / "session worktree"
 
