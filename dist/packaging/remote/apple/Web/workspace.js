@@ -900,6 +900,11 @@ function makePane(pane) {
   transcript.hidden = true;
   transcript.setAttribute("aria-label", label + " conversation");
   transcript.tabIndex = 0;
+  const conversationNotice = create("div", "conversation-notice");
+  const conversationStatus = create("span");
+  conversationNotice.append(conversationStatus,
+    button("Open Terminal", null, () => setDisplay("mode", "terminal"), "button"));
+  conversationNotice.hidden = true;
   const copyFeedback = create("span", "copy-feedback");
   copyFeedback.setAttribute("role", "status");
   const copyArea = create("span", "copy-area");
@@ -1029,8 +1034,10 @@ function makePane(pane) {
   if (detachedPanel) {
     header.append(makeModeControls(true), button("Sync live", "refresh", syncLive));
   }
+  transcript.before(conversationNotice);
   const view = { pane, panel, status, screen, keys, transcript, composer, draft, stop, readOnly, newTask,
-    dashboard: dashboardView, usageButton, frozenNotice, resumeButton, cutoffError, viewScroll: new Map() };
+    dashboard: dashboardView, usageButton, frozenNotice, resumeButton, cutoffError,
+    conversationNotice, conversationStatus, viewScroll: new Map() };
   paneNodes.set(pane.id, view);
   if (!readOnly) bindHostScroll(view, pane.id, session);
   return panel;
@@ -1038,10 +1045,11 @@ function makePane(pane) {
 
 function updatePaneMode(view) {
   if (view.dashboard && !view.dashboard.root.hidden) {
-    view.transcript.hidden = view.screen.hidden = view.keys.hidden = view.composer.hidden = true;
+    view.transcript.hidden = view.screen.hidden = view.keys.hidden = view.composer.hidden =
+      view.conversationNotice.hidden = true;
     return;
   }
-  const conversation = !!view.hasMessages && display.mode === "conversation";
+  const conversation = !!view.usageButton && display.mode === "conversation";
   const previous = view.transcript.hidden ? view.screen : view.transcript;
   const next = conversation ? view.transcript : view.screen;
   if (previous !== next && previous.isConnected) {
@@ -1049,8 +1057,12 @@ function updatePaneMode(view) {
     view.viewScroll.set(previous, following ? null : previous.scrollTop);
   }
   view.transcript.hidden = !conversation;
+  view.conversationNotice.hidden = !conversation || (view.hasMessages && !view.approval);
+  view.conversationStatus.textContent = view.approval ? "Codex is waiting for approval." :
+    "No conversation messages available.";
   const touchAgent = (ipad() || spatial()) && !!view.usageButton;
-  view.composer.hidden = !singlePane() && !touchAgent && (!conversation || view.draft.disabled);
+  view.composer.hidden = (conversation && view.approval) ||
+    (!singlePane() && !touchAgent && (!conversation || view.draft.disabled));
   view.screen.hidden = !!conversation;
   view.keys.hidden = !!conversation;
   if (previous !== next && next.isConnected) {
@@ -1120,7 +1132,7 @@ function renderWorkspace(snapshot, read) {
       view.frozenNotice.hidden = !frozen;
       if (frozen) {
         const detail = view.frozenNotice.querySelector(".pane-frozen-message span");
-        const reason = cutoffDescription(pane.cutoffReason);
+        const reason = cutoffDescription(pane.cutoffReason, view.cutoff?.limits);
         if (detail.textContent !== reason) detail.textContent = reason;
         updateResumeButton(view);
       } else {
@@ -1155,11 +1167,15 @@ function renderWorkspace(snapshot, read) {
     const history = usesScrollback(pane);
     const lines = pane.screen.replace(/\n$/, "").split("\n");
     const output = pane.reflow || history ? lines : lines.slice(-pane.height);
-    view.messages = pane.messages ?? [];
-    view.hasMessages = !!pane.messages?.length;
+    view.messages = pane.messages ?? view.messages ?? [];
+    view.hasMessages = view.messages.length > 0;
+    if (pane.role === "codex") {
+      const screenText = pane.screen.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
+      view.approval = screenText.includes("Yes, proceed (y)") && screenText.includes("confirm or esc to cancel");
+    }
     updatePaneMode(view);
     if (view.hasMessages && !selectedText(view.transcript)) {
-      renderConversation(view, pane.messages, output);
+      renderConversation(view, view.messages, output);
     }
     if (!view.fastEcho || !view.echoes || liveSync) renderTerminal(view, pane, output, read);
   }
@@ -1624,8 +1640,12 @@ function updateResumeButton(view) {
   view.resumeButton.title = title;
 }
 
-function cutoffDescription(reason) {
+function cutoffDescription(reason, limits) {
   if (reason === "total") return "Session token limit reached.";
+  if (reason === "raw-rate") return "60-second limit on all tokens, including cache reads, reached.";
+  if (reason === "rate" && limits?.rateBasis === "withoutCacheReads") {
+    return "60-second limit on tokens excluding cache reads reached.";
+  }
   if (reason === "rate") return "60-second token limit reached.";
   return "Manually frozen.";
 }
@@ -1652,7 +1672,10 @@ function renderUsage(view) {
         meter.min = 0;
         meter.max = max;
         meter.value = Math.min(value, max);
-        meter.setAttribute("aria-label", (unit === "/min" ? "Tokens in the last minute" : "Tokens used in the allowance") +
+        const measure = unit !== "/min" ? "Tokens used in the allowance" :
+          cutoff?.limits.rateBasis === "withoutCacheReads" ? "Tokens in the last minute excluding cache reads" :
+          "Tokens in the last minute";
+        meter.setAttribute("aria-label", measure +
           (level === "red" ? ", near cutoff" : level === "yellow" ? ", warning" : ""));
         cell.append(meter);
       }
@@ -1677,8 +1700,13 @@ function updateUsageDetails(view) {
   el("cutoff").hidden = !cutoff;
   if (!cutoff) return;
   const { reason, dead, willRenew, budgetStart, meters } = cutoff;
-  el("cutoff-status").textContent = reason ? cutoffDescription(reason) : dead ? "Agent exited." :
+  el("cutoff-status").textContent = reason ? cutoffDescription(reason, cutoff.limits) : dead ? "Agent exited." :
     usage ? "Armed on the host." : "Waiting for host usage data.";
+  const rawMax = meters?.rawRate?.max;
+  el("cutoff-basis").textContent = Number.isFinite(rawMax)
+    ? "The 60-second settings exclude cache reads. A separate limit of " + exactTokens.format(rawMax) +
+      " tokens per minute includes all traffic. The total allowance also includes cache reads."
+    : "Cache reads count toward both limits.";
   el("cutoff-app-update").hidden = cutoffControls;
   const disabled = !cutoffControls || cutoffPending.has(view) || dead;
   const freeze = el("cutoff-freeze");

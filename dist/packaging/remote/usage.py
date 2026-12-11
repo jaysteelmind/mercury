@@ -118,10 +118,12 @@ class Usage:
                 seen.add(digest)
             if not requests:
                 return None
-            cutoff = time.time() - 60
+            now = time.time()
+            recent = [(total, cached) for at, total, cached in requests.values() if now - 60 < at <= now]
             return {"total": sum(total for _, total, _ in requests.values()),
                     "cached": sum(cached for _, _, cached in requests.values()),
-                    "perMinute": sum(total for at, total, _ in requests.values() if at > cutoff),
+                    "perMinute": sum(total for total, _ in recent),
+                    "cachedPerMinute": sum(cached for _, cached in recent),
                     "source": "Audit"}
 
     def codex(self, launch, pane, pane_pid):

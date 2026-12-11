@@ -567,8 +567,8 @@ class Mercury:
                 if action == "save" and reason and not pane["inputOff"]:
                     self.freeze_agent(pane, reason)
                 if action == "resume":
-                    rate = (reading or {}).get("perMinute")
-                    if rate is not None and rate >= self.cutoff.limits(role)["rate"]:
+                    rate = self.cutoff.rate(role, reading)
+                    if self.cutoff.rate_reason(role, reading):
                         raise RelayError(409, "Wait for the 60-second token rate to fall below the cutoff or raise the rate limit.")
                     if (reason == "total" or pane["cutoffReason"] != "manual") and rate is None:
                         raise RelayError(409, "Wait for the host to recover usage data before resuming.")

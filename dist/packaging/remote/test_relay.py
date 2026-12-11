@@ -660,9 +660,11 @@ class RelayTest(unittest.TestCase):
                 "data": {"usage": {"uncachedInputTokens": 5, "outputTokens": 10, "cacheReadTokens": 25}}}])
         events.write_text("\n".join(rows) + "\n")
         alpha = self.request("snapshot", session=sessions["mercury-alpha"], reflow="agents")["panes"]
-        self.assertEqual(alpha[0]["usage"], {"total": 168, "cached": 100, "perMinute": 168, "source": "Audit"})
+        self.assertEqual(alpha[0]["usage"], {"total": 168, "cached": 100, "perMinute": 168,
+                                             "cachedPerMinute": 100, "source": "Audit"})
         self.assertEqual(alpha[0]["usageMeters"]["total"], {"level": "green", "value": 168, "max": 10_000_000})
-        self.assertEqual(alpha[1]["usage"], {"total": 40, "cached": 25, "perMinute": 40, "source": "Audit"})
+        self.assertEqual(alpha[1]["usage"], {"total": 40, "cached": 25, "perMinute": 40,
+                                             "cachedPerMinute": 25, "source": "Audit"})
         beta = self.request("snapshot", session=sessions["mercury-beta"], reflow="agents")["panes"]
         self.assertEqual(beta[0]["usage"]["total"], 259)
         self.assertNotIn("usage", beta[1])
@@ -709,7 +711,7 @@ class RelayTest(unittest.TestCase):
         events.parent.mkdir(parents=True)
 
         def record_usage(request):
-            usage = {"input_tokens": 100, "cache_read_input_tokens": 799_700, "output_tokens": 200}
+            usage = {"input_tokens": 799_800, "output_tokens": 200}
             message = {"type": "assistant", "timestamp": datetime.now(timezone.utc).isoformat(),
                        "message": {"id": request, "usage": usage}}
             data = (json.dumps(message) + "\n").encode()
@@ -750,9 +752,10 @@ class RelayTest(unittest.TestCase):
         cutoff("save", total=1_000_000, rate=1_000_000)
         self.assertEqual(state(), "1:rate")
         self.assertEqual(json.loads((self.root / "cutoff-limits.json").read_text())["claude-code"],
-                         {"total": 1_000_000, "rate": 1_000_000, "warnTotal": 400_000, "warnRate": 500_000})
+                         {"total": 1_000_000, "rate": 1_000_000, "warnTotal": 400_000, "warnRate": 500_000,
+                          "rateBasis": "withoutCacheReads"})
         meters = Cutoff(self.root / "cutoff-limits.json").meters("claude-code", {"total": 910_000, "perMinute": 800_000})
-        self.assertEqual({name: reading["level"] for name, reading in meters.items()}, {"total": "red", "rate": "yellow"})
+        self.assertEqual((meters["total"]["level"], meters["rate"]["level"]), ("red", "yellow"))
         self.assertEqual(Cutoff(self.root / "cutoff-limits.json").limits("codex")["rate"], 750_000)
         cutoff("resume")
         self.assertEqual(state(), "0:")
@@ -782,6 +785,24 @@ class RelayTest(unittest.TestCase):
         record_usage("next-request")
         wait_for(lambda: state() == "1:total")
         self.assertEqual(pane()["usage"]["total"], 1_600_000)
+
+    def test_default_claude_cutoff_allows_cached_startup_and_still_limits_both_rates(self):
+        path = self.root / "saved-cutoff.json"
+        cutoff = Cutoff(path)
+        startup = {"total": 1_109_676, "perMinute": 1_109_676, "cachedPerMinute": 1_035_870}
+        self.assertIsNone(cutoff.exceeded("claude-code", startup))
+        self.assertEqual(cutoff.meters("claude-code", startup)["rate"]["value"], 73_806)
+        self.assertEqual(cutoff.exceeded("claude-code", {**startup, "cachedPerMinute": 0}), "rate")
+        self.assertEqual(cutoff.exceeded("claude-code", {
+            "total": 3_000_000, "perMinute": 3_000_000, "cachedPerMinute": 2_990_000,
+        }), "raw-rate")
+        self.assertEqual(cutoff.exceeded("claude-code", {**startup, "total": 10_000_000}), "total")
+        legacy = {"total": 10_000_000, "rate": 750_000, "warnTotal": 5_000_000, "warnRate": 500_000}
+        path.write_text(json.dumps({"claude-code": legacy}))
+        saved = Cutoff(path)
+        self.assertEqual(saved.exceeded("claude-code", startup), "rate")
+        saved.save("claude-code", legacy)
+        self.assertEqual(saved.limits("claude-code"), legacy)
 
     def test_interrupt_leaves_tmux_copy_mode(self):
         sessions = {record["name"]: record["id"] for record in self.request("sessions")["sessions"]}

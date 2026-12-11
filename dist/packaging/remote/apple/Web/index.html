@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="mercury-remote-interface" content="0.3.14">
+  <meta name="mercury-remote-interface" content="0.3.15">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
   <title>Mercury Remote</title>
   <link rel="stylesheet" href="workspace.css">
@@ -160,7 +160,8 @@
         <input id="cutoff-total" type="number" min="1" max="10000000000" step="1" inputmode="numeric" required>
         <label for="cutoff-rate">Freeze at this many tokens in 60 seconds</label>
         <input id="cutoff-rate" type="number" min="1" max="10000000000" step="1" inputmode="numeric" required>
-        <small class="field-hint">These values apply to this agent type on the Mercury host. Enter 0 to skip a yellow warning. Red means the agent is approaching the cutoff. The cutoff interrupts the agent and locks input. Cached tokens count toward both limits.</small>
+        <small class="field-hint">These values apply to this agent type on the Mercury host. Enter 0 to skip a yellow warning. The cutoff interrupts the agent and locks input.</small>
+        <small id="cutoff-basis" class="field-hint"></small>
         <button id="cutoff-save" class="button accent" type="submit">Save host limits</button>
       </form>
     </section>
