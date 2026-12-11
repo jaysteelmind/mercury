@@ -42,7 +42,13 @@ const { webkit } = require(process.argv[2] || "playwright");
             case "setDisplay": display = {...display, [request.setting]: request.value, revision: display.revision + 1}; return display;
             case "detachPane": detached.set(request.pane, request); return true;
             case "redockPane": window.mercuryPanelReturned(detached.get(request.pane), detached.get(request.pane).state); return true;
-            case "copyText": case "input": case "openSpatialWindow": case "showArc": case "openReview": return {ok: true};
+            case "input":
+              if (window.failNextInput) {
+                window.failNextInput = false;
+                return new Promise((resolve, reject) => {window.rejectInput = () => reject(Error("Input connection failed"));});
+              }
+              return {ok: true};
+            case "copyText": case "openSpatialWindow": case "showArc": case "openReview": return {ok: true};
             default: throw Error("Unexpected request: " + request.action);
           }
         }}}};
@@ -95,6 +101,24 @@ const { webkit } = require(process.argv[2] || "playwright");
         await page.setViewportSize({width: 1600, height: 800});
         assert.ok(await width() > narrow + 200);
         assert.equal(await lead.locator(".terminal").evaluate(node => node.scrollWidth), await width());
+        const terminal = lead.getByLabel("Claude Code terminal", {exact: true});
+        await page.evaluate(() => {window.failNextInput = true; calls.length = 0;});
+        await terminal.press("x");
+        await page.waitForFunction(() => window.rejectInput);
+        await terminal.press("y");
+        await terminal.press("Enter");
+        await page.evaluate(() => window.rejectInput());
+        await page.getByText("Input connection failed", {exact: true}).waitFor();
+        await page.waitForTimeout(50);
+        assert.deepEqual(await page.evaluate(() => calls.filter(c => c.action === "input").map(c => c.input.text)), ["x"]);
+        await terminal.press("z");
+        await page.waitForFunction(() => calls.some(c => c.action === "input" && c.input.text === "z"));
+        await page.evaluate(() => {window.failNextInput = true; window.rejectInput = undefined;});
+        await terminal.press("q");
+        await page.waitForFunction(() => window.rejectInput);
+        await lead.getByRole("button", {name: "Stop", exact: true}).click();
+        await page.evaluate(() => window.rejectInput());
+        await page.waitForFunction(() => calls.some(c => c.action === "input" && c.input.interrupt));
       }
       await page.getByRole("button", {name: "Display settings", exact: true}).click();
       await page.getByLabel("Font family").selectOption("monospace");

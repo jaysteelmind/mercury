@@ -4,10 +4,12 @@ Reviewed December 10, 2026, across the full companion app: Swift scenes and nati
 
 ## Findings addressed
 
+- **High priority — visionOS compilation.** Importing RealityKit made the unqualified `Scene` return type ambiguous. The app now explicitly uses `SwiftUI.Scene`; the release checks compile the visionOS and iOS targets as well as macOS.
 - **High priority — cutoff enforcement.** Sending Escape and disabling tmux input did not stop an agent that ignored keyboard input. The Linux relay now suspends the agent's local process tree under Mercury's waiting shell. It records process identities in tmux before signaling, so Resume survives a relay restart and avoids signaling a reused PID. Processes already suspended elsewhere are not claimed by the relay. A failure in one pane does not skip the other panes.
 - **Medium priority — false frozen confirmation.** If suspension is unavailable, the toolbar and banner now say **Input locked**, with an explicit error. The input lock remains engaged. The relay retries suspension while the cutoff is latched.
 - **Medium priority — Codex discovery.** Usage discovery previously searched only children of the pane process. A directly launched Codex process could therefore be missed. Discovery now includes the pane process itself and still rejects ambiguous multiple rollouts.
 - **Medium priority — Symi accounting.** Native millisecond timestamps were ignored, and overlapping captures could count the same request again. The reader now understands native timestamps and deduplicates identical records across captures. Tests use the compressed native format.
+- **High priority — input after a failed request.** Queued characters and Enter could still be delivered after an earlier part of the command failed. A failed request now cancels the remaining queued command input. Stop, Escape, and Ctrl+C remain available, and a fresh attempt can be entered after the failed queue clears.
 
 The Claude defaults introduced in 0.3.15 remain: 750,000 tokens per rolling minute excluding cache reads, a separate 3 million per minute limit including cache reads, and a 10 million total allowance including cache reads. Saved user overrides retain their original accounting method.
 

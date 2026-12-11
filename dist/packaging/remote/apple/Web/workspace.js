@@ -1501,8 +1501,12 @@ function send(pane, input, session = selected, view) {
   typingBatches.delete(key);
   const payload = view ? { ...input, echo: usesScrollback(view.pane) ? "history" : "visible" } : input;
   const prior = inputQueues.get(key) ?? Promise.resolve();
+  // A failed prefix must not be followed by the rest of a command or its Enter.
+  // Explicit cancellation controls remain usable after a failed input request.
+  const cancellation = input.interrupt || input.key === "Escape" || input.key === "C-c";
+  const predecessor = cancellation ? prior.catch(() => {}) : prior;
   if (view) view.echoes = (view.echoes ?? 0) + 1;
-  const request = prior.catch(() => {}).then(() => {
+  const request = predecessor.then(() => {
     if (typingBatches.get(key)?.request === request) typingBatches.delete(key);
     return invoke("input", { host: session.host, session: session.id, pane, input: payload });
   });
@@ -1510,6 +1514,7 @@ function send(pane, input, session = selected, view) {
   inputQueues.set(key, request);
   const finish = response => {
     if (inputQueues.get(key) === request) inputQueues.delete(key);
+    if (typingBatches.get(key)?.request === request) typingBatches.delete(key);
     const echo = response?.pane;
     const captured = echo?.id === pane && typeof echo.screen === "string";
     if (view) {

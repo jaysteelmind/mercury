@@ -17,7 +17,7 @@ import simd
 
 @main
 struct MercuryRemoteApp: App {
-    var body: some Scene {
+    var body: some SwiftUI.Scene {
         #if os(visionOS)
         WindowGroup("Mercury Remote", id: "workspace") {
             WorkspaceView()
