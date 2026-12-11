@@ -27,14 +27,15 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 from cutoff import BUDGET_START, Cutoff, OPTION as CUTOFF_OPTION, REASONS as CUTOFF_REASONS, valid_limits
 from transcript import Transcript
-from process_guard import ProcessGuard, OPTION as PAUSED_PROCESSES, ERROR_OPTION as PAUSE_ERROR
-from usage import Usage, timestamp, TOTAL_WINDOW
+from process_guard import ProcessGuard, process_record, OPTION as PAUSED_PROCESSES, ERROR_OPTION as PAUSE_ERROR
+from usage import Usage, merge_request, timestamp, TOTAL_WINDOW
 
 SEPARATOR = "\t"
 AGENTS = ("symi", "claude-code", "codex")
 ROLES = (*AGENTS, "mercury-panel", "mercury-live")
 SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "login"}
 AGENT_PROCESSES = {"claude-code": {"claude", "claude-code"}, "codex": {"codex"}, "symi": {"symi"}}
+CLAUDE_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 KEYS = {
     "Enter", "Escape", "Tab", "BTab", "BSpace", "DC", "Home", "End", "PPage", "NPage",
     "Up", "Down", "Left", "Right", "Space",
@@ -144,6 +145,44 @@ def report_wrapped_agents(panes):
                 break
 
 
+def active_claude_id(config, session, pane, project):
+    """A restarted Claude may have a new native ID within the same Mercury launch."""
+    root = int(pane["pid"])
+    candidates = [root]
+    try:
+        children = Path(f"/proc/{root}/task/{root}/children").read_text().split()
+        candidates.extend(map(int, children))
+    except (OSError, ValueError):
+        pass
+    matches = []
+    for pid in candidates:
+        proc = process_record(pid)
+        if (not proc or proc["uid"] != os.getuid() or proc["command"] not in AGENT_PROCESSES["claude-code"]
+                or (pid != root and proc["parent"] != root)):
+            continue
+        try:
+            with open_asset(config, ["sessions", f"{pid}.json"], False) as fd:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > 65536:
+                    continue
+                record = json.loads(os.read(fd, 65536))
+            if (not isinstance(record, dict) or record.get("pid") != pid or record.get("procStart") != proc["start"]
+                    or record.get("kind") != "interactive"
+                    or not re.fullmatch(re.escape(session["name"]) + r":@\d+\." + re.escape(pane["id"]),
+                                        str(record.get("tmux")))
+                    or not CLAUDE_ID.fullmatch(str(record.get("sessionId")))):
+                continue
+            env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+            if (f"MERCURY_LAUNCH_ID={session['launch']}".encode() not in env
+                    or f"MERCURY_PROJECT_ID={project}".encode() not in env
+                    or f"TMUX_PANE={pane['id']}".encode() not in env):
+                continue
+            matches.append(record["sessionId"])
+        except (OSError, ValueError, RelayError):
+            continue
+    return matches[0] if len(matches) == 1 else None
+
+
 def coordinator_paused(collab):
     try:
         with open_asset(Path(collab), ["state", "live", "mercury-live.pid"], False) as descriptor:
@@ -248,7 +287,7 @@ class Mercury:
                 pass
         return None
 
-    def live_claude(self, session, collab, since, *, messages=False):
+    def live_claude(self, session, pane, collab, since, *, messages=False):
         target = session["target"]
         if since is None:
             return [], {}
@@ -264,15 +303,17 @@ class Mercury:
                     rows = handle.read(1024 * 1024).decode().splitlines()
             ids = {row[0] for line in rows if len(row := line.split("\t")) == 6
                    and row[1:5] == ["claude-code", project, collab, session["launch"]]
-                   and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", row[0])}
-            if len(ids) != 1:
-                return [], {}
-            native_id = ids.pop()
+                   and CLAUDE_ID.fullmatch(row[0])}
             config = self.environment(target, "CLAUDE_CONFIG_DIR") or os.environ.get("CLAUDE_CONFIG_DIR")
-            projects = (Path(config) if config else Path.home() / ".claude") / "projects"
-            paths = list(projects.glob(f"*/{native_id}.jsonl")) if projects.is_absolute() else []
-            if len(paths) != 1:
+            config = Path(config) if config else Path.home() / ".claude"
+            if not config.is_absolute():
                 return [], {}
+            projects = config / "projects"
+            active = active_claude_id(config, session, pane, project)
+            if len(ids) != 1:
+                ids.clear()  # Do not guess between ambiguous registrations.
+            if active:
+                ids.add(active)
             if messages:
                 wake_digests = set()
                 if os.path.lexists(Path(collab) / "state/audit/wake-digests"):
@@ -287,15 +328,26 @@ class Mercury:
                                         wake_digests = set(data.splitlines())
                     except (OSError, RelayError):
                         pass
-            path = paths[0]
-            with open_asset(projects, [path.parent.name, path.name], False) as descriptor:
-                info = os.fstat(descriptor)
-                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
-                    return [], {}
-                with os.fdopen(descriptor, "rb", closefd=False) as handle:
-                    requests = self.usage.claude_requests(handle, native_id, since)
-                    replies = self.transcripts.claude_messages(handle, native_id, since, wake_digests) if messages else []
-                    return replies, requests
+            replies, requests = [], {}
+            for native_id in sorted(ids):
+                paths = list(projects.glob(f"*/{native_id}.jsonl"))
+                if len(paths) != 1:
+                    continue
+                path = paths[0]
+                try:
+                    with open_asset(projects, [path.parent.name, path.name], False) as descriptor:
+                        info = os.fstat(descriptor)
+                        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                            continue
+                        with os.fdopen(descriptor, "rb", closefd=False) as handle:
+                            for key, usage in self.usage.claude_requests(handle, native_id, since).items():
+                                merge_request(requests, key, *usage)
+                            if messages:
+                                batch = self.transcripts.claude_messages(handle, native_id, since, wake_digests)
+                                replies = self.transcripts.add_recent_messages(replies, batch)
+                except (OSError, RelayError):
+                    continue
+            return replies, requests
         except (OSError, ValueError, AttributeError, RelayError):
             return [], {}
 
@@ -502,7 +554,7 @@ class Mercury:
             if not messages:
                 collab = self.environment(session["target"], "MERCURY_COLLAB")
                 since = self.live_transcript_since(session, collab)
-            replies, native = self.live_claude(session, collab, since, messages=messages)
+            replies, native = self.live_claude(session, pane, collab, since, messages=messages)
         return replies, self.usage.audited(role, sources.get(role, {}), session["id"], session["created"], native)
 
     def read_usage(self, session, pane, sources):

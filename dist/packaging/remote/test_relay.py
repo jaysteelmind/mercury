@@ -799,6 +799,53 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(beta[0]["usage"]["total"], 259)
         self.assertNotIn("usage", beta[1])
 
+    def test_restarted_claude_follows_only_the_live_pane_in_this_launch(self):
+        session = next(s["id"] for s in self.request("sessions")["sessions"] if s["name"] == "mercury-alpha")
+        config = self.root / "claude-config"
+        directory = config / "projects" / "project"
+        directory.mkdir(parents=True)
+        (config / "sessions").mkdir()
+        old = "12345678-1234-4123-8123-123456789abc"
+        new = "12345678-1234-4123-8123-123456789def"
+        (self.collab / "state/conversations.tsv").write_text(
+            f"{old}\tclaude-code\tmercury-alpha\t{self.collab}\tl-test-2026\t2026-12-01T00:00:00Z\n")
+        self.tmux("set-environment", "-t", "mercury-alpha", "CLAUDE_CONFIG_DIR", str(config))
+        executable = self.root / "claude"
+        executable.symlink_to(shutil.which("cat"))
+        self.tmux("respawn-pane", "-k", "-t", self.first, f"{shlex.quote(str(executable))}; exit")
+        root, tmux_id = self.tmux("display-message", "-p", "-t", self.first,
+                                  "#{pane_pid} #{session_name}:#{window_id}.#{pane_id}").split()
+        for _ in range(50):
+            children = Path(f"/proc/{root}/task/{root}/children").read_text().split()
+            if children:
+                break
+            time.sleep(.02)
+        pid = int(children[0])
+        binding = dict(pid=pid, procStart=process_record(pid)["start"], sessionId=new,
+                       kind="interactive", tmux=tmux_id)
+        path = config / "sessions" / f"{pid}.json"
+        for native_id, text in ((old, "Before restart"), (new, "After restart")):
+            row = dict(uuid=native_id, type="assistant", timestamp=datetime.now(timezone.utc).isoformat(),
+                       sessionId=native_id, message=dict(id=native_id, usage={"output_tokens": 10},
+                                                       content=[dict(type="text", text=text)]))
+            (directory / (native_id + ".jsonl")).write_text(json.dumps(row) + "\n")
+
+        def check(expected, **change):
+            path.write_text(json.dumps({**binding, **change}))
+            pane = self.request("snapshot", session=session, reflow="agents")["panes"][0]
+            self.assertEqual([m["text"] for m in pane["messages"]], expected)
+            self.assertEqual(pane["usage"]["total"], len(expected) * 10)
+
+        check(["Before restart", "After restart"])
+        check(["Before restart"], procStart="0")
+        check(["Before restart"], tmux=tmux_id + "9")
+        check(["Before restart"], kind="background")
+        self.tmux("set-environment", "-t", "mercury-alpha", "MERCURY_AUDIT", "0")
+        path.write_text(json.dumps(binding))
+        pane = self.request("snapshot", session=session, reflow="agents")["panes"][0]
+        self.assertNotIn("messages", pane)
+        self.assertNotIn("usage", pane)
+
     def test_claude_live_meter_and_watchdog_without_current_audit(self):
         sessions = {item["name"]: item["id"] for item in self.request("sessions")["sessions"]}
         session = sessions["mercury-alpha"]
