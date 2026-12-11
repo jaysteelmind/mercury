@@ -1282,6 +1282,32 @@ class RelayTest(unittest.TestCase):
             time.sleep(.1)
         self.assertRegex(capture, r"\b1b\b")
 
+    def test_fullscreen_codex_does_not_prepend_old_shell_history(self):
+        session = next(item["id"] for item in self.request("sessions")["sessions"]
+                       if item["name"] == "mercury-beta")
+        target = self.request("snapshot", session=session)["panes"][1]["id"]
+        script = ("for n in $(seq 1 80); do echo OLD-STARTUP-$n; done; "
+                  "printf '\\033[?1049h\\033[?1000h\\033[?1006h\\033[Hlive-review'; "
+                  "stty -echo -icanon; exec cat >/dev/null")
+        self.tmux("respawn-pane", "-k", "-t", target, script)
+        for _ in range(30):
+            if "live-review" in self.tmux("capture-pane", "-p", "-t", target):
+                break
+            time.sleep(.05)
+        self.assertIn("OLD-STARTUP-1", self.tmux("capture-pane", "-p", "-S", "-", "-t", target))
+        for options in ({}, {"reflow": "agents"}, {"reflow": target}):
+            pane = self.request("snapshot", session=session, pane=target, history="1", **options)["panes"][1]
+            self.assertTrue(pane["mouseScroll"])
+            self.assertIn("live-review", pane["screen"])
+            self.assertNotIn("OLD-STARTUP", pane["screen"])
+            if options:
+                self.assertEqual(pane["cursor"]["row"], 0)
+        echo = self.request("input", session=session, pane=target,
+                            input={"scroll": "up", "steps": 1, "echo": "history"})["pane"]
+        self.assertNotIn("OLD-STARTUP", echo["screen"])
+        self.assertIn("live-review", echo["screen"])
+        self.assertEqual(echo["cursor"]["row"], 0)
+
     def test_fullscreen_scroll_is_delivered_as_mouse_input(self):
         sessions = {record["name"]: record["id"] for record in self.request("sessions")["sessions"]}
         alpha = sessions["mercury-alpha"]

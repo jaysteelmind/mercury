@@ -383,9 +383,16 @@ class Mercury:
                               else "Running")
         return panes
 
+    @staticmethod
+    def capture_start(pane, history):
+        # In a mouse-driven alternate screen the app owns its scrollback.
+        # tmux -S - would splice pre-launch shell output above the live frame,
+        # trapping wheel gestures in unrelated history before they reach Codex.
+        return ("-S", "-") if history and not pane["mouseScroll"] else ()
+
     def reflowed_screen(self, pane, history):
         target = ("-t", pane["id"])
-        start = ("-S", "-") if history else ()
+        start = self.capture_start(pane, history)
         cursor_row = str(pane["y"])
         marker = "mercury-remote-" + uuid.uuid4().hex
         result = self.tmux(
@@ -427,7 +434,7 @@ class Mercury:
                     scrollback = pane["id"] in history_panes or (reflow == "agents" and pane["role"] in AGENTS)
                     self.reflowed_screen(pane, scrollback)
                 else:
-                    args = ("-S", "-") if history else ()
+                    args = self.capture_start(pane, history)
                     pane["screen"] = self.tmux("capture-pane", "-p", "-e", "-t", pane["id"], *args)
         roles = {pane["role"] for pane in views}
         collab = self.environment(session["target"], "MERCURY_COLLAB")
