@@ -7,7 +7,7 @@ project-less Mercury: a clean install ready to add your own projects.
 ## Mercury Remote
 
 Mercury Remote is a standalone companion for Mac, iPhone, iPad, and Apple Vision Pro.
-On a Mac, [download the installer](https://github.com/jaysteelmind/mercury/releases/tag/mercury-remote-v0.3.11-build37)
+On a Mac, [download the installer](https://github.com/jaysteelmind/mercury/releases/tag/mercury-remote-v0.3.12-build38)
 and follow the [Mac setup guide](dist/packaging/remote/README.md#install-on-a-mac).
 Set up the [Python relay](dist/packaging/remote/README.md#install-the-linux-relay) once on each Linux
 host. The same relay source runs on ARM64 and x86-64.

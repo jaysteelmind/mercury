@@ -707,13 +707,13 @@ function makeDashboard(session) {
   const dashboard = { root, task, newTask, teamSummary, teamControls, fields, message, details, nextRead: 0 };
 
   for (const [operation, label] of [["mode", "Work mode"], ["lead", "Lead agent"]]) {
-    const row = create("div", "dashboard-control");
+    const field = create("div", "dashboard-field");
     const title = create("label", "", label);
     const select = create("select");
     select.id = "dashboard-" + operation;
     title.htmlFor = select.id;
     const save = async () => {
-      if (!dashboard.canEdit || dashboard.saving || session !== selected) return;
+      if (select.disabled || dashboard.saving || session !== selected) return;
       const revision = dashboard.team.revision;
       const value = select.value;
       const previous = teamSelection(dashboard.team, operation);
@@ -731,25 +731,21 @@ function makeDashboard(session) {
         if (session === selected) savedTeam = { session, team };
         dashboard.message.textContent = dashboard.coordinatorPaused
           ? "Saved. Automatic handoffs are paused on the host." : "Applied.";
-        dashboard.nextRead = 0;
       } catch (error) {
         select.value = teamSelection(dashboard.team, operation);
         dashboard.message.textContent = error.message ?? String(error);
       } finally {
+        dashboard.nextRead = 0;
         dashboard.saving = false;
         if (teamSave === session) teamSave = undefined;
         updateDashboardControls(dashboard);
         if (session === selected) refresh();
       }
     };
-    const field = create("div", "dashboard-field");
     field.append(title, select);
-    row.append(field);
-    const apply = operation === "lead" ? button("Apply lead agent", null, save, "button") : null;
-    if (apply) row.append(apply);
-    teamControls.append(row);
-    fields[operation] = { select, apply };
-    select.addEventListener("change", apply ? () => updateDashboardControls(dashboard) : save);
+    teamControls.append(field);
+    fields[operation] = select;
+    select.addEventListener("change", save);
   }
   return dashboard;
 }
@@ -762,10 +758,8 @@ function updateDashboardControls(dashboard) {
   const { fields, team, ready, saving, root, roles } = dashboard;
   const canEdit = ready && Number.isInteger(team?.revision) && roles?.length &&
     ["formed", "unassigned"].includes(team.phase) && root.getAttribute("aria-disabled") !== "true";
-  dashboard.canEdit = canEdit;
-  fields.mode.select.disabled = !canEdit || !!saving;
-  fields.lead.select.disabled = !canEdit || !!saving || team.workMode !== "dual";
-  fields.lead.apply.disabled = fields.lead.select.disabled || !fields.lead.select.value || fields.lead.select.value === team?.lead;
+  fields.mode.disabled = !canEdit || !!saving;
+  fields.lead.disabled = !canEdit || !!saving || team.workMode !== "dual";
 }
 
 function updateDashboardTeam(dashboard, team, roles) {
@@ -777,13 +771,14 @@ function updateDashboardTeam(dashboard, team, roles) {
     dashboard.signature = signature;
     dashboard.team = team;
     dashboard.roles = roles;
-    fields.mode.select.replaceChildren(new Option("Both agents", "dual"),
+    fields.mode.replaceChildren(new Option("Both agents", "dual"),
       ...roles.map(role => new Option("Only " + agent(role)[0], role)));
-    fields.mode.select.options[0].disabled = roles.length < 2;
-    fields.mode.select.value = teamSelection(team, "mode");
-    fields.lead.select.replaceChildren(new Option("Choose an agent", ""),
+    fields.mode.options[0].disabled = roles.length < 2;
+    fields.mode.value = teamSelection(team, "mode");
+    fields.lead.replaceChildren(new Option("Choose an agent", ""),
       ...roles.map(role => new Option(agent(role)[0], role)));
-    fields.lead.select.value = team.lead || "";
+    fields.lead.options[0].disabled = true;
+    fields.lead.value = teamSelection(team, "lead");
     dashboard.teamSummary.textContent = team.workMode === "single"
       ? (team.taskAgent ? agent(team.taskAgent)[0] + " is working solo" : "Single-agent mode")
       : (team.lead ? agent(team.lead)[0] + " leads" + (team.reviewer ? " · " + agent(team.reviewer)[0] + " reviews" : "")
@@ -1154,35 +1149,7 @@ function renderWorkspace(snapshot) {
     view.hasMessages = !!pane.messages?.length;
     updatePaneMode(view);
     if (view.hasMessages && !selectedText(view.transcript)) {
-      const colors = messageColors(view, pane.messages, output);
-      const signature = JSON.stringify([pane.messages, [...colors], lead, snapshot.team?.reviewer]);
-      if (signature !== view.messageSignature) {
-        view.messageSignature = signature;
-        const content = document.createDocumentFragment();
-        for (const message of pane.messages) {
-          const isPrompt = message.direction === "prompt";
-          const peer = message.direction === "peer";
-          const entry = create("article", "message " + (isPrompt ? "prompt" : peer ? "peer" : "reply"));
-          const header = create("header", "message-head");
-          if (peer) {
-            const route = create("span", "message-route");
-            const direction = create("span", "", "→");
-            direction.setAttribute("aria-label", "to");
-            route.append(messageAgent(message.from, lead, snapshot.team?.reviewer), direction,
-              messageAgent(message.to, lead, snapshot.team?.reviewer));
-            header.append(route);
-          } else {
-            header.append(isPrompt ? create("strong", "", message.operator ? "You" : "Input") :
-              messageAgent(pane.role, lead, snapshot.team?.reviewer));
-          }
-          header.append(messageTime(message.at));
-          const text = create("p");
-          text.append(renderMessage(message.text, colors));
-          entry.append(header, text);
-          content.append(entry);
-        }
-        replaceOutput(view.transcript, content);
-      }
+      renderConversation(view, pane.messages, output);
     }
     const cursorRow = view.readOnly ? undefined : pane.reflow ? pane.cursor?.row : output.length - pane.height + pane.y;
     const cursorColumn = pane.reflow ? pane.cursor?.column : pane.x;
@@ -1196,6 +1163,71 @@ function renderWorkspace(snapshot) {
       pane.cursor?.row ?? cursorRow));
     replaceOutput(view.screen, content);
   }
+}
+
+function renderConversation(view, messages, output) {
+  const colors = messageColors(view, messages, output);
+  const signature = JSON.stringify([messages, [...colors]]);
+  if (signature === view.messageSignature) return;
+  view.messageSignature = signature;
+
+  const transcript = view.transcript;
+  const previous = view.messageEntries ?? new Map();
+  const scroll = transcript.scrollTop;
+  const following = transcript.scrollHeight - scroll - transcript.clientHeight <= 12;
+  const viewportTop = transcript.getBoundingClientRect().top;
+  const keys = new Set(messages.map((message, index) => message.id ?? index));
+  const anchor = following ? undefined : [...previous].find(([key, entry]) =>
+    keys.has(key) && entry.node.getBoundingClientRect().bottom > viewportTop);
+  const anchorTop = anchor?.[1].node.getBoundingClientRect().top;
+
+  for (const [key, entry] of previous) {
+    if (!keys.has(key)) entry.node.remove();
+  }
+  let sibling = transcript.firstElementChild;
+  const entries = new Map();
+  for (const [index, message] of messages.entries()) {
+    const key = message.id ?? index;
+    const runs = message.text.split("\n").map(line => colors.get(line.trim()));
+    const entrySignature = JSON.stringify([message, runs]);
+    const saved = previous.get(key);
+    const node = saved?.node ?? create("article");
+    if (saved?.signature !== entrySignature) {
+      updateMessageEntry(node, message, view.pane.role, colors);
+    }
+    if (node === sibling) sibling = sibling.nextElementSibling;
+    else transcript.insertBefore(node, sibling);
+    entries.set(key, { signature: entrySignature, node });
+  }
+  view.messageEntries = entries;
+
+  if (following) transcript.scrollTop = transcript.scrollHeight;
+  else if (anchor) {
+    const delta = entries.get(anchor[0]).node.getBoundingClientRect().top - anchorTop;
+    if (delta) transcript.scrollTop += delta;
+  } else if (transcript.scrollTop !== scroll) transcript.scrollTop = scroll;
+}
+
+function updateMessageEntry(entry, message, role, colors) {
+  const { lead, reviewer } = message;
+  const isPrompt = message.direction === "prompt";
+  const peer = message.direction === "peer";
+  entry.className = "message " + (isPrompt ? "prompt" : peer ? "peer" : "reply");
+  const header = create("header", "message-head");
+  if (peer) {
+    const route = create("span", "message-route");
+    const direction = create("span", "", "→");
+    direction.setAttribute("aria-label", "to");
+    route.append(messageAgent(message.from, lead, reviewer), direction, messageAgent(message.to, lead, reviewer));
+    header.append(route);
+  } else {
+    header.append(isPrompt ? create("strong", "", message.operator ? "You" : "Input") :
+      messageAgent(role, lead, reviewer));
+  }
+  header.append(messageTime(message.at));
+  const text = create("p");
+  text.append(renderMessage(message.text, colors));
+  entry.replaceChildren(header, text);
 }
 
 function messageAgent(role, lead, reviewer) {

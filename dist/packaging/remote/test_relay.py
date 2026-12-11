@@ -174,7 +174,7 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(snapshot["lead"], "claude-code")
         self.assertEqual(snapshot["taskAgent"], "symi")
 
-    def test_dashboard_saves_work_mode_through_mercury_team(self):
+    def test_dashboard_saves_work_mode_and_lead_through_mercury_team(self):
         distribution = Path(__file__).resolve().parents[2]
         home = self.root / ".mercury"
         environment = {**os.environ, "HOME": str(self.root), "MERCURY_HOME": str(home),
@@ -206,6 +206,17 @@ class RelayTest(unittest.TestCase):
                             input={"operation": "mode", "value": "dual", "revision": solo["revision"]})
         self.assertEqual(dual["workMode"], "dual")
         self.assertEqual(self.request("dashboard", session=session)["team"], dual)
+        lead = self.request("dashboard", session=session,
+                            input={"operation": "lead", "value": "symi", "revision": dual["revision"]})
+        self.assertEqual((lead["lead"], lead["reviewer"], lead["taskAgent"]), ("symi", "claude-code", "symi"))
+        self.assertEqual(self.request("snapshot", session=session)["team"], lead)
+        status = subprocess.check_output([distribution / "bin/mercury-team", "status"],
+                                         env={**environment, "MERCURY_COLLAB": str(project)})
+        self.assertEqual(json.loads(status)["lead"], "symi")
+        self.assertEqual(json.loads(status)["revision"], lead["revision"])
+        changed = self.request("dashboard", session=session,
+                               input={"operation": "lead", "value": "claude-code", "revision": lead["revision"]})
+        self.assertEqual((changed["lead"], changed["reviewer"]), ("claude-code", "symi"))
 
     def test_tailscale_identity_requires_an_allowed_login_on_a_private_socket(self):
         listener = self.root / "relay.sock"
@@ -408,9 +419,17 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(Path(local_review["original"]).read_text(), "value = 'mercury commit'\n")
 
     def test_transcript_is_bound_to_project_and_launch(self):
-        day = datetime.now(timezone.utc).strftime("%Y/%m/%Y-%m-%d.ndjson")
+        now = datetime.now(timezone.utc)
+        day = now.strftime("%Y/%m/%Y-%m-%d.ndjson")
         events = self.audit / "events" / day
         events.parent.mkdir(parents=True)
+        initial = {"lead": "claude-code", "reviewer": "symi"}
+        reassigned = {"lead": "symi", "reviewer": "claude-code"}
+        changed_at = now.replace(hour=12, minute=30, second=0, microsecond=0).isoformat()
+        (self.collab / "state" / "registration.json").write_text(json.dumps(initial))
+        (self.collab / "state" / "team.json").write_text(json.dumps({
+            **reassigned, "history": [{**reassigned, "updated": changed_at}],
+        }))
         fixture = []
         for index, (project, launch, role, output) in enumerate([
             ("mercury-alpha", "l-test-2026", "claude-jsonl", "Current Claude response"),
@@ -421,6 +440,7 @@ class RelayTest(unittest.TestCase):
             fixture.append(json.dumps({
                 "event_id": str(index), "home": str(self.root), "project_id": project, "launch_id": launch,
                 "kind": "agent-message", "source": {"kind": role}, "content": {"inline": output},
+                "ts": now.replace(hour=12 + index, minute=0, second=0, microsecond=0).isoformat(),
             }))
         events.write_text("\n".join(fixture) + "\n")
         sessions = {record["name"]: record["id"] for record in self.request("sessions")["sessions"]}
@@ -428,6 +448,10 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(alpha["projectPath"], str(self.collab))
         self.assertEqual([message["text"] for message in alpha["panes"][0]["messages"]], ["Current Claude response"])
         self.assertEqual([message["text"] for message in alpha["panes"][1]["messages"]], ["Current Symi response"])
+        self.assertEqual(alpha["team"]["lead"], "symi")
+        for index, expected in enumerate((initial, reassigned)):
+            message = alpha["panes"][index]["messages"][0]
+            self.assertEqual({key: message[key] for key in expected}, expected)
         beta = self.request("snapshot", session=sessions["mercury-beta"], reflow="agents")
         self.assertNotIn("messages", beta["panes"][0])
         self.assertEqual([message["text"] for message in beta["panes"][1]["messages"]], ["Current Codex response"])

@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import uuid
+from bisect import bisect_right
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -26,7 +27,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 from cutoff import BUDGET_START, Cutoff, OPTION as CUTOFF_OPTION, REASONS as CUTOFF_REASONS, valid_limits
 from transcript import Transcript
-from usage import Usage
+from usage import Usage, timestamp
 
 SEPARATOR = "\t"
 AGENTS = ("symi", "claude-code", "codex")
@@ -65,20 +66,46 @@ def assignment_from_record(record, roles):
     }
 
 
-def read_assignment(collab, roles):
+def read_team_record(collab, name):
     if collab:
-        for name in ("team", "registration"):
-            try:
-                with open_asset(Path(collab), ["state", f"{name}.json"], False) as fd:
-                    info = os.fstat(fd)
-                    if not stat.S_ISREG(info.st_mode) or info.st_size > 2 * 1024 * 1024:
-                        continue
-                    with os.fdopen(fd, "rb", closefd=False) as handle:
-                        record = json.loads(handle.read(2 * 1024 * 1024 + 1))
-                return assignment_from_record(record, roles)
-            except (OSError, RelayError, ValueError, AttributeError, TypeError):
-                pass
-    return assignment_from_record({}, roles)
+        try:
+            with open_asset(Path(collab), ["state", f"{name}.json"], False) as fd:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_size > 2 * 1024 * 1024:
+                    return None
+                with os.fdopen(fd, "rb", closefd=False) as handle:
+                    record = json.loads(handle.read(2 * 1024 * 1024 + 1))
+            if isinstance(record, dict):
+                return record
+        except (OSError, RelayError, ValueError):
+            pass
+    return None
+
+
+def read_assignment(collab, roles):
+    record = read_team_record(collab, "team")
+    if record is None:
+        record = read_team_record(collab, "registration")
+    return assignment_from_record(record or {}, roles)
+
+
+def assignment_timeline(record, registration):
+    def chat_roles(entry):
+        team = assignment_from_record(entry, AGENTS)
+        if team["workMode"] == "single":
+            return {"lead": team["taskAgent"], "reviewer": None}
+        return {"lead": team["lead"], "reviewer": team["reviewer"]}
+
+    # Registration holds the initial assignment, followed by timestamped team changes.
+    changes = {}
+    history = record.get("history")
+    if isinstance(history, list):
+        for entry in history:
+            at = timestamp(entry.get("updated")) if isinstance(entry, dict) else None
+            if at is not None:
+                changes[at] = chat_roles(entry)
+    times = sorted(changes)
+    return times, [chat_roles(registration or {}), *(changes[at] for at in times)]
 
 
 def report_wrapped_agents(panes):
@@ -387,13 +414,16 @@ class Mercury:
                     pane["screen"] = self.tmux("capture-pane", "-p", "-e", "-t", pane["id"], *args)
         roles = {pane["role"] for pane in views}
         collab = self.environment(session["target"], "MERCURY_COLLAB")
-        team = read_assignment(collab, roles)
+        record = read_team_record(collab, "team")
+        registration = read_team_record(collab, "registration") if reflow or record is None else None
+        team = assignment_from_record((registration if record is None else record) or {}, roles)
         lead, task_agent = team["lead"], team["taskAgent"]
         preferred = task_agent or next((agent for agent in AGENTS if agent in roles), None)
         result = {"panes": views, "lead": lead, "preferred": preferred, "taskAgent": task_agent, "team": team,
                   "dashboard": True}
         if reflow:
             conversations, usage_sources = self.conversation(session)
+            assignment_times, assignments = assignment_timeline(record or {}, registration)
             since = self.live_transcript_since(session, collab)
             handoff = self.live_handoff(collab, since)
             for pane in views:
@@ -407,7 +437,11 @@ class Mercury:
                         messages = self.transcripts.add_recent_messages(messages, (handoff,))
                     messages = self.transcripts.with_sent_prompts(messages, session["id"], pane["id"])
                     if messages:
-                        pane["messages"] = messages
+                        pane["messages"] = [
+                            {**message, **assignments[bisect_right(assignment_times, message["at"])]}
+                            if type(message.get("at")) in (float, int) else message
+                            for message in messages
+                        ]
                     usage = self.read_usage(session, pane, usage_sources)
                     if usage is not None:
                         pane["usage"] = usage
