@@ -72,6 +72,7 @@ const { webkit } = require(process.argv[2] || "playwright");
       const panes = page.locator("#grid .pane:visible");
       await panes.first().waitFor();
       assert.equal(await panes.count(), platform === "ios" ? 1 : 4);
+      await page.waitForFunction(() => calls.some(c => c.action === "snapshot" && c.reflow.includes("%3")));
       await page.locator("#session-picker summary").click();
       await page.getByRole("button", {name: "Help & version", exact: true}).click();
       assert.ok(await page.locator("#help-dialog").isVisible());

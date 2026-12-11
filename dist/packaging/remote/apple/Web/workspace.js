@@ -286,7 +286,7 @@ function docked(pane) {
   return !hidden.has(pane.id) && !detached.has(pane.id);
 }
 function usesScrollback(pane) {
-  return pref().history.get(pane.id) ?? (agent(pane.role)[1] === "agent");
+  return pref().history.get(pane.id) ?? (pane.role !== "mercury-panel");
 }
 async function refresh() {
   if (!selected || reviewLocation || document.hidden) return;
