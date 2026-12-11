@@ -1,7 +1,7 @@
 name: Mercury Remote macOS installer
 on:
   push:
-    branches: [build/mercury-remote-0.3.19-45]
+    branches: [build/mercury-remote-0.3.20-46]
     paths:
       - .github/workflows/mercury-remote-pkg.yml
 
@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  SOURCE_COMMIT: 773010855dc17c1d2731d3bc98d19eaf47bd305a
+  SOURCE_COMMIT: b0de97b07a8e2393b3d31e3b9a0b8fdf58de8479
 
 jobs:
   installer:
@@ -19,7 +19,7 @@ jobs:
       - name: Check out release source
         uses: actions/checkout@v4
         with:
-          ref: 773010855dc17c1d2731d3bc98d19eaf47bd305a
+          ref: b0de97b07a8e2393b3d31e3b9a0b8fdf58de8479
           persist-credentials: false
 
       - name: Verify source and build the universal installer
@@ -31,24 +31,24 @@ jobs:
 
       - name: Verify the installer payload
         run: |
-          pkg=package-output/MercuryRemote-0.3.19-unsigned.pkg
+          pkg=package-output/MercuryRemote-0.3.20-unsigned.pkg
           expanded="$RUNNER_TEMP/mercury-installer"
           pkgutil --expand-full "$pkg" "$expanded"
           app="$(find "$expanded" -type d -name 'Mercury Remote.app' -print -quit)"
           test -n "$app"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = 0.3.19
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")" = 45
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = 0.3.20
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")" = 46
           codesign --verify --deep --strict "$app"
           test -s "$app/Contents/Resources/Web/index.html"
           cd package-output
-          shasum -a 256 MercuryRemote-0.3.19-unsigned.pkg > SHA256SUMS.txt
+          shasum -a 256 MercuryRemote-0.3.20-unsigned.pkg > SHA256SUMS.txt
 
       - name: Upload the installer and checksum
         uses: actions/upload-artifact@v4
         with:
-          name: mercury-remote-macos-0.3.19-45
+          name: mercury-remote-macos-0.3.20-46
           path: |
-            package-output/MercuryRemote-0.3.19-unsigned.pkg
+            package-output/MercuryRemote-0.3.20-unsigned.pkg
             package-output/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -64,7 +64,7 @@ jobs:
       - name: Check out reviewed source
         uses: actions/checkout@v4
         with:
-          ref: 773010855dc17c1d2731d3bc98d19eaf47bd305a
+          ref: b0de97b07a8e2393b3d31e3b9a0b8fdf58de8479
           persist-credentials: false
       - name: Compile native Apple target
         env:
