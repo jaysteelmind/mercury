@@ -455,6 +455,10 @@ class Mercury:
                     if handoff and role in (handoff["from"], handoff["to"]):
                         messages = self.transcripts.add_recent_messages(messages, (handoff,))
                     messages = self.transcripts.with_sent_prompts(messages, session["id"], pane["id"])
+                    if role == "claude-code" and since is not None:
+                        question = self.transcripts.claude_question(self.tmux("capture-pane", "-p", "-J", "-t", pane["id"]))
+                        if question:
+                            messages = [*messages, question]
                     if messages:
                         pane["messages"] = [
                             {**message, **assignments[bisect_right(assignment_times, message["at"])]}

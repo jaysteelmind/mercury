@@ -130,7 +130,18 @@ class Transcript:
             at = timestamp(record.get("timestamp"))
             message = record.get("message")
             record_id = record.get("uuid")
-            if at is None or at < since or not isinstance(message, dict) or not isinstance(record_id, str):
+            if at is None or at < since or not isinstance(record_id, str):
+                continue
+            attachment = record.get("attachment")
+            if (record.get("type") == "attachment" and isinstance(attachment, dict)
+                    and attachment.get("type") == "queued_command" and attachment.get("humanTurn") is True
+                    and attachment.get("commandMode") == "prompt" and attachment.get("origin") == {"kind": "human"}
+                    and isinstance(attachment.get("prompt"), str)):
+                # Claude stores human corrections sent during a tool run as attachments.
+                # Read the original prompt, never its rendered system-reminder wrapper.
+                record = {**record, "type": "user", "origin": {"kind": "human"}, "promptSource": "typed"}
+                message = {"content": attachment["prompt"]}
+            if not isinstance(message, dict):
                 continue
             content = message.get("content")
             direction = "reply"
@@ -155,6 +166,22 @@ class Transcript:
                     text = encoded[:TEXT_BYTES].decode(errors="replace") + "\n[…]"
                 messages[key] = {"id": key, "direction": direction, "operator": direction == "prompt", "text": text, "at": at}
         return list(messages.values())[-RECENT_MESSAGES:]
+
+    @staticmethod
+    def claude_question(screen):
+        """Expose only the visible question chooser, which may not be logged until answered."""
+        lines = screen.splitlines()
+        start = next((i for i, line in enumerate(lines) if re.match(r"^\s*Ask\s*·\s*\S", line)), None)
+        end = next((i for i, line in enumerate(lines) if "↑/↓ to navigate" in line
+                    and "enter to confirm" in line and "esc to cancel" in line), None)
+        if start is None or end is None or end <= start:
+            return None
+        body = "\n".join(line.strip().removeprefix("│").strip() for line in lines[start:end]).strip()
+        if len(body) > TEXT_BYTES:
+            return None
+        # The first-observed timestamp would be misleading: the chooser doesn't expose one.
+        return {"id": "claude-current-question", "direction": "reply", "at": None,
+                "text": "Waiting for your answer — switch to Terminal to select or submit.\n\n" + body}
 
     @staticmethod
     def with_native_messages(messages, native):

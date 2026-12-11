@@ -636,6 +636,48 @@ class RelayTest(unittest.TestCase):
         self.assertEqual([message["text"] for message in snapshot()], ["Real answer", "Real answer", "Another answer"])
         self.assertEqual(snapshot()[0]["id"], "audit-reply")
 
+    def test_claude_mid_turn_prompts_and_pending_question(self):
+        import io
+        from transcript import Transcript
+        now = datetime.now(timezone.utc).isoformat()
+        row = {"type": "attachment", "uuid": "correction", "timestamp": now, "sessionId": "bound",
+               "rendered": [{"content": "Internal system reminder: must not display"}],
+               "attachment": {"type": "queued_command", "prompt": "Never rename the company repo",
+                              "humanTurn": True, "commandMode": "prompt", "origin": {"kind": "human"}}}
+        machine = {**row, "uuid": "machine", "attachment": {**row["attachment"], "origin": {"kind": "agent"}}}
+        thinking = {"type": "assistant", "uuid": "private", "timestamp": now, "sessionId": "bound",
+                    "message": {"content": [{"type": "thinking", "thinking": "Private content"}]}}
+        reader = io.BytesIO(("\n".join(map(json.dumps, [row, machine, thinking])) + "\n").encode())
+        messages = Transcript.claude_messages(reader, "bound", 0, set())
+        self.assertEqual([m["text"] for m in messages], ["Never rename the company repo"])
+        self.assertTrue(messages[0]["operator"])
+        self.assertEqual(messages[0]["direction"], "prompt")
+        transcript = Transcript(self.audit)
+        transcript.remember_prompt("session", "%1", messages[0]["text"], messages[0]["at"])
+        self.assertEqual(len(transcript.with_sent_prompts(messages, "session", "%1")), 1)
+        screen = "Activity to hide\n Ask · Rename what\n │ What should be renamed?\n 1. [ ] Local folders\n ❯ Submit\n ↑/↓ to navigate · enter to confirm · esc to cancel\n"
+        question = Transcript.claude_question(screen)
+        self.assertIn("What should be renamed?", question["text"])
+        self.assertIn("switch to Terminal", question["text"])
+        self.assertNotIn("Activity to hide", question["text"])
+        self.assertIsNone(question["at"])
+        self.assertEqual(Transcript.claude_question(screen.replace("[ ]", "[✔]"))["id"], question["id"])
+        self.assertIsNone(Transcript.claude_question("Ask · Old question without an active chooser"))
+        self.assertIsNone(Transcript.claude_question("Question answered. Normal prompt now."))
+        from relay import Mercury
+        mercury = Mercury(str(self.root / "tmux"), {}, self.audit, self.root / "limits.json")
+        session = next(s for s in mercury.inventory().values() if s["name"] == "mercury-alpha")
+        original_tmux = mercury.tmux
+        def capture(*args):
+            if args == ("capture-pane", "-p", "-J", "-t", self.first):
+                return screen
+            return original_tmux(*args)
+        with mock.patch.object(mercury, "tmux", side_effect=capture):
+            pane = mercury.snapshot(session, False, None, "agents")["panes"][0]
+            self.assertEqual(pane["messages"][-1]["id"], "claude-current-question")
+        pane = mercury.snapshot(session, False, None, "agents")["panes"][0]
+        self.assertNotIn("claude-current-question", [m["id"] for m in pane.get("messages", [])])
+
     def test_audit_usage_counts_provider_requests_not_message_blocks(self):
         sessions = {item["name"]: item["id"] for item in self.request("sessions")["sessions"]}
         now = datetime.now(timezone.utc)

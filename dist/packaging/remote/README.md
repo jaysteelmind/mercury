@@ -4,6 +4,8 @@ A standalone app for macOS, iPhone, iPad, and Apple Vision Pro. Each Mercury hos
 
 See the [0.3.16 code review](REVIEW.md) for reviewed areas, fixes, validation, and remaining limitations.
 
+Conversation mode includes Claude's human corrections delivered mid-turn. An active Claude question chooser appears as a temporary **Waiting for your answer** entry; switch to Terminal to select or submit its answer. The entry disappears when the chooser closes. Completed replies are read from the native transcript; terminal activity summaries, thinking, and tool output are intentionally omitted.
+
 The relay also supports Codex terminals connected to a shared app server. When the terminal holds no rollout file, it checks Codex's read-only session index and requires a unique substantial public reply visible in that pane to identify the conversation. It never selects a conversation merely because it is the newest one in the project. Missing or ambiguous matches remain unavailable. Public assistant replies are read directly from that rollout, excluding reasoning and tool activity. This relay update works with the existing 0.3.16 app.
 
 For shared-server Codex, suspending the terminal does **not** suspend the shared inference server. The relay reports **Input locked** if it cannot enforce a full process freeze; it does not suspend the shared server, which could stop unrelated conversations. A thread-level server cutoff is still required for a guaranteed stop in this configuration.

@@ -4,6 +4,7 @@ Reviewed December 10, 2026, across the full companion app: Swift scenes and nati
 
 ## Findings addressed
 
+- **Follow-up — Claude appeared behind the terminal.** Mid-turn human corrections are stored as `queued_command` attachments and were omitted. They now appear as user messages, without their internal system-reminder wrappers. Claude's active question chooser can precede its saved transcript; it is now shown as a temporary waiting-for-answer entry using only the currently visible chooser. Tests cover human/agent separation, prompt deduplication, and appearance/removal in relay snapshots.
 - **High priority — visionOS compilation.** Importing RealityKit made the unqualified `Scene` return type ambiguous. The app now explicitly uses `SwiftUI.Scene`; the release checks compile the visionOS and iOS targets as well as macOS.
 - **High priority — cutoff enforcement.** Sending Escape and disabling tmux input did not stop an agent that ignored keyboard input. The Linux relay now suspends the agent's local process tree under Mercury's waiting shell. It records process identities in tmux before signaling, so Resume survives a relay restart and avoids signaling a reused PID. Processes already suspended elsewhere are not claimed by the relay. A failure in one pane does not skip the other panes.
 - **Medium priority — false frozen confirmation.** If suspension is unavailable, the toolbar and banner now say **Input locked**, with an explicit error. The input lock remains engaged. The relay retries suspension while the cutoff is latched.
