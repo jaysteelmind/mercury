@@ -34,6 +34,7 @@ const { webkit } = require(process.argv[2] || "playwright");
           calls.push(request);
           switch (request.action) {
             case "workspaceSettings": return {display, cutoffControls: true, reviewWindow: true,
+              appInfo: {version: "0.3.18", build: "44"},
               immersiveWorkspace: platform === "vision", immersiveAutoLaunch: false};
             case "hosts": return [{address: host}];
             case "sessions": return {sessions: [{id: session, name: "Example"}]};
@@ -65,6 +66,13 @@ const { webkit } = require(process.argv[2] || "playwright");
       const panes = page.locator("#grid .pane:visible");
       await panes.first().waitFor();
       assert.equal(await panes.count(), platform === "ios" ? 1 : 4);
+      await page.locator("#session-picker summary").click();
+      await page.getByRole("button", {name: "Help & version", exact: true}).click();
+      assert.ok(await page.locator("#help-dialog").isVisible());
+      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.18 (build 44)");
+      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.18");
+      assert.ok(await page.locator("#help-version-message").isHidden());
+      await page.getByRole("button", {name: "Close Help", exact: true}).click();
       const lead = page.locator('[data-pane="%0"]');
       assert.equal(await lead.locator(".transcript .message p").first().textContent(), await page.evaluate(() => expectedMessage));
       await lead.getByRole("button", {name: "Copy message", exact: true}).first().click();
