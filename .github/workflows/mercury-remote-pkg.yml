@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  SOURCE_COMMIT: f04e71c79884705b2334d8343fd5c917dbc15819
+  SOURCE_COMMIT: 1b84202d5d7997c7254693876c59b3fbd0ff0c10
 
 jobs:
   installer:
@@ -19,7 +19,7 @@ jobs:
       - name: Check out release source
         uses: actions/checkout@v4
         with:
-          ref: f04e71c79884705b2334d8343fd5c917dbc15819
+          ref: 1b84202d5d7997c7254693876c59b3fbd0ff0c10
           persist-credentials: false
 
       - name: Verify source and build the universal installer
@@ -64,7 +64,7 @@ jobs:
       - name: Check out reviewed source
         uses: actions/checkout@v4
         with:
-          ref: f04e71c79884705b2334d8343fd5c917dbc15819
+          ref: 1b84202d5d7997c7254693876c59b3fbd0ff0c10
           persist-credentials: false
       - name: Compile native Apple target
         env:
