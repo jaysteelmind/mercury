@@ -568,6 +568,8 @@ function bindHostScroll(view, pane, session) {
   let pending = 0, timer, sending = false, touchY;
   const canSend = () => selected === session && view.mouseScroll &&
     screen.getAttribute("aria-disabled") !== "true";
+  const canScrollLocally = delta => delta < 0 ? screen.scrollTop > 1 :
+    screen.scrollHeight - screen.clientHeight - screen.scrollTop > 1;
   function queue(delta) {
     pending = Math.max(-280, Math.min(280,
       Math.sign(pending) === Math.sign(delta) ? pending + delta : delta));
@@ -575,7 +577,8 @@ function bindHostScroll(view, pane, session) {
   }
   function flush() {
     timer = undefined;
-    if (!canSend() || Math.abs(pending) < 8) return;
+    if (!canSend()) { pending = 0; return; }
+    if (Math.abs(pending) < 8) return;
     const steps = Math.max(1, Math.min(8, Math.round(Math.abs(pending) / 35)));
     const scroll = pending > 0 ? "down" : "up";
     pending = 0;
@@ -588,18 +591,25 @@ function bindHostScroll(view, pane, session) {
   screen.addEventListener("wheel", event => {
     if (!canSend() || event.altKey || event.ctrlKey ||
         Math.abs(event.deltaX) > Math.abs(event.deltaY) || !event.deltaY) return;
+    if (canScrollLocally(event.deltaY)) { pending = 0; return; }
     event.preventDefault();
-    queue(event.deltaY * (event.deltaMode ? 35 : 1));
+    let delta = event.deltaY;
+    if (event.deltaMode === 1) delta *= parseFloat(getComputedStyle(screen).lineHeight) || 35;
+    if (event.deltaMode === 2) delta *= screen.clientHeight;
+    queue(delta);
   }, { passive: false });
   screen.addEventListener("touchstart", event => {
     touchY = event.touches.length === 1 ? event.touches[0].clientY : undefined;
   }, { passive: true });
   screen.addEventListener("touchmove", event => {
-    if (!canSend() || touchY === undefined || event.touches.length !== 1 || selectedText(screen)) return;
+    if (touchY === undefined || event.touches.length !== 1) return;
     const y = event.touches[0].clientY;
-    event.preventDefault();
-    queue(touchY - y);
+    const delta = touchY - y;
     touchY = y;
+    if (!canSend() || !delta || selectedText(screen)) return;
+    if (canScrollLocally(delta)) { pending = 0; return; }
+    event.preventDefault();
+    queue(delta);
   }, { passive: false });
 }
 
@@ -1086,6 +1096,7 @@ function renderWorkspace(snapshot) {
     const view = paneNodes.get(pane.id);
     view.status.className = "status " + pane.status.toLowerCase();
     view.mouseScroll = pane.mouseScroll;
+    view.screen.toggleAttribute("data-fullscreen", !!pane.mouseScroll);
     view.status.title = pane.command || pane.status;
     view.status.lastElementChild.textContent = pane.status;
     const frozen = isFrozen(pane);
@@ -1172,8 +1183,10 @@ function renderWorkspace(snapshot) {
     if (signature === view.signature || (window.getSelection()?.toString() &&
         view.screen.contains(window.getSelection().anchorNode))) continue;
     view.signature = signature;
-    replaceOutput(view.screen, terminalText(output, cursorRow, cursorColumn, pane.messages ?? [],
+    const content = create("span", "terminal-content");
+    content.append(terminalText(output, cursorRow, cursorColumn, pane.messages ?? [],
       pane.cursor?.row ?? cursorRow));
+    replaceOutput(view.screen, content);
   }
 }
 

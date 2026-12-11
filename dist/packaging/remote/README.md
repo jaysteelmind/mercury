@@ -4,7 +4,12 @@ A standalone app for macOS, iPhone, iPad, and Apple Vision Pro. Each Mercury hos
 
 ## Install on a Mac
 
-Open the signed `MercuryRemote-<version>.pkg` to install **Mercury Remote** in **Applications**. It supports Apple silicon and Intel Macs running macOS 13 or later. Connect Tailscale and add a Mercury host from **Hosts**. Colleagues can use the installed app without Xcode. [Apple's macOS distribution guide](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)
+1. Download the `.pkg` and `SHA256SUMS.txt` from the [Mercury Remote GitHub release](https://github.com/jaysteelmind/mercury/releases/tag/mercury-remote-v0.3.10-build36). Sign in to GitHub with an account that can access this private repository.
+2. Put both files in the same folder and run `shasum -a 256 -c SHA256SUMS.txt` there to verify the download.
+3. Open the package to install **Mercury Remote** in **Applications**. The universal package supports Apple silicon and Intel Macs running macOS 13 or later. Xcode is only needed to build it from source.
+4. Connect Tailscale, launch Mercury Remote, and choose **Hosts** to add the relay's Tailscale device name or its full HTTPS Serve address. Use the Tailscale account allowed by the relay. [Install the relay below](#install-the-linux-relay).
+
+The GitHub prerelease package is unsigned and intended for testing. macOS may block it on first open. On a Mac where you trust the download and local policy permits it, see Apple's instructions for the per-item **Open Anyway** option. For routine distribution, build the signed and notarized package below. [Apple's Gatekeeper instructions](https://support.apple.com/en-us/102445)
 
 ### Build the distribution package
 
@@ -21,7 +26,9 @@ The script builds a universal app, signs the app and installer, submits the pack
 
 ## Install the Linux relay
 
-Set up one relay per Linux host. Run it as the same OS user who owns Mercury's tmux server. It needs Python 3.9+, tmux, and Tailscale 1.104.4 or newer for Serve with a Unix socket. Join the host to your tailnet and enable HTTPS certificates there. Start Mercury normally. [Tailscale Serve setup](https://tailscale.com/docs/features/tailscale-serve) · [Tailscale release requirement](https://tailscale.com/security-bulletins#ts-2026-016)
+Set up one relay per Linux host. Run it as the same OS user who owns Mercury's tmux server. The relay uses Python 3.9+ and the standard library. The same source runs directly on ARM64 (`aarch64`, including NVIDIA DGX Spark) and x86-64 (Intel and AMD), with no compiler, wheel, or `pip install` step.
+
+You also need tmux, Git, and Tailscale 1.104.4 or newer for Serve with a Unix socket. Install those tools for your host architecture, join the host to your tailnet, and enable HTTPS certificates there. Start Mercury normally. [Tailscale Serve setup](https://tailscale.com/docs/features/tailscale-serve) · [Tailscale release requirement](https://tailscale.com/security-bulletins#ts-2026-016)
 
 On a new host, check out the Mercury Remote branch as that user. This requires access to the private repository.
 
@@ -67,7 +74,15 @@ tailscale serve status
 
 Connect Tailscale on a client device. Open the HTTPS address printed by Serve with `/v1/sessions` appended. A JSON session list confirms that the relay accepted the connection, including when the list is empty. Then enter the Serve address in Mercury Remote's **Hosts** menu. You can enter just the device name when MagicDNS resolves it. If port 8444 is occupied, choose a free port and enter the full Serve address with that port. For service logs, run `journalctl --user -u mercury-remote.service`. [MagicDNS documentation](https://tailscale.com/docs/features/magicdns)
 
-An allowed account can read Mercury sessions and send terminal input. The tailnet's access rules must also allow that account to reach the Serve port. Tagged clients without a user identity cannot authenticate to the relay. After updating the checkout, restart it with `systemctl --user restart mercury-remote.service` if using systemd. [Tailscale Serve identity headers](https://tailscale.com/docs/features/tailscale-serve#identity-headers) · [Tailnet access controls](https://tailscale.com/docs/features/access-control)
+An allowed account can read Mercury sessions and send terminal input. The tailnet's access rules must also allow that account to reach the Serve port. Tagged clients without a user identity cannot authenticate to the relay. In this setup, the app uses the account's existing Tailscale connection and needs no relay token. [Tailscale Serve identity headers](https://tailscale.com/docs/features/tailscale-serve#identity-headers) · [Tailnet access controls](https://tailscale.com/docs/features/access-control)
+
+To update a systemd relay installed as above, run these commands as the relay user. The service reads the updated Python source on restart.
+
+```sh
+git -C ~/mercury-remote pull --ff-only
+systemctl --user restart mercury-remote.service
+systemctl --user status mercury-remote.service
+```
 
 The **Assets** drawer shows the session collaboration directory's `artifacts/` subfolder when present. To include an additional output directory, add a flag such as `--assets mercury-example=/absolute/path/to/output` when starting the relay. Repeat the flag for additional directories or sessions. Hidden entries and symlinks are excluded. Files up to 16 MB open using the OS Quick Look preview for supported formats.
 
@@ -105,7 +120,7 @@ For ongoing private production distribution, choose **Private** in App Store Con
 - **Knight Capital Cutoff.** The Mercury host's relay checks usage with or without a connected app. The starting hard limits are 10 million tokens per allowance or 750,000 tokens in a rolling 60 seconds. At either limit the relay sends the agent's Stop shortcut and locks its tmux input, including automated wakes. Open the meter to set hard limits for that agent type on that host or use the red **Freeze** button. A **FROZEN** banner appears in a locked pane. If the pane has exhausted its allowance, explicitly resuming grants it one fresh allowance at the same limit and preserves its recorded usage history. The rate cutoff stays active, so a burst must fall below the rate limit before the pane can resume. The cutoff counts recorded tokens, including cached reads. In-flight requests and telemetry delays can take usage past the threshold before the host can act. If usage data is unavailable, the red manual freeze button is still available.
 - **Status.** The dashboard shows the current task, work mode, and team assignment. Choose **Both agents** or a single agent under **Work mode** to save the choice immediately. When both agents are enabled, choose a lead and use **Apply lead agent**. The same choices appear in the session's CLI. In the CLI, use ↑ and ↓ to select the team row, ← and → to choose, and **Y** to apply. To switch from solo work to a lead and reviewer, enable **Dual agents** first. To start work in the CLI, switch to the lead agent’s pane, or the active agent’s pane in single-agent mode, and submit your prompt there. **NEW REQUEST** is the status of a recorded request awaiting assignment. Use **New request** in the app’s session bar to send to the same agent.
 - **Prompt input.** Press Enter to send and Shift–Enter to insert a newline. Stop interrupts the selected pane. From a focused terminal, Shift–Enter opens the prompt editor to compose a multiline command before submitting it.
-- **Mac.** Drag the dividers to adjust the four-panel layout. Click a terminal to direct keyboard input to it. Shift–Escape releases direct keyboard focus. Agent panes show up to 300 lines of tmux scrollback when available. Scroll up to read earlier output and return to the bottom to follow new output.
+- **Mac.** Drag the dividers to adjust the four-panel layout. Click a terminal to direct keyboard input to it. Shift–Escape releases direct keyboard focus. Agent panes show up to 300 lines of tmux scrollback when available. Scroll up to read earlier output and return to the bottom to follow new output. Fullscreen terminals keep short screens against the bottom of the pane. Scrolling uses local overflow first and reaches the fullscreen app at the edge.
 - **iPhone.** The app opens one pane at a time, starting with the saved team lead or Symi when present. Tap a tab to check another agent, Status, or Live Feed. Send a command to a running agent from the field at the bottom using **Send** on the keyboard. Use **Stop** to interrupt that agent.
 - **iPad.** Choose **4 panes** for a resizable grid or **Single pane** to switch among Lead, Review, Status, and Live Feed. The layout choice is saved on the device. The iPad also has the asset drawer, copy controls, and support for typing into the selected terminal with a hardware keyboard.
 - **Vision Pro.** The overview shows four panes and enters the immersive workspace when the first complete Mercury session connects. Use **Enter immersive workspace** to reenter it. The independent Control Bar opens beside the spatial view, while the four live panes and light rails follow a common 3D arc. **Monitor radius** ranges from tightly curved to flat. **Adjust panes** changes each pane's left/right position, height, depth, and size. **Open pane windows** gives each pane its own visionOS window for system placement and resizing. [Apple window placement](https://developer.apple.com/documentation/visionos/positioning-and-sizing-windows)

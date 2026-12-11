@@ -192,6 +192,8 @@ main, #workspace { flex: 1; min-height: 0; display: flex; flex-direction: column
   margin: 0; padding: 9px 11px; cursor: text;
   color: var(--terminal-text); background: var(--panel); white-space: pre-wrap; overflow-wrap: anywhere; font-variant-ligatures: none;
 }
+.terminal[data-fullscreen] { display: flex; flex-direction: column; }
+.terminal-content { display: block; flex: none; margin-top: auto; }
 .cursor { box-shadow: inset 1px 0 var(--mint); }
 .transcript {
   padding: 3px 13px 12px; overscroll-behavior: contain;

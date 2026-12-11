@@ -58,7 +58,7 @@ bundle_id="$("$plist" -c 'Print :CFBundleIdentifier' "$info")"
 executable="$("$plist" -c 'Print :CFBundleExecutable' "$info")"
 [[ "$version" =~ ^[0-9]+(\.[0-9]+)*$ && "$build" =~ ^[0-9]+(\.[0-9]+)*$ ]] ||
   fail "The Xcode build returned an invalid app version."
-xcrun lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/$executable"
+xcrun lipo "$app/Contents/MacOS/$executable" -verify_arch arm64 x86_64
 test -f "$app/Contents/Resources/Web/index.html"
 
 suffix=""
