@@ -1641,7 +1641,7 @@ const cutoffPending = new Set();
 const isFrozen = pane => !pane.dead && pane.inputOff === true && !!pane.cutoffReason;
 
 function updateResumeButton(view) {
-  const title = view.cutoff?.willRenew ? "Resume with a fresh allowance" : "Resume agent";
+  const title = "Resume agent";
   view.resumeButton.hidden = !cutoffControls || !view.cutoff;
   view.resumeButton.disabled = cutoffPending.has(view) || !!view.cutoff?.dead;
   view.resumeButton.textContent = title;
@@ -1650,7 +1650,7 @@ function updateResumeButton(view) {
 }
 
 function cutoffDescription(reason, limits) {
-  if (reason === "total") return "Session token limit reached.";
+  if (reason === "total") return "Six-hour token limit reached.";
   if (reason === "raw-rate") return "60-second limit on all tokens, including cache reads, reached.";
   if (reason === "rate" && limits?.rateBasis === "withoutCacheReads") {
     return "60-second limit on tokens excluding cache reads reached.";
@@ -1669,7 +1669,7 @@ function renderUsage(view) {
     button.title = "No usage telemetry for this pane yet";
   } else {
     const values = [
-      [cutoff?.budgetStart ? "since resume" : "total", cutoff?.meters?.total ?? { value: reading.total }],
+      ["last 6h", cutoff?.meters?.total ?? { value: reading.total }],
       ["/min", cutoff?.meters?.rate ?? { value: reading.perMinute }],
     ];
     button.replaceChildren(...values.map(([unit, { level, value, max }]) => {
@@ -1681,7 +1681,7 @@ function renderUsage(view) {
         meter.min = 0;
         meter.max = max;
         meter.value = Math.min(value, max);
-        const measure = unit !== "/min" ? "Tokens used in the allowance" :
+        const measure = unit !== "/min" ? "Tokens used in the past six hours" :
           cutoff?.limits.rateBasis === "withoutCacheReads" ? "Tokens in the last minute excluding cache reads" :
           "Tokens in the last minute";
         meter.setAttribute("aria-label", measure +
@@ -1690,7 +1690,7 @@ function renderUsage(view) {
       }
       return cell;
     }));
-    button.title = exactTokens.format(reading.total) + " tokens total, including " +
+    button.title = exactTokens.format(reading.total) + " tokens in the past six hours, including " +
       exactTokens.format(reading.cached) + " cached. Click for settings.";
   }
   if (cutoff?.reason) {
@@ -1701,21 +1701,18 @@ function renderUsage(view) {
 
 function updateUsageDetails(view) {
   const usage = view.usage;
-  el("usage-details").textContent = usage ? exactTokens.format(usage.total) + " total, including " +
-    exactTokens.format(usage.cached) + " cached · " + (Number.isFinite(usage.perMinute) ?
-      exactTokens.format(usage.perMinute) + " tokens in the last minute" : "rate unavailable") + " · " + usage.source
-    : "No usage telemetry for this pane yet.";
+  el("usage-details").textContent = "Live six-hour totals and token rates are shown in each pane’s toolbar.";
   const cutoff = view.cutoff;
   el("cutoff").hidden = !cutoff;
   if (!cutoff) return;
-  const { reason, dead, willRenew, budgetStart, meters } = cutoff;
+  const { reason, dead, meters } = cutoff;
   el("cutoff-status").textContent = cutoff.pauseError ? "Input locked; host process suspension failed." :
     reason ? cutoffDescription(reason, cutoff.limits) : dead ? "Agent exited." :
     usage ? "Armed on the host." : "Waiting for host usage data.";
   const rawMax = meters?.rawRate?.max;
   el("cutoff-basis").textContent = Number.isFinite(rawMax)
     ? "The 60-second settings exclude cache reads. A separate limit of " + exactTokens.format(rawMax) +
-      " tokens per minute includes all traffic. The total allowance also includes cache reads."
+      " tokens per minute includes all traffic. The six-hour total also includes cache reads."
     : "Cache reads count toward both limits.";
   el("cutoff-app-update").hidden = cutoffControls;
   const disabled = !cutoffControls || cutoffPending.has(view) || dead;
@@ -1725,18 +1722,10 @@ function updateUsageDetails(view) {
   freeze.toggleAttribute("data-frozen", !!reason);
   const resume = el("cutoff-resume");
   resume.disabled = disabled || !reason;
-  resume.textContent = reason && willRenew ? "Resume with a fresh allowance" : "Resume agent";
+  resume.textContent = "Resume agent";
   const renewal = el("cutoff-renew");
-  renewal.hidden = !(reason && willRenew) && !budgetStart;
-  if (reason && willRenew) {
-    renewal.textContent = "Adds " + exactTokens.format(cutoff.limits.total) +
-      " tokens for this pane. The 60-second limit stays in effect.";
-  } else if (budgetStart && Number.isFinite(meters?.total?.value)) {
-    renewal.textContent = exactTokens.format(meters.total.value) + " of " + exactTokens.format(meters.total.max) +
-      " tokens used since the allowance was renewed.";
-  } else {
-    renewal.hidden = true;
-  }
+  renewal.hidden = reason !== "total";
+  renewal.textContent = "Resume once usage falls below the six-hour limit, or raise that limit. Resume does not reset the total.";
   el("cutoff-save").disabled = disabled;
 }
 

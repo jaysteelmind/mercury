@@ -4,6 +4,8 @@ Reviewed December 10, 2026, across the full companion app: Swift scenes and nati
 
 ## Findings addressed
 
+- **0.3.17 — rolling usage.** Toolbar totals now cover the last six hours, with no lifetime counter duplicated in the dialog. Codex reads cumulative-counter deltas incrementally; all agents expire old usage while idle. Resume cannot erase the window or bypass its limit. Regression coverage includes six-hour boundaries, duplicate counts, partial records, file truncation, relay restart, and legacy resume baselines.
+
 - **Follow-up — Codex after moving a project.** The process working directory changes when a folder moves, while Codex's index retains the old name. Resolution now recognizes old paths that still resolve through symlinks to the same directory, while retaining the unique visible-reply check. Regression coverage verifies renamed paths and rejects ambiguous conversations.
 - **Follow-up — Claude appeared behind the terminal.** Mid-turn human corrections are stored as `queued_command` attachments and were omitted. They now appear as user messages, without their internal system-reminder wrappers. Claude's active question chooser can precede its saved transcript; it is now shown as a temporary waiting-for-answer entry using only the currently visible chooser. Tests cover human/agent separation, prompt deduplication, and appearance/removal in relay snapshots.
 - **High priority — visionOS compilation.** Importing RealityKit made the unqualified `Scene` return type ambiguous. The app now explicitly uses `SwiftUI.Scene`; the release checks compile the visionOS and iOS targets as well as macOS.
@@ -13,7 +15,7 @@ Reviewed December 10, 2026, across the full companion app: Swift scenes and nati
 - **Medium priority — Symi accounting.** Native millisecond timestamps were ignored, and overlapping captures could count the same request again. The reader now understands native timestamps and deduplicates identical records across captures. Tests use the compressed native format.
 - **High priority — input after a failed request.** Queued characters and Enter could still be delivered after an earlier part of the command failed. A failed request now cancels the remaining queued command input. Stop, Escape, and Ctrl+C remain available, and a fresh attempt can be entered after the failed queue clears.
 
-The Claude defaults introduced in 0.3.15 remain: 750,000 tokens per rolling minute excluding cache reads, a separate 3 million per minute limit including cache reads, and a 10 million total allowance including cache reads. Saved user overrides retain their original accounting method.
+The Claude defaults introduced in 0.3.15 remain: 750,000 tokens per rolling minute excluding cache reads, a separate 3 million per minute limit including cache reads, and, as of 0.3.17, a 10 million token rolling six-hour limit including cache reads. Saved user overrides retain their original accounting method.
 
 ## Validation
 

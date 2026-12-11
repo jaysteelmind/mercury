@@ -362,7 +362,7 @@ class Mercury:
                               mode=mode, inputOff=input_off == "1", pid=pid,
                               cutoffReason=reason if reason in CUTOFF_REASONS else None,
                               cutoffPauseError=pause_error == "1",
-                              cutoffBudgetStart=int(budget_start) if re.fullmatch(r"[0-9]{1,16}", budget_start) else 0,
+                              cutoffBudgetStart=0,
                               mouseScroll=alternate == mouse == sgr == "1"))
         panes.sort(key=lambda pane: (pane["top"], pane["left"]))
         peer = "symi" if any(pane["role"] == "symi" for pane in panes) else "codex"
@@ -478,9 +478,7 @@ class Mercury:
                 if "screen" in pane and reflow:
                     meters = self.cutoff.meters(pane["role"], pane.get("usage"), pane["cutoffBudgetStart"])
                     pane["usageMeters"] = meters
-                    total = meters["total"]
-                    pane["cutoffWillRenew"] = (pane["inputOff"] and bool(pane["cutoffReason"]) and total["value"] is not None
-                                               and total["value"] >= total["max"])
+                    pane["cutoffWillRenew"] = False
         return result
 
     def codex_screen(self, pane):
@@ -561,12 +559,8 @@ class Mercury:
             done.wait(interval)
 
     def current_budget_start(self, pane, reading):
-        budget_start = pane["cutoffBudgetStart"]
-        if reading is not None and reading["total"] < budget_start:
-            # A new provider conversation can reset its token counter without closing the pane.
-            self.tmux("set-option", "-pu", "-t", pane["id"], BUDGET_START)
-            return 0
-        return budget_start
+        # Retain the wire field for older clients, but totals always cover six hours.
+        return 0
 
     def set_cutoff(self, session, pane_id, event):
         if not isinstance(event, dict):
@@ -603,9 +597,9 @@ class Mercury:
                         raise RelayError(409, "Wait for the 60-second token rate to fall below the cutoff or raise the rate limit.")
                     if (reason == "total" or pane["cutoffReason"] != "manual") and rate is None:
                         raise RelayError(409, "Wait for the host to recover usage data before resuming.")
-                    commands = []
                     if reason == "total":
-                        commands.extend(("set-option", "-p", *target, BUDGET_START, str(reading["total"]), ";"))
+                        raise RelayError(409, "Wait for the six-hour token total to fall below the cutoff or raise that limit.")
+                    commands = ["set-option", "-pu", *target, BUDGET_START, ";"]
                     try:
                         self.process_guard.resume(pane["id"])
                     except (OSError, ValueError) as error:

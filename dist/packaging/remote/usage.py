@@ -1,6 +1,6 @@
 """Read numeric usage from launch-bound audit captures and the active Codex rollout."""
 
-from collections import defaultdict
+from collections import defaultdict, OrderedDict
 from datetime import datetime, timezone
 from functools import lru_cache
 import gzip
@@ -16,6 +16,7 @@ import time
 
 RAW_LIMIT = 16 * 1024 * 1024
 CODEX_TAIL = 4 * 1024 * 1024
+TOTAL_WINDOW = 6 * 60 * 60
 
 
 def number(value):
@@ -54,6 +55,7 @@ class Usage:
         self.codex_cache = {}
         self.audit_cache = {}
         self.audit_lock = threading.Lock()
+        self.codex_reader = CodexUsageReader()
 
     @lru_cache(maxsize=128)
     def capture(self, role, digest):
@@ -125,8 +127,9 @@ class Usage:
                 return None
             now = time.time()
             recent = [(total, cached) for at, total, cached in requests.values() if now - 60 < at <= now]
-            return {"total": sum(total for _, total, _ in requests.values()),
-                    "cached": sum(cached for _, _, cached in requests.values()),
+            window = [(total, cached) for at, total, cached in requests.values() if now - TOTAL_WINDOW < at <= now]
+            return {"total": sum(total for total, _ in window),
+                    "cached": sum(cached for _, cached in window),
                     "perMinute": sum(total for total, _ in recent),
                     "cachedPerMinute": sum(cached for _, cached in recent),
                     "source": "Audit"}
@@ -138,7 +141,7 @@ class Usage:
         if previous is not None and now - previous[0] < 4:
             return previous[1]
         path = self.codex_rollout(pane_pid, screen)
-        usage = self.codex_usage(path, now) if path else None
+        usage = self.codex_reader.read(path, now) if path else None
         if len(self.codex_cache) >= 64:
             self.codex_cache.clear()
         self.codex_cache[key] = (now, usage)
@@ -190,38 +193,66 @@ class Usage:
 
     @staticmethod
     def codex_usage(path, now):
-        try:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(fd, "rb") as handle:
-                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                    return None
-                size = handle.seek(0, 2)
-                clipped = size > CODEX_TAIL
-                handle.seek(max(0, size - CODEX_TAIL))
-                if clipped:
-                    handle.readline(CODEX_TAIL)
-                data = handle.read(CODEX_TAIL)
-        except OSError:
-            return None
-        last = None
-        baseline = 0 if not clipped else None
-        for record in json_lines(data[:data.rfind(b"\n") + 1]):
-            payload = record.get("payload")
-            if record.get("type") != "event_msg" or not isinstance(payload, dict) or payload.get("type") != "token_count":
-                continue
-            info = payload.get("info")
-            if not isinstance(info, dict):
-                continue
-            tokens = info.get("total_token_usage")
-            totals = counts(tokens, ("total_tokens", "cached_input_tokens"))
-            if totals is None:
-                continue
-            at = timestamp(record.get("timestamp"))
-            if at is not None and at <= now - 60:
-                baseline = totals[0]
-            last = totals
-        if last is None:
-            return None
-        total, cached = last
-        return {"total": total, "cached": cached, "perMinute": max(0, total - baseline) if baseline is not None else None,
-                "source": "Codex rollout"}
+        return CodexUsageReader().read(path, now)
+
+
+class CodexUsageReader:
+    """Incrementally read cumulative counters; retain request deltas for six hours."""
+    def __init__(self):
+        self.files = OrderedDict()
+        self.lock = threading.Lock()
+
+    def read(self, path, now):
+        with self.lock:
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(fd, "rb") as handle:
+                    info = os.fstat(handle.fileno())
+                    if not stat.S_ISREG(info.st_mode):
+                        return None
+                    identity = (info.st_dev, info.st_ino)
+                    state = self.files.get(path)
+                    if (state is None or state["identity"] != identity or info.st_size < state["offset"]
+                            or info.st_size == state["offset"] and info.st_mtime_ns != state["mtime"]):
+                        state = {"identity": identity, "offset": 0, "mtime": 0, "last": None, "events": []}
+                    handle.seek(state["offset"])
+                    while True:
+                        line = handle.readline(RAW_LIMIT + 1)
+                        if not line:
+                            break
+                        if len(line) > RAW_LIMIT:
+                            # Refuse incomplete accounting instead of skipping an oversized record.
+                            self.files.pop(path, None)
+                            return None
+                        if not line.endswith(b"\n"):
+                            break  # Retry the partial record on the next poll.
+                        state["offset"] = handle.tell()
+                        for record in json_lines(line):
+                            payload = record.get("payload")
+                            if (record.get("type") != "event_msg" or not isinstance(payload, dict)
+                                    or payload.get("type") != "token_count"):
+                                continue
+                            usage = payload.get("info")
+                            totals = counts(usage.get("total_token_usage"), ("total_tokens", "cached_input_tokens")) if isinstance(usage, dict) else None
+                            at = timestamp(record.get("timestamp"))
+                            if totals is None or at is None:
+                                continue
+                            previous = state["last"] or (0, 0)
+                            # A native counter reset begins a fresh sequence, not a negative delta.
+                            delta = tuple(value - old if value >= old else value for value, old in zip(totals, previous))
+                            state["last"] = totals
+                            state["events"].append((at, *delta))
+                    state["mtime"] = info.st_mtime_ns
+            except OSError:
+                return None
+            state["events"] = [event for event in state["events"] if event[0] > now - TOTAL_WINDOW]
+            self.files[path] = state
+            self.files.move_to_end(path)
+            while len(self.files) > 64:
+                self.files.popitem(last=False)
+            if state["last"] is None:
+                return None
+            window = [(total, cached) for at, total, cached in state["events"] if at <= now]
+            recent = [total for at, total, _ in state["events"] if now - 60 < at <= now]
+            return {"total": sum(total for total, _ in window), "cached": sum(cached for _, cached in window),
+                    "perMinute": sum(recent), "source": "Codex rollout"}

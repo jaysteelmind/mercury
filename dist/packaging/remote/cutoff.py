@@ -81,8 +81,7 @@ class Cutoff:
     @staticmethod
     def allowance_used(usage, budget_start):
         total = (usage or {}).get("total")
-        if total is not None and total >= budget_start:
-            return total - budget_start
+        # Legacy resume baselines do not subtract from a rolling time window.
         return total
 
     def exceeded(self, role, usage, budget_start=0):

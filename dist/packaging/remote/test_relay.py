@@ -727,6 +727,44 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(Usage.codex_usage(rollout, now),
                          {"total": 3200, "cached": 2600, "perMinute": 2200, "source": "Codex rollout"})
 
+    def test_six_hour_usage_expires_and_survives_reader_restart(self):
+        from usage import CodexUsageReader, TOTAL_WINDOW
+        now = int(time.time())
+        rollout = self.root / "rollout-window.jsonl"
+        def event(at, total, cached):
+            return {"type": "event_msg", "timestamp": datetime.fromtimestamp(at, timezone.utc).isoformat(),
+                    "payload": {"type": "token_count", "info": {"total_token_usage": {
+                        "total_tokens": total, "cached_input_tokens": cached}}}}
+        rows = [event(now - TOTAL_WINDOW - 10, 10_000, 8000),
+                event(now - TOTAL_WINDOW, 12_000, 9000), event(now - 70, 12_100, 9050),
+                event(now - 20, 12_300, 9150), event(now - 10, 12_300, 9150)]
+        rollout.write_text("\n".join(map(json.dumps, rows)) + "\n")
+        reader = CodexUsageReader()
+        expected = {"total": 300, "cached": 150, "perMinute": 200, "source": "Codex rollout"}
+        self.assertEqual(reader.read(rollout, now), expected)
+        self.assertEqual(CodexUsageReader().read(rollout, now), expected)
+        self.assertEqual(reader.read(rollout, now + TOTAL_WINDOW)["total"], 0)
+        with rollout.open("a") as handle:
+            handle.write(json.dumps(event(now + TOTAL_WINDOW + 1, 12_350, 9160)))
+        self.assertEqual(reader.read(rollout, now + TOTAL_WINDOW + 2)["total"], 0)
+        with rollout.open("a") as handle:
+            handle.write("\n")
+        self.assertEqual(reader.read(rollout, now + TOTAL_WINDOW + 2)["total"], 50)
+        # Replacement/truncation invalidates incremental offsets and baselines.
+        rollout.write_text(json.dumps(event(now + TOTAL_WINDOW + 3, 25, 5)) + "\n")
+        self.assertEqual(reader.read(rollout, now + TOTAL_WINDOW + 4)["total"], 25)
+        # Audit request timestamps use the same exclusive lower boundary.
+        usage = Usage(self.audit)
+        samples = [("old", now - TOTAL_WINDOW, 10000, 8000), ("new", now - 20, 200, 100)]
+        for role in ("claude-code", "symi"):
+            with mock.patch.object(usage, "capture", return_value=samples), mock.patch("usage.time.time", return_value=now):
+                result = usage.audited(role, ["fixture"], "launch", 0)
+                self.assertEqual((result["total"], result["cached"], result["perMinute"]), (200, 100, 200))
+            with mock.patch("usage.time.time", return_value=now + TOTAL_WINDOW):
+                self.assertEqual(usage.audited(role, ["fixture"], "launch", 0)["total"], 0)
+        cutoff = Cutoff(self.root / "limits-window.json")
+        self.assertEqual(cutoff.meters("codex", {"total": 300}, budget_start=10000)["total"]["value"], 300)
+
     def test_codex_rollout_includes_the_pane_process(self):
         rollout = self.root / ".codex/sessions/rollout-direct.jsonl"
         rollout.parent.mkdir(parents=True)
@@ -936,25 +974,29 @@ class RelayTest(unittest.TestCase):
         wait_for(lambda: capture.read_bytes() == b"\x1bresumed")
         cutoff("save", total=800_000, rate=700_000)
         self.assertEqual(state(), "1:total")
-        self.assertTrue(pane()["cutoffWillRenew"])
+        self.assertFalse(pane()["cutoffWillRenew"])
         with self.assertRaises(HTTPError) as rate_also_reached:
             cutoff("resume")
         self.assertEqual(rate_also_reached.exception.code, 409)
         self.assertIn("60-second token rate", json.load(rate_also_reached.exception)["error"])
         cutoff("save", total=800_000, rate=1_000_000)
+        with self.assertRaises(HTTPError) as still_over_window:
+            cutoff("resume")
+        self.assertIn("six-hour token total", json.load(still_over_window.exception)["error"])
+        cutoff("save", total=1_500_000, rate=1_000_000)
         cutoff("resume")
         reopened = pane()
         self.assertEqual(state(), "0:")
-        self.assertEqual(reopened["cutoffBudgetStart"], 800_000)
+        self.assertEqual(reopened["cutoffBudgetStart"], 0)
         self.assertEqual(reopened["usage"]["total"], 800_000)
-        self.assertEqual(reopened["usageMeters"]["total"]["value"], 0)
+        self.assertEqual(reopened["usageMeters"]["total"]["value"], 800_000)
         self.assertEqual(reopened["usageMeters"]["rate"]["value"], 800_000)
-        self.assertEqual(reopened["cutoffLimits"]["total"], 800_000)
+        self.assertEqual(reopened["cutoffLimits"]["total"], 1_500_000)
         cutoff("freeze")
         frozen = pane()
         self.assertEqual((frozen["status"], frozen["cutoffReason"], state()), ("Frozen", "manual", "1:manual"))
         cutoff("resume")
-        self.assertEqual(pane()["cutoffBudgetStart"], 800_000)
+        self.assertEqual(pane()["cutoffBudgetStart"], 0)
         record_usage("next-request")
         wait_for(lambda: state() == "1:total")
         self.assertEqual(pane()["usage"]["total"], 1_600_000)
