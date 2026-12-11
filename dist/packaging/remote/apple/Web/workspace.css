@@ -194,6 +194,13 @@ main, #workspace { flex: 1; min-height: 0; display: flex; flex-direction: column
 }
 .terminal[data-fullscreen] { display: flex; flex-direction: column; }
 .terminal-content { display: block; flex: none; margin-top: auto; }
+html[data-output-mode="conversation"] .pane[data-role="codex"] .terminal {
+  font-family: var(--chosen-font, var(--monospace-font));
+  --ansi-gray-background: transparent;
+}
+html[data-output-mode="conversation"][data-theme="light"] .pane[data-role="codex"] .terminal {
+  --ansi-gray-foreground: var(--terminal-text);
+}
 .cursor { box-shadow: inset 1px 0 var(--mint); }
 .transcript {
   padding: 3px 13px 12px; overscroll-behavior: contain;
@@ -206,6 +213,7 @@ main, #workspace { flex: 1; min-height: 0; display: flex; flex-direction: column
 .message-route { display: inline-flex; align-items: baseline; gap: .45em; color: var(--muted); }
 .message-route > span { font-size: .8em; }
 .message-time { font-size: .75em; color: var(--muted); font-variant-numeric: tabular-nums; }
+.message-copy { width: 28px; height: 25px; margin-inline-start: auto; flex-shrink: 0; }
 .message.prompt {
   width: fit-content; max-width: min(88%, 52rem); margin: 8px 0 8px auto; padding: 7px 11px 8px;
   text-align: right; background: #1e3430; border: 1px solid #36504a; border-radius: 12px 12px 3px 12px;
@@ -213,6 +221,14 @@ main, #workspace { flex: 1; min-height: 0; display: flex; flex-direction: column
 .message:is(.reply, .peer) { text-align: left; }
 .message.prompt .message-head { justify-content: flex-end; }
 .message p { white-space: pre-wrap; margin: 3px 0 0; }
+.message-code {
+  display: flex; align-items: flex-start; gap: 8px; margin-block: 6px; padding: 6px 7px 6px 10px;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--surface);
+}
+.message-code pre {
+  margin: 0; min-width: 0; flex: 1; white-space: pre-wrap; overflow-wrap: anywhere;
+  font: inherit; font-family: var(--chosen-font, var(--monospace-font));
+}
 .composer { display: flex; gap: 6px; padding: 5px 7px; border-top: 1px solid var(--line); }
 .composer textarea { flex: 1; min-width: 0; resize: none; }
 .composer textarea, #input-text { font-family: var(--pane-font); font-size: var(--pane-size); }

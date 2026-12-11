@@ -838,6 +838,7 @@ function makePane(pane) {
   const readOnly = mobile || (spatial() && icon !== "agent" && pane.role !== "terminal");
   const panel = create("section", "pane");
   panel.dataset.pane = pane.id;
+  panel.dataset.role = pane.role;
   const header = create("header", "pane-head");
   const name = create("div", "pane-name");
   name.append(symbol(icon), create("strong", "", label));
@@ -887,6 +888,12 @@ function makePane(pane) {
     event.preventDefault();
     send(pane.id, { text, paste: true }, session).catch(notice);
   });
+  screen.addEventListener("copy", event => {
+    const text = selectedText(screen);
+    if (!text || !event.clipboardData) return;
+    event.clipboardData.setData("text/plain", terminalCopyText(text));
+    event.preventDefault();
+  });
   const transcript = create("div", "transcript");
   transcript.hidden = true;
   transcript.setAttribute("aria-label", label + " conversation");
@@ -899,7 +906,7 @@ function makePane(pane) {
     const output = dashboardView && !dashboardView.root.hidden ? dashboardView.root : transcript.hidden ? screen : transcript;
     const selection = (event.detail > 0 && pointerSelection) || selectedText(output);
     pointerSelection = "";
-    const text = selection || output.innerText;
+    const text = output === screen ? terminalCopyText(selection || screen.textContent) : selection || output.innerText;
     clearTimeout(copyTimer);
     copy.replaceChildren(symbol("copy"));
     copyFeedback.textContent = "";
@@ -1224,10 +1231,53 @@ function updateMessageEntry(entry, message, role, colors) {
     header.append(isPrompt ? create("strong", "", message.operator ? "You" : "Input") :
       messageAgent(role, lead, reviewer));
   }
-  header.append(messageTime(message.at));
-  const text = create("p");
-  text.append(renderMessage(message.text, colors));
-  entry.replaceChildren(header, text);
+  header.append(messageTime(message.at), messageCopyButton("Copy message", message.text));
+  entry.replaceChildren(header, messageBody(message.text, colors));
+}
+
+function messageCopyButton(label, text) {
+  let timer;
+  const copy = button(label, "copy", async () => {
+    try {
+      await invoke("copyText", { text: terminalRuns(text.split("\n")).map(runs =>
+        runs.map(run => run.text).join("")).join("\n") });
+      copy.replaceChildren(symbol("check"));
+      copy.title = "Copied";
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        copy.replaceChildren(symbol("copy"));
+        copy.title = label;
+      }, 2000);
+    } catch (error) { notice(error); }
+  }, "icon-button message-copy");
+  return copy;
+}
+
+function messageBody(text, colors) {
+  const content = document.createDocumentFragment();
+  const appendText = value => {
+    if (!value) return;
+    const paragraph = create("p");
+    paragraph.append(renderMessage(value, colors));
+    content.append(paragraph);
+  };
+  let offset = 0;
+  const fences = /^ {0,3}(`{3,}|~{3,})[^\n]*\n([\s\S]*?)\n {0,3}\1[ \t]*(?:\n|$)/gm;
+  for (const match of text.matchAll(fences)) {
+    appendText(text.slice(offset, match.index));
+    const block = create("div", "message-code");
+    const code = create("pre");
+    code.append(renderMessage(match[2], colors));
+    block.append(code, messageCopyButton("Copy code", match[2]));
+    content.append(block);
+    offset = match.index + match[0].length;
+  }
+  appendText(text.slice(offset));
+  return content;
+}
+
+function terminalCopyText(text) {
+  return text.replace(/[ \t]+$/gm, "").replace(/^\n+|\n+$/g, "");
 }
 
 function messageAgent(role, lead, reviewer) {
@@ -1316,8 +1366,13 @@ function addStyledText(fragment, text, style, cursor = false) {
   const basicColor = style.bg ? -1 : palette.indexOf(style.fg);
   const fg = basicColor < 0 ? style.fg || "var(--terminal-text)" : `var(--ansi-${basicColor}, ${style.fg})`;
   const bg = style.bg || "var(--panel)";
-  if (style.reverse || style.fg) span.style.color = style.reverse ? bg : fg;
-  if (style.reverse || style.bg) span.style.backgroundColor = style.reverse ? fg : bg;
+  const grayBackground = !style.reverse && bg === indexedColor(238);
+  if (style.reverse || style.fg) {
+    span.style.color = grayBackground ? `var(--ansi-gray-foreground, ${fg})` : style.reverse ? bg : fg;
+  }
+  if (style.reverse || style.bg) {
+    span.style.backgroundColor = grayBackground ? `var(--ansi-gray-background, ${bg})` : style.reverse ? fg : bg;
+  }
   if (style.bold) span.style.fontWeight = "bold";
   if (style.faint) span.style.opacity = ".65";
   if (style.italic) span.style.fontStyle = "italic";
