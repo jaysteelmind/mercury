@@ -4,6 +4,8 @@ A standalone app for macOS, iPhone, iPad, and Apple Vision Pro. Each Mercury hos
 
 See the [0.3.16 code review](REVIEW.md) for reviewed areas, fixes, validation, and remaining limitations.
 
+Web addresses in conversation and terminal output are clickable and open in the device’s default browser. HTTP/HTTPS links preserve terminal colors and remain selectable and copyable. Opening a link does not send input to an agent or replace the Mercury workspace.
+
 Conversation mode includes Claude's human corrections delivered mid-turn. An active Claude question chooser appears as a temporary **Waiting for your answer** entry; switch to Terminal to select or submit its answer. The entry disappears when the chooser closes. Completed replies are read from the native transcript; terminal activity summaries, thinking, and tool output are intentionally omitted.
 
 The relay also supports Codex terminals connected to a shared app server. When the terminal holds no rollout file, it checks Codex's read-only session index and requires a unique substantial public reply visible in that pane to identify the conversation. It never selects a conversation merely because it is the newest one in the project. Missing or ambiguous matches remain unavailable. Public assistant replies are read directly from that rollout, excluding reasoning and tool activity. This relay update works with the existing 0.3.16 app.
@@ -12,7 +14,7 @@ For shared-server Codex, suspending the terminal does **not** suspend the shared
 
 ## Install on a Mac
 
-1. Download the `.pkg` and `SHA256SUMS.txt` from the [Mercury Remote GitHub release](https://github.com/jaysteelmind/mercury/releases/tag/mercury-remote-v0.3.17-build43). Sign in to GitHub with an account that can access this private repository.
+1. Download the `.pkg` and `SHA256SUMS.txt` from the [Mercury Remote GitHub release](https://github.com/jaysteelmind/mercury/releases/tag/mercury-remote-v0.3.18-build44). Sign in to GitHub with an account that can access this private repository.
 2. Put both files in the same folder and run `shasum -a 256 -c SHA256SUMS.txt` there to verify the download.
 3. Open the package to install **Mercury Remote** in **Applications**. The universal package supports Apple silicon and Intel Macs running macOS 13 or later. Xcode is only needed to build it from source.
 4. Connect Tailscale, launch Mercury Remote, and choose **Hosts** to add the relay's Tailscale device name or its full HTTPS Serve address. Use the Tailscale account allowed by the relay. [Install the relay below](#install-the-linux-relay).

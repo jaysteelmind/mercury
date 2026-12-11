@@ -853,6 +853,7 @@ function makePane(pane) {
   screen.tabIndex = 0;
   screen.setAttribute("aria-label", label + " terminal");
   screen.addEventListener("keydown", event => {
+    if (event.target.closest("a.output-link")) return;
     if (readOnly || screen.getAttribute("aria-disabled") === "true" ||
         event.isComposing || event.keyCode === 229 || (event.altKey && !event.ctrlKey)) return;
     if (event.metaKey) {
@@ -1407,6 +1408,58 @@ function addStyledText(fragment, text, style, cursor = false) {
   if (style.underline) span.style.textDecoration = "underline";
   fragment.append(span);
 }
+
+function linkWebAddresses(fragment) {
+  // Match after ANSI rendering so a URL split across color spans stays one link.
+  // Range extraction preserves the original text, styling, and copy behavior.
+  const text = fragment.textContent;
+  const matches = [];
+  for (const match of text.matchAll(/https?:\/\/[^\s<>"'`]+/gi)) {
+    let address = match[0];
+    while (address) {
+      const last = address.at(-1);
+      const opening = { ")": "(", "]": "[", "}": "{" }[last];
+      if (/[.,;:!?]/.test(last) || (opening &&
+          address.split(last).length > address.split(opening).length)) address = address.slice(0, -1);
+      else break;
+    }
+    try {
+      const url = new URL(address);
+      if (!url.hostname || url.username || url.password || address.length > 8192) continue;
+      matches.push({ start: match.index, end: match.index + address.length, url: url.href });
+    } catch { /* Malformed URLs remain selectable plain text. */ }
+  }
+  for (const match of matches.reverse()) {
+    const walker = document.createTreeWalker(fragment, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    let offset = 0, started = false, node;
+    while ((node = walker.nextNode())) {
+      const end = offset + node.length;
+      if (!started && match.start < end) {
+        range.setStart(node, match.start - offset);
+        started = true;
+      }
+      if (started && match.end <= end) {
+        range.setEnd(node, match.end - offset);
+        const link = create("a", "output-link");
+        link.href = match.url;
+        link.title = "Open in browser: " + match.url;
+        link.rel = "noopener noreferrer";
+        link.append(range.extractContents());
+        link.addEventListener("click", event => {
+          event.preventDefault();
+          event.stopPropagation();
+          if (event.detail > 0 && window.getSelection()?.toString()) return;
+          invoke("openWebLink", { url: link.href }).catch(notice);
+        });
+        range.insertNode(link);
+        break;
+      }
+      offset = end;
+    }
+  }
+  return fragment;
+}
 function terminalText(lines, cursorRow, cursorColumn, messages = [], protectedRow = cursorRow) {
   const fragment = document.createDocumentFragment();
   const parsed = terminalRuns(lines);
@@ -1447,7 +1500,7 @@ function terminalText(lines, cursorRow, cursorColumn, messages = [], protectedRo
     }
     if (row < lines.length - 1) fragment.append(joins[row] ? " " : "\n");
   });
-  return fragment;
+  return linkWebAddresses(fragment);
 }
 
 function messageColors(view, messages, lines) {
@@ -1485,7 +1538,7 @@ function renderMessage(text, colors) {
     if (match) fragment.append(line.slice(line.indexOf(key) + key.length));
     if (index < lines.length - 1) fragment.append("\n");
   });
-  return fragment;
+  return linkWebAddresses(fragment);
 }
 
 const inputQueues = new Map();

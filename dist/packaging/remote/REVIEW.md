@@ -4,6 +4,8 @@ Reviewed December 10, 2026, across the full companion app: Swift scenes and nati
 
 ## Findings addressed
 
+- **0.3.18 — output links.** Conversation and terminal output previously rendered addresses as inert text, while native navigation was blocked. Web addresses now become selectable links, including URLs split across ANSI color runs, and a validated HTTP/HTTPS native action opens the default browser. Keyboard activation does not send Enter to the terminal. WebKit coverage checks both agents, punctuation, balanced parentheses, unsafe schemes, literal HTML, copying, text selection, and all four platform layouts.
+
 - **0.3.17 — rolling usage.** Toolbar totals now cover the last six hours, with no lifetime counter duplicated in the dialog. Codex reads cumulative-counter deltas incrementally; all agents expire old usage while idle. Resume cannot erase the window or bypass its limit. Regression coverage includes six-hour boundaries, duplicate counts, partial records, file truncation, relay restart, and legacy resume baselines.
 
 - **Follow-up — Codex after moving a project.** The process working directory changes when a folder moves, while Codex's index retains the old name. Resolution now recognizes old paths that still resolve through symlinks to the same directory, while retaining the unique visible-reply check. Regression coverage verifies renamed paths and rejects ambiguous conversations.

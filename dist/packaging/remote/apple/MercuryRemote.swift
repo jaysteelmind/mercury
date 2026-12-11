@@ -771,6 +771,23 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
             return settings
         }
         if action == "fonts" { return fontFamilies() }
+        if action == "openWebLink" {
+            guard let address = payload["url"] as? String, address.count <= 8192,
+                  let components = URLComponents(string: address),
+                  ["http", "https"].contains(components.scheme?.lowercased() ?? ""),
+                  let host = components.host, !host.isEmpty,
+                  components.user == nil, components.password == nil,
+                  let url = components.url else {
+                throw RemoteError("This is not a valid web link.")
+            }
+            #if os(macOS)
+            let opened = NSWorkspace.shared.open(url)
+            #else
+            let opened = await UIApplication.shared.open(url, options: [:])
+            #endif
+            guard opened else { throw RemoteError("Could not open the web link in your browser.") }
+            return true
+        }
         if action == "openGitHub" {
             guard let address = payload["url"] as? String, let components = URLComponents(string: address),
                   components.scheme == "https", components.host == "github.com", components.port == nil,

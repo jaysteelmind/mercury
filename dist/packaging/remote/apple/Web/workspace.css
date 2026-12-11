@@ -194,6 +194,8 @@ main, #workspace { flex: 1; min-height: 0; display: flex; flex-direction: column
 }
 .terminal[data-fullscreen] { display: flex; flex-direction: column; }
 .terminal-content { display: block; flex: none; margin-top: auto; }
+.output-link { color: inherit; text-decoration: underline; text-underline-offset: .16em; cursor: pointer; }
+.output-link:hover, .output-link:focus-visible { color: var(--mint); }
 .pane[data-role="codex"] { --ansi-gray-background: transparent; }
 html[data-theme="light"] .pane[data-role="codex"] {
   --ansi-gray-foreground: var(--terminal-text);

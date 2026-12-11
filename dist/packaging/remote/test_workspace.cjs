@@ -23,7 +23,13 @@ const { webkit } = require(process.argv[2] || "playwright");
         let display = {mode: "conversation", font: "", fontSize: 14, theme: "dark", revision: 0, tabletLayout: "grid"};
         const host = "https://example.tailnet.ts.net:8444", session = "$1:42:launch";
         const detached = new Map();
-        const message = "A readable model reply with enough words to wrap in a narrow pane and fill a wider pane.";
+        const message = "A readable model reply with enough words to wrap in a narrow pane and fill a wider pane. " +
+          "See https://example.org/path?q=one&next=two#section. " +
+          "[PR](https://github.com/example/project/pull/12) " +
+          "https://example.org/wiki/Thing_(detail). " +
+          "Do not link javascript:alert(1) or file:///tmp/private or https://user:secret@example.org/ " +
+          "<img src=x onerror=alert(1)>";
+        window.expectedMessage = message;
         window.webkit = {messageHandlers: {mercury: {postMessage: async request => {
           calls.push(request);
           switch (request.action) {
@@ -34,7 +40,7 @@ const { webkit } = require(process.argv[2] || "playwright");
             case "snapshot": return {lead: "claude-code", taskAgent: "claude-code", projectPath: "/project",
               panes: ["claude-code", "codex", "mercury-panel", "mercury-live"].map((role, index) => ({
                 id: "%" + index, role, status: "Running", top: index < 2 ? 0 : 20, left: index % 2 * 60,
-                dead: false, height: 20, width: 60, screen: message, reflow: true,
+                dead: false, height: 20, width: 60, screen: message.replace("example.org/path", "exa\x1b[32mmple.org/path\x1b[0m"), reflow: true,
                 usageWindowSeconds: window.legacyHost ? undefined : 21600,
                 usage: index < 2 ? {total: 12345, cached: 10000, perMinute: 100} : undefined,
                 messages: index < 2 ? [{id: "reply-" + index, direction: "reply", text: message,
@@ -50,7 +56,7 @@ const { webkit } = require(process.argv[2] || "playwright");
                 return new Promise((resolve, reject) => {window.rejectInput = () => reject(Error("Input connection failed"));});
               }
               return {ok: true};
-            case "copyText": case "openSpatialWindow": case "showArc": case "openReview": return {ok: true};
+            case "openWebLink": case "copyText": case "openSpatialWindow": case "showArc": case "openReview": return {ok: true};
             default: throw Error("Unexpected request: " + request.action);
           }
         }}}};
@@ -60,6 +66,28 @@ const { webkit } = require(process.argv[2] || "playwright");
       await panes.first().waitFor();
       assert.equal(await panes.count(), platform === "ios" ? 1 : 4);
       const lead = page.locator('[data-pane="%0"]');
+      assert.equal(await lead.locator(".transcript .message p").first().textContent(), await page.evaluate(() => expectedMessage));
+      await lead.getByRole("button", {name: "Copy message", exact: true}).first().click();
+      assert.equal(await page.evaluate(() => calls.filter(c => c.action === "copyText").at(-1).text), await page.evaluate(() => expectedMessage));
+      const expectedURLs = ["https://example.org/path?q=one&next=two#section",
+        "https://github.com/example/project/pull/12", "https://example.org/wiki/Thing_(detail)"];
+      for (const agentPane of [lead, page.locator('[data-pane="%1"]')]) {
+        // Phone may not have rendered the inactive agent yet.
+        if (!await agentPane.locator(".transcript a").count()) continue;
+        assert.deepEqual(await agentPane.locator(".transcript a").evaluateAll(nodes => nodes.map(n => n.href)), expectedURLs);
+        assert.equal(await agentPane.locator(".transcript img").count(), 0);
+      }
+      await lead.locator(".transcript a").first().click();
+      assert.equal(await page.evaluate(() => calls.filter(c => c.action === "openWebLink").at(-1).url), expectedURLs[0]);
+      assert.ok(page.url().startsWith("file:"));
+      await lead.locator(".transcript a").first().evaluate(node => {
+        const range = document.createRange(); range.selectNodeContents(node);
+        getSelection().removeAllRanges(); getSelection().addRange(range);
+      });
+      const opensBeforeSelection = await page.evaluate(() => calls.filter(c => c.action === "openWebLink").length);
+      await lead.locator(".transcript a").first().dispatchEvent("click", {detail: 1});
+      assert.equal(await page.evaluate(() => calls.filter(c => c.action === "openWebLink").length), opensBeforeSelection);
+      await page.evaluate(() => getSelection().removeAllRanges());
       assert.match(await lead.locator(".usage-bar").innerText(), /last 6h/);
       await lead.locator(".usage-bar").click();
       assert.match(await page.locator("#usage-details").innerText(), /toolbar/);
@@ -112,6 +140,13 @@ const { webkit } = require(process.argv[2] || "playwright");
       }
       await page.getByRole("button", {name: "Terminal", exact: true}).click();
       await lead.getByLabel("Claude Code terminal", {exact: true}).waitFor();
+      assert.deepEqual(await lead.locator(".terminal a").evaluateAll(nodes => nodes.map(n => n.href)), expectedURLs);
+      assert.ok(await lead.locator(".terminal a span").count() > 0); // ANSI colors survive inside links.
+      const inputsBeforeLink = await page.evaluate(() => calls.filter(c => c.action === "input").length);
+      await lead.locator(".terminal a").first().press("Enter");
+      assert.equal(await page.evaluate(() => calls.filter(c => c.action === "input").length), inputsBeforeLink);
+      assert.equal(await page.evaluate(() => calls.filter(c => c.action === "openWebLink").at(-1).url), expectedURLs[0]);
+
       if (!platform) {
         const width = () => lead.locator(".terminal").evaluate(node => node.clientWidth);
         const narrow = await width();
