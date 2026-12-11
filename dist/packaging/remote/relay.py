@@ -28,7 +28,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 from cutoff import BUDGET_START, Cutoff, OPTION as CUTOFF_OPTION, REASONS as CUTOFF_REASONS, valid_limits
 from transcript import Transcript
 from process_guard import ProcessGuard, OPTION as PAUSED_PROCESSES, ERROR_OPTION as PAUSE_ERROR
-from usage import Usage, timestamp
+from usage import Usage, timestamp, TOTAL_WINDOW
 
 SEPARATOR = "\t"
 AGENTS = ("symi", "claude-code", "codex")
@@ -474,6 +474,7 @@ class Mercury:
         for pane in views:
             pane.pop("pid")
             if pane["role"] in AGENTS:
+                pane["usageWindowSeconds"] = TOTAL_WINDOW
                 pane["cutoffLimits"] = self.cutoff.limits(pane["role"])
                 if "screen" in pane and reflow:
                     meters = self.cutoff.meters(pane["role"], pane.get("usage"), pane["cutoffBudgetStart"])

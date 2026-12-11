@@ -1130,13 +1130,14 @@ function renderWorkspace(snapshot, read) {
         meters: pane.usageMeters ?? view.cutoff?.meters, dead: pane.dead, budgetStart: pane.cutoffBudgetStart,
         willRenew: pane.cutoffWillRenew ?? view.cutoff?.willRenew } : null;
       if (pane.usage || typeof pane.screen === "string") view.usage = pane.usage;
+      view.usageWindowSeconds = pane.usageWindowSeconds;
       view.frozenNotice.hidden = !frozen;
       if (frozen) {
         view.frozenNotice.querySelector(".pane-frozen-message strong").textContent =
           pane.cutoffPauseError ? "INPUT LOCKED" : "FROZEN";
         const detail = view.frozenNotice.querySelector(".pane-frozen-message span");
         const reason = pane.cutoffPauseError ? "The host could not suspend all processes. Check the relay." :
-          cutoffDescription(pane.cutoffReason, view.cutoff?.limits);
+          cutoffDescription(pane.cutoffReason, view.cutoff?.limits, pane.usageWindowSeconds === 21600);
         if (detail.textContent !== reason) detail.textContent = reason;
         updateResumeButton(view);
       } else {
@@ -1649,8 +1650,8 @@ function updateResumeButton(view) {
   view.resumeButton.title = title;
 }
 
-function cutoffDescription(reason, limits) {
-  if (reason === "total") return "Six-hour token limit reached.";
+function cutoffDescription(reason, limits, windowed = true) {
+  if (reason === "total") return windowed ? "Six-hour token limit reached." : "Token allowance limit reached.";
   if (reason === "raw-rate") return "60-second limit on all tokens, including cache reads, reached.";
   if (reason === "rate" && limits?.rateBasis === "withoutCacheReads") {
     return "60-second limit on tokens excluding cache reads reached.";
@@ -1661,7 +1662,7 @@ function cutoffDescription(reason, limits) {
 
 function renderUsage(view) {
   const { usage: reading, usageButton: button, cutoff } = view;
-  const signature = JSON.stringify([reading, cutoff]);
+  const signature = JSON.stringify([reading, cutoff, view.usageWindowSeconds]);
   if (button.dataset.signature === signature) return;
   button.dataset.signature = signature;
   if (!reading) {
@@ -1669,7 +1670,7 @@ function renderUsage(view) {
     button.title = "No usage telemetry for this pane yet";
   } else {
     const values = [
-      ["last 6h", cutoff?.meters?.total ?? { value: reading.total }],
+      [view.usageWindowSeconds === 21600 ? "last 6h" : "total · update relay", cutoff?.meters?.total ?? { value: reading.total }],
       ["/min", cutoff?.meters?.rate ?? { value: reading.perMinute }],
     ];
     button.replaceChildren(...values.map(([unit, { level, value, max }]) => {
@@ -1681,7 +1682,7 @@ function renderUsage(view) {
         meter.min = 0;
         meter.max = max;
         meter.value = Math.min(value, max);
-        const measure = unit !== "/min" ? "Tokens used in the past six hours" :
+        const measure = unit !== "/min" ? (view.usageWindowSeconds === 21600 ? "Tokens used in the past six hours" : "Tokens in the host allowance") :
           cutoff?.limits.rateBasis === "withoutCacheReads" ? "Tokens in the last minute excluding cache reads" :
           "Tokens in the last minute";
         meter.setAttribute("aria-label", measure +
@@ -1690,7 +1691,7 @@ function renderUsage(view) {
       }
       return cell;
     }));
-    button.title = exactTokens.format(reading.total) + " tokens in the past six hours, including " +
+    button.title = exactTokens.format(reading.total) + (view.usageWindowSeconds === 21600 ? " tokens in the past six hours, including " : " tokens reported by an older relay, including ") +
       exactTokens.format(reading.cached) + " cached. Click for settings.";
   }
   if (cutoff?.reason) {
@@ -1701,13 +1702,16 @@ function renderUsage(view) {
 
 function updateUsageDetails(view) {
   const usage = view.usage;
-  el("usage-details").textContent = "Live six-hour totals and token rates are shown in each pane’s toolbar.";
+  const windowed = view.usageWindowSeconds === 21600;
+  el("usage-details").textContent = windowed ? "Live six-hour totals and token rates are shown in each pane’s toolbar." :
+    "Update this host’s relay to enable six-hour totals. Its current meter still uses the older allowance.";
+  el("cutoff-form").hidden = !windowed;
   const cutoff = view.cutoff;
   el("cutoff").hidden = !cutoff;
   if (!cutoff) return;
   const { reason, dead, meters } = cutoff;
   el("cutoff-status").textContent = cutoff.pauseError ? "Input locked; host process suspension failed." :
-    reason ? cutoffDescription(reason, cutoff.limits) : dead ? "Agent exited." :
+    reason ? cutoffDescription(reason, cutoff.limits, windowed) : dead ? "Agent exited." :
     usage ? "Armed on the host." : "Waiting for host usage data.";
   const rawMax = meters?.rawRate?.max;
   el("cutoff-basis").textContent = Number.isFinite(rawMax)
@@ -1724,7 +1728,7 @@ function updateUsageDetails(view) {
   resume.disabled = disabled || !reason;
   resume.textContent = "Resume agent";
   const renewal = el("cutoff-renew");
-  renewal.hidden = reason !== "total";
+  renewal.hidden = reason !== "total" || !windowed;
   renewal.textContent = "Resume once usage falls below the six-hour limit, or raise that limit. Resume does not reset the total.";
   el("cutoff-save").disabled = disabled;
 }

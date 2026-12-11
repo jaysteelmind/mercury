@@ -35,6 +35,7 @@ const { webkit } = require(process.argv[2] || "playwright");
               panes: ["claude-code", "codex", "mercury-panel", "mercury-live"].map((role, index) => ({
                 id: "%" + index, role, status: "Running", top: index < 2 ? 0 : 20, left: index % 2 * 60,
                 dead: false, height: 20, width: 60, screen: message, reflow: true,
+                usageWindowSeconds: window.legacyHost ? undefined : 21600,
                 usage: index < 2 ? {total: 12345, cached: 10000, perMinute: 100} : undefined,
                 messages: index < 2 ? [{id: "reply-" + index, direction: "reply", text: message,
                   lead: "claude-code", reviewer: "codex", at: 1700000000}] : undefined,
@@ -64,6 +65,16 @@ const { webkit } = require(process.argv[2] || "playwright");
       assert.match(await page.locator("#usage-details").innerText(), /toolbar/);
       assert.doesNotMatch(await page.locator("#usage-details").innerText(), /12,345|10,000/);
       await page.locator("#usage-close").click();
+      if (!platform) {
+        await page.evaluate(() => {window.legacyHost = true;});
+        await page.waitForFunction(() => document.querySelector(".usage-bar").textContent.includes("update relay"));
+        await lead.locator(".usage-bar").click();
+        assert.match(await page.locator("#usage-details").innerText(), /Update this host/);
+        assert.ok(await page.locator("#cutoff-form").isHidden());
+        await page.locator("#usage-close").click();
+        await page.evaluate(() => {window.legacyHost = false;});
+        await page.waitForFunction(() => document.querySelector(".usage-bar").textContent.includes("last 6h"));
+      }
       const draft = lead.getByLabel("Message Claude Code", {exact: true});
       await draft.fill("Review this");
       await draft.press("Shift+Enter");
