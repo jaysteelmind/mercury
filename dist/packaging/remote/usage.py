@@ -49,10 +49,36 @@ def counts(usage, keys):
     return tuple(number(usage.get(key)) for key in keys)
 
 
+def claude_observation(record):
+    if (record.get("type") != "assistant" or record.get("isSidechain")
+            or record.get("isMeta") or record.get("isApiErrorMessage")):
+        return None
+    message = record.get("message")
+    if not isinstance(message, dict) or message.get("model") == "<synthetic>":
+        return None
+    usage = counts(message.get("usage"), ("input_tokens", "output_tokens", "cache_read_input_tokens",
+                                           "cache_creation_input_tokens"))
+    at = timestamp(record.get("timestamp"))
+    if usage is None or at is None:
+        return None
+    return message.get("id") or record.get("requestId"), at, sum(usage), usage[2]
+
+
+def merge_request(requests, key, at, total, cached):
+    # A request can span several content blocks and appear in both telemetry sources.
+    prior = requests.get(key)
+    if prior:
+        at = min(at, prior[0])
+        if prior[1] > total:
+            total, cached = prior[1:]
+    requests[key] = (at, total, cached)
+
+
 class Usage:
     def __init__(self, audit_store):
         self.store = Path(audit_store)
-        self.codex_cache = {}
+        self.claude_files = OrderedDict()
+        self.claude_lock = threading.Lock()
         self.audit_cache = {}
         self.audit_lock = threading.Lock()
         self.codex_reader = CodexUsageReader()
@@ -75,19 +101,18 @@ class Usage:
             return ()
         observations = []
         for index, record in enumerate(json_lines(data)):
+            if role == "claude-code":
+                observation = claude_observation(record)
+                if observation:
+                    key, at, total, cached = observation
+                    observations.append((key if isinstance(key, str) else (digest, index), at, total, cached))
+                continue
             at = timestamp(record.get("timestamp"))
             if role == "symi" and type(record.get("time")) is int and 0 <= record["time"] < 2**53:
                 at = record["time"] / 1000
             if at is None:
                 continue
-            if role == "claude-code" and record.get("type") == "assistant":
-                message = record.get("message")
-                if not isinstance(message, dict):
-                    continue
-                usage = counts(message.get("usage"), ("input_tokens", "output_tokens", "cache_read_input_tokens",
-                                                       "cache_creation_input_tokens"))
-                request = message.get("id") or record.get("requestId")
-            elif role == "symi" and record.get("type") == "assistant/message":
+            if role == "symi" and record.get("type") == "assistant/message":
                 payload = record.get("data")
                 if not isinstance(payload, dict):
                     continue
@@ -104,8 +129,37 @@ class Usage:
                                      at, fresh + output + cached + cache_write, cached))
         return tuple(observations)
 
-    def audited(self, role, digests, launch, created):
-        if not digests or role not in ("claude-code", "symi"):
+    def claude_requests(self, handle, native_id, since):
+        """Read complete records from the verified launch transcript, independently of the chat tail."""
+        with self.claude_lock:
+            info = os.fstat(handle.fileno())
+            key = (native_id, since, info.st_dev, info.st_ino)
+            size, mtime, offset, requests = self.claude_files.pop(key, (0, 0, 0, {}))
+            if info.st_size < size or (info.st_size == size and info.st_mtime_ns != mtime):
+                offset, requests = 0, {}
+            handle.seek(offset)
+            while line := handle.readline(RAW_LIMIT + 1):
+                oversized = len(line) > RAW_LIMIT
+                while line and not line.endswith(b"\n") and len(line) > RAW_LIMIT:
+                    line = handle.readline(RAW_LIMIT + 1)
+                if not line.endswith(b"\n"):
+                    break  # Retry a partially written record on the next poll.
+                offset = handle.tell()
+                if oversized or b'"usage"' not in line:
+                    continue
+                for record in json_lines(line):
+                    if record.get("sessionId") != native_id:
+                        continue
+                    observation = claude_observation(record)
+                    if observation and isinstance(observation[0], str) and observation[0] and observation[1] >= since:
+                        merge_request(requests, *observation)
+            self.claude_files[key] = (info.st_size, info.st_mtime_ns, offset, requests)
+            while len(self.claude_files) > 64:
+                self.claude_files.popitem(last=False)
+            return requests.copy()
+
+    def audited(self, role, digests, launch, created, native=None):
+        if (not digests and not native) or role not in ("claude-code", "symi"):
             return None
         start = int(created)
         with self.audit_lock:
@@ -118,11 +172,13 @@ class Usage:
                 for key, at, total, cached in self.capture(role, digest):
                     if at < start:
                         continue
-                    prior = requests.get(key)
-                    if not prior or total >= prior[1]:
-                        # Claude can log multiple content blocks from the same request.
-                        requests[key] = (min(at, prior[0]) if prior else at, total, cached)
+                    merge_request(requests, key, at, total, cached)
                 seen.add(digest)
+            if native:
+                # Keep live data out of the audit cache so disabling native access takes effect immediately.
+                requests = requests.copy()
+                for key, observation in native.items():
+                    merge_request(requests, key, *observation)
             if not requests:
                 return None
             now = time.time()
@@ -132,20 +188,10 @@ class Usage:
                     "cached": sum(cached for _, cached in window),
                     "perMinute": sum(total for total, _ in recent),
                     "cachedPerMinute": sum(cached for _, cached in recent),
-                    "source": "Audit"}
+                    "source": "Claude transcript + audit" if native else "Audit"}
 
-    def codex(self, launch, pane, pane_pid, screen=None):
-        now = time.time()
-        key = (launch, pane)
-        previous = self.codex_cache.get(key)
-        if previous is not None and now - previous[0] < 4:
-            return previous[1]
-        path = self.codex_rollout(pane_pid, screen)
-        usage = self.codex_reader.read(path, now) if path else None
-        if len(self.codex_cache) >= 64:
-            self.codex_cache.clear()
-        self.codex_cache[key] = (now, usage)
-        return usage
+    def codex(self, path):
+        return self.codex_reader.read(path, time.time()) if path else None
 
     @staticmethod
     def codex_rollout(pane_pid, screen=None):

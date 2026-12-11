@@ -23,7 +23,7 @@ Reviewed December 10, 2026, across the full companion app: Swift scenes and nati
 - **Medium priority — Symi accounting.** Native millisecond timestamps were ignored, and overlapping captures could count the same request again. The reader now understands native timestamps and deduplicates identical records across captures. Tests use the compressed native format.
 - **High priority — input after a failed request.** Queued characters and Enter could still be delivered after an earlier part of the command failed. A failed request now cancels the remaining queued command input. Stop, Escape, and Ctrl+C remain available, and a fresh attempt can be entered after the failed queue clears.
 
-The Claude defaults introduced in 0.3.15 remain: 750,000 tokens per rolling minute excluding cache reads, a separate 3 million per minute limit including cache reads, and, as of 0.3.17, a 10 million token rolling six-hour limit including cache reads. Saved user overrides retain their original accounting method.
+The relay now defaults to 50 million tokens over six hours for both Claude Code and Codex, including cache reads. Claude retains its separate minute limits of 750,000 excluding cache reads and 3 million including them. Saved user overrides retain their original values and counting method. The toolbar and watchdog use the same live Claude and audit records, deduplicated by provider request. Codex reads current deltas on every poll.
 
 ## Validation
 

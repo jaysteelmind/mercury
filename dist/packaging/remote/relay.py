@@ -248,53 +248,56 @@ class Mercury:
                 pass
         return None
 
-    def live_claude_messages(self, session, collab, since):
+    def live_claude(self, session, collab, since, *, messages=False):
         target = session["target"]
         if since is None:
-            return []
+            return [], {}
         try:
             project = self.environment(target, "MERCURY_PROJECT_ID")
             if not project:
-                return []
+                return [], {}
             with open_asset(Path(collab), ["state", "conversations.tsv"], False) as descriptor:
                 info = os.fstat(descriptor)
                 if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > 1024 * 1024:
-                    return []
+                    return [], {}
                 with os.fdopen(descriptor, "rb", closefd=False) as handle:
                     rows = handle.read(1024 * 1024).decode().splitlines()
             ids = {row[0] for line in rows if len(row := line.split("\t")) == 6
                    and row[1:5] == ["claude-code", project, collab, session["launch"]]
                    and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", row[0])}
             if len(ids) != 1:
-                return []
+                return [], {}
             native_id = ids.pop()
             config = self.environment(target, "CLAUDE_CONFIG_DIR") or os.environ.get("CLAUDE_CONFIG_DIR")
             projects = (Path(config) if config else Path.home() / ".claude") / "projects"
             paths = list(projects.glob(f"*/{native_id}.jsonl")) if projects.is_absolute() else []
             if len(paths) != 1:
-                return []
-            wake_digests = set()
-            if os.path.lexists(Path(collab) / "state/audit/wake-digests"):
-                wake_digests = None
-                try:
-                    with open_asset(Path(collab), ["state", "audit", "wake-digests"], False) as descriptor:
-                        info = os.fstat(descriptor)
-                        if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_size < MAX_FILE:
-                            with os.fdopen(descriptor, "rb", closefd=False) as handle:
-                                data = handle.read(MAX_FILE)
-                                if len(data) < MAX_FILE:
-                                    wake_digests = set(data.splitlines())
-                except (OSError, RelayError):
-                    pass
+                return [], {}
+            if messages:
+                wake_digests = set()
+                if os.path.lexists(Path(collab) / "state/audit/wake-digests"):
+                    wake_digests = None
+                    try:
+                        with open_asset(Path(collab), ["state", "audit", "wake-digests"], False) as descriptor:
+                            info = os.fstat(descriptor)
+                            if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_size < MAX_FILE:
+                                with os.fdopen(descriptor, "rb", closefd=False) as handle:
+                                    data = handle.read(MAX_FILE)
+                                    if len(data) < MAX_FILE:
+                                        wake_digests = set(data.splitlines())
+                    except (OSError, RelayError):
+                        pass
             path = paths[0]
             with open_asset(projects, [path.parent.name, path.name], False) as descriptor:
                 info = os.fstat(descriptor)
                 if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
-                    return []
+                    return [], {}
                 with os.fdopen(descriptor, "rb", closefd=False) as handle:
-                    return self.transcripts.claude_messages(handle, native_id, since, wake_digests)
+                    requests = self.usage.claude_requests(handle, native_id, since)
+                    replies = self.transcripts.claude_messages(handle, native_id, since, wake_digests) if messages else []
+                    return replies, requests
         except (OSError, ValueError, AttributeError, RelayError):
-            return []
+            return [], {}
 
     def inventory(self):
         try:
@@ -444,14 +447,9 @@ class Mercury:
                 if "screen" in pane and pane["role"] in AGENTS:
                     role = pane["role"]
                     messages = conversations.get(role, [])
-                    if role == "claude-code":
-                        native = self.live_claude_messages(session, collab, since)
+                    native, usage = self.agent_data(session, pane, usage_sources, messages=True, collab=collab, since=since)
+                    if native:
                         messages = self.transcripts.with_native_messages(messages, native)
-                    if role == "codex" and since is not None:
-                        from codex_native import public_messages
-                        path = self.usage.codex_rollout(pane["pid"], self.codex_screen(pane))
-                        if path:
-                            messages = self.transcripts.with_native_messages(messages, public_messages(path, since))
                     if handoff and role in (handoff["from"], handoff["to"]):
                         messages = self.transcripts.add_recent_messages(messages, (handoff,))
                     messages = self.transcripts.with_sent_prompts(messages, session["id"], pane["id"])
@@ -465,7 +463,6 @@ class Mercury:
                             if type(message.get("at")) in (float, int) else message
                             for message in messages
                         ]
-                    usage = self.read_usage(session, pane, usage_sources)
                     if usage is not None:
                         pane["usage"] = usage
             repo = self.project_directory(session, collab)
@@ -485,11 +482,24 @@ class Mercury:
     def codex_screen(self, pane):
         return self.tmux("capture-pane", "-p", "-J", "-t", pane["id"])
 
-    def read_usage(self, session, pane, sources):
+    def agent_data(self, session, pane, sources, *, messages=False, collab=None, since=None):
+        """Use the same verified provider records for the toolbar and the host watchdog."""
         role = pane["role"]
         if role == "codex":
-            return self.usage.codex(session["id"], pane["id"], pane["pid"], self.codex_screen(pane))
-        return self.usage.audited(role, sources.get(role, {}), session["id"], session["created"])
+            from codex_native import public_messages
+            path = self.usage.codex_rollout(pane["pid"], self.codex_screen(pane))
+            replies = public_messages(path, since) if messages and path and since is not None else []
+            return replies, self.usage.codex(path)
+        replies, native = [], {}
+        if role == "claude-code":
+            if not messages:
+                collab = self.environment(session["target"], "MERCURY_COLLAB")
+                since = self.live_transcript_since(session, collab)
+            replies, native = self.live_claude(session, collab, since, messages=messages)
+        return replies, self.usage.audited(role, sources.get(role, {}), session["id"], session["created"], native)
+
+    def read_usage(self, session, pane, sources):
+        return self.agent_data(session, pane, sources)[1]
 
     def interrupt(self, pane):
         target = ("-t", pane["id"])

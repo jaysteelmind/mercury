@@ -792,12 +792,76 @@ class RelayTest(unittest.TestCase):
         alpha = self.request("snapshot", session=sessions["mercury-alpha"], reflow="agents")["panes"]
         self.assertEqual(alpha[0]["usage"], {"total": 168, "cached": 100, "perMinute": 168,
                                              "cachedPerMinute": 100, "source": "Audit"})
-        self.assertEqual(alpha[0]["usageMeters"]["total"], {"level": "green", "value": 168, "max": 10_000_000})
+        self.assertEqual(alpha[0]["usageMeters"]["total"], {"level": "green", "value": 168, "max": 50_000_000})
         self.assertEqual(alpha[1]["usage"], {"total": 40, "cached": 25, "perMinute": 40,
                                              "cachedPerMinute": 25, "source": "Audit"})
         beta = self.request("snapshot", session=sessions["mercury-beta"], reflow="agents")["panes"]
         self.assertEqual(beta[0]["usage"]["total"], 259)
         self.assertNotIn("usage", beta[1])
+
+    def test_claude_live_meter_and_watchdog_without_current_audit(self):
+        sessions = {item["name"]: item["id"] for item in self.request("sessions")["sessions"]}
+        session = sessions["mercury-alpha"]
+        config = self.root / "claude-config"
+        native_id = "12345678-1234-4123-8123-123456789abc"
+        native = config / "projects" / "old-project-path" / (native_id + ".jsonl")
+        native.parent.mkdir(parents=True)
+        self.tmux("set-environment", "-t", "mercury-alpha", "CLAUDE_CONFIG_DIR", str(config))
+        ledger = self.collab / "state/conversations.tsv"
+        binding = f"{native_id}\tclaude-code\tmercury-alpha\t{self.collab}\tl-test-2026\t2026-12-01T00:00:00Z\n"
+        ledger.write_text(binding)
+        now = datetime.now(timezone.utc)
+
+        def row(key, output, **extra):
+            return json.dumps({"type": "assistant", "timestamp": now.isoformat(), "sessionId": native_id,
+                               "message": {"id": key, "usage": {"output_tokens": output,
+                                           "input_tokens": 10, "cache_read_input_tokens": 100}}, **extra})
+
+        def pane():
+            return self.request("snapshot", session=session, reflow="agents")["panes"][0]
+
+        native.write_text("\n".join([row("one", 1), row("one", 8), row("other", 300, sessionId="other"),
+                                      row("child", 100, isSidechain=True), row("old", 900, timestamp="2000-01-01T00:00:00Z"),
+                                      row("two", 2)]))
+        self.assertEqual(pane()["usageMeters"]["rate"]["value"], 18)
+        self.assertNotIn("usage", self.request("snapshot", session=sessions["mercury-beta"], reflow="agents")["panes"][0])
+        with native.open("a") as handle:
+            handle.write("\n")
+        self.assertEqual(pane()["usage"]["total"], 230)
+        # Delayed audit includes one older version of a live request and one audit-only request.
+        data = (row("one", 3) + "\n" + row("three", 5) + "\n").encode()
+        digest = hashlib.sha256(data).hexdigest()
+        raw = self.audit / "raw" / "sha256" / digest[:2] / (digest + ".gz")
+        raw.parent.mkdir(parents=True)
+        raw.write_bytes(gzip.compress(data))
+        events = self.audit / "events" / now.strftime("%Y/%m/%Y-%m-%d.ndjson")
+        events.parent.mkdir(parents=True)
+        events.write_text(json.dumps({"home": str(self.root), "project_id": "mercury-alpha",
+                                      "launch_id": "l-test-2026", "kind": "agent-message",
+                                      "source": {"kind": "claude-jsonl", "digest": "sha256:" + digest}}) + "\n")
+        self.assertEqual(pane()["usage"]["total"], 345)
+        self.assertEqual(pane()["usageMeters"]["rate"]["value"], 45)
+        self.tmux("set-environment", "-t", "mercury-alpha", "MERCURY_AUDIT", "0")
+        self.assertEqual(pane()["usage"]["total"], 228)
+        self.tmux("set-environment", "-t", "mercury-alpha", "-u", "MERCURY_AUDIT")
+        ledger.write_text(binding.replace("l-test-2026", "previous"))
+        self.assertEqual(pane()["usage"]["total"], 228)
+        ledger.write_text(binding)
+        self.tmux("respawn-pane", "-k", "-t", self.first, shlex.join(["bash", "-c", "cat; exec bash"]))
+        self.addCleanup(ProcessGuard(self.tmux).resume, self.first)
+        with native.open("a") as handle:
+            handle.write(row("burst", 800_000) + "\n")
+        # The background watcher must enforce live readings without a connected app.
+        deadline = time.monotonic() + 9
+        while time.monotonic() < deadline:
+            if ProcessGuard(self.tmux).saved(self.first):
+                break
+            time.sleep(.1)
+        self.assertTrue(ProcessGuard(self.tmux).saved(self.first))
+        self.assertEqual(pane()["cutoffReason"], "rate")
+        with self.assertRaises(HTTPError) as blocked:
+            self.request("cutoff", session=session, pane=self.first, input={"action": "resume"})
+        self.assertEqual(blocked.exception.code, 409)
 
     def test_codex_rate_uses_reported_cumulative_deltas(self):
         rollout = self.root / "rollout-fixture.jsonl"
@@ -910,7 +974,7 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(process.stdout.readline().strip(), "ready")
         with mock.patch("usage.Path.home", return_value=self.root):
             self.assertEqual(Usage.codex_rollout(str(process.pid), screen), one)
-            reading = Usage(self.audit).codex("launch", "%1", str(process.pid), screen)
+            reading = Usage(self.audit).codex(one)
             self.assertEqual((reading["total"], reading["perMinute"]), (1200, 0))
         # Forked/copied history must not silently select either thread.
         write_rollout("two", reply, 9900)
@@ -1094,10 +1158,14 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(cutoff.exceeded("claude-code", {
             "total": 3_000_000, "perMinute": 3_000_000, "cachedPerMinute": 2_990_000,
         }), "raw-rate")
-        self.assertEqual(cutoff.exceeded("claude-code", {**startup, "total": 10_000_000}), "total")
+        for role in ("claude-code", "codex"):
+            self.assertIsNone(cutoff.exceeded(role, {"total": 49_999_999}))
+            self.assertEqual(cutoff.exceeded(role, {"total": 50_000_000}), "total")
+        self.assertEqual(cutoff.exceeded("symi", {"total": 10_000_000}), "total")
         legacy = {"total": 10_000_000, "rate": 750_000, "warnTotal": 5_000_000, "warnRate": 500_000}
         path.write_text(json.dumps({"claude-code": legacy}))
         saved = Cutoff(path)
+        self.assertEqual(saved.exceeded("claude-code", {"total": 10_000_000}), "total")
         self.assertEqual(saved.exceeded("claude-code", startup), "rate")
         saved.save("claude-code", legacy)
         self.assertEqual(saved.limits("claude-code"), legacy)

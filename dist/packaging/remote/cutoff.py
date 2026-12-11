@@ -7,7 +7,9 @@ import tempfile
 
 
 DEFAULTS = {"total": 10_000_000, "rate": 750_000, "warnTotal": 5_000_000, "warnRate": 500_000}
-CLAUDE_DEFAULTS = {**DEFAULTS, "rateBasis": "withoutCacheReads"}
+CODEX_DEFAULTS = {**DEFAULTS, "total": 50_000_000}
+CLAUDE_DEFAULTS = {**CODEX_DEFAULTS, "rateBasis": "withoutCacheReads"}
+AGENT_DEFAULTS = {"claude-code": CLAUDE_DEFAULTS, "codex": CODEX_DEFAULTS}
 RAW_RATE_MULTIPLIER = 4
 MAX_TOKENS = 10_000_000_000
 OPTION = "@mercury-usage-cutoff"
@@ -34,7 +36,7 @@ class Cutoff:
             raise ValueError("Invalid Knight Capital Cutoff settings")
 
     def limits(self, role):
-        return self.overrides.get(role, CLAUDE_DEFAULTS if role == "claude-code" else DEFAULTS)
+        return self.overrides.get(role, AGENT_DEFAULTS.get(role, DEFAULTS))
 
     def save(self, role, limits):
         saved = {key: limits[key] for key in DEFAULTS}
