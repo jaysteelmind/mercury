@@ -88,6 +88,9 @@ class ProcessGuard:
             # An exec-replaced launcher cannot provide this guarantee.
             if tree and tree[0]["command"] not in SHELLS:
                 raise OSError("Start this agent through Mercury's waiting shell launcher")
+            from codex_native import shared_server_client
+            if any(record["command"] == "codex" and shared_server_client(record["pid"]) for record in tree):
+                raise OSError("Codex work is owned by a shared server outside this pane")
             added = False
             foreign = False
             for record in tree[1:]:

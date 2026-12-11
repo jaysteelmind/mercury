@@ -131,13 +131,13 @@ class Usage:
                     "cachedPerMinute": sum(cached for _, cached in recent),
                     "source": "Audit"}
 
-    def codex(self, launch, pane, pane_pid):
+    def codex(self, launch, pane, pane_pid, screen=None):
         now = time.time()
         key = (launch, pane)
         previous = self.codex_cache.get(key)
         if previous is not None and now - previous[0] < 4:
             return previous[1]
-        path = self.codex_rollout(pane_pid)
+        path = self.codex_rollout(pane_pid, screen)
         usage = self.codex_usage(path, now) if path else None
         if len(self.codex_cache) >= 64:
             self.codex_cache.clear()
@@ -145,7 +145,7 @@ class Usage:
         return usage
 
     @staticmethod
-    def codex_rollout(pane_pid):
+    def codex_rollout(pane_pid, screen=None):
         if not pane_pid.isdecimal():
             return None
         root = (Path.home() / ".codex" / "sessions").resolve()
@@ -164,9 +164,11 @@ class Usage:
                 commands[pid] = command
         descendants = [(pane_pid, commands.get(pane_pid))]
         found = set()
+        clients = []
         for pid, command in descendants:
             descendants.extend(children[pid])
             if command == "codex":
+                clients.append(pid)
                 for descriptor in Path("/proc", pid, "fd").glob("*"):
                     try:
                         path = descriptor.readlink()
@@ -175,7 +177,16 @@ class Usage:
                     except OSError:
                         pass
         # If multiple rollouts are open, avoid attributing a subagent's totals to the pane.
-        return next(iter(found)) if len(found) == 1 else None
+        if found:
+            return next(iter(found)) if len(found) == 1 else None
+        if screen is not None and len(clients) == 1:
+            from codex_native import resolve_index
+            try:
+                cwd = Path("/proc", clients[0], "cwd").readlink()
+                return resolve_index(root.parent, cwd, screen)
+            except OSError:
+                pass
+        return None
 
     @staticmethod
     def codex_usage(path, now):

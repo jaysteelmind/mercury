@@ -447,6 +447,11 @@ class Mercury:
                     if role == "claude-code":
                         native = self.live_claude_messages(session, collab, since)
                         messages = self.transcripts.with_native_messages(messages, native)
+                    if role == "codex" and since is not None:
+                        from codex_native import public_messages
+                        path = self.usage.codex_rollout(pane["pid"], self.codex_screen(pane))
+                        if path:
+                            messages = self.transcripts.with_native_messages(messages, public_messages(path, since))
                     if handoff and role in (handoff["from"], handoff["to"]):
                         messages = self.transcripts.add_recent_messages(messages, (handoff,))
                     messages = self.transcripts.with_sent_prompts(messages, session["id"], pane["id"])
@@ -474,10 +479,13 @@ class Mercury:
                                                and total["value"] >= total["max"])
         return result
 
+    def codex_screen(self, pane):
+        return self.tmux("capture-pane", "-p", "-J", "-t", pane["id"])
+
     def read_usage(self, session, pane, sources):
         role = pane["role"]
         if role == "codex":
-            return self.usage.codex(session["id"], pane["id"], pane["pid"])
+            return self.usage.codex(session["id"], pane["id"], pane["pid"], self.codex_screen(pane))
         return self.usage.audited(role, sources.get(role, {}), session["id"], session["created"])
 
     def interrupt(self, pane):
@@ -506,7 +514,7 @@ class Mercury:
                 self.tmux("set-option", "-pu", *target, PAUSE_ERROR)
             except (OSError, ValueError) as error:
                 self.tmux("set-option", "-p", *target, PAUSE_ERROR, "1")
-                raise RelayError(503, "Input is locked, but the host could not suspend all pane processes.") from error
+                raise RelayError(503, "Input is locked, but the host could not suspend all pane processes. " + str(error)) from error
 
     def guard_usage(self, session):
         panes = [pane for pane in self.panes(session) if pane["role"] in AGENTS and not pane["dead"]]

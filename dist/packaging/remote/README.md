@@ -4,6 +4,10 @@ A standalone app for macOS, iPhone, iPad, and Apple Vision Pro. Each Mercury hos
 
 See the [0.3.16 code review](REVIEW.md) for reviewed areas, fixes, validation, and remaining limitations.
 
+The relay also supports Codex terminals connected to a shared app server. When the terminal holds no rollout file, it checks Codex's read-only session index and requires a unique substantial public reply visible in that pane to identify the conversation. It never selects a conversation merely because it is the newest one in the project. Missing or ambiguous matches remain unavailable. Public assistant replies are read directly from that rollout, excluding reasoning and tool activity. This relay update works with the existing 0.3.16 app.
+
+For shared-server Codex, suspending the terminal does **not** suspend the shared inference server. The relay reports **Input locked** if it cannot enforce a full process freeze; it does not suspend the shared server, which could stop unrelated conversations. A thread-level server cutoff is still required for a guaranteed stop in this configuration.
+
 ## Install on a Mac
 
 1. Download the `.pkg` and `SHA256SUMS.txt` from the [Mercury Remote GitHub release](https://github.com/jaysteelmind/mercury/releases/tag/mercury-remote-v0.3.16-build42). Sign in to GitHub with an account that can access this private repository.

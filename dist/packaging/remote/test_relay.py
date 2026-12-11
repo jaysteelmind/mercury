@@ -12,6 +12,7 @@ import secrets
 import shlex
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -696,6 +697,81 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(process.stdout.readline().strip(), "ready")
         with mock.patch("usage.Path.home", return_value=self.root):
             self.assertEqual(Usage.codex_rollout(str(process.pid)), rollout)
+
+    def test_codex_shared_server_binding_and_public_replies(self):
+        from codex_native import public_messages, resolve_index
+        home = self.root / ".codex"
+        (home / "sessions").mkdir(parents=True)
+        now = time.time()
+        reply = "The GraphOptimization reviewer is ready. The focused tests passed, and the full suite comparison is pending."
+        def write_rollout(native_id, message, total):
+            path = home / "sessions" / ("rollout-" + native_id + ".jsonl")
+            rows = [{"type": "session_meta", "payload": {"id": native_id, "cwd": str(self.root)}},
+                    {"type": "response_item", "timestamp": datetime.fromtimestamp(now - 80, timezone.utc).isoformat(),
+                     "payload": {"type": "message", "id": native_id + "-reply", "role": "assistant",
+                                 "phase": "final_answer", "content": [{"type": "output_text", "text": message}]}},
+                    {"type": "event_msg", "timestamp": datetime.fromtimestamp(now - 75, timezone.utc).isoformat(),
+                     "payload": {"type": "token_count", "info": {"total_token_usage": {"total_tokens": total}}}}]
+            for role, phase, kind in [("assistant", "analysis", "message"), ("developer", None, "message"),
+                                      ("assistant", None, "function_call"), ("tool", None, "message")]:
+                rows.append({"type": "response_item", "timestamp": datetime.fromtimestamp(now, timezone.utc).isoformat(),
+                             "payload": {"type": kind, "role": role, "phase": phase,
+                                         "content": [{"type": "output_text", "text": "Must not be shown"}]}})
+            path.write_text("\n".join(map(json.dumps, rows)) + "\n")
+            return path
+        one = write_rollout("one", reply, 1200)
+        two = write_rollout("two", "Another independent session has a completely different response that is not visible in this terminal pane.", 9900)
+        with sqlite3.connect(home / "state_5.sqlite") as db:
+            db.execute("CREATE TABLE threads(id TEXT, rollout_path TEXT, cwd TEXT, archived INTEGER)")
+            db.executemany("INSERT INTO threads VALUES(?,?,?,0)", [("one", str(one), str(self.root)), ("two", str(two), str(self.root))])
+        screen = "• " + reply.replace(" ", "\n ") + "\n› Enter a command"
+        self.assertEqual(resolve_index(home, self.root, screen), one)
+        self.assertIsNone(resolve_index(home, self.root, "A generic empty terminal"))
+        self.assertIsNone(resolve_index(home, self.collab, screen))
+        messages = public_messages(one, now - 90)
+        self.assertEqual([message["text"] for message in messages], [reply])
+        self.assertEqual(public_messages(one, now - 70), [])
+        holder = "import ctypes,time; ctypes.CDLL(None).prctl(15,b'codex',0,0,0); print('ready',flush=True); time.sleep(30)"
+        process = subprocess.Popen([sys.executable, "-c", holder], cwd=self.root, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(self.stop_relay, process)
+        self.assertEqual(process.stdout.readline().strip(), "ready")
+        with mock.patch("usage.Path.home", return_value=self.root):
+            self.assertEqual(Usage.codex_rollout(str(process.pid), screen), one)
+            reading = Usage(self.audit).codex("launch", "%1", str(process.pid), screen)
+            self.assertEqual((reading["total"], reading["perMinute"]), (1200, 0))
+        # Forked/copied history must not silently select either thread.
+        write_rollout("two", reply, 9900)
+        self.assertIsNone(resolve_index(home, self.root, screen))
+        # A database path outside Codex's sessions is not an admissible source.
+        with sqlite3.connect(home / "state_5.sqlite") as db:
+            db.execute("UPDATE threads SET rollout_path=?", (str(self.root / "outside.jsonl"),))
+        self.assertIsNone(resolve_index(home, self.root, screen))
+
+    def test_shared_codex_client_is_not_reported_as_suspended(self):
+        from codex_native import shared_server_client
+        holder = "import ctypes,time; ctypes.CDLL(None).prctl(15,b'codex',0,0,0); print('ready',flush=True); time.sleep(30)"
+        process = subprocess.Popen([sys.executable, "-c", holder], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(self.stop_relay, process)
+        self.assertEqual(process.stdout.readline().strip(), "ready")
+        home = self.root / ".codex"
+        home.mkdir()
+        with sqlite3.connect(home / "logs_2.sqlite") as db:
+            db.execute("CREATE TABLE logs(thread_id TEXT,process_uuid TEXT,ts INTEGER,target TEXT,feedback_log_body TEXT)")
+            row = (None, f"pid:{process.pid}:test", int(time.time()), "codex_tui::app::startup",
+                   "connected app-server platform has_platform_family=true")
+            db.execute("INSERT INTO logs VALUES(?,?,?,?,?)", row)
+        with mock.patch("codex_native.Path.home", return_value=self.root):
+            self.assertTrue(shared_server_client(process.pid))
+            self.assertFalse(shared_server_client(os.getpid()))
+            tree = [dict(pid=999999, command="bash"), dict(pid=process.pid, command="codex")]
+            guard = ProcessGuard(lambda *args: "")
+            with mock.patch("process_guard.process_tree", return_value=tree):
+                with self.assertRaisesRegex(OSError, "shared server"):
+                    guard.pause("%1", 999999)
+            # A stale PID's old logs cannot mark a new process as a shared client.
+            with sqlite3.connect(home / "logs_2.sqlite") as db:
+                db.execute("UPDATE logs SET ts=0")
+            self.assertFalse(shared_server_client(process.pid))
 
     def test_symi_native_time_and_overlapping_captures_count_once(self):
         now = int(time.time() * 1000)
