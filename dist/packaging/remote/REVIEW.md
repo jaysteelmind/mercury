@@ -4,6 +4,8 @@ Reviewed December 10, 2026, across the full companion app: Swift scenes and nati
 
 ## Findings addressed
 
+- **0.3.20 — terminal scrollback.** Removed the relay's fixed 300-line capture cutoff, including input echo, so available tmux history is retained. Fullscreen wheel/swipe navigation requests immediate screen echo; scrollbar edge drags send one bounded navigation batch per edge, and Older / Newer controls expose the agent-owned history. Regression checks cover history beyond 300 lines, cursor placement, wheel forwarding, and preventing repaint-driven scroll loops across all four layouts.
+
 - **0.3.19 — Mac launch window.** Code Review was a restorable SwiftUI scene and could return as the only window at launch. On Mac it is now an explicitly opened, nonrestorable auxiliary window, leaving the main workspace as the only app scene. Existing review windows are reused, minimized reviews are restored when requested, and closed reviews release their controller. iPhone/iPad sheets and Vision Pro scenes retain their existing behavior.
 
 - **0.3.18 — output links.** Conversation and terminal output previously rendered addresses as inert text, while native navigation was blocked. Web addresses now become selectable links, including URLs split across ANSI color runs, and a validated HTTP/HTTPS native action opens the default browser. Keyboard activation does not send Enter to the terminal. WebKit coverage checks both agents, punctuation, balanced parentheses, unsafe schemes, literal HTML, copying, text selection, and all four platform layouts.

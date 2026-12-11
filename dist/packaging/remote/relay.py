@@ -382,7 +382,7 @@ class Mercury:
 
     def reflowed_screen(self, pane, history):
         target = ("-t", pane["id"])
-        start = ("-S", "-300") if history else ()
+        start = ("-S", "-") if history else ()
         cursor_row = str(pane["y"])
         marker = "mercury-remote-" + uuid.uuid4().hex
         result = self.tmux(
@@ -424,7 +424,7 @@ class Mercury:
                     scrollback = pane["id"] in history_panes or (reflow == "agents" and pane["role"] in AGENTS)
                     self.reflowed_screen(pane, scrollback)
                 else:
-                    args = ("-S", "-300") if history else ()
+                    args = ("-S", "-") if history else ()
                     pane["screen"] = self.tmux("capture-pane", "-p", "-e", "-t", pane["id"], *args)
         roles = {pane["role"] for pane in views}
         collab = self.environment(session["target"], "MERCURY_COLLAB")

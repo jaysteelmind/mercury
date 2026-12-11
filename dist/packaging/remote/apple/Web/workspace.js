@@ -570,7 +570,7 @@ function bindHostScroll(view, pane, session) {
   const pixelsPerStep = 35, stepsPerRequest = 8;
   // Keep up to four batches so a fast swipe can travel beyond one request.
   const maxQueuedPixels = 4 * stepsPerRequest * pixelsPerStep;
-  let pending = 0, timer, sending = false, touchY;
+  let pending = 0, timer, sending = false, touchY, dragging = false, dragEdge = 0;
   const canSend = () => selected === session && screen.isConnected && !screen.hidden && view.mouseScroll &&
     screen.getAttribute("aria-disabled") !== "true";
   const canScrollLocally = delta => delta < 0 ? screen.scrollTop > 1 :
@@ -589,7 +589,7 @@ function bindHostScroll(view, pane, session) {
     const scroll = pending > 0 ? "down" : "up";
     pending = Math.sign(pending) * Math.max(0, distance - steps * pixelsPerStep);
     sending = true;
-    send(pane, { scroll, steps }, session).catch(error => {
+    send(pane, { scroll, steps }, session, view).catch(error => {
       pending = 0;
       notice(error);
     }).finally(() => {
@@ -598,6 +598,37 @@ function bindHostScroll(view, pane, session) {
       else if (Math.abs(pending) >= 8) timer = setTimeout(flush, 16);
     });
   }
+  view.scrollHistory = direction => {
+    if (!canSend()) return;
+    screen.scrollTop = direction < 0 ? 0 : screen.scrollHeight;
+    queue(direction * pixelsPerStep * stepsPerRequest);
+  };
+  // Scrollbars only know the currently captured screen. When a user drags one
+  // to an edge, ask the fullscreen program for the adjacent part of its history.
+  // Latch once per edge/drag: repainting must never generate more host input.
+  function endDrag() {
+    dragging = false;
+    window.removeEventListener("pointerup", endDrag);
+    window.removeEventListener("pointercancel", endDrag);
+  }
+  screen.addEventListener("pointerdown", event => {
+    endDrag();
+    dragging = event.pointerType === "mouse" && event.button === 0;
+    dragEdge = 0;
+    if (dragging) {
+      window.addEventListener("pointerup", endDrag);
+      window.addEventListener("pointercancel", endDrag);
+    }
+  });
+  screen.addEventListener("scroll", () => {
+    if (!dragging || !canSend() || selectedText(screen)) return;
+    const edge = screen.scrollTop <= 1 ? -1 :
+      screen.scrollHeight - screen.clientHeight - screen.scrollTop <= 1 ? 1 : 0;
+    if (!edge) { dragEdge = 0; return; }
+    if (dragEdge === edge) return;
+    dragEdge = edge;
+    queue(edge * pixelsPerStep * stepsPerRequest);
+  }, { passive: true });
   screen.addEventListener("wheel", event => {
     if (!canSend() || event.altKey || event.ctrlKey ||
         Math.abs(event.deltaX) > Math.abs(event.deltaY) || !event.deltaY) return;
@@ -956,6 +987,11 @@ function makePane(pane) {
   const stop = button("Stop", null, () => stopPane(pane.id, pane.role, session).catch(notice), "button stop-button");
   composer.append(draft, stop);
   const keys = create("div", dashboard ? "keys status-controls" : "keys");
+  const older = button("Older", null, () => view.scrollHistory?.(-1), "");
+  const newer = button("Newer", null, () => view.scrollHistory?.(1), "");
+  older.title = "Show older output held by the terminal app";
+  newer.title = "Show newer output held by the terminal app";
+  older.hidden = newer.hidden = true;
   let newTask;
   if (dashboard) {
     keys.setAttribute("role", "group");
@@ -974,22 +1010,24 @@ function makePane(pane) {
     newTask = button("New request", null, () => taskPrompt(session), "new-task");
     keys.append(newTask);
   } else {
+    keys.append(older, newer);
     keys.append(button("Stop", null, () => stopPane(pane.id, pane.role, session).catch(notice), "stop-button"));
     const controls = [["Esc", "Escape"], ["Tab", "Tab"], ["↑", "Up"], ["↓", "Down"], ["←", "Left"],
       ["→", "Right"], ["PgUp", "PPage"], ["PgDn", "NPage"], ["⌫", "BSpace"], ["Enter", "Enter"], ["Ctrl+C", "C-c"], ["Ctrl+D", "C-d"]];
     for (const [mark, key] of controls) keys.append(button(mark, null,
       () => send(pane.id, { key }, session).catch(notice), ""));
   }
+  if ((mobile || ipad() || spatial()) && !dashboard) keys.replaceChildren(older, newer);
   header.append(name, status);
   if (mobile) {
     panel.append(header, screen, transcript);
     if (icon === "agent") panel.append(composer);
-    if (dashboard) panel.append(keys);
+    if (dashboard || icon === "agent") panel.append(keys);
   } else if (ipad()) {
     header.append(copyArea);
     panel.append(header, screen, transcript);
     if (icon === "agent") panel.append(composer);
-    if (dashboard) panel.append(keys);
+    if (dashboard || icon === "agent") panel.append(keys);
   } else if (spatial()) {
     if (!detachedPanel) {
       header.append(button("Open " + label + " in a window", "detach", () => openSpatialPane(pane, session).catch(notice)));
@@ -999,7 +1037,7 @@ function makePane(pane) {
     header.append(copyArea);
     panel.append(header, screen, transcript);
     if (!readOnly) panel.append(composer);
-    if (dashboard) panel.append(keys);
+    if (dashboard || icon === "agent") panel.append(keys);
   } else {
     if (detachedPanel) {
       const returnPane = hidden => invoke("redockSelf", { state: { ...paneState(view), hidden } }).catch(notice);
@@ -1036,11 +1074,11 @@ function makePane(pane) {
     header.append(makeModeControls(true), button("Sync live", "refresh", syncLive));
   }
   transcript.before(conversationNotice);
-  const view = { pane, panel, status, screen, keys, transcript, composer, draft, stop, readOnly, newTask,
+  const view = { pane, panel, status, screen, keys, older, newer, transcript, composer, draft, stop, readOnly, newTask,
     dashboard: dashboardView, usageButton, frozenNotice, resumeButton, cutoffError,
     conversationNotice, conversationStatus, viewScroll: new Map() };
   paneNodes.set(pane.id, view);
-  if (!readOnly) bindHostScroll(view, pane.id, session);
+  bindHostScroll(view, pane.id, session);
   return panel;
 }
 
@@ -1065,7 +1103,7 @@ function updatePaneMode(view) {
   view.composer.hidden = (conversation && view.approval) ||
     (!singlePane() && !touchAgent && (!conversation || view.draft.disabled));
   view.screen.hidden = !!conversation;
-  view.keys.hidden = !!conversation;
+  view.keys.hidden = !!conversation || ((ios() || ipad() || spatial()) && !view.mouseScroll && !view.dashboard);
   if (previous !== next && next.isConnected) {
     next.scrollTop = view.viewScroll.get(next) ?? next.scrollHeight;
   }
@@ -1121,6 +1159,7 @@ function renderWorkspace(snapshot, read) {
     const view = paneNodes.get(pane.id);
     view.status.className = "status " + pane.status.toLowerCase();
     view.mouseScroll = pane.mouseScroll;
+    view.older.hidden = view.newer.hidden = !pane.mouseScroll;
     view.screen.toggleAttribute("data-fullscreen", !!pane.mouseScroll);
     view.status.title = pane.command || pane.status;
     view.status.lastElementChild.textContent = pane.status;

@@ -297,6 +297,26 @@ class RelayTest(unittest.TestCase):
         self.assertNotIn(long_line, legacy["screen"])
         self.assertNotIn("reflow", legacy)
 
+    def test_terminal_history_is_not_truncated_to_300_lines(self):
+        session = next(item["id"] for item in self.request("sessions")["sessions"]
+                       if item["name"] == "mercury-alpha")
+        script = "for n in $(seq 1 750); do printf 'history-%04d\\n' \"$n\"; done; exec cat"
+        self.tmux("respawn-pane", "-k", "-t", self.first, script)
+        for _ in range(30):
+            if "history-0750" in self.tmux("capture-pane", "-p", "-t", self.first):
+                break
+            time.sleep(.05)
+        for options in ({}, {"reflow": "agents"}):
+            pane = self.request("snapshot", session=session, pane=self.first, history="1", **options)["panes"][0]
+            self.assertIn("history-0001", pane["screen"])
+            self.assertIn("history-0750", pane["screen"])
+        echo = self.request("input", session=session, pane=self.first,
+                            input={"text": "x", "echo": "history"})["pane"]
+        self.assertIn("history-0001", echo["screen"])
+        self.assertGreater(echo["cursor"]["row"], 300)
+        visible = self.request("snapshot", session=session, pane=self.first, reflow="visible")["panes"][0]
+        self.assertNotIn("history-0001", visible["screen"])
+
     def test_input_echo_returns_the_shells_actual_screen(self):
         session = next(item["id"] for item in self.request("sessions")["sessions"]
                        if item["name"] == "mercury-alpha")

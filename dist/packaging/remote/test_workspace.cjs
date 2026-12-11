@@ -34,14 +34,15 @@ const { webkit } = require(process.argv[2] || "playwright");
           calls.push(request);
           switch (request.action) {
             case "workspaceSettings": return {display, cutoffControls: true, reviewWindow: true,
-              appInfo: {version: "0.3.19", build: "45"},
+              appInfo: {version: "0.3.20", build: "46"},
               immersiveWorkspace: platform === "vision", immersiveAutoLaunch: false};
             case "hosts": return [{address: host}];
             case "sessions": return {sessions: [{id: session, name: "Example"}]};
             case "snapshot": return {lead: "claude-code", taskAgent: "claude-code", projectPath: "/project",
               panes: ["claude-code", "codex", "mercury-panel", "mercury-live"].map((role, index) => ({
                 id: "%" + index, role, status: "Running", top: index < 2 ? 0 : 20, left: index % 2 * 60,
-                dead: false, height: 20, width: 60, screen: message.replace("example.org/path", "exa\x1b[32mmple.org/path\x1b[0m"), reflow: true,
+                dead: false, height: 20, width: 60, mouseScroll: index === 0 && !!window.fullscreen,
+                screen: index === 0 && window.historyScreen || message.replace("example.org/path", "exa\x1b[32mmple.org/path\x1b[0m"), reflow: true,
                 usageWindowSeconds: window.legacyHost ? undefined : 21600,
                 usage: index < 2 ? {total: 12345, cached: 10000, perMinute: 100} : undefined,
                 messages: index < 2 ? [{id: "reply-" + index, direction: "reply", text: message,
@@ -52,6 +53,11 @@ const { webkit } = require(process.argv[2] || "playwright");
             case "detachPane": detached.set(request.pane, request); return true;
             case "redockPane": window.mercuryPanelReturned(detached.get(request.pane), detached.get(request.pane).state); return true;
             case "input":
+              if (request.input.scroll) {
+                window.scrollPage = (window.scrollPage ?? 0) + (request.input.scroll === "up" ? 1 : -1);
+                window.historyScreen = Array.from({length: 100}, (_, n) => "History page " + window.scrollPage + " line " + n).join("\n");
+                return {ok: true, pane: {id: request.pane, screen: window.historyScreen, reflow: true, height: 20}};
+              }
               if (window.failNextInput) {
                 window.failNextInput = false;
                 return new Promise((resolve, reject) => {window.rejectInput = () => reject(Error("Input connection failed"));});
@@ -69,8 +75,8 @@ const { webkit } = require(process.argv[2] || "playwright");
       await page.locator("#session-picker summary").click();
       await page.getByRole("button", {name: "Help & version", exact: true}).click();
       assert.ok(await page.locator("#help-dialog").isVisible());
-      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.19 (build 45)");
-      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.19");
+      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.20 (build 46)");
+      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.20");
       assert.ok(await page.locator("#help-version-message").isHidden());
       await page.getByRole("button", {name: "Close Help", exact: true}).click();
       const lead = page.locator('[data-pane="%0"]');
@@ -154,6 +160,36 @@ const { webkit } = require(process.argv[2] || "playwright");
       await lead.locator(".terminal a").first().press("Enter");
       assert.equal(await page.evaluate(() => calls.filter(c => c.action === "input").length), inputsBeforeLink);
       assert.equal(await page.evaluate(() => calls.filter(c => c.action === "openWebLink").at(-1).url), expectedURLs[0]);
+
+      // Fullscreen history lives inside the agent, beyond the local scrollbar.
+      await page.evaluate(() => {
+        window.fullscreen = true;
+        window.historyScreen = Array.from({length: 100}, (_, n) => "Initial history line " + n).join("\n");
+      });
+      const terminal = lead.locator(".terminal");
+      await lead.getByRole("button", {name: "Older", exact: true}).waitFor();
+      await terminal.evaluate(node => { node.scrollTop = 0; });
+      await terminal.dispatchEvent("wheel", {deltaY: -70, deltaMode: 0});
+      await page.waitForFunction(() => calls.some(c => c.input?.scroll === "up" && c.input.echo === "history"));
+      await terminal.getByText("History page 1 line 0", {exact: false}).waitFor();
+      await lead.getByRole("button", {name: "Newer", exact: true}).click();
+      await page.waitForFunction(() => window.scrollPage === 0);
+      await lead.getByRole("button", {name: "Older", exact: true}).click();
+      await page.waitForFunction(() => window.scrollPage === 1);
+      // One scrollbar edge crossing sends one batch; repainting at the edge
+      // must not start a self-sustaining input loop.
+      const beforeDrag = await page.evaluate(() => calls.filter(c => c.input?.scroll).length);
+      await terminal.evaluate(node => { node.scrollTop = 40; });
+      await terminal.dispatchEvent("pointerdown", {pointerType: "mouse", button: 0});
+      await terminal.evaluate(node => { node.scrollTop = 0; });
+      await terminal.dispatchEvent("scroll");
+      await page.waitForFunction(count => calls.filter(c => c.input?.scroll).length === count + 1, beforeDrag);
+      await terminal.dispatchEvent("scroll");
+      await terminal.dispatchEvent("scroll");
+      assert.equal(await page.evaluate(() => calls.filter(c => c.input?.scroll).length), beforeDrag + 1);
+      await page.dispatchEvent("body", "pointerup");
+      await terminal.dispatchEvent("scroll");
+      assert.equal(await page.evaluate(() => calls.filter(c => c.input?.scroll).length), beforeDrag + 1);
 
       if (!platform) {
         const width = () => lead.locator(".terminal").evaluate(node => node.clientWidth);
