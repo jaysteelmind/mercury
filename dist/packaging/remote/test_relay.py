@@ -292,6 +292,42 @@ class RelayTest(unittest.TestCase):
         self.assertNotIn(long_line, legacy["screen"])
         self.assertNotIn("reflow", legacy)
 
+    def test_input_echo_returns_the_shells_actual_screen(self):
+        session = next(item["id"] for item in self.request("sessions")["sessions"]
+                       if item["name"] == "mercury-alpha")
+        self.tmux("respawn-pane", "-k", "-t", self.first,
+                  "env PS1='echo-test> ' PROMPT_COMMAND= bash --noprofile --norc -i")
+        for _ in range(40):
+            if "echo-test>" in self.tmux("capture-pane", "-p", "-t", self.first):
+                break
+            time.sleep(.025)
+        else:
+            self.fail("Shell prompt did not appear")
+        typed = "printf 'shell echo'"
+        response = self.request("input", session=session, pane=self.first,
+                                input={"text": typed, "echo": "visible"})
+        pane = response["pane"]
+        self.assertTrue(response["ok"])
+        self.assertEqual(pane["id"], self.first)
+        self.assertIn("echo-test> " + typed, pane["screen"])
+        self.assertTrue(pane["reflow"])
+        self.assertIsNotNone(pane["cursor"])
+        self.assertNotIn("messages", pane)
+        self.assertNotIn("usage", pane)
+
+        hidden_input = ("import os,sys,tty; tty.setraw(0); os.write(1,b'READING\\r\\n'); "
+                        "sys.stdin.buffer.readline()")
+        self.tmux("respawn-pane", "-k", "-t", self.first, shlex.join([sys.executable, "-c", hidden_input]))
+        for _ in range(40):
+            if "READING" in self.tmux("capture-pane", "-p", "-t", self.first):
+                break
+            time.sleep(.025)
+        else:
+            self.fail("The no-echo prompt did not appear")
+        response = self.request("input", session=session, pane=self.first,
+                                input={"text": "hidden-test-input", "echo": "visible"})
+        self.assertNotIn("hidden-test-input", response["pane"]["screen"])
+
     def test_code_review_reports_working_tree_changes_and_scopes_files(self):
         def git(*args):
             return subprocess.run(["git", "-C", str(self.collab), *args], check=True, capture_output=True)

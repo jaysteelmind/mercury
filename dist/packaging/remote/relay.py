@@ -398,6 +398,15 @@ class Mercury:
             cursor = {"row": prefix.count("\n"), "column": len(last) - len(row_text) + pane["x"]}
         pane.update(screen=screen, reflow=True, cursor=cursor)
 
+    def terminal_echo(self, session, pane_id, history):
+        # tmux accepts input before the pane has a chance to repaint.
+        time.sleep(0.016)
+        pane = next((pane for pane in self.panes(session) if pane["id"] == pane_id and not pane["dead"]), None)
+        if pane:
+            self.reflowed_screen(pane, history)
+            return {key: pane[key] for key in ("id", "screen", "reflow", "cursor", "height", "x", "y")}
+        return None
+
     def snapshot(self, session, history, pane_id, reflow=""):
         views = self.panes(session)
         if pane_id and not any(pane["id"] == pane_id for pane in views):
@@ -1123,8 +1132,17 @@ class Handler(BaseHTTPRequestHandler):
                     session, value("history") == "1", value("pane"), value("reflow")
                 ))
             elif route == ("POST", "/v1/input"):
-                relay.send(session, value("pane"), self.read_input())
-                self.send_json(200, {"ok": True})
+                event = self.read_input()
+                pane_id = value("pane")
+                relay.send(session, pane_id, event)
+                response = {"ok": True}
+                echo = event.get("echo")
+                if echo in ("visible", "history"):
+                    try:
+                        response["pane"] = relay.terminal_echo(session, pane_id, echo == "history")
+                    except (RelayError, TmuxError, ValueError):
+                        pass  # The pane can exit while redrawing. The input was already accepted.
+                self.send_json(200, response)
             elif route == ("POST", "/v1/cutoff"):
                 self.send_json(200, relay.set_cutoff(session, value("pane"), self.read_input()))
             elif route == ("GET", "/v1/dashboard"):

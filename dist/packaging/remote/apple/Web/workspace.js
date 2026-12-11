@@ -88,6 +88,7 @@ let attemptedImmersiveLaunch = false, immersiveVisible = false;
 let display = { mode: "conversation", font: "", fontSize: spatial() ? 17 : 14, revision: -1 };
 let cutoffControls = false;
 let scanInFlight, snapshotRunning = false, pendingSnapshot = false, fileTicket = 0;
+let terminalRead = 0;
 let liveSync, syncing = false;
 let noticeTimer;
 
@@ -294,6 +295,7 @@ async function refresh() {
     return;
   }
   snapshotRunning = true;
+  const read = ++terminalRead;
   const session = selected;
   const syncingThisSnapshot = liveSync;
   const history = metadata?.panes.filter(usesScrollback).map(pane => pane.id);
@@ -312,7 +314,7 @@ async function refresh() {
         selection.removeAllRanges();
       }
     }
-    renderWorkspace(data);
+    renderWorkspace(data, read);
     if (syncingThisSnapshot) {
       for (const view of paneNodes.values()) {
         const output = view.transcript.hidden ? view.screen : view.transcript;
@@ -857,7 +859,7 @@ function makePane(pane) {
       if (!event.ctrlKey && !event.shiftKey && event.key.toLowerCase() === "v") {
         event.preventDefault();
         invoke("pasteText").then(text => {
-          if (text) return send(pane.id, { text, paste: true }, session);
+          if (text) return send(pane.id, { text, paste: true }, session, view);
         }).catch(notice);
       }
       return;
@@ -879,14 +881,14 @@ function makePane(pane) {
     else if ([...event.key].length === 1) data = { text: event.key };
     if (!data) return;
     event.preventDefault();
-    send(pane.id, data).catch(notice);
+    send(pane.id, data, session, view).catch(notice);
   });
   screen.addEventListener("paste", event => {
     if (readOnly || screen.getAttribute("aria-disabled") === "true") return;
     const text = event.clipboardData?.getData("text/plain");
     if (!text) return;
     event.preventDefault();
-    send(pane.id, { text, paste: true }, session).catch(notice);
+    send(pane.id, { text, paste: true }, session, view).catch(notice);
   });
   screen.addEventListener("copy", event => {
     const text = selectedText(screen);
@@ -1056,7 +1058,7 @@ function updatePaneMode(view) {
   }
 }
 
-function renderWorkspace(snapshot) {
+function renderWorkspace(snapshot, read) {
   if (savedTeam?.session === selected) {
     const team = savedTeam.team;
     if ((snapshot.team?.revision ?? -1) < team.revision) {
@@ -1153,23 +1155,28 @@ function renderWorkspace(snapshot) {
     const history = usesScrollback(pane);
     const lines = pane.screen.replace(/\n$/, "").split("\n");
     const output = pane.reflow || history ? lines : lines.slice(-pane.height);
+    view.messages = pane.messages ?? [];
     view.hasMessages = !!pane.messages?.length;
     updatePaneMode(view);
     if (view.hasMessages && !selectedText(view.transcript)) {
       renderConversation(view, pane.messages, output);
     }
-    const cursorRow = view.readOnly ? undefined : pane.reflow ? pane.cursor?.row : output.length - pane.height + pane.y;
-    const cursorColumn = pane.reflow ? pane.cursor?.column : pane.x;
-    const sourceKey = (pane.messages ?? []).map(message => message.text);
-    const signature = JSON.stringify([output, cursorColumn, cursorRow, sourceKey]);
-    if (signature === view.signature || (window.getSelection()?.toString() &&
-        view.screen.contains(window.getSelection().anchorNode))) continue;
-    view.signature = signature;
-    const content = create("span", "terminal-content");
-    content.append(terminalText(output, cursorRow, cursorColumn, pane.messages ?? [],
-      pane.cursor?.row ?? cursorRow));
-    replaceOutput(view.screen, content);
+    if (!view.fastEcho || !view.echoes || liveSync) renderTerminal(view, pane, output, read);
   }
+}
+
+function renderTerminal(view, pane, output, read) {
+  if (read < (view.terminalRead ?? 0)) return;
+  view.terminalRead = read;
+  const messages = view.messages ?? [];
+  const cursorRow = view.readOnly ? undefined : pane.reflow ? pane.cursor?.row : output.length - pane.height + pane.y;
+  const cursorColumn = pane.reflow ? pane.cursor?.column : pane.x;
+  const signature = JSON.stringify([output, cursorColumn, cursorRow, messages.map(message => message.text)]);
+  if (signature === view.signature || selectedText(view.screen)) return;
+  view.signature = signature;
+  const content = create("span", "terminal-content");
+  content.append(terminalText(output, cursorRow, cursorColumn, messages, pane.cursor?.row ?? cursorRow));
+  replaceOutput(view.screen, content);
 }
 
 function renderConversation(view, messages, output) {
@@ -1461,17 +1468,43 @@ function renderMessage(text, colors) {
 }
 
 const inputQueues = new Map();
-function send(pane, input, session = selected) {
+const typingBatches = new Map();
+function send(pane, input, session = selected, view) {
   if (!session) return Promise.reject(new Error("Select a Mercury session."));
   const key = session.key + "|" + pane;
+  const typing = view && input.text && !input.paste && !input.enter;
+  const batch = typingBatches.get(key);
+  if (typing && batch?.view === view && batch.input.text.length + input.text.length <= 8192) {
+    batch.input.text += input.text;
+    return batch.request;
+  }
+  typingBatches.delete(key);
+  const payload = view ? { ...input, echo: usesScrollback(view.pane) ? "history" : "visible" } : input;
   const prior = inputQueues.get(key) ?? Promise.resolve();
-  const request = prior.catch(() => {}).then(() => invoke("input", { host: session.host, session: session.id, pane, input }));
+  if (view) view.echoes = (view.echoes ?? 0) + 1;
+  const request = prior.catch(() => {}).then(() => {
+    if (typingBatches.get(key)?.request === request) typingBatches.delete(key);
+    return invoke("input", { host: session.host, session: session.id, pane, input: payload });
+  });
+  if (typing) typingBatches.set(key, { view, input: payload, request });
   inputQueues.set(key, request);
-  const finish = () => {
+  const finish = response => {
     if (inputQueues.get(key) === request) inputQueues.delete(key);
-    refresh();
+    const echo = response?.pane;
+    const captured = echo?.id === pane && typeof echo.screen === "string";
+    if (view) {
+      view.echoes--;
+      if (response) view.fastEcho = captured;
+    }
+    if (!view || !captured) {
+      refresh();
+      return;
+    }
+    if (session === selected && view.screen.isConnected && !view.screen.hidden) {
+      renderTerminal(view, echo, echo.screen.replace(/\n$/, "").split("\n"), ++terminalRead);
+    }
   };
-  request.then(finish, finish);
+  request.then(finish, () => finish());
   return request;
 }
 let inputTarget;
