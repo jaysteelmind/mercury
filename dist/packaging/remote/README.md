@@ -34,6 +34,16 @@ bash dist/packaging/remote/build-macos-pkg.sh ~/Desktop
 
 The script builds a universal app, signs the app and installer, submits the package to Apple for notarization, and attaches the ticket. `--unsigned` is available for build and install testing. Use the notarized package for normal installations by colleagues.
 
+### Build on GitHub Actions
+
+Keep all Mercury Remote work on `feature/mercury-remote`. After pushing the verified source commit, run the following from the repository root with Git and GitHub CLI authenticated for the same repository.
+
+```sh
+python3 dist/packaging/remote/build-github.py
+```
+
+The helper reads the published version and build number from `App.xcconfig`. It uses a temporary `ci-mercury-remote-*` tag to run the Mac installer and iOS and visionOS checks, then removes that tag. The workflow lives outside the verified source tree because Mercury allows only CODEOWNERS under `.github`. Download the unsigned installer and checksum from the linked run. Publish releases against the source commit using permanent `mercury-remote-v<version>-build<number>` tags.
+
 ## Install the Linux relay
 
 Set up one relay per Linux host. Run it as the same OS user who owns Mercury's tmux server. The relay uses Python 3.9+ and the standard library, with Linux 5.3+ process handles for the cutoff. The same source runs directly on ARM64 (`aarch64`, including NVIDIA DGX Spark) and x86-64 (Intel and AMD), with no compiler, wheel, or `pip install` step.
