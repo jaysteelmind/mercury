@@ -565,27 +565,35 @@ function drawPanes(panes) {
 }
 function bindHostScroll(view, pane, session) {
   const screen = view.screen;
+  const pixelsPerStep = 35, stepsPerRequest = 8;
+  // Keep up to four batches so a fast swipe can travel beyond one request.
+  const maxQueuedPixels = 4 * stepsPerRequest * pixelsPerStep;
   let pending = 0, timer, sending = false, touchY;
-  const canSend = () => selected === session && view.mouseScroll &&
+  const canSend = () => selected === session && screen.isConnected && !screen.hidden && view.mouseScroll &&
     screen.getAttribute("aria-disabled") !== "true";
   const canScrollLocally = delta => delta < 0 ? screen.scrollTop > 1 :
     screen.scrollHeight - screen.clientHeight - screen.scrollTop > 1;
   function queue(delta) {
-    pending = Math.max(-280, Math.min(280,
+    pending = Math.max(-maxQueuedPixels, Math.min(maxQueuedPixels,
       Math.sign(pending) === Math.sign(delta) ? pending + delta : delta));
-    if (!timer && !sending) timer = setTimeout(flush, 45);
+    if (!timer && !sending) flush();
   }
   function flush() {
     timer = undefined;
     if (!canSend()) { pending = 0; return; }
-    if (Math.abs(pending) < 8) return;
-    const steps = Math.max(1, Math.min(8, Math.round(Math.abs(pending) / 35)));
+    const distance = Math.abs(pending);
+    if (distance < 8) return;
+    const steps = Math.max(1, Math.min(stepsPerRequest, Math.round(distance / pixelsPerStep)));
     const scroll = pending > 0 ? "down" : "up";
-    pending = 0;
+    pending = Math.sign(pending) * Math.max(0, distance - steps * pixelsPerStep);
     sending = true;
-    send(pane, { scroll, steps }, session).catch(notice).finally(() => {
+    send(pane, { scroll, steps }, session).catch(error => {
+      pending = 0;
+      notice(error);
+    }).finally(() => {
       sending = false;
-      if (canSend() && Math.abs(pending) >= 8) timer = setTimeout(flush, 45);
+      if (!canSend()) pending = 0;
+      else if (Math.abs(pending) >= 8) timer = setTimeout(flush, 16);
     });
   }
   screen.addEventListener("wheel", event => {
@@ -594,7 +602,7 @@ function bindHostScroll(view, pane, session) {
     if (canScrollLocally(event.deltaY)) { pending = 0; return; }
     event.preventDefault();
     let delta = event.deltaY;
-    if (event.deltaMode === 1) delta *= parseFloat(getComputedStyle(screen).lineHeight) || 35;
+    if (event.deltaMode === 1) delta *= parseFloat(getComputedStyle(screen).lineHeight) || pixelsPerStep;
     if (event.deltaMode === 2) delta *= screen.clientHeight;
     queue(delta);
   }, { passive: false });
