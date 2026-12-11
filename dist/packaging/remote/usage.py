@@ -4,6 +4,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from functools import lru_cache
 import gzip
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -73,6 +74,8 @@ class Usage:
         observations = []
         for index, record in enumerate(json_lines(data)):
             at = timestamp(record.get("timestamp"))
+            if role == "symi" and type(record.get("time")) is int and 0 <= record["time"] < 2**53:
+                at = record["time"] / 1000
             if at is None:
                 continue
             if role == "claude-code" and record.get("type") == "assistant":
@@ -88,7 +91,9 @@ class Usage:
                     continue
                 usage = counts(payload.get("usage"), ("uncachedInputTokens", "outputTokens", "cacheReadTokens",
                                                      "cacheWriteTokens"))
-                request = None
+                # Captures can overlap. The same native record must count once,
+                # regardless of which compressed capture contains it.
+                request = hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()
             else:
                 continue
             if usage is not None:
@@ -150,12 +155,14 @@ class Usage:
         except (OSError, subprocess.SubprocessError):
             return None
         children = defaultdict(list)
+        commands = {}
         for row in output.splitlines():
             fields = row.split(maxsplit=2)
             if len(fields) == 3:
                 pid, ppid, command = fields
                 children[ppid].append((pid, command))
-        descendants = children[pane_pid].copy()
+                commands[pid] = command
+        descendants = [(pane_pid, commands.get(pane_pid))]
         found = set()
         for pid, command in descendants:
             descendants.extend(children[pid])

@@ -27,6 +27,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 from cutoff import BUDGET_START, Cutoff, OPTION as CUTOFF_OPTION, REASONS as CUTOFF_REASONS, valid_limits
 from transcript import Transcript
+from process_guard import ProcessGuard, OPTION as PAUSED_PROCESSES, ERROR_OPTION as PAUSE_ERROR
 from usage import Usage, timestamp
 
 SEPARATOR = "\t"
@@ -163,6 +164,7 @@ class Mercury:
         self.transcripts = Transcript(audit_store)
         self.usage = Usage(audit_store)
         self.cutoff = Cutoff(cutoff_path)
+        self.process_guard = ProcessGuard(self.tmux)
         self.review_cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "mercury-remote" / "reviews"
 
     def tmux(self, *args, payload=None):
@@ -338,7 +340,7 @@ class Mercury:
                   "cursor_y", "pane_dead", "pane_current_command", "alternate_on",
                   "mouse_any_flag", "mouse_sgr_flag", "pane_mode", "pane_input_off", "pane_pid")
         fields = [f"#{{{field}}}" for field in fields]
-        fields.extend((f"#{{{CUTOFF_OPTION}}}", f"#{{{BUDGET_START}}}"))
+        fields.extend((f"#{{{CUTOFF_OPTION}}}", f"#{{{BUDGET_START}}}", f"#{{{PAUSE_ERROR}}}"))
         # The CLI may change its tmux title. Match the launcher binding without
         # transferring its command (which may also contain the startup prompt).
         fields.extend(f"#{{m:*MERCURY_AGENT={role} *,#{{pane_start_command}}}}" for role in AGENTS)
@@ -351,7 +353,7 @@ class Mercury:
             if len(parts) != len(fields):
                 continue
             (pane, left, top, width, height, x, y, dead, command, alternate, mouse, sgr, mode,
-             input_off, pid, reason, budget_start, *binding, title) = parts
+             input_off, pid, reason, budget_start, pause_error, *binding, title) = parts
             role = next((role for role, matched in zip(AGENTS, binding) if matched == "1"), None)
             if not role and title in ROLES:
                 role = title
@@ -359,6 +361,7 @@ class Mercury:
                               x=int(x), y=int(y), dead=dead == "1", command=command, role=role,
                               mode=mode, inputOff=input_off == "1", pid=pid,
                               cutoffReason=reason if reason in CUTOFF_REASONS else None,
+                              cutoffPauseError=pause_error == "1",
                               cutoffBudgetStart=int(budget_start) if re.fullmatch(r"[0-9]{1,16}", budget_start) else 0,
                               mouseScroll=alternate == mouse == sgr == "1"))
         panes.sort(key=lambda pane: (pane["top"], pane["left"]))
@@ -370,7 +373,9 @@ class Mercury:
             if role is None and len(panes) == 4:
                 role = ("claude-code", peer, "mercury-panel", "mercury-live")[index]
             pane["role"] = role or "terminal"
-            pane["status"] = ("Exited" if pane["dead"] else "Frozen" if pane["inputOff"] and pane["cutoffReason"] else
+            pane["status"] = ("Exited" if pane["dead"] else
+                              "Input locked" if pane["inputOff"] and pane["cutoffPauseError"] else
+                              "Frozen" if pane["inputOff"] and pane["cutoffReason"] else
                               "Shell" if pane["command"] in SHELLS
                               else "Running")
         return panes
@@ -465,7 +470,7 @@ class Mercury:
                     meters = self.cutoff.meters(pane["role"], pane.get("usage"), pane["cutoffBudgetStart"])
                     pane["usageMeters"] = meters
                     total = meters["total"]
-                    pane["cutoffWillRenew"] = (pane["status"] == "Frozen" and total["value"] is not None
+                    pane["cutoffWillRenew"] = (pane["inputOff"] and bool(pane["cutoffReason"]) and total["value"] is not None
                                                and total["value"] >= total["max"])
         return result
 
@@ -488,12 +493,20 @@ class Mercury:
     def freeze_agent(self, pane, reason):
         target = ("-t", pane["id"])
         self.tmux("set-option", "-p", *target, CUTOFF_OPTION, reason)
-        if not pane["inputOff"]:
+        try:
+            if not pane["inputOff"]:
+                try:
+                    self.interrupt(pane)
+                    time.sleep(.05)  # Allow the normal Stop shortcut to be handled first.
+                finally:
+                    self.tmux("select-pane", "-d", *target)
+        finally:
             try:
-                self.interrupt(pane)
-            finally:
-                # tmux blocks attached clients, paste-buffer, and send-keys, including old coordinators.
-                self.tmux("select-pane", "-d", *target)
+                self.process_guard.pause(pane["id"], pane["pid"])
+                self.tmux("set-option", "-pu", *target, PAUSE_ERROR)
+            except (OSError, ValueError) as error:
+                self.tmux("set-option", "-p", *target, PAUSE_ERROR, "1")
+                raise RelayError(503, "Input is locked, but the host could not suspend all pane processes.") from error
 
     def guard_usage(self, session):
         panes = [pane for pane in self.panes(session) if pane["role"] in AGENTS and not pane["dead"]]
@@ -507,15 +520,19 @@ class Mercury:
                 available = readings.get(pane["id"])
                 if pane["dead"] or not available or available[:2] != (pane["pid"], pane["cutoffBudgetStart"]):
                     continue
-                usage = available[2]
-                budget_start = self.current_budget_start(pane, usage)
-                if pane["cutoffReason"]:
-                    if not pane["inputOff"]:
+                try:
+                    usage = available[2]
+                    budget_start = self.current_budget_start(pane, usage)
+                    if pane["cutoffReason"]:
                         self.freeze_agent(pane, pane["cutoffReason"])
-                elif not pane["inputOff"]:
-                    reason = self.cutoff.exceeded(pane["role"], usage, budget_start)
-                    if reason:
-                        self.freeze_agent(pane, reason)
+                    elif not pane["inputOff"]:
+                        reason = self.cutoff.exceeded(pane["role"], usage, budget_start)
+                        if reason:
+                            self.freeze_agent(pane, reason)
+                except TmuxError:
+                    continue
+                except RelayError as error:
+                    print(f"Knight Capital Cutoff pane check failed: {error}", file=sys.stderr, flush=True)
 
     def watch_usage(self, done, interval=3):
         while not done.is_set():
@@ -525,6 +542,8 @@ class Mercury:
                         self.guard_usage(session)
                     except TmuxError:
                         continue  # Session or pane closed during sampling.
+                    except RelayError as error:
+                        print(f"Knight Capital Cutoff session check failed: {error}", file=sys.stderr, flush=True)
             except (OSError, ValueError, RelayError, TmuxError) as error:
                 print(f"Knight Capital Cutoff check failed: {type(error).__name__}", file=sys.stderr, flush=True)
             done.wait(interval)
@@ -575,7 +594,13 @@ class Mercury:
                     commands = []
                     if reason == "total":
                         commands.extend(("set-option", "-p", *target, BUDGET_START, str(reading["total"]), ";"))
-                    self.tmux(*commands, "set-option", "-pu", *target, CUTOFF_OPTION, ";", "select-pane", "-e", *target)
+                    try:
+                        self.process_guard.resume(pane["id"])
+                    except (OSError, ValueError) as error:
+                        raise RelayError(503, "The host could not resume the suspended pane processes.") from error
+                    self.tmux(*commands, "set-option", "-pu", *target, CUTOFF_OPTION, ";",
+                              "set-option", "-pu", *target, PAUSED_PROCESSES, ";",
+                              "set-option", "-pu", *target, PAUSE_ERROR, ";", "select-pane", "-e", *target)
             return {"ok": True}
 
     def dashboard_binding(self, session, panes):

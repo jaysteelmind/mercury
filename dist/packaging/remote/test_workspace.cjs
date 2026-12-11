@@ -1,0 +1,115 @@
+"use strict";
+
+// npm install playwright in a separate test directory, then pass its module path.
+// Optional MERCURY_WEBKIT_EXECUTABLE selects an already-installed WebKit runner.
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+const { webkit } = require(process.argv[2] || "playwright");
+
+(async () => {
+  const browser = await webkit.launch({headless: true,
+    ...(process.env.MERCURY_WEBKIT_EXECUTABLE ? {executablePath: process.env.MERCURY_WEBKIT_EXECUTABLE} : {})});
+  try {
+    for (const platform of ["", "ios", "ipad", "vision"]) {
+      const page = await browser.newPage({viewport: platform === "ios" ? {width: 390, height: 740} :
+        {width: 1100, height: 800}, hasTouch: !!platform});
+      page.setDefaultTimeout(6000);
+      const errors = [];
+      page.on("pageerror", error => errors.push(error.message));
+      await page.addInitScript(platform => {
+        window.mercuryPlatform = platform;
+        window.calls = [];
+        let display = {mode: "conversation", font: "", fontSize: 14, theme: "dark", revision: 0, tabletLayout: "grid"};
+        const host = "https://example.tailnet.ts.net:8444", session = "$1:42:launch";
+        const detached = new Map();
+        const message = "A readable model reply with enough words to wrap in a narrow pane and fill a wider pane.";
+        window.webkit = {messageHandlers: {mercury: {postMessage: async request => {
+          calls.push(request);
+          switch (request.action) {
+            case "workspaceSettings": return {display, cutoffControls: true, reviewWindow: true,
+              immersiveWorkspace: platform === "vision", immersiveAutoLaunch: false};
+            case "hosts": return [{address: host}];
+            case "sessions": return {sessions: [{id: session, name: "Example"}]};
+            case "snapshot": return {lead: "claude-code", taskAgent: "claude-code", projectPath: "/project",
+              panes: ["claude-code", "codex", "mercury-panel", "mercury-live"].map((role, index) => ({
+                id: "%" + index, role, status: "Running", top: index < 2 ? 0 : 20, left: index % 2 * 60,
+                dead: false, height: 20, width: 60, screen: message, reflow: true,
+                messages: index < 2 ? [{id: "reply-" + index, direction: "reply", text: message,
+                  lead: "claude-code", reviewer: "codex", at: 1700000000}] : undefined,
+              }))};
+            case "fonts": return ["monospace"];
+            case "setDisplay": display = {...display, [request.setting]: request.value, revision: display.revision + 1}; return display;
+            case "detachPane": detached.set(request.pane, request); return true;
+            case "redockPane": window.mercuryPanelReturned(detached.get(request.pane), detached.get(request.pane).state); return true;
+            case "copyText": case "input": case "openSpatialWindow": case "showArc": case "openReview": return {ok: true};
+            default: throw Error("Unexpected request: " + request.action);
+          }
+        }}}};
+      }, platform);
+      await page.goto(pathToFileURL(path.join(__dirname, "apple/Web/index.html")).href);
+      const panes = page.locator("#grid .pane:visible");
+      await panes.first().waitFor();
+      assert.equal(await panes.count(), platform === "ios" ? 1 : 4);
+      const lead = page.locator('[data-pane="%0"]');
+      const draft = lead.getByLabel("Message Claude Code", {exact: true});
+      await draft.fill("Review this");
+      await draft.press("Shift+Enter");
+      assert.equal(await draft.inputValue(), "Review this\n");
+      assert.equal(await page.evaluate(() => calls.filter(c => c.action === "input").length), 0);
+      await draft.press("Enter");
+      await page.waitForFunction(() => calls.some(c => c.action === "input" && c.input.text === "Review this\n" && c.input.enter));
+      assert.equal(await draft.inputValue(), "");
+
+      if (!platform) {
+        await draft.fill("Keep my draft");
+        await lead.getByRole("button", {name: "Hide Claude Code", exact: true}).click();
+        assert.equal(await panes.count(), 3);
+        await page.getByRole("button", {name: "Restore Claude Code", exact: true}).click();
+        assert.equal(await draft.inputValue(), "Keep my draft");
+        await lead.getByRole("button", {name: "Detach Claude Code to a new window", exact: true}).click();
+        assert.equal(await panes.count(), 3);
+        await page.getByRole("button", {name: "Redock Claude Code", exact: true}).click();
+        assert.equal(await panes.count(), 4);
+        assert.equal(await draft.inputValue(), "Keep my draft");
+      }
+      if (platform === "ipad") {
+        await page.getByRole("button", {name: "Single pane", exact: true}).click();
+        assert.equal(await panes.count(), 1);
+        await page.getByRole("tab", {name: "Codex", exact: true}).click();
+        await page.locator('[data-pane="%1"] .transcript').waitFor();
+        await page.getByRole("button", {name: "4 panes", exact: true}).click();
+        assert.equal(await panes.count(), 4);
+      }
+      if (platform === "vision") {
+        await page.getByRole("button", {name: "Open pane windows", exact: true}).click();
+        await page.waitForFunction(() => calls.filter(c => c.action === "openSpatialWindow").length === 4);
+        await page.getByRole("button", {name: "Enter immersive workspace", exact: true}).click();
+        assert.deepEqual(await page.evaluate(() => calls.find(c => c.action === "showArc").panes), ["%0", "%1", "%2", "%3"]);
+      }
+      await page.getByRole("button", {name: "Terminal", exact: true}).click();
+      await lead.getByLabel("Claude Code terminal", {exact: true}).waitFor();
+      if (!platform) {
+        const width = () => lead.locator(".terminal").evaluate(node => node.clientWidth);
+        const narrow = await width();
+        await page.setViewportSize({width: 1600, height: 800});
+        assert.ok(await width() > narrow + 200);
+        assert.equal(await lead.locator(".terminal").evaluate(node => node.scrollWidth), await width());
+      }
+      await page.getByRole("button", {name: "Display settings", exact: true}).click();
+      await page.getByLabel("Font family").selectOption("monospace");
+      await page.getByLabel("Text size").selectOption("20");
+      await page.getByRole("button", {name: "Use Light theme", exact: true}).click();
+      await page.locator('html[data-theme="light"]').waitFor();
+      await page.getByRole("button", {name: "Close display settings", exact: true}).click();
+      assert.ok(await page.locator(".terminal, .transcript").evaluateAll(nodes =>
+        nodes.every(node => getComputedStyle(node).fontFamily.includes("monospace") && getComputedStyle(node).fontSize === "20px")));
+      await page.getByRole("button", {name: "Conversation", exact: true}).click();
+      await lead.getByLabel("Claude Code conversation", {exact: true}).waitFor();
+      assert.ok(await lead.getByLabel("Claude Code terminal", {exact: true}).isHidden());
+      assert.deepEqual(errors, []);
+      console.log((platform || "mac") + ": input, layout, display settings, and output modes passed");
+      await page.close();
+    }
+  } finally { await browser.close(); }
+})().catch(error => {console.error(error); process.exitCode = 1;});

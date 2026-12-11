@@ -1126,13 +1126,17 @@ function renderWorkspace(snapshot, read) {
     const frozen = isFrozen(pane);
     if (view.usageButton) {
       view.cutoff = pane.cutoffLimits ? { limits: pane.cutoffLimits, reason: frozen ? pane.cutoffReason : null,
+        pauseError: pane.cutoffPauseError === true,
         meters: pane.usageMeters ?? view.cutoff?.meters, dead: pane.dead, budgetStart: pane.cutoffBudgetStart,
         willRenew: pane.cutoffWillRenew ?? view.cutoff?.willRenew } : null;
       if (pane.usage || typeof pane.screen === "string") view.usage = pane.usage;
       view.frozenNotice.hidden = !frozen;
       if (frozen) {
+        view.frozenNotice.querySelector(".pane-frozen-message strong").textContent =
+          pane.cutoffPauseError ? "INPUT LOCKED" : "FROZEN";
         const detail = view.frozenNotice.querySelector(".pane-frozen-message span");
-        const reason = cutoffDescription(pane.cutoffReason, view.cutoff?.limits);
+        const reason = pane.cutoffPauseError ? "The host could not suspend all processes. Check the relay." :
+          cutoffDescription(pane.cutoffReason, view.cutoff?.limits);
         if (detail.textContent !== reason) detail.textContent = reason;
         updateResumeButton(view);
       } else {
@@ -1700,7 +1704,8 @@ function updateUsageDetails(view) {
   el("cutoff").hidden = !cutoff;
   if (!cutoff) return;
   const { reason, dead, willRenew, budgetStart, meters } = cutoff;
-  el("cutoff-status").textContent = reason ? cutoffDescription(reason, cutoff.limits) : dead ? "Agent exited." :
+  el("cutoff-status").textContent = cutoff.pauseError ? "Input locked; host process suspension failed." :
+    reason ? cutoffDescription(reason, cutoff.limits) : dead ? "Agent exited." :
     usage ? "Armed on the host." : "Waiting for host usage data.";
   const rawMax = meters?.rawRate?.max;
   el("cutoff-basis").textContent = Number.isFinite(rawMax)

@@ -1,0 +1,38 @@
+# Mercury Remote 0.3.16 review
+
+Reviewed December 10, 2026, across the full companion app: Swift scenes and native bridge; Mac windows; iPhone and iPad layouts; Vision Pro windows and immersion; shared JavaScript, HTML, and CSS; relay authentication and requests; terminal input and capture; conversations and usage; cutoff enforcement; assets and Git comparisons; the VS Code extension; and Xcode/installer configuration. Mercury's wider collaboration engine was consulted for launch and audit contracts, but was not subject to a full independent review here.
+
+## Findings addressed
+
+- **High priority — cutoff enforcement.** Sending Escape and disabling tmux input did not stop an agent that ignored keyboard input. The Linux relay now suspends the agent's local process tree under Mercury's waiting shell. It records process identities in tmux before signaling, so Resume survives a relay restart and avoids signaling a reused PID. Processes already suspended elsewhere are not claimed by the relay. A failure in one pane does not skip the other panes.
+- **Medium priority — false frozen confirmation.** If suspension is unavailable, the toolbar and banner now say **Input locked**, with an explicit error. The input lock remains engaged. The relay retries suspension while the cutoff is latched.
+- **Medium priority — Codex discovery.** Usage discovery previously searched only children of the pane process. A directly launched Codex process could therefore be missed. Discovery now includes the pane process itself and still rejects ambiguous multiple rollouts.
+- **Medium priority — Symi accounting.** Native millisecond timestamps were ignored, and overlapping captures could count the same request again. The reader now understands native timestamps and deduplicates identical records across captures. Tests use the compressed native format.
+
+The Claude defaults introduced in 0.3.15 remain: 750,000 tokens per rolling minute excluding cache reads, a separate 3 million per minute limit including cache reads, and a 10 million total allowance including cache reads. Saved user overrides retain their original accounting method.
+
+## Validation
+
+The relay integration suite covers isolated tmux sessions, authentication, project/launch attribution, input ordering and real terminal echo, usage, independent host enforcement, resume after relay restart, PID identity mismatch, suspension failure, file scope, Git comparisons, and dashboard changes. Run it on Linux with tmux, Git, Python, and zstd installed:
+
+```sh
+python3 -B dist/packaging/remote/test_relay.py -v
+```
+
+The reproducible WebKit smoke test covers all four platform layouts, Enter versus Shift–Enter, preservation of drafts through hide/detach/redock, iPad layout switching, spatial window requests, terminal width, and global display settings. Install Playwright in a separate test directory and pass its installed module path:
+
+```sh
+node dist/packaging/remote/test_workspace.cjs /path/to/node_modules/playwright
+```
+
+Additional WebKit regression checks exercised conversation scroll stability and historical agent roles, typing batches and delayed snapshots, approval visibility and colors, code comparison sizing and scrollbars, theme switching, session discovery, and Freeze/Resume/error controls on Mac, iPhone, iPad, and spatial layouts. The VS Code extension was exercised against a temporary Git repository for editable diffs, opt-in automatic opening, and suppression after local saves.
+
+Release validation includes Xcode compilation for universal macOS, iOS Simulator (shared iPhone/iPad target), and visionOS Simulator; package payload/version inspection; source inventory verification; and installer checksums. The release workflow is linked from the GitHub release. Browser simulations and compilation do not substitute for physical-device testing.
+
+## Remaining limits
+
+- Vision Pro text surfaces remain planar, positioned and rotated along an adjustable arc. The radius control does not bend the individual text surfaces. True curved rendering remains to be implemented.
+- Codex usage still requires an unambiguous open rollout belonging to that pane. Conversation mode requires attributable transcript records. Missing records are shown as unavailable rather than taken from another session. An automatic numeric cutoff cannot operate without usage telemetry; manual Freeze remains available.
+- The cutoff requires a modern Linux kernel with process handles and Mercury's normal waiting-shell launcher. [tmux automatically continues a stopped direct child](https://github.com/tmux/tmux/blob/master/server.c), so an agent that replaces that shell cannot be certified as suspended by this mechanism. The app reports that failure. Privileged or detached external jobs are outside the guaranteed process tree; provider requests already in flight cannot be canceled by suspending local processes.
+- Git comparison uses locally available parent/default branch references. It does not fetch GitHub or infer a pull request's nondefault base branch.
+- The testing Mac installer is unsigned; physical Apple hardware, notarization, and App Store/TestFlight deployment are separate validations.

@@ -17,12 +17,15 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from cutoff import Cutoff
 from usage import Usage
+from process_guard import ProcessGuard, process_record, signal_process
+import signal
 
 
 class UnixConnection(HTTPConnection):
@@ -71,6 +74,7 @@ class RelayTest(unittest.TestCase):
             "--assets", f"mercury-alpha={relay}",
         ], stdout=subprocess.PIPE, text=True, env={**os.environ, "XDG_CACHE_HOME": str(self.root / "cache")})
         self.addCleanup(self.stop_relay, process)
+        self.relay_process = process
         first_line = process.stdout.readline()
         self.port = int(re.search(r":(\d+)\s*$", first_line)[1])
 
@@ -680,13 +684,54 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(Usage.codex_usage(rollout, now),
                          {"total": 3200, "cached": 2600, "perMinute": 2200, "source": "Codex rollout"})
 
+    def test_codex_rollout_includes_the_pane_process(self):
+        rollout = self.root / ".codex/sessions/rollout-direct.jsonl"
+        rollout.parent.mkdir(parents=True)
+        rollout.write_text("")
+        holder = ("import ctypes,sys,time; ctypes.CDLL(None).prctl(15,b'codex',0,0,0); "
+                  "f=open(sys.argv[1]); print('ready',flush=True); time.sleep(30)")
+        process = subprocess.Popen([sys.executable, "-c", holder, str(rollout)],
+                                   stdout=subprocess.PIPE, text=True)
+        self.addCleanup(self.stop_relay, process)
+        self.assertEqual(process.stdout.readline().strip(), "ready")
+        with mock.patch("usage.Path.home", return_value=self.root):
+            self.assertEqual(Usage.codex_rollout(str(process.pid)), rollout)
+
+    def test_symi_native_time_and_overlapping_captures_count_once(self):
+        now = int(time.time() * 1000)
+        first = {"type": "assistant/message", "seq": 5, "time": now,
+                 "data": {"usage": {"uncachedInputTokens": 10, "outputTokens": 20,
+                                    "cacheReadTokens": 30, "cacheWriteTokens": 40}}}
+        second = {**first, "seq": 8, "time": now + 1}
+        digests = []
+        for rows in ([first], [first, second]):
+            data = ("\n".join(map(json.dumps, rows)) + "\n").encode()
+            # The native Symi log consists of concatenated Zstandard frames.
+            compressed = subprocess.run(["zstd", "-cq"], input=data, capture_output=True, check=True).stdout
+            digest = hashlib.sha256(compressed).hexdigest()
+            path = self.audit / "raw/sha256" / digest[:2] / (digest + ".gz")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(gzip.compress(compressed))
+            digests.append(digest)
+        usage = Usage(self.audit)
+        with mock.patch("usage.time.time", return_value=now / 1000 + 1):
+            first_read = usage.audited("symi", digests[:1], "launch", now // 1000)
+            self.assertIsNotNone(first_read)
+            self.assertEqual(first_read["total"], 100)
+            combined = usage.audited("symi", digests, "launch", now // 1000)
+            self.assertEqual(combined, {"total": 200, "cached": 60, "perMinute": 200,
+                                        "cachedPerMinute": 60, "source": "Audit"})
+
     def test_host_cutoff_runs_without_app_requests_and_latches_until_resume(self):
         sessions = {item["name"]: item["id"] for item in self.request("sessions")["sessions"]}
         session = sessions["mercury-alpha"]
         capture = self.root / "agent-keys"
         receiver = ("import os,sys,tty; tty.setraw(0); f=open(sys.argv[1], 'wb', buffering=0)\n"
                     "while True: f.write(os.read(0, 1024))")
-        self.tmux("respawn-pane", "-k", "-t", self.first, shlex.join([sys.executable, "-c", receiver, str(capture)]))
+        command = shlex.join([sys.executable, "-c", receiver, str(capture)])
+        self.tmux("respawn-pane", "-k", "-t", self.first,
+                  shlex.join(["bash", "-c", command + "; exec bash"]))
+        self.addCleanup(ProcessGuard(self.tmux).resume, self.first)
 
         def wait_for(check):
             deadline = time.monotonic() + 9
@@ -803,6 +848,96 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(saved.exceeded("claude-code", startup), "rate")
         saved.save("claude-code", legacy)
         self.assertEqual(saved.limits("claude-code"), legacy)
+
+    def test_freeze_suspends_unresponsive_processes_and_survives_relay_restart(self):
+        session = next(item["id"] for item in self.request("sessions")["sessions"]
+                       if item["name"] == "mercury-alpha")
+        parent_count, child_count = self.root / "parent-ticks", self.root / "child-ticks"
+        worker = ("import os,sys,time\n"
+                  "path=sys.argv[1] if os.fork() else sys.argv[2]\n"
+                  "with open(path,'a',buffering=1) as f:\n"
+                  " while True: f.write('tick\\n'); time.sleep(.01)\n")
+        command = shlex.join([sys.executable, "-c", worker, str(parent_count), str(child_count)])
+        self.tmux("respawn-pane", "-k", "-t", self.first,
+                  shlex.join(["bash", "-c", command + "; exec bash"]))
+        self.addCleanup(ProcessGuard(self.tmux).resume, self.first)
+        for _ in range(100):
+            if all(path.exists() and path.stat().st_size >= 15 for path in (parent_count, child_count)):
+                break
+            time.sleep(.01)
+        else:
+            self.fail("The synthetic agent and child did not start")
+        self.request("cutoff", session=session, pane=self.first, input={"action": "freeze"})
+        # This worker ignores terminal Escape. Its work must still stop.
+        time.sleep(.05)
+        sizes = [path.stat().st_size for path in (parent_count, child_count)]
+        time.sleep(.15)
+        self.assertEqual(sizes, [path.stat().st_size for path in (parent_count, child_count)])
+        saved = ProcessGuard(self.tmux).saved(self.first)
+        self.assertGreaterEqual(len(saved), 2)
+        for pid in saved:
+            self.assertEqual(process_record(pid)["state"], "T")
+
+        self.stop_relay(self.relay_process)
+        restarted = subprocess.Popen(self.relay_process.args, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(self.stop_relay, restarted)
+        self.port = int(re.search(r":(\d+)\s*$", restarted.stdout.readline())[1])
+        # A process identity mismatch must not signal a reused PID.
+        pid, start = next(iter(saved.items()))
+        signal_process(int(pid), str(int(start) + 1), signal.SIGCONT)
+        self.assertEqual(process_record(pid)["state"], "T")
+        self.request("cutoff", session=session, pane=self.first, input={"action": "resume"})
+        for _ in range(100):
+            if all(path.stat().st_size > size for path, size in zip((parent_count, child_count), sizes)):
+                break
+            time.sleep(.01)
+        else:
+            self.fail("Resume did not release both saved processes")
+        self.assertEqual(ProcessGuard(self.tmux).saved(self.first), {})
+
+    def test_freeze_reports_when_the_pane_cannot_be_suspended(self):
+        session = next(item["id"] for item in self.request("sessions")["sessions"]
+                       if item["name"] == "mercury-alpha")
+        self.tmux("respawn-pane", "-k", "-t", self.first, "exec sleep 30")
+        with self.assertRaises(HTTPError) as refused:
+            self.request("cutoff", session=session, pane=self.first, input={"action": "freeze"})
+        self.assertEqual(refused.exception.code, 503)
+        snapshot = self.request("snapshot", session=session)["panes"][0]
+        self.assertEqual(snapshot["status"], "Input locked")
+        self.assertTrue(snapshot["cutoffPauseError"])
+        self.assertTrue(snapshot["inputOff"])
+        self.request("cutoff", session=session, pane=self.first, input={"action": "resume"})
+        self.assertFalse(self.request("snapshot", session=session)["panes"][0]["inputOff"])
+
+    def test_cutoff_failure_does_not_skip_other_panes(self):
+        session = next(item["id"] for item in self.request("sessions")["sessions"]
+                       if item["name"] == "mercury-alpha")
+        now = datetime.now(timezone.utc)
+        events = self.audit / "events" / now.strftime("%Y/%m/%Y-%m-%d.ndjson")
+        events.parent.mkdir(parents=True)
+        records = [
+            ("claude-jsonl", {"type": "assistant", "timestamp": now.isoformat(),
+                              "message": {"id": "call", "usage": {"input_tokens": 800_000}}}),
+            ("symi-rollout", {"type": "assistant/message", "time": int(now.timestamp() * 1000), "seq": 1,
+                              "data": {"usage": {"uncachedInputTokens": 800_000}}}),
+        ]
+        for kind, record in records:
+            data = (json.dumps(record) + "\n").encode()
+            digest = hashlib.sha256(data).hexdigest()
+            path = self.audit / "raw/sha256" / digest[:2] / (digest + ".gz")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(gzip.compress(data))
+            event = {"home": str(self.root), "project_id": "mercury-alpha", "launch_id": "l-test-2026",
+                     "kind": "agent-message", "source": {"kind": kind, "digest": "sha256:" + digest}}
+            with events.open("a") as handle:
+                handle.write(json.dumps(event) + "\n")
+        for _ in range(100):
+            panes = self.request("snapshot", session=session)["panes"][:2]
+            if all(pane["inputOff"] and pane["cutoffPauseError"] for pane in panes):
+                break
+            time.sleep(.05)
+        else:
+            self.fail("One pane's suspension failure prevented the other cutoff from running")
 
     def test_interrupt_leaves_tmux_copy_mode(self):
         sessions = {record["name"]: record["id"] for record in self.request("sessions")["sessions"]}
