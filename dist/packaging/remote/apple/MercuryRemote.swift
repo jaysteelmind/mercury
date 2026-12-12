@@ -136,7 +136,7 @@ private struct MonitorGrip: View {
 
     var body: some View {
         Image(systemName: handle == .move ? "arrow.up.and.down.and.arrow.left.and.right" : "arrow.up.right.and.arrow.down.left")
-            .foregroundStyle(dragging ? .white : .mint)
+            .foregroundStyle(dragging ? Color.white : Color.mint)
             .frame(width: 60, height: 52)
             .contentShape(Rectangle())
             .hoverEffect()
@@ -349,7 +349,7 @@ private struct CurvedMercuryWorkspace: View {
                 source.orientation = rotation
                 let mirrored = projected.contains(index) && !arc.isFlat && monitor.geometryError == nil
                 // Keep the same WKWebView mounted and refreshing behind its opaque face.
-                // Its keyboard focus and selection survive changing the radius.
+                // Returning to the curve clears keyboard focus.
                 if mirrored {
                     source.scale = SIMD3(repeating: 0.001)
                     source.position = arc.point(panel.rect.midX, panel.rect.midY, depth: panel.depth - 0.02)

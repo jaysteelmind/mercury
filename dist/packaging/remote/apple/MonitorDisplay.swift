@@ -67,6 +67,8 @@ final class MonitorDisplay: ObservableObject {
             failures[index] = "Web view is still loading. Choose Retry to restore the curve."
             return
         }
+        // The WebKit source must not accept keystrokes while it is behind the mesh.
+        source.endEditing(true)
         let owner = UUID()
         owners[index] = owner
         failures[index] = nil

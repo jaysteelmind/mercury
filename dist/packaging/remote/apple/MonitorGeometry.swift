@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 struct ArcPaneAdjustment: Equatable {
@@ -58,8 +59,9 @@ struct MonitorLayout: Equatable {
             let y = (index < 2 ? 1.52 : 1.03) + shift.vertical
             let width = Self.paneWidth * shift.scale
             let height = Self.paneHeight * shift.scale
+            // Keep overlapping surfaces with identical depth settings from flickering.
             return Panel(rect: CGRect(x: x - width / 2, y: y - height / 2, width: width, height: height),
-                         depth: shift.depth)
+                         depth: shift.depth - Double(index) * 0.001)
         }
         panes = panels
         let bounds = panels.reduce(CGRect.null) { $0.union($1.footprint) }.insetBy(dx: -0.014, dy: -0.014)
