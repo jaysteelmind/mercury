@@ -28,7 +28,7 @@ enum MonitorTests {
                     precondition(arc.rim.count == 4)
                     let rim = arc.rim.reduce(CGRect.null) { $0.union($1) }
                     // Compare each outer edge to within one micrometre.
-                    let tolerance = 0.000001
+                    let tolerance: CGFloat = 0.000001
                     precondition(abs(rim.minX - arc.frame.minX) < tolerance && abs(rim.maxX - arc.frame.maxX) < tolerance)
                     precondition(abs(rim.minY - arc.frame.minY) < tolerance && abs(rim.maxY - arc.frame.maxY) < tolerance)
                     precondition(arc.rim.filter { $0.height > $0.width }.count == 2)
@@ -63,17 +63,20 @@ enum MonitorTests {
             let p = mesh.vertices[i]
             let t = Double(column) / Double(MonitorLayout.segments)
             precondition(abs(Double(mesh.uv[i].x) - t) < tolerance && mesh.uv[i+1].y > mesh.uv[i].y)
-            precondition(abs(Double(mesh.vertices[i+1].y - p.y) - panel.rect.height) < tolerance)
+            precondition(abs(Double(mesh.vertices[i+1].y - p.y) - Double(panel.rect.height)) < tolerance)
             let z = Double(p.z) + 1.55 - panel.depth
             if arc.isFlat {
                 precondition(abs(z) < tolerance)
-                precondition(abs(Double(p.x) - (panel.rect.minX + t * panel.rect.width)) < tolerance)
+                let x = Double(panel.rect.minX) + t * Double(panel.rect.width)
+                precondition(abs(Double(p.x) - x) < tolerance)
             } else {
                 precondition(abs(hypot(Double(p.x), z - arc.radius) - arc.radius) < tolerance)
             }
         }
         let chord = arc.chord(panel)
-        precondition(chord.width <= panel.rect.width + tolerance && chord.width > 0)
+        precondition(chord.width <= Double(panel.rect.width) + tolerance && chord.width > 0)
+        let delta = mesh.vertices[2 * MonitorLayout.segments] - mesh.vertices[0]
+        precondition(abs(hypot(Double(delta.x), Double(delta.z)) - chord.width) < tolerance)
         if !arc.isFlat {
             let centre = mesh.vertices[MonitorLayout.segments]
             precondition(hypot(Double(centre.x - chord.position.x), Double(centre.z - chord.position.z)) > tolerance)

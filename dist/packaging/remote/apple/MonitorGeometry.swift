@@ -90,8 +90,12 @@ struct MonitorLayout: Equatable {
         let rect = panel.rect
         let a = point(rect.minX, rect.midY, depth: panel.depth)
         let b = point(rect.maxX, rect.midY, depth: panel.depth)
-        let width = isFlat ? rect.width : 2 * radius * sin(rect.width / (2 * radius))
-        return ((a + b) / 2, isFlat ? 0 : Float(-rect.midX / radius), width)
+        // Convert the CoreGraphics width to Double before computing the chord 2r sin(theta/2).
+        let arcLength = Double(rect.width)
+        let halfAngle = arcLength / (2 * radius)
+        let width = isFlat ? arcLength : 2 * radius * sin(halfAngle)
+        let yaw = isFlat ? 0 : -Double(rect.midX) / radius
+        return ((a + b) / 2, Float(yaw), width)
     }
 
     struct Strip {
