@@ -72,6 +72,7 @@ const shortHost = host => new URL(host).hostname.split(".")[0];
 const ios = () => document.documentElement.dataset.platform === "ios";
 const ipad = () => document.documentElement.dataset.platform === "ipad";
 const spatial = () => document.documentElement.dataset.platform === "vision";
+const supportsReviewGlass = () => spatial() && !document.documentElement.hasAttribute("data-arc-panel");
 const singlePane = () => ios() || (spatial() && !!detachedPanel) || (ipad() && display.tabletLayout === "single");
 if (ios() || ipad()) document.querySelector(".session-bar").append(el("open-review"));
 if (ios()) document.querySelector(".session-bar").append(el("font-toggle"));
@@ -2089,7 +2090,7 @@ window.mercuryDisplayChanged = settings => {
   const root = document.documentElement;
   root.dataset.outputMode = display.mode;
   root.toggleAttribute("data-tablet-single", ipad() && display.tabletLayout === "single");
-  root.toggleAttribute("data-review-glass", spatial() && !!display.reviewGlass);
+  root.toggleAttribute("data-review-glass", supportsReviewGlass() && !!display.reviewGlass);
   if (display.font) root.style.setProperty("--chosen-font", JSON.stringify(display.font));
   else root.style.removeProperty("--chosen-font");
   root.style.setProperty("--pane-size", display.fontSize + "px");
@@ -2563,7 +2564,7 @@ async function presentReview(location, inPlace = false) {
   el("review-session").textContent = shortHost(location.host) + " / " + location.name;
   el("workspace").hidden = el("empty").hidden = true;
   el("review").hidden = false;
-  el("review-glass").hidden = !spatial() || inPlace;
+  el("review-glass").hidden = !supportsReviewGlass() || inPlace;
   el("review-wrap").checked = ios() || ipad();
   diffOutput.toggleAttribute("data-wrap", el("review-wrap").checked);
   setDiffSplit(50);
@@ -2659,6 +2660,7 @@ async function start() {
     supportsReviewWindow = settings.reviewWindow === true;
     supportsCodeReview = settings.vscodeReview ?? !(ios() || ipad() || spatial());
     autoLaunchImmersive = settings.immersiveWorkspace === true && settings.immersiveAutoLaunch === true;
+    if (settings.arcPanel) document.documentElement.dataset.arcPanel = "true";
     window.mercuryDisplayChanged(settings.display);
     if (settings.review) {
       await presentReview(settings.review);
@@ -2679,7 +2681,6 @@ async function start() {
       const { host, session, name, pane } = detachedPanel;
       const key = host + "|" + session;
       document.documentElement.dataset.detached = "true";
-      if (settings.arcPanel) document.documentElement.dataset.arcPanel = "true";
       pref(key).paneState.set(pane, settings.state);
       selectSession({ host, id: session, name, key });
       el("workspace").hidden = false;

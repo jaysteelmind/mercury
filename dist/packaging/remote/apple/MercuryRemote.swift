@@ -145,6 +145,24 @@ private struct MonitorArc {
     }
 }
 
+private extension View {
+    func immersivePane(cornerRadius: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius)
+        // Keep the glass highlight at the rim. Even during WebKit redraws the text has a solid backing.
+        return background(Color.black)
+            .clipShape(shape)
+            .overlay {
+                shape.strokeBorder(
+                    LinearGradient(colors: [.white.opacity(0.7), .mint.opacity(0.18), .cyan.opacity(0.48)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing),
+                    lineWidth: 1.5
+                )
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+    }
+}
+
 @MainActor
 private struct CurvedMercuryWorkspace: View {
     let layout: SpatialLayout
@@ -181,7 +199,7 @@ private struct CurvedMercuryWorkspace: View {
                 Attachment(id: location.pane) {
                     WorkspaceView(location: location, arcPanel: true)
                         .frame(width: panelWidth, height: panelHeight)
-                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                        .immersivePane(cornerRadius: 16)
                 }
             }
             Attachment(id: "arc-controls") {
@@ -222,7 +240,7 @@ private struct CurvedMercuryWorkspace: View {
                     WorkspaceView(location: reviewFile, arcPanel: true)
                         .id(reviewFile)
                         .frame(width: 860, height: 460)
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                        .immersivePane(cornerRadius: 14)
                 }
             }
         }

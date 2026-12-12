@@ -34,7 +34,11 @@ const { webkit } = require(process.argv[2] || "playwright");
           calls.push(request);
           switch (request.action) {
             case "workspaceSettings": return {display, cutoffControls: true, reviewWindow: true,
-              appInfo: {version: "0.3.22", build: "48"},
+              ...(location.search.startsWith("?pane=") ? {arcPanel: true, immersiveActive: true,
+                pane: {host, session, name: "Example", pane: "%" + location.search.slice(6)}} : {}),
+              ...(location.search === "?arc-review" ? {arcPanel: true, review: {host, session, name: "Example"},
+                display: {...display, reviewGlass: true}} : {}),
+              appInfo: {version: "0.3.23", build: "49"},
               immersiveWorkspace: platform === "vision", immersiveAutoLaunch: false};
             case "hosts": return [{address: host}];
             case "sessions": return {sessions: [{id: session, name: "Example"}]};
@@ -89,7 +93,8 @@ const { webkit } = require(process.argv[2] || "playwright");
           }
         }}}};
       }, platform);
-      await page.goto(pathToFileURL(path.join(__dirname, "apple/Web/index.html")).href);
+      const workspaceURL = pathToFileURL(path.join(__dirname, "apple/Web/index.html")).href;
+      await page.goto(workspaceURL);
       const panes = page.locator("#grid .pane:visible");
       await panes.first().waitFor();
       assert.equal(await panes.count(), platform === "ios" ? 1 : 4);
@@ -97,8 +102,8 @@ const { webkit } = require(process.argv[2] || "playwright");
       await page.locator("#session-picker summary").click();
       await page.getByRole("button", {name: "Help & version", exact: true}).click();
       assert.ok(await page.locator("#help-dialog").isVisible());
-      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.22 (build 48)");
-      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.22");
+      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.23 (build 49)");
+      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.23");
       assert.ok(await page.locator("#help-version-message").isHidden());
       await page.getByRole("button", {name: "Close Help", exact: true}).click();
       const lead = page.locator('[data-pane="%0"]');
@@ -174,6 +179,10 @@ const { webkit } = require(process.argv[2] || "playwright");
         await page.waitForFunction(() => calls.filter(c => c.action === "openSpatialWindow").length === 4);
         await page.getByRole("button", {name: "Enter immersive workspace", exact: true}).click();
         assert.deepEqual(await page.evaluate(() => calls.find(c => c.action === "showArc").panes), ["%0", "%1", "%2", "%3"]);
+        await page.evaluate(() => window.mercuryImmersiveChanged(true));
+        assert.equal(await page.locator("body").evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)");
+        assert.equal(await page.locator(".topbar").evaluate(el => getComputedStyle(el).backgroundColor), "rgba(16, 35, 34, 0.933)");
+        await page.evaluate(() => window.mercuryImmersiveChanged(false));
       }
       await page.getByRole("button", {name: "Terminal", exact: true}).click();
       await lead.getByLabel("Claude Code terminal", {exact: true}).waitFor();
@@ -261,6 +270,10 @@ const { webkit } = require(process.argv[2] || "playwright");
       await page.waitForFunction(() => document.querySelector("#review-lines").textContent.includes("task after"));
       assert.equal(await page.locator("#review-files .review-file").count(), 1);
       assert.equal(await page.locator("#review-path").textContent(), "task.js");
+      if (platform === "vision") {
+        await page.locator("#review-glass").click();
+        await page.locator("html[data-review-glass]").waitFor();
+      }
       if (!platform) {
         await page.getByRole("button", {name: "VS Code", exact: true}).click();
         const request = await page.evaluate(() => calls.findLast(c => c.action === "openCodeReview"));
@@ -290,6 +303,23 @@ const { webkit } = require(process.argv[2] || "playwright");
       await page.getByText("Update this host's Mercury relay to choose a comparison scope.", {exact: true}).waitFor();
       assert.equal(await page.locator("#review-files .review-file").count(), 0);
       assert.ok(await page.locator("#review-code").isDisabled());
+      if (platform === "vision") {
+        for (let index = 0; index < 4; index++) {
+          await page.goto(workspaceURL + "?pane=" + index);
+          const pane = page.locator("html[data-arc-panel] .pane");
+          await pane.waitFor();
+          assert.equal(await pane.evaluate(el => getComputedStyle(el).backgroundColor), "rgb(18, 22, 23)");
+          assert.match(await pane.locator(".pane-head").evaluate(el => getComputedStyle(el).backgroundImage), /linear-gradient/);
+        }
+        // A saved transparent window preference must never bleed into the immersive attachment.
+        await page.goto(workspaceURL + "?arc-review");
+        await page.waitForFunction(() => document.querySelector("#review-lines").textContent.includes("task after"));
+        assert.ok(await page.locator("#review-glass").isHidden());
+        assert.equal(await page.locator("body").evaluate(el => getComputedStyle(el).backgroundColor), "rgb(16, 18, 19)");
+        await page.evaluate(() => window.mercuryDisplayChanged({revision: 1, reviewGlass: true, theme: "light",
+          fontSize: 14, font: "", mode: "conversation"}));
+        assert.equal(await page.locator("body").evaluate(el => getComputedStyle(el).backgroundColor), "rgb(246, 248, 248)");
+      }
       assert.deepEqual(errors, []);
       console.log((platform || "mac") + ": input, layout, display settings, and output modes passed");
       await page.close();
