@@ -26,6 +26,7 @@ use IO::Uncompress::Gunzip qw(gunzip $GunzipError);
 use JSON::PP ();
 use MIME::Base64 qw(decode_base64);
 use POSIX qw(strftime);
+use Storable ();
 use Sys::Hostname qw(hostname);
 use Time::HiRes ();
 require "$FindBin::RealBin/audit.pl";
@@ -383,6 +384,11 @@ sub recover_all {
   }
   # Completion records beyond the progress marker (any segment) and in the recent window are validated before
   # they are trusted; their ids are indexed and the cursor cache is brought up to them.
+  # Commit logs do not change from here on (only ids, sources, progress and cursor caches are written), so each is
+  # decoded once: without this, every identity in the window re-parses whole commit logs. Callers get a deep copy,
+  # because validating a record stringifies its numbers (messages name them) and is_int then rejects them.
+  my %memo; my $orig = \&commit_log_lines;
+  no warnings 'redefine'; local *commit_log_lines = sub { my ($k) = @_; my $m = $memo{$k} //= [$orig->($k)]; return @{ Storable::dclone($m) } };
   my $prog = progress();
   my @keys = sort { key_cmp($a, $b) } keys %{ $inv->{days} };
   my (@window, %seen_key);
