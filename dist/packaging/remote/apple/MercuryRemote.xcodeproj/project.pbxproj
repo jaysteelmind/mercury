@@ -7,12 +7,16 @@
 
 /* Begin PBXBuildFile section */
         100000000000000000000011 /* MercuryRemote.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000021 /* MercuryRemote.swift */; };
+        100000000000000000000015 /* MonitorDisplay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000027 /* MonitorDisplay.swift */; };
+        100000000000000000000014 /* MonitorGeometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000026 /* MonitorGeometry.swift */; };
         100000000000000000000012 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000022 /* Assets.xcassets */; };
         100000000000000000000013 /* Web in Resources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000023 /* Web */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
         100000000000000000000021 /* MercuryRemote.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MercuryRemote.swift; sourceTree = "<group>"; };
+        100000000000000000000027 /* MonitorDisplay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MonitorDisplay.swift; sourceTree = "<group>"; };
+        100000000000000000000026 /* MonitorGeometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MonitorGeometry.swift; sourceTree = "<group>"; };
         100000000000000000000022 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
         100000000000000000000023 /* Web */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Web; sourceTree = "<group>"; };
         100000000000000000000024 /* Mercury Remote.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Mercury Remote.app"; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -28,6 +32,8 @@
             isa = PBXGroup;
             children = (
                 100000000000000000000021 /* MercuryRemote.swift */,
+                100000000000000000000027 /* MonitorDisplay.swift */,
+                100000000000000000000026 /* MonitorGeometry.swift */,
                 100000000000000000000022 /* Assets.xcassets */,
                 100000000000000000000023 /* Web */,
                 100000000000000000000025 /* App.xcconfig */,
@@ -101,7 +107,7 @@
         100000000000000000000071 /* Sources */ = {
             isa = PBXSourcesBuildPhase;
             buildActionMask = 2147483647;
-            files = (100000000000000000000011 /* MercuryRemote.swift in Sources */,);
+            files = (100000000000000000000011 /* MercuryRemote.swift in Sources */, 100000000000000000000014 /* MonitorGeometry.swift in Sources */, 100000000000000000000015 /* MonitorDisplay.swift in Sources */,);
             runOnlyForDeploymentPostprocessing = 0;
         };
 /* End PBXSourcesBuildPhase section */

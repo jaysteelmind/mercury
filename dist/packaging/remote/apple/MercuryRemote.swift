@@ -112,13 +112,6 @@ private struct SpatialLayout: Codable, Hashable {
     let panes: [PanelLocation]
 }
 
-private struct ArcPaneAdjustment {
-    var horizontal = 0.0
-    var vertical = 0.0
-    var depth = 0.0
-    var scale = 1.0
-}
-
 @MainActor
 private final class ImmersiveReview: ObservableObject {
     static let shared = ImmersiveReview()
@@ -134,14 +127,30 @@ private final class ImmersiveReview: ObservableObject {
     }
 }
 
-private struct MonitorArc {
-    let radius: Float
+private struct MonitorGrip: View {
+    let handle: ArcPaneAdjustment.Handle
+    let pointsPerMeter: CGFloat
+    @Binding var adjustment: ArcPaneAdjustment
+    @GestureState private var dragging = false
+    @State private var origin: ArcPaneAdjustment?
 
-    func placement(at distance: Float, height: Float) -> (position: SIMD3<Float>, yaw: Float) {
-        let angle = radius >= 6 ? 0 : distance / radius
-        let x = angle == 0 ? distance : radius * sin(angle)
-        let z = -1.55 + radius * (1 - cos(angle))
-        return (SIMD3<Float>(x, height, z), -angle)
+    var body: some View {
+        Image(systemName: handle == .move ? "arrow.up.and.down.and.arrow.left.and.right" : "arrow.up.right.and.arrow.down.left")
+            .foregroundStyle(dragging ? .white : .mint)
+            .frame(width: 60, height: 52)
+            .contentShape(Rectangle())
+            .hoverEffect()
+            .accessibilityLabel(handle == .move ? "Move pane" : "Resize pane")
+            .help(handle == .move ? "Drag to move this pane" : "Drag right or up to enlarge")
+            .gesture(DragGesture(coordinateSpace: .global)
+                .updating($dragging) { _, state, _ in state = true }
+                .onChanged { value in
+                    let start = origin ?? adjustment
+                    if origin == nil { origin = start }
+                    adjustment = start.dragged(handle, dx: value.translation.width / pointsPerMeter,
+                                               dy: -value.translation.height / pointsPerMeter)
+                })
+            .onChange(of: dragging) { _, active in if !active { origin = nil } }
     }
 }
 
@@ -167,82 +176,59 @@ private extension View {
 private struct CurvedMercuryWorkspace: View {
     let layout: SpatialLayout
     @AppStorage("mercury-remote.monitor-radius") private var radius = 2.0
-    @PhysicalMetric(from: .meters) private var panelWidth: CGFloat = 0.74
-    @PhysicalMetric(from: .meters) private var panelHeight: CGFloat = 0.41
+    @PhysicalMetric(from: .meters) private var pointsPerMeter: CGFloat = 1
     @Environment(\.dismissImmersiveSpace) private var dismissSpace
     @Environment(\.openWindow) private var openWindow
     @State private var adjustments: [String: ArcPaneAdjustment] = [:]
     @State private var adjustPanes = false
     @State private var selected = 0
+    @State private var interacting: Int?
+    @State private var attempts: [Int: Int] = [:]
+    @StateObject private var monitor = MonitorDisplay()
     @ObservedObject private var review = ImmersiveReview.shared
-    private let railSegments = 28
 
     var body: some View {
-        let arc = MonitorArc(radius: Float(radius))
-        let paneAdjustments = adjustments
+        let shifts = layout.panes.map { adjustments[$0.pane] ?? ArcPaneAdjustment() }
+        if let arc = MonitorLayout(radius: radius, adjustments: shifts) {
+            workspace(arc)
+        } else {
+            Button("Close invalid workspace") { Task { await dismissSpace() } }
+        }
+    }
+
+    private func workspace(_ arc: MonitorLayout) -> some View {
         let reviewFile = review.file
-        RealityView { content, attachments in
-            content.add(makeRails(arc))
-            placePanes(arc, paneAdjustments, &content, attachments)
+        let projected = monitor.projected
+        let expanded = adjustPanes
+        return RealityView { content, attachments in
+            content.add(monitor.root)
+            place(arc, &content, attachments, projected: projected)
         } update: { content, attachments in
-            placePanes(arc, paneAdjustments, &content, attachments)
-            if let rails = content.entities.first(where: { $0.name == "monitor-rails" }) {
-                positionRails(rails, arc)
-            }
-            if let comparison = attachments.entity(for: "arc-review") {
-                if !content.entities.contains(where: { $0 === comparison }) { content.add(comparison) }
-                comparison.isEnabled = reviewFile != nil
-                comparison.position = SIMD3<Float>(0, 1.9, -1.12)
-            }
+            place(arc, &content, attachments, projected: projected)
         } attachments: {
-            ForEach(layout.panes) { location in
-                Attachment(id: location.pane) {
-                    WorkspaceView(location: location, arcPanel: true)
-                        .frame(width: panelWidth, height: panelHeight)
-                        .immersivePane(cornerRadius: 16)
+            ForEach(layout.panes.indices, id: \.self) { index in
+                Attachment(id: index) {
+                    source(layout.panes[index], index: index, arc: arc)
+                }
+                Attachment(id: "grip-\(index)") {
+                    controls(index, arc: arc)
                 }
             }
             Attachment(id: "arc-controls") {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 12) {
-                        Image(systemName: "macwindow.on.rectangle")
-                            .accessibilityHidden(true)
-                        Text("Monitor radius")
-                        Slider(value: $radius, in: 0.65...6)
-                            .accessibilityLabel("Monitor radius")
-                            .frame(width: 150)
-                        Text(radius >= 6 ? "Flat" : radius.formatted(.number.precision(.fractionLength(2))) + " m")
-                            .monospacedDigit()
-                            .frame(minWidth: 70)
-                        Button(adjustPanes ? "Done" : "Adjust panes") { adjustPanes.toggle() }
-                        Button("Exit curve") { Task { await dismissSpace() } }
-                    }
-                    if adjustPanes {
-                        let pane = layout.panes[selected].pane
-                        Picker("Pane", selection: $selected) {
-                            ForEach(layout.panes.indices, id: \.self) { index in
-                                Text(["Lead", "Review", "Status", "Live feed"][index]).tag(index)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        adjustmentSlider("Left or right", adjustment(pane, \.horizontal), in: -0.5...0.5)
-                        adjustmentSlider("Up or down", adjustment(pane, \.vertical), in: -0.35...0.5)
-                        adjustmentSlider("Closer or farther", adjustment(pane, \.depth), in: -0.5...0.45)
-                        adjustmentSlider("Size", adjustment(pane, \.scale), in: 0.65...1.35)
-                        Button("Reset selected pane") { adjustments.removeValue(forKey: pane) }
-                    }
-                }
-                .padding(14)
-                .glassBackgroundEffect()
+                monitorControls(arc, expanded: expanded)
             }
-            Attachment(id: "arc-review") {
+            Attachment(id: MonitorLayout.reviewIndex) {
                 if let reviewFile {
-                    WorkspaceView(location: reviewFile, arcPanel: true)
-                        .id(reviewFile)
-                        .frame(width: 860, height: 460)
-                        .immersivePane(cornerRadius: 14)
+                    source(reviewFile, index: MonitorLayout.reviewIndex, arc: arc).id(reviewFile)
                 }
             }
+            Attachment(id: "grip-\(MonitorLayout.reviewIndex)") {
+                if reviewFile != nil { controls(MonitorLayout.reviewIndex, arc: arc) }
+            }
+        }
+        .onChange(of: arc, initial: true) { _, value in monitor.arrange(value) }
+        .onChange(of: reviewFile) { _, _ in
+            if interacting == MonitorLayout.reviewIndex { interacting = nil }
         }
         .onAppear {
             review.workspace = layout.panes.first
@@ -260,44 +246,127 @@ private struct CurvedMercuryWorkspace: View {
         }
     }
 
-    private func placePanes(_ arc: MonitorArc, _ paneAdjustments: [String: ArcPaneAdjustment],
-                            _ content: inout RealityViewContent, _ attachments: RealityViewAttachments) {
-        for (index, pane) in layout.panes.enumerated() {
-            guard let entity = attachments.entity(for: pane.pane) else { continue }
-            if !content.entities.contains(where: { $0 === entity }) { content.add(entity) }
-            let offset: Float = index.isMultiple(of: 2) ? -0.42 : 0.42
-            let place = arc.placement(at: offset, height: index < 2 ? 1.52 : 1.02)
-            let shift = paneAdjustments[pane.pane] ?? ArcPaneAdjustment()
-            entity.position = place.position + SIMD3<Float>(Float(shift.horizontal), Float(shift.vertical), Float(shift.depth))
-            entity.orientation = simd_quatf(angle: place.yaw, axis: SIMD3<Float>(0, 1, 0))
-            entity.scale = SIMD3<Float>(repeating: Float(shift.scale))
+    private func source(_ location: PanelLocation, index: Int, arc: MonitorLayout) -> some View {
+        let diff = index == MonitorLayout.reviewIndex
+        let width = diff ? arc.review.rect.width : MonitorLayout.paneWidth
+        let height = diff ? arc.review.rect.height : MonitorLayout.paneHeight
+        let project = !arc.isFlat && interacting != index && monitor.geometryError == nil
+        let mirrored = project && monitor.projected.contains(index)
+        return WorkspaceView(location: location, monitor: project ? monitor : nil,
+                             slot: index, attempt: attempts[index, default: 0])
+            .frame(width: width * pointsPerMeter, height: height * pointsPerMeter)
+            .immersivePane(cornerRadius: 14)
+            .allowsHitTesting(!mirrored)
+            .accessibilityHidden(mirrored)
+    }
+
+    private func controls(_ index: Int, arc: MonitorLayout) -> some View {
+        let diff = index == MonitorLayout.reviewIndex
+        return HStack(spacing: 10) {
+            if !diff { grip(index, handle: .move) }
+            if !arc.isFlat && monitor.geometryError == nil {
+                if let error = monitor.failures[index] {
+                    Button("Retry") { attempts[index, default: 0] += 1 }.help(error)
+                } else {
+                    Button(interacting == index ? "Curve" : "Interact") {
+                        interacting = interacting == index ? nil : index
+                    }
+                }
+            }
+            if diff {
+                Button("Hide diff") { review.file = nil }
+            } else {
+                grip(index, handle: .resize)
+            }
+        }
+        .padding(.horizontal, 6)
+        .background(Color(red: 0.065, green: 0.115, blue: 0.12), in: Capsule())
+    }
+
+    private func monitorControls(_ arc: MonitorLayout, expanded: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let message = monitor.geometryError { Text(message) }
+            HStack(spacing: 12) {
+                Image(systemName: "macwindow.on.rectangle").accessibilityHidden(true)
+                Text("Monitor radius")
+                Slider(value: $radius, in: 0.65...MonitorLayout.flat)
+                    .accessibilityLabel("Monitor radius")
+                    .frame(width: 150)
+                Text(arc.isFlat ? "Flat" : arc.radius.formatted(.number.precision(.fractionLength(2))) + " m")
+                    .monospacedDigit()
+                    .frame(minWidth: 70)
+                Button(expanded ? "Done" : "Adjust panes") { adjustPanes.toggle() }
+                Button("Exit curve") { Task { await dismissSpace() } }
+            }
+            if expanded {
+                let pane = layout.panes[selected].pane
+                Picker("Pane", selection: $selected) {
+                    ForEach(layout.panes.indices, id: \.self) { index in
+                        Text(["Lead", "Review", "Status", "Live feed"][index]).tag(index)
+                    }
+                }
+                .pickerStyle(.segmented)
+                adjustmentSlider("Left or right", adjustment(pane, \.horizontal), in: -0.5...0.5)
+                adjustmentSlider("Up or down", adjustment(pane, \.vertical), in: -0.35...0.35)
+                adjustmentSlider("Closer or farther", adjustment(pane, \.depth), in: -0.5...0.45)
+                adjustmentSlider("Size", adjustment(pane, \.scale), in: 0.65...1.35)
+                HStack {
+                    Button("Reset selected pane") { adjustments.removeValue(forKey: pane) }
+                    Button("Reset all panes") { adjustments.removeAll() }
+                }
+            }
+        }
+        .padding(14)
+        .glassBackgroundEffect()
+    }
+
+    private func grip(_ index: Int, handle: ArcPaneAdjustment.Handle) -> some View {
+        let key = layout.panes[index].pane
+        return MonitorGrip(handle: handle, pointsPerMeter: pointsPerMeter,
+                           adjustment: Binding(get: { adjustments[key] ?? ArcPaneAdjustment() },
+                                               set: { adjustments[key] = $0; selected = index }))
+    }
+
+    private func place(_ arc: MonitorLayout, _ content: inout RealityViewContent,
+                       _ attachments: RealityViewAttachments, projected: Set<Int>) {
+        func attach(_ entity: Entity) {
+            if entity.parent == nil && !content.entities.contains(where: { $0 === entity }) { content.add(entity) }
         }
         if let controls = attachments.entity(for: "arc-controls") {
-            if !content.entities.contains(where: { $0 === controls }) { content.add(controls) }
-            controls.position = SIMD3<Float>(0, adjustPanes ? 0.48 : 0.68, -1.26)
+            attach(controls)
+            controls.position = SIMD3(Float(arc.frame.midX), Float(arc.frame.minY - (adjustPanes ? 0.24 : 0.10)), -1.26)
         }
-    }
-
-    private func makeRails(_ arc: MonitorArc) -> Entity {
-        let rails = Entity()
-        rails.name = "monitor-rails"
-        let mesh = MeshResource.generateBox(size: 1)
-        let light = UnlitMaterial(color: UIColor(red: 0.18, green: 0.66, blue: 0.55, alpha: 1))
-        for _ in 0..<(railSegments * 2) {
-            rails.addChild(ModelEntity(mesh: mesh, materials: [light]))
-        }
-        positionRails(rails, arc)
-        return rails
-    }
-
-    private func positionRails(_ rails: Entity, _ arc: MonitorArc) {
-        let step = 1.68 / Float(railSegments)
-        for (index, segment) in rails.children.enumerated() {
-            let offset = -0.84 + (Float(index % railSegments) + 0.5) * step
-            let place = arc.placement(at: offset, height: index < railSegments ? 1.77 : 0.78)
-            segment.position = place.position
-            segment.orientation = simd_quatf(angle: place.yaw, axis: SIMD3<Float>(0, 1, 0))
-            segment.scale = SIMD3<Float>(step * 1.02, 0.003, 0.006)
+        let indices = Array(arc.panes.indices) + [MonitorLayout.reviewIndex]
+        for index in indices {
+            let diff = index == MonitorLayout.reviewIndex
+            let panel = diff ? arc.review : arc.panes[index]
+            let visible = !diff || review.file != nil
+            let chord = arc.chord(panel)
+            let rotation = simd_quatf(angle: chord.yaw, axis: SIMD3<Float>(0, 1, 0))
+            if let source = attachments.entity(for: index) {
+                attach(source)
+                source.isEnabled = visible
+                source.orientation = rotation
+                let mirrored = projected.contains(index) && !arc.isFlat && monitor.geometryError == nil
+                // Keep the same WKWebView mounted and refreshing behind its opaque face.
+                // Its keyboard focus and selection survive changing the radius.
+                if mirrored {
+                    source.scale = SIMD3(repeating: 0.001)
+                    source.position = arc.point(panel.rect.midX, panel.rect.midY, depth: panel.depth - 0.02)
+                } else {
+                    let width = diff ? panel.rect.width : MonitorLayout.paneWidth
+                    let height = diff ? panel.rect.height : MonitorLayout.paneHeight
+                    source.scale = SIMD3(Float(chord.width / width), Float(panel.rect.height / height), 1)
+                    source.position = chord.position
+                }
+            }
+            if let grip = attachments.entity(for: "grip-\(index)") {
+                attach(grip)
+                grip.isEnabled = visible
+                grip.orientation = rotation
+                grip.position = arc.point(panel.rect.midX, panel.rect.maxY + MonitorLayout.gripHeight / 2,
+                                          depth: panel.depth) + rotation.act(SIMD3(0, 0, 0.022))
+            }
         }
     }
 
@@ -371,6 +440,16 @@ private struct WorkspaceView: View {
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.openImmersiveSpace) private var openImmersiveSpace
     private let isOverview: Bool
+    private var monitor: MonitorDisplay?
+    private var slot = 0
+    private var attempt = 0
+
+    init(location: PanelLocation, monitor: MonitorDisplay?, slot: Int, attempt: Int) {
+        self.init(location: location, arcPanel: true)
+        self.monitor = monitor
+        self.slot = slot
+        self.attempt = attempt
+    }
     #endif
 
     init(location: PanelLocation? = nil, controlBar: Bool = false, arcPanel: Bool = false) {
@@ -420,6 +499,9 @@ private struct WorkspaceView: View {
             }
         #endif
         #if os(visionOS)
+            .task(id: monitor == nil ? nil : attempt) {
+                if let monitor { await monitor.mirror(slot, source: bridge.spatialView) }
+            }
             .sheet(isPresented: Binding(get: { bridge.previewURL != nil },
                                         set: { if !$0 { bridge.previewURL = nil } })) {
                 if let file = bridge.previewURL { SpatialAssetPreview(file: file) }
@@ -639,6 +721,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
     var openReview: ((PanelLocation) -> Void)?
     var closeReview: (() -> Void)?
     #if os(visionOS)
+    weak var spatialView: WKWebView?
     var openSpatialWindow: ((String, PanelLocation) -> Void)?
     var hideReviews: (() -> Void)?
     var showArc: ((SpatialLayout) async throws -> Void)?
@@ -765,6 +848,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         view.isOpaque = false
         view.scrollView.bounces = false
         #if os(visionOS)
+        spatialView = view
         view.underPageBackgroundColor = .clear
         view.backgroundColor = .clear
         view.scrollView.backgroundColor = .clear

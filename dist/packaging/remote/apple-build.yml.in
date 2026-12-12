@@ -20,6 +20,12 @@ jobs:
           ref: @SOURCE@
           persist-credentials: false
 
+      - name: Check curved surfaces, drag bounds and frame coverage
+        working-directory: dist/packaging/remote
+        run: |
+          swiftc apple/MonitorGeometry.swift test_monitor.swift -o "$RUNNER_TEMP/test-monitor"
+          "$RUNNER_TEMP/test-monitor"
+
       - name: Verify source and build the universal installer
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
