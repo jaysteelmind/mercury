@@ -789,16 +789,38 @@ class Mercury:
                     pass
         return {"redrawnClients": count}
 
+    def provisional_review(self, session):
+        # A provisional launch can have a live task before it has a registered
+        # Git root. Never let handoff text alone grant access to a checkout.
+        raw = self.tmux("show-options", "-qv", "-t", session["target"], "@mercury-remote-review").strip()
+        if not raw or not session["launch"]:
+            return None
+        try:
+            binding = json.loads(raw)
+        except ValueError:
+            raise RelayError(409, "Invalid session review settings") from None
+        if not isinstance(binding, dict) or binding.get("launch") != session["launch"]:
+            return None
+        if (not all(isinstance(binding.get(key), str) and binding[key]
+                    for key in ("root", "id", "branch", "base", "parent"))
+                or not Path(binding["root"]).is_absolute()
+                or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", binding["base"])):
+            raise RelayError(409, "Incomplete session review settings")
+        return binding
+
     def review_selection(self, session, scope, context=""):
         if scope not in ("", "parent", "task", "branch", "uncommitted"):
             raise RelayError(400, "Choose This task, Whole branch, or Uncommitted")
-        project = self.project_directory(session)
+        collab = self.environment(session["target"], "MERCURY_COLLAB")
+        project = self.project_directory(session, collab)
+        binding = self.provisional_review(session) if collab and project == Path(collab) else None
+        if binding:
+            project = Path(binding["root"])
         task = None
         branch = ""
-        if scope in ("task", "branch", "uncommitted"):
-            collab = self.environment(session["target"], "MERCURY_COLLAB")
+        if binding or scope in ("task", "branch", "uncommitted"):
             workflow = read_team_record(collab, "workflow") or {}
-            candidate = workflow.get("task")
+            candidate = workflow.get("task") or binding
             if isinstance(candidate, dict) and candidate.get("launch") == session["launch"]:
                 fields = {}
                 try:
@@ -818,8 +840,12 @@ class Mercury:
                 except RelayError as error:
                     if error.status != 404:
                         raise
-                if (fields.get("plan_id") or fields.get("task_id")) == candidate.get("id"):
-                    task = {**candidate, "review_base": fields.get("review_base", "")}
+                task_id = fields.get("plan_id") or fields.get("task_id")
+                if task_id and task_id == candidate.get("id"):
+                    recorded = fields.get("review_base", "")
+                    if binding and task_id == binding["id"]:
+                        recorded = binding["base"]
+                    task = {**candidate, "review_base": recorded}
                     worktree = fields.get("working_tree")
                     if worktree:
                         original = GitReview(project)
@@ -832,9 +858,11 @@ class Mercury:
             review = GitReview(project)
         except RelayError as error:
             if error.status in (404, 409):
-                raise RelayError(409, "This session has no Git worktree. Start Mercury from the project you want to compare.") from error
+                raise RelayError(409, "This session has no Git worktree. Register the checkout or configure a session review in the relay setup guide.") from error
             raise
         active = review.git("rev-parse", "--abbrev-ref", "HEAD").decode().strip()
+        if binding and active != binding["branch"]:
+            raise RelayError(409, "The review checkout changed branches. Update the session review settings")
         if task and branch and branch != active:
             raise RelayError(409, "The task worktree changed branches. Refresh Mercury's task handoff before reviewing")
         if scope == "task":
@@ -851,7 +879,7 @@ class Mercury:
                 raise RelayError(409, "The task baseline is no longer an ancestor of this branch. Update review_base after the rebase") from None
             parent = f"Task {task['id']} · {'recorded base' if explicit else 'branch start'} {base[:8]}"
         elif scope == "branch":
-            _, source = review.branch_start(active)
+            source = binding["parent"] if binding else review.branch_start(active)[1]
             try:
                 if not source or source == "HEAD" or source == active:
                     raise RelayError(409, "No recorded parent branch")
@@ -859,6 +887,8 @@ class Mercury:
                 base = review.git("merge-base", review.head, ref).decode().strip()
                 parent = source
             except RelayError:
+                if binding:
+                    raise RelayError(409, "The configured parent branch is unavailable") from None
                 parent, base = review.comparison_base("parent")
         else:
             parent, base = review.comparison_base("parent" if scope == "parent" else "")

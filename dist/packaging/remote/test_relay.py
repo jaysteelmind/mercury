@@ -446,6 +446,56 @@ class RelayTest(unittest.TestCase):
             self.request("changes", session=session, base="task")
         self.assertEqual(wrong.exception.code, 409)
 
+    def test_provisional_review_uses_only_the_bound_launch_and_task(self):
+        name = "mercury-alpha"
+        session = next(s["id"] for s in self.request("sessions")["sessions"] if s["name"] == name)
+        self.tmux("set-environment", "-t", name, "MERCURY_REPO", "")
+        repo = self.root / "actual checkout"
+        repo.mkdir()
+
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(repo), "-c", "user.name=Test",
+                                            "-c", "user.email=test@example.org", *args], text=True).strip()
+
+        git("init", "-qb", "staging")
+        git("commit", "--allow-empty", "-qm", "base")
+        git("switch", "-qc", "shared")
+        (repo / "previous").write_text("older task\n")
+        git("add", "previous")
+        git("commit", "-qm", "previous task")
+        binding = dict(launch="l-test-2026", root=str(repo), id="P-03", branch="shared",
+                       base=git("rev-parse", "HEAD"), parent="staging")
+        (repo / "current").write_text("new task\n")
+        handoff = self.collab / "HANDOFF.md"
+        handoff.write_text(f"task_id: P-03\nworking_tree: {repo}\nbranch: shared (local)\n")
+
+        def bind(**updates):
+            self.tmux("set-option", "-t", name, "@mercury-remote-review", json.dumps({**binding, **updates}))
+
+        def changes(scope):
+            return self.request("changes", session=session, base=scope)
+
+        with self.assertRaises(HTTPError):
+            changes("task")  # Handoff alone cannot select an arbitrary repository.
+        bind(launch="previous")
+        with self.assertRaises(HTTPError):
+            changes("branch")
+        bind()
+        task = changes("task")
+        self.assertEqual([f["path"] for f in task["files"]], ["current"])
+        self.assertEqual(task["project"], str(repo))
+        self.assertIn(binding["base"][:8], task["base"])
+        self.assertEqual({f["path"] for f in changes("branch")["files"]}, {"previous", "current"})
+        self.assertEqual([f["path"] for f in changes("uncommitted")["files"]], ["current"])
+        diff = self.request("changes", session=session, base="task", path="current", context=task["context"])
+        self.assertIn("+new task", diff["diff"])
+        handoff.write_text(handoff.read_text().replace("P-03", "P-04"))
+        with self.assertRaises(HTTPError):
+            changes("task")
+        bind(branch="unrelated")
+        with self.assertRaises(HTTPError):
+            changes("branch")
+
     def test_vscode_compares_committed_and_live_files_with_the_parent_repo(self):
         repo = self.root / "session worktree"
 

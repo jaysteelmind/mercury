@@ -193,3 +193,24 @@ The buttons above the diff choose **This task** (default), **Whole branch**, or 
 A linked task worktree must belong to the session repository and match the recorded task branch. If task metadata or a trustworthy baseline is missing, This task explains why instead of silently showing a different comparison. An older relay must be updated before using these controls.
 
 For an existing/reused branch, record the intended starting commit in the task's handoff as `review_base`. After a rebase that removes the baseline from the branch's ancestry, update that value. A commit baseline cannot distinguish edits already uncommitted before the task started; automatic dirty-worktree snapshots are not implemented. Use a clean task worktree for accurate task isolation.
+
+#### Session review for a provisional project
+
+If Mercury is still using its record folder and the agents are already editing a Git checkout, the host operator can bind Code Changes to that checkout without restarting the agents. In a shell on the host, replace the example values below with the tmux session, the absolute checkout root, the task ID in `HANDOFF.md`, the commit immediately before that task, and the comparison branch.
+
+```sh
+python3 - mercury-example /absolute/path/to/checkout TASK-3 PREVIOUS_COMMIT origin/staging <<'PY'
+import json, subprocess, sys
+session, root, task, base, parent = sys.argv[1:]
+def read(*args):
+    return subprocess.check_output(args, text=True).strip()
+launch = read("tmux", "show-environment", "-t", session, "MERCURY_LAUNCH_ID").split("=", 1)[1]
+git = ["git", "-C", root]
+settings = dict(launch=launch, root=read(*git, "rev-parse", "--show-toplevel"), id=task,
+                branch=read(*git, "branch", "--show-current"), parent=parent,
+                base=read(*git, "rev-parse", "--verify", "--end-of-options", base + "^{commit}"))
+subprocess.run(["tmux", "set-option", "-t", session, "@mercury-remote-review", json.dumps(settings)], check=True)
+PY
+```
+
+Refresh Code Changes. The setting applies to this launch while the project still points at the record folder. Update the task ID and starting commit when the task changes. Remove it with `tmux set-option -u -t mercury-example @mercury-remote-review`. This leaves the agents' project settings and Git files unchanged.
