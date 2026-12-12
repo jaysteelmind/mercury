@@ -1082,7 +1082,77 @@ function makePane(pane) {
   return panel;
 }
 
-function updatePaneMode(view) {
+// Build this index only on a mode switch. A single terminal row may contain
+// many ANSI spans, and the same words can wrap at different places in chat.
+function readingIndex(container) {
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  const parts = [];
+  let text = "", node;
+  const skip = /[^\p{L}\p{N}]+/gu;
+  while ((node = walker.nextNode())) {
+    if (node.parentElement.closest(".message-head, button")) continue;
+    const compact = node.data.replace(skip, "");
+    if (!compact) continue;
+    parts.push({ node, start: text.length });
+    text += compact;
+  }
+  const range = document.createRange();
+  function rect(index) {
+    let lo = 0, hi = parts.length;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (parts[mid].start <= index) lo = mid;
+      else hi = mid;
+    }
+    const { node, start } = parts[lo];
+    let offset = index - start;
+    for (const gap of node.data.matchAll(skip)) {
+      if (gap.index > offset) break;
+      offset += gap[0].length;
+    }
+    range.setStart(node, offset);
+    range.setEnd(node, offset + 1);
+    return range.getBoundingClientRect();
+  }
+  return { text, rect };
+}
+
+function readingAnchor(view) {
+  const source = view.transcript.hidden ? view.screen : view.transcript;
+  const target = source === view.screen ? view.transcript : view.screen;
+  if (!view.usageButton || !view.hasMessages || !source.clientHeight) return;
+  const atEnd = source.scrollHeight - source.clientHeight - source.scrollTop <= 12;
+  const agentScrolled = view.mouseScroll && /(?:jump|back) to bottom/i.test(view.screen.textContent);
+  if (atEnd && !agentScrolled) return { bottom: true };
+
+  const from = readingIndex(source), to = readingIndex(target);
+  if (!from.text || !to.text) return;
+  const top = source.getBoundingClientRect().top;
+  const line = parseFloat(getComputedStyle(source).lineHeight) || 20;
+  // Find the first legible line near the top, even in a long wrapped reply.
+  let lo = 0, hi = from.text.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (from.rect(mid).bottom < top + line * .6) lo = mid + 1;
+    else hi = mid;
+  }
+  // Seek a distinctive passage on either side of a tool log or status line.
+  // Prefer the next passage when the preceding one is already off screen.
+  for (const width of [24, 12]) {
+    for (let distance = 0; distance < 4096; distance += width / 2) {
+      for (const pos of distance ? [lo + distance, lo - distance] : [lo]) {
+        if (pos < 0 || pos + width > from.text.length) continue;
+        const snippet = from.text.slice(pos, pos + width);
+        const match = to.text.indexOf(snippet);
+        if (match < 0 || to.text.indexOf(snippet, match + 1) >= 0) continue;
+        const offset = from.rect(pos).top - top;
+        return { to, match, offset: offset >= -line && offset < source.clientHeight - line ? offset : 4 };
+      }
+    }
+  }
+}
+
+function updatePaneMode(view, anchor) {
   if (view.dashboard && !view.dashboard.root.hidden) {
     view.transcript.hidden = view.screen.hidden = view.keys.hidden = view.composer.hidden =
       view.conversationNotice.hidden = true;
@@ -1105,7 +1175,11 @@ function updatePaneMode(view) {
   view.screen.hidden = !!conversation;
   view.keys.hidden = !!conversation || ((ios() || ipad() || spatial()) && !view.mouseScroll && !view.dashboard);
   if (previous !== next && next.isConnected) {
-    next.scrollTop = view.viewScroll.get(next) ?? next.scrollHeight;
+    if (anchor?.to) {
+      next.scrollTop += anchor.to.rect(anchor.match).top - next.getBoundingClientRect().top - anchor.offset;
+    } else {
+      next.scrollTop = anchor?.bottom ? next.scrollHeight : view.viewScroll.get(next) ?? next.scrollHeight;
+    }
   }
 }
 
@@ -1300,7 +1374,7 @@ function updateMessageEntry(entry, message, role, colors) {
       messageAgent(role, lead, reviewer));
   }
   header.append(messageTime(message.at), messageCopyButton("Copy message", message.text));
-  entry.replaceChildren(header, messageBody(message.text, colors));
+  entry.replaceChildren(header, messageBody(message.text, colors, !isPrompt));
 }
 
 function messageCopyButton(label, text) {
@@ -1321,27 +1395,90 @@ function messageCopyButton(label, text) {
   return copy;
 }
 
-function messageBody(text, colors) {
-  const content = document.createDocumentFragment();
-  const appendText = value => {
-    if (!value) return;
+// Only use Marked's lexer. Agent text, including raw HTML and image tags,
+// never enters an HTML parser or triggers a request to an external resource.
+function messageBody(text, colors, formatted) {
+  const plain = () => {
     const paragraph = create("p");
-    paragraph.append(renderMessage(value, colors));
-    content.append(paragraph);
+    paragraph.append(renderMessage(text, colors));
+    return paragraph;
   };
-  let offset = 0;
-  const fences = /^ {0,3}(`{3,}|~{3,})[^\n]*\n([\s\S]*?)\n {0,3}\1[ \t]*(?:\n|$)/gm;
-  for (const match of text.matchAll(fences)) {
-    appendText(text.slice(offset, match.index));
-    const block = create("div", "message-code");
-    const code = create("pre");
-    code.append(renderMessage(match[2], colors));
-    block.append(code, messageCopyButton("Copy code", match[2]));
-    content.append(block);
-    offset = match.index + match[0].length;
+  if (!formatted || !window.marked) return plain();
+  try {
+    const tokens = window.marked.lexer(text, { gfm: true });
+    return messageTokens(tokens, colors);
+  } catch {
+    return plain();
   }
-  appendText(text.slice(offset));
-  return content;
+}
+
+function messageTokens(tokens, colors, inLink = false) {
+  const fragment = document.createDocumentFragment();
+  for (const token of tokens) {
+    let node;
+    switch (token.type) {
+      case "space": continue;
+      case "hr": case "br": node = create(token.type); break;
+      case "paragraph": node = create("p"); break;
+      case "heading": node = create("h" + token.depth); break;
+      case "strong": case "em": case "del": case "blockquote":
+        node = create(token.type);
+        break;
+      case "codespan":
+        node = create("code", "", token.text);
+        break;
+      case "code": {
+        node = create("div", "message-code");
+        const pre = create("pre");
+        pre.append(renderMessage(token.text, colors));
+        node.append(pre, messageCopyButton("Copy code", token.text));
+        break;
+      }
+      case "list":
+        node = create(token.ordered ? "ol" : "ul");
+        if (token.ordered) node.start = token.start;
+        node.append(messageTokens(token.items, colors));
+        break;
+      case "list_item":
+        node = create("li");
+        if (token.task) node.append(token.checked ? "☑ " : "☐ ");
+        break;
+      case "table": {
+        node = create("div", "message-table");
+        const table = create("table");
+        const head = table.createTHead(), body = table.createTBody();
+        for (const row of [token.header, ...token.rows]) {
+          const header = row === token.header;
+          const tr = (header ? head : body).insertRow();
+          for (const cell of row) {
+            const td = create(header ? "th" : "td");
+            if (header) td.scope = "col";
+            if (cell.align) td.style.textAlign = cell.align;
+            td.append(messageTokens(cell.tokens, colors));
+            tr.append(td);
+          }
+        }
+        node.append(table);
+        break;
+      }
+      case "link": {
+        const link = !inLink && webLink(token.href);
+        if (!link) { fragment.append(token.raw); continue; }
+        link.append(messageTokens(token.tokens, colors, true));
+        fragment.append(link);
+        continue;
+      }
+      case "text":
+        if (token.tokens) fragment.append(messageTokens(token.tokens, colors, inLink));
+        else fragment.append(inLink ? token.text : renderMessage(token.text, colors));
+        continue;
+      case "escape": fragment.append(token.text); continue;
+      default: fragment.append(token.raw); continue;
+    }
+    if (token.tokens) node.append(messageTokens(token.tokens, colors, inLink));
+    fragment.append(node);
+  }
+  return fragment;
 }
 
 function terminalCopyText(text) {
@@ -1448,6 +1585,24 @@ function addStyledText(fragment, text, style, cursor = false) {
   fragment.append(span);
 }
 
+function webLink(address) {
+  let url;
+  try { url = new URL(address); } catch { return null; }
+  if (!["https:", "http:"].includes(url.protocol) || !url.hostname ||
+      url.username || url.password || address.length > 8192) return null;
+  const link = create("a", "output-link");
+  link.href = url.href;
+  link.title = "Open in browser: " + url.href;
+  link.rel = "noopener noreferrer";
+  link.addEventListener("click", event => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.detail > 0 && window.getSelection()?.toString()) return;
+    invoke("openWebLink", { url: link.href }).catch(notice);
+  });
+  return link;
+}
+
 function linkWebAddresses(fragment) {
   // Match after ANSI rendering so a URL split across color spans stays one link.
   // Range extraction preserves the original text, styling, and copy behavior.
@@ -1480,17 +1635,8 @@ function linkWebAddresses(fragment) {
       }
       if (started && match.end <= end) {
         range.setEnd(node, match.end - offset);
-        const link = create("a", "output-link");
-        link.href = match.url;
-        link.title = "Open in browser: " + match.url;
-        link.rel = "noopener noreferrer";
+        const link = webLink(match.url);
         link.append(range.extractContents());
-        link.addEventListener("click", event => {
-          event.preventDefault();
-          event.stopPropagation();
-          if (event.detail > 0 && window.getSelection()?.toString()) return;
-          invoke("openWebLink", { url: link.href }).catch(notice);
-        });
         range.insertNode(link);
         break;
       }
@@ -1927,7 +2073,11 @@ window.mercuryDisplayChanged = settings => {
   const changingMode = display.mode !== settings.mode;
   const changingLayout = ipad() && (display.tabletLayout === "single") !== (settings.tabletLayout === "single");
   const following = [];
-  if (!changingMode) {
+  const anchors = new Map();
+  if (changingMode) {
+    // Measure before switching fonts or hiding any of the source panes.
+    for (const pane of paneNodes.values()) anchors.set(pane, readingAnchor(pane));
+  } else {
     for (const pane of paneNodes.values()) {
       const output = pane.transcript.hidden ? pane.screen : pane.transcript;
       if (output.isConnected && output.scrollHeight - output.scrollTop - output.clientHeight <= 12) {
@@ -1944,7 +2094,7 @@ window.mercuryDisplayChanged = settings => {
   else root.style.removeProperty("--chosen-font");
   root.style.setProperty("--pane-size", display.fontSize + "px");
   if (changingMode) {
-    for (const pane of paneNodes.values()) updatePaneMode(pane);
+    for (const pane of paneNodes.values()) updatePaneMode(pane, anchors.get(pane));
   }
   if (changingLayout && metadata) {
     arrangePanes();

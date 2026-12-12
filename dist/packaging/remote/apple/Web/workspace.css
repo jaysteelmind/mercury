@@ -210,7 +210,7 @@ html[data-theme="light"] .pane[data-role="codex"] {
 }
 .message { padding: 10px 0; border-bottom: 1px solid var(--line); }
 .message-head { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: .6em; }
-.message strong { font-size: .8em; color: var(--mint); }
+.message-head strong { font-size: .8em; color: var(--mint); }
 .message strong.message-lead { color: var(--green); }
 .message strong.message-reviewer { color: var(--amber); }
 .message-route { display: inline-flex; align-items: baseline; gap: .45em; color: var(--muted); }
@@ -224,6 +224,32 @@ html[data-theme="light"] .pane[data-role="codex"] {
 .message:is(.reply, .peer) { text-align: left; }
 .message.prompt .message-head { justify-content: flex-end; }
 .message p { white-space: pre-wrap; margin: 3px 0 0; }
+.message p + p { margin-top: .65em; }
+.message :is(h1, h2, h3, h4, h5, h6) {
+  margin: 1em 0 .35em; font-size: 1.04em; line-height: 1.35; font-weight: 700;
+}
+.message h1 { font-size: 1.22em; }
+.message h2 { font-size: 1.13em; }
+.message-head + :is(h1, h2, h3, h4, h5, h6) { margin-top: .25em; }
+.message :is(ul, ol) { padding-inline-start: 1.55em; margin-block: .4em; }
+.message li + li { margin-top: .22em; }
+.message li > :is(ul, ol) { margin-block: .2em; }
+.message li::marker { color: var(--muted); }
+.message code {
+  color: var(--diff-hunk-text); font: inherit; font-family: var(--chosen-font, var(--monospace-font));
+}
+.message blockquote { margin: .5em 0; padding-left: .8em; border-left: 3px solid var(--accent-line); }
+.message hr { border: none; border-top: 1px solid var(--line); }
+.message-table { max-width: 100%; overflow-x: auto; margin-block: .7em; border: 1px solid var(--bright-line); border-radius: 7px; }
+.message-table table { width: 100%; border-spacing: 0; font: inherit; text-align: left; }
+.message-table :is(th, td) {
+  padding: .45em .7em; vertical-align: top; min-width: 7em; overflow-wrap: break-word;
+  border-inline-end: 1px solid var(--line); border-bottom: 1px solid var(--line);
+}
+.message-table :is(th, td):last-child { border-inline-end: none; }
+.message-table tbody tr:last-child td { border-bottom: none; }
+.message-table th { background: var(--raised); }
+.message-table tbody tr:nth-child(even) { background: var(--surface); }
 .message-code {
   display: flex; align-items: flex-start; gap: 8px; margin-block: 6px; padding: 6px 7px 6px 10px;
   border: 1px solid var(--line); border-radius: 6px; background: var(--surface);

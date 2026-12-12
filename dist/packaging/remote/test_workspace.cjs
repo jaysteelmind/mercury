@@ -34,7 +34,7 @@ const { webkit } = require(process.argv[2] || "playwright");
           calls.push(request);
           switch (request.action) {
             case "workspaceSettings": return {display, cutoffControls: true, reviewWindow: true,
-              appInfo: {version: "0.3.21", build: "47"},
+              appInfo: {version: "0.3.22", build: "48"},
               immersiveWorkspace: platform === "vision", immersiveAutoLaunch: false};
             case "hosts": return [{address: host}];
             case "sessions": return {sessions: [{id: session, name: "Example"}]};
@@ -42,10 +42,11 @@ const { webkit } = require(process.argv[2] || "playwright");
               panes: ["claude-code", "codex", "mercury-panel", "mercury-live"].map((role, index) => ({
                 id: "%" + index, role, status: "Running", top: index < 2 ? 0 : 20, left: index % 2 * 60,
                 dead: false, height: 20, width: 60, mouseScroll: index === 0 && !!window.fullscreen,
-                screen: index === 0 && window.historyScreen || message.replace("example.org/path", "exa\x1b[32mmple.org/path\x1b[0m"), reflow: true,
+                screen: window.sample?.[index]?.terminal || index === 0 && window.historyScreen ||
+                  message.replace("example.org/path", "exa\x1b[32mmple.org/path\x1b[0m"), reflow: true,
                 usageWindowSeconds: window.legacyHost ? undefined : 21600,
                 usage: index < 2 ? {total: 12345, cached: 10000, perMinute: 100} : undefined,
-                messages: index < 2 ? [{id: "reply-" + index, direction: "reply", text: message,
+                messages: index < 2 ? [{id: "reply-" + index, direction: "reply", text: window.sample?.[index]?.chat || message,
                   lead: "claude-code", reviewer: "codex", at: 1700000000}] : undefined,
               }))};
             case "fonts": return ["monospace"];
@@ -96,12 +97,13 @@ const { webkit } = require(process.argv[2] || "playwright");
       await page.locator("#session-picker summary").click();
       await page.getByRole("button", {name: "Help & version", exact: true}).click();
       assert.ok(await page.locator("#help-dialog").isVisible());
-      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.21 (build 47)");
-      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.21");
+      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.22 (build 48)");
+      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.22");
       assert.ok(await page.locator("#help-version-message").isHidden());
       await page.getByRole("button", {name: "Close Help", exact: true}).click();
       const lead = page.locator('[data-pane="%0"]');
-      assert.equal(await lead.locator(".transcript .message p").first().textContent(), await page.evaluate(() => expectedMessage));
+      assert.equal(await lead.locator(".transcript .message p").first().textContent(),
+        await page.evaluate(() => expectedMessage.replace("[PR](https://github.com/example/project/pull/12)", "PR")));
       await lead.getByRole("button", {name: "Copy message", exact: true}).first().click();
       assert.equal(await page.evaluate(() => calls.filter(c => c.action === "copyText").at(-1).text), await page.evaluate(() => expectedMessage));
       const expectedURLs = ["https://example.org/path?q=one&next=two#section",
@@ -181,6 +183,8 @@ const { webkit } = require(process.argv[2] || "playwright");
       await lead.locator(".terminal a").first().press("Enter");
       assert.equal(await page.evaluate(() => calls.filter(c => c.action === "input").length), inputsBeforeLink);
       assert.equal(await page.evaluate(() => calls.filter(c => c.action === "openWebLink").at(-1).url), expectedURLs[0]);
+
+      await checkReadingPosition(page, lead);
 
       // Fullscreen history lives inside the agent, beyond the local scrollbar.
       await page.evaluate(() => {
@@ -292,3 +296,63 @@ const { webkit } = require(process.argv[2] || "playwright");
     }
   } finally { await browser.close(); }
 })().catch(error => {console.error(error); process.exitCode = 1;});
+
+async function checkReadingPosition(page, lead) {
+  const received = await page.evaluate(() => {
+    const rows = Array.from({length: 52}, (_, i) =>
+      "Checkpoint " + i + " contains the remaining results for worker " + i + ".");
+    const chat = [
+      "## How P-03 does it", "", "- **Slots** use `create_task`", "  - Each worker has a queue.",
+      "", "| | Production | P-03 |", "|---|---|---|", "| In flight | One | Forty |",
+      "", "```sh", "echo '  a  b  '", "```", "",
+      "[unsafe](javascript:alert(1)) <img src=x onerror=alert(1)>",
+      "", ...rows.map(row => "- **" + row + "**")
+    ].join("\n");
+    const terminal = rows.map((row, i) => "tool run " + i + "\n" +
+      "  - \x1b[1m" + row.replace("remaining", "remaining\n    ") + "\x1b[0m").join("\n");
+    window.sample = [{chat, terminal}, {chat, terminal}];
+    return calls.filter(c => c.action === "input").length;
+  });
+  const chat = lead.locator(".transcript");
+  const screen = lead.locator(".terminal");
+  await screen.getByText("Checkpoint 17", {exact: false}).first().waitFor();
+  assert.equal(await chat.locator("h2").textContent(), "How P-03 does it");
+  assert.equal(await chat.locator("li li").textContent(), "Each worker has a queue.");
+  assert.equal(await chat.locator("li code").textContent(), "create_task");
+  assert.equal(await chat.locator("th").count(), 3);
+  assert.equal(await chat.locator("tbody td").last().textContent(), "Forty");
+  assert.equal(await chat.locator("a, img, script").count(), 0);
+  const place = (output, phrase, move) => output.evaluate((pane, {phrase, move}) => {
+    const walker = document.createTreeWalker(pane, NodeFilter.SHOW_TEXT);
+    for (let node; (node = walker.nextNode());) {
+      const index = node.data.indexOf(phrase);
+      if (index < 0) continue;
+      const range = new Range();
+      range.setStart(node, index);
+      range.setEnd(node, index + 1);
+      const offset = () => range.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+      if (move) pane.scrollTop += offset() - 5;
+      return Math.round(offset());
+    }
+    throw Error("Missing phrase " + phrase);
+  }, {phrase, move});
+  // A tool line has no chat equivalent. Align the closest shared sentence.
+  await place(screen, "tool run 17", true);
+  const prior = await place(screen, "Checkpoint 17");
+  await page.getByRole("button", {name: "Conversation", exact: true}).click();
+  await chat.waitFor();
+  const now = await place(chat, "Checkpoint 17");
+  assert.ok(Math.abs(now - prior) <= 25, "terminal → conversation " + prior + " → " + now);
+  await place(chat, "Checkpoint 32", true);
+  await page.getByRole("button", {name: "Terminal", exact: true}).click();
+  await screen.waitFor();
+  const back = await place(screen, "Checkpoint 32");
+  assert.ok(Math.abs(back - 5) <= 24, "conversation → terminal " + back);
+  assert.equal(await page.evaluate(() => calls.filter(c => c.action === "input").length), received);
+  await page.getByRole("button", {name: "Conversation", exact: true}).click();
+  await chat.getByRole("button", {name: "Copy code", exact: true}).click();
+  assert.equal(await page.evaluate(() => calls.filter(c => c.action === "copyText").at(-1).text), "echo '  a  b  '");
+  await page.evaluate(() => { window.sample = null; });
+  await chat.locator("h2").waitFor({state: "detached"});
+  await page.getByRole("button", {name: "Terminal", exact: true}).click();
+}

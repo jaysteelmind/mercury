@@ -38,6 +38,7 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")" = @BUILD@
           codesign --verify --deep --strict "$app"
           test -s "$app/Contents/Resources/Web/index.html"
+          test -s "$app/Contents/Resources/Web/vendor/marked.umd.js"
           cd package-output
           shasum -a 256 MercuryRemote-@VERSION@-unsigned.pkg > SHA256SUMS.txt
 
