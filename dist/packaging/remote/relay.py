@@ -5,6 +5,7 @@ import argparse
 import difflib
 import fcntl
 import hashlib
+import heapq
 import hmac
 import json
 import os
@@ -43,6 +44,7 @@ KEYS = {
     *(f"C-{letter}" for letter in "abcdefghijklmnopqrstuvwxyz"),
 }
 MAX_FILE = 16 * 1024 * 1024
+MAX_DOWNLOAD = 64 * 1024 * 1024
 MAX_DIFF = 256 * 1024
 MAX_REVIEW_SOURCE = 1024 * 1024
 
@@ -994,6 +996,52 @@ class Mercury:
                 roots.insert(0, artifacts)
         return {hashlib.sha256(os.fsencode(root)).hexdigest()[:24]: root for root in roots}
 
+    def document_review(self, session, scope):
+        if scope not in ("task", "session", "project"):
+            raise RelayError(400, "Choose This task, This session, or Project")
+        review, label, base, _ = self.review_selection(session, "task" if scope == "task" else "uncommitted")
+        return review, label, base
+
+    def documents(self, session, scope, kind):
+        if kind and kind not in DOCUMENT_TYPES and kind != "other":
+            raise RelayError(400, "Unknown document type")
+        roots = self.asset_roots(session)
+        since = int(session["created"]) if scope == "session" else 0
+        notice = ""
+        task = None
+        if scope == "task":
+            collab = self.environment(session["target"], "MERCURY_COLLAB")
+            task = task_assets(read_team_record(collab, "workflow"), session, collab)
+        sources = [shared_documents(roots, task)]
+        try:
+            review, label, base = self.document_review(session, scope)
+            names = review.changes(base) if scope == "task" else review.document_paths()
+            sources.append(project_documents(review, roots, names, task))
+            if scope == "task":
+                notice = label
+        except RelayError as error:
+            if error.status != 409:
+                raise
+            reason = str(error).replace("Choose Whole branch or Uncommitted", "Choose This session or Project")
+            notice = reason.rstrip(".") + ". Showing shared files only."
+        # Rank only matching entries so a large folder cannot displace newer matching files.
+        matches = (entry for source in sources for entry in source
+                   if entry["modified"] >= since and (not kind or entry["kind"] == kind))
+        newest = heapq.nsmallest(2001, matches, key=lambda entry: (-entry["modified"], entry["path"]))
+        return {"entries": newest[:2000], "truncated": len(newest) > 2000, "scope": scope, "notice": notice}
+
+    def read_document(self, session, path, scope, download):
+        parts = components(path)
+        roots = self.asset_roots(session)
+        if parts and parts[0].startswith("project-"):
+            review, _, _ = self.document_review(session, scope)
+            relative = "/".join(parts[1:])
+            if (parts[0] != project_key(review.root) or not document_kind(relative)
+                    or relative not in review.document_paths(relative)):
+                raise RelayError(404, "Project document is unavailable")
+            roots = {parts[0]: review.root}
+        return asset_bytes(roots, path, MAX_DOWNLOAD if download else MAX_FILE)
+
 
 def components(path):
     parts = path.split("/") if path else []
@@ -1048,7 +1096,7 @@ def browse(roots, path):
         return {"entries": entries[:2000], "truncated": len(entries) > 2000}
 
 
-def asset_bytes(roots, path):
+def asset_bytes(roots, path, limit=MAX_FILE):
     parts = components(path)
     if len(parts) < 2 or parts[0] not in roots:
         raise RelayError(404, "File is unavailable")
@@ -1056,13 +1104,120 @@ def asset_bytes(roots, path):
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode):
             raise RelayError(404, "File is unavailable")
-        if info.st_size > MAX_FILE:
-            raise RelayError(413, "File exceeds the 16 MB preview limit")
-        with os.fdopen(descriptor, "rb", closefd=False) as file:
-            data = file.read(MAX_FILE + 1)
-        if len(data) > MAX_FILE:
-            raise RelayError(413, "File exceeds the 16 MB preview limit")
-        return data
+        if info.st_size <= limit:
+            with os.fdopen(descriptor, "rb", closefd=False) as file:
+                data = file.read(limit + 1)
+            if len(data) <= limit:
+                return data
+        raise RelayError(413, "File exceeds the 64 MB download limit" if limit == MAX_DOWNLOAD
+                         else "File exceeds the 16 MB preview limit. Use Download instead.")
+
+
+DOCUMENT_TYPES = {
+    "markdown": ("md", "mdx", "markdown", "mdown"),
+    "pdf": ("pdf",),
+    "image": ("png", "jpg", "jpeg", "gif", "webp", "heic", "tif", "tiff", "bmp", "svg"),
+    "office": ("doc", "docx", "ppt", "pptx", "xls", "xlsx", "odt", "ods", "odp", "pages", "numbers", "key"),
+    "text": ("txt", "rtf", "rst", "tex", "csv", "tsv", "html", "htm", "adoc"),
+}
+DOCUMENT_SUFFIXES = {"." + ext: kind for kind, extensions in DOCUMENT_TYPES.items() for ext in extensions}
+
+
+def is_utf8(name):
+    try:
+        name.decode("utf-8")
+        return True
+    except UnicodeDecodeError:
+        return False
+
+
+def document_kind(name):
+    return DOCUMENT_SUFFIXES.get(Path(name).suffix.lower())
+
+
+def project_key(root):
+    # A separate namespace keeps allowlisted project documents out of the unrestricted folder API.
+    return "project-" + hashlib.sha256(os.fsencode(root)).hexdigest()[:24]
+
+
+def task_assets(workflow, session, collab):
+    """Only associate shared files with a task by a launch-bound ID or explicit delivery evidence."""
+    task = (workflow or {}).get("task")
+    if not isinstance(task, dict) or task.get("launch") != session["launch"] or not task.get("id"):
+        return "", set()
+    delivery = workflow.get("delivery") or {}
+    evidence = delivery.get("evidence") if isinstance(delivery, dict) else None
+    paths = list(evidence.values()) if isinstance(evidence, dict) else []
+    if isinstance(delivery, dict):
+        paths.append(delivery.get("artifact"))
+    return task["id"], {Path(collab) / name for name in paths if isinstance(name, str)}
+
+
+def included_shared_file(task, root, relative):
+    if task is None:
+        return True
+    task_id, evidence = task
+    return bool(task_id) and (root / relative in evidence or task_id in relative.parts or task_id == relative.stem)
+
+
+def document_entry(key, root, relative, info):
+    return {"name": relative.name, "path": f"{key}/{relative}",
+            "folder": str(Path(root.name) / relative.parent), "modified": info.st_mtime,
+            "size": info.st_size, "kind": document_kind(relative) or "other", "directory": False}
+
+
+def shared_documents(roots, task):
+    """Walk configured exports only, with the same no-follow opens and depth limit as previews."""
+    def walk(key, root, parts):
+        with open_asset(root, parts, True) as fd, os.scandir(fd) as entries:
+            for entry in entries:
+                if entry.name.startswith("."):
+                    continue
+                try:
+                    entry.name.encode("utf-8")
+                    info = entry.stat(follow_symlinks=False)
+                    relative = Path(*parts, entry.name)
+                    if stat.S_ISDIR(info.st_mode) and len(parts) < 30 and root / relative not in roots.values():
+                        yield from walk(key, root, relative.parts)
+                    elif stat.S_ISREG(info.st_mode) and included_shared_file(task, root, relative):
+                        yield document_entry(key, root, relative, info)
+                except (FileNotFoundError, PermissionError, UnicodeEncodeError):
+                    continue  # Rotated files and names the JSON API cannot represent.
+                except RelayError as error:
+                    if error.status != 404:
+                        raise
+                    # A child directory disappeared or was replaced by a link.
+    for key, root in roots.items():
+        yield from walk(key, root, ())
+
+
+def project_documents(review, shared, names, task):
+    """Use one Git listing per worktree. Only stat candidate document paths, never their contents.
+    For n names and k <= 2001 displayed rows, selection is O(n log k) with O(k) ranked rows
+    plus Git's listing. Test that the newest results survive truncation regardless of directory order.
+    """
+    key = project_key(review.root)
+    nested = set(shared.values())
+    for name in names:
+        if not document_kind(name):
+            continue
+        relative = Path(name)
+        parts = relative.parts
+        if relative.is_absolute() or len(parts) > 31 or any(p.startswith(".") for p in parts):
+            continue
+        full = review.root / relative
+        export = next((parent for parent in full.parents if parent in nested), None)
+        if export and included_shared_file(task, export, full.relative_to(export)):
+            continue
+        try:
+            with open_asset(review.root, parts, False) as fd:
+                info = os.fstat(fd)
+                if stat.S_ISREG(info.st_mode):
+                    yield document_entry(key, review.root, relative, info)
+        except RelayError as error:
+            if error.status != 404:
+                raise
+            # Deleted files and symlinks have no readable document in this worktree.
 
 
 class GitReview:
@@ -1109,6 +1264,11 @@ class GitReview:
             if message.startswith("branch: Created from "):
                 return commit, message.removeprefix("branch: Created from ")
         return None, None
+
+    def document_paths(self, path=None):
+        arguments = ("--", path) if path else ()
+        data = self.git("ls-files", "-z", "--cached", "--others", "--exclude-standard", *arguments)
+        return (os.fsdecode(name) for name in data.split(b"\0") if name and is_utf8(name))
 
     def changes(self, base=None):
         tracked = self.git("diff", *self.diff_flags, "--name-status", "-z", base or self.head, "--")
@@ -1378,13 +1538,16 @@ class Handler(BaseHTTPRequestHandler):
             elif route == ("POST", "/v1/sync"):
                 self.send_json(200, relay.sync(session))
             elif route == ("GET", "/v1/assets"):
-                self.send_json(200, browse(relay.asset_roots(session), value("path")))
+                if value("scope"):
+                    self.send_json(200, relay.documents(session, value("scope"), value("kind")))
+                else:
+                    self.send_json(200, browse(relay.asset_roots(session), value("path")))
             elif route == ("GET", "/v1/changes"):
                 self.send_json(200, relay.inspect_changes(session, value("path"), value("base"), value("context")))
             elif route == ("POST", "/v1/review"):
                 self.send_json(200, relay.prepare_review(session, value("path"), value("base") or "parent", value("context")))
             else:
-                self.send_data(200, asset_bytes(relay.asset_roots(session), value("path")),
+                self.send_data(200, relay.read_document(session, value("path"), value("scope"), value("download") == "1"),
                                "application/octet-stream")
         except RelayError as error:
             self.send_json(error.status, {"error": str(error)})

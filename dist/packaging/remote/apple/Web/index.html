@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="mercury-remote-interface" content="0.3.25">
+  <meta name="mercury-remote-interface" content="0.3.26">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
   <title>Mercury Remote</title>
   <link rel="stylesheet" href="workspace.css">
@@ -28,7 +28,7 @@
     <div class="top-actions">
       <button id="font-toggle" type="button" class="button" title="Display settings" aria-label="Display settings"><span data-icon="font"></span><span>Display</span></button>
       <button id="open-review" type="button" class="button" title="Code changes" aria-label="Code Changes" hidden><span data-icon="code"></span><span>Code Changes</span></button>
-      <button id="assets-toggle" type="button" class="button" aria-expanded="false" title="Session assets"><span data-icon="folder"></span><span>Assets</span></button>
+      <button id="assets-toggle" type="button" class="button" aria-expanded="false" aria-label="Assets" title="Session assets"><span data-icon="folder"></span><span>Assets</span></button>
       <button id="hosts-toggle" type="button" class="button accent" title="Manage Mercury hosts"><span data-icon="server"></span><span>Hosts</span></button>
     </div>
   </header>
@@ -65,12 +65,37 @@
             <button type="button" id="assets-refresh" class="icon-button" title="Refresh assets" aria-label="Refresh assets"><span data-icon="refresh"></span></button>
             <button type="button" id="assets-close" class="icon-button" title="Close assets" aria-label="Close assets"><span data-icon="close"></span></button>
           </div>
-          <div id="asset-path" class="asset-path"></div>
+          <div id="asset-scopes" class="mode-toggle" role="group" aria-label="Assets to display">
+            <button class="button" type="button" data-assets="task" aria-pressed="false">This task</button>
+            <button class="button" type="button" data-assets="session" aria-pressed="true">This session</button>
+            <button class="button" type="button" data-assets="project" aria-pressed="false">Project</button>
+          </div>
+          <div class="asset-tools">
+            <select id="asset-kind" aria-label="File type">
+              <option value="">All types</option><option value="markdown">Markdown</option>
+              <option value="pdf">PDF</option><option value="image">Images</option>
+              <option value="office">Office</option><option value="text">Text &amp; data</option>
+              <option value="other">Other</option>
+            </select>
+            <button id="asset-folders" class="button" type="button" aria-pressed="false"><span data-icon="folder"></span>Shared folders</button>
+          </div>
+          <p id="asset-hint" class="asset-hint"></p>
+          <div id="asset-path" class="asset-path" hidden></div>
+          <p id="asset-status" class="asset-hint" role="status" hidden></p>
           <div id="asset-list" class="asset-list"></div>
         </aside>
       </div>
       <p id="notice" class="notice" role="status" hidden></p>
     </section>
+    <dialog id="asset-reader" aria-labelledby="asset-reader-name">
+      <div class="dialog-head">
+        <h1 id="asset-reader-name"></h1>
+        <button id="asset-save" class="button" type="button"><span data-icon="download"></span>Download</button>
+        <button id="asset-dismiss" class="icon-button" type="button" aria-label="Close document"><span data-icon="close"></span></button>
+      </div>
+      <p id="asset-reader-status" class="asset-hint" role="status" hidden></p>
+      <article id="asset-document" class="message"></article>
+    </dialog>
     <section id="review" aria-label="Code Review" hidden>
       <header class="review-head">
         <div><h1>Code Changes</h1><p id="review-session"></p></div>

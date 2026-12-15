@@ -5,6 +5,7 @@ if (["ios", "ipad", "vision"].includes(window.mercuryPlatform)) {
 }
 
 const paths = {
+  download: "M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4",
   server: "M4 5h16v6H4zM4 13h16v6H4zM7 8h1m-1 8h1m5-8h4m-4 8h4",
   terminal: "M3 5h18v14H3zM7 9l3 3-3 3m6 0h4",
   conversation: "M4 5h16v12H10l-4 3v-3H4zM8 9h8m-8 4h5",
@@ -80,6 +81,7 @@ const hostState = new Map();
 const paneNodes = new Map();
 const preferences = new Map();
 let selected, activePane, metadata, layoutSignature, assetPath = "", assetsOpen = false;
+let assetScope = "session";
 let teamSave, savedTeam;
 let detachedPanel, reviewLocation, controlLocation;
 let preferredSessionKey;
@@ -267,6 +269,9 @@ function selectSession(session) {
   notice(null);
   el("sync-live").hidden = !session;
   assetPath = "";
+  assetScope = "session";
+  el("asset-reader").close();
+  el("asset-kind").value = "";
   if (session) {
     el("project").textContent = session.project || session.name;
     el("host").textContent = new URL(session.host).host;
@@ -1810,54 +1815,131 @@ el("input-stop").onclick = async () => {
   } catch (error) { reportInputError(error); }
 };
 
+const assetHints = {
+  task: "Changes since the task baseline and shared files linked to this task.",
+  session: "Files modified since this session started, including changes by others.",
+  project: "Project documents and shared files, including older files.",
+};
+const assetDate = new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "short" });
+const assetAmount = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 function setAssets(open) {
   assetsOpen = open;
   el("assets").hidden = !open;
   el("assets-toggle").setAttribute("aria-expanded", String(open));
-  if (open) loadAssets();
+  if (open) {
+    const floating = controlLocation || document.documentElement.hasAttribute("data-immersive-active");
+    (floating ? el("workspace") : document.querySelector(".work-area")).append(el("assets"));
+    loadAssets();
+  } else {
+    fileTicket++;
+    el("asset-reader").close();
+    el("asset-list").replaceChildren();
+  }
 }
-async function loadAssets(path = assetPath) {
-  if (!selected) return;
-  const session = selected, ticket = ++fileTicket;
-  assetPath = path;
-  const breadcrumb = el("asset-path"), list = el("asset-list");
-  breadcrumb.replaceChildren(button("Assets", "folder", () => loadAssets("")));
+function chooseAssets(scope) {
+  assetScope = scope;
+  loadAssets("");
+}
+function assetControls(path) {
+  for (const node of document.querySelectorAll("[data-assets]")) {
+    node.setAttribute("aria-pressed", String(node.dataset.assets === assetScope));
+  }
+  el("asset-folders").setAttribute("aria-pressed", String(!assetScope));
+  el("asset-kind").hidden = !assetScope;
+  el("asset-hint").textContent = assetHints[assetScope] || "Browse the folders shared by this host.";
+  const breadcrumb = el("asset-path");
+  breadcrumb.hidden = !!assetScope;
+  breadcrumb.replaceChildren(button("Shared folders root", "folder", () => loadAssets("")));
   if (path) {
     const index = path.lastIndexOf("/");
     breadcrumb.append(button("Up one folder", "arrow", () => loadAssets(index < 0 ? "" : path.slice(0, index))));
     if (index >= 0) breadcrumb.append(create("span", "", path.slice(index + 1)));
   }
-  list.replaceChildren(create("p", "", "Loading…"));
+}
+async function openAsset(item, action, source, status = "asset-status") {
+  const session = selected, ticket = fileTicket;
+  source.disabled = true;
+  displayError(status, null);
   try {
-    const response = await invoke("assets", { host: session.host, session: session.id, path });
+    const result = await invoke(action, { host: session.host, session: session.id, scope: assetScope, path: item.path });
+    if (ticket !== fileTicket || selected !== session || typeof result?.markdown !== "string") return;
+    el("asset-reader-name").textContent = item.name;
+    const documentView = el("asset-document");
+    documentView.replaceChildren(messageBody(result.markdown, new Map(), true));
+    displayError("asset-reader-status", null);
+    const save = el("asset-save");
+    save.onclick = () => openAsset(item, "download", save, "asset-reader-status");
+    el("asset-reader").showModal();
+    documentView.scrollTop = 0;
+  } catch (error) {
+    if (ticket === fileTicket && selected === session) displayError(status, error);
+  } finally {
+    source.disabled = false;
+  }
+}
+function assetRow(item) {
+  const row = create("div", "asset-row");
+  const open = button(item.name, item.directory ? "folder" : "file", () => {
+    if (item.directory) loadAssets(item.path);
+    else openAsset(item, "preview", open);
+  }, "asset-item");
+  const label = create("span", "asset-label");
+  label.append(create("strong", "", item.name));
+  const details = [];
+  if (item.modified != null) details.push(assetDate.format(item.modified * 1000));
+  if (item.size != null) {
+    const unit = item.size < 1024 ? 0 : item.size < 1048576 ? 1 : 2;
+    details.push(assetAmount.format(item.size / 1024 ** unit) + [" B", " KB", " MB"][unit]);
+  }
+  if (item.folder) details.push(item.folder);
+  if (details.length) label.append(create("small", "", details.join(" · ")));
+  open.title = [item.name, ...details].join("\n");
+  open.append(label);
+  row.append(open);
+  if (!item.directory) {
+    const save = button("Download " + item.name, "download", () => openAsset(item, "download", save));
+    row.append(save);
+  }
+  return row;
+}
+async function loadAssets(path = assetPath) {
+  if (!selected || !assetsOpen) return;
+  const session = selected, ticket = ++fileTicket;
+  assetPath = path;
+  assetControls(path);
+  displayError("asset-status", null);
+  const list = el("asset-list");
+  list.replaceChildren(create("p", "", "Loading…"));
+  list.scrollTop = 0;
+  try {
+    const options = assetScope ? { scope: assetScope, kind: el("asset-kind").value } : { path };
+    const response = await invoke("assets", { host: session.host, session: session.id, ...options });
     if (ticket !== fileTicket || selected !== session) return;
-    if (!response.entries.length) {
-      list.replaceChildren(create("p", "", path ? "This folder is empty." : "This session has no shared asset folders."));
-      return;
+    if (assetScope && !response.scope) {
+      assetScope = "";
+      assetControls("");
+      displayError("asset-status", "Update this host’s relay for document views. Showing shared folders.");
+    } else if (response.notice) displayError("asset-status", response.notice);
+    const entries = response.entries;
+    if (assetScope && entries.length) {
+      el("asset-hint").textContent += " " + (response.truncated ? "Newest 2,000 shown." : "Newest first.");
     }
-    list.replaceChildren(...response.entries.map(item => {
-      const row = button(item.name, item.directory ? "folder" : "file", async () => {
-        if (item.directory) loadAssets(item.path);
-        else {
-          row.disabled = true;
-          try { await invoke("preview", { host: session.host, session: session.id, path: item.path }); }
-          catch (error) { notice(error); }
-          finally { row.disabled = false; }
-        }
-      }, "asset-item");
-      row.append(create("span", "", item.name));
-      if (item.size !== null && item.size !== undefined) {
-        const amount = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(
-          item.size < 1024 ? item.size : item.size < 1048576 ? item.size / 1024 : item.size / 1048576);
-        row.append(create("small", "", amount + (item.size < 1024 ? " B" : item.size < 1048576 ? " KB" : " MB")));
-      }
-      return row;
-    }));
-    if (response.truncated) list.append(create("p", "", "Showing the first 2,000 items."));
+    list.replaceChildren(...entries.map(assetRow));
+    if (!entries.length) list.append(create("p", "", assetScope ? "No matching files." :
+      path ? "This folder is empty." : "This session has no shared asset folders."));
+    if (!assetScope && response.truncated) list.append(create("p", "", "Showing the first 2,000 items."));
   } catch (error) {
     if (ticket === fileTicket && selected === session) list.replaceChildren(create("p", "", error.message ?? String(error)));
   }
 }
+for (const node of document.querySelectorAll("[data-assets]")) node.onclick = () => chooseAssets(node.dataset.assets);
+el("asset-kind").onchange = () => loadAssets("");
+el("asset-folders").onclick = () => chooseAssets(assetScope ? "" : "session");
+el("asset-dismiss").onclick = () => el("asset-reader").close();
+el("asset-reader").onclose = () => {
+  el("asset-document").replaceChildren();
+  el("asset-save").onclick = null;
+};
 
 function showHosts() {
   if (!el("hosts-dialog").open) el("hosts-dialog").showModal();
@@ -1873,6 +1955,7 @@ el("assets-refresh").onclick = () => loadAssets();
 const sizeSelect = el("font-size");
 for (let size = 10; size <= 36; size++) sizeSelect.add(new Option(String(size)));
 el(ios() ? "assets-toggle" : "font-toggle").before(makeModeControls());
+if (ios()) document.querySelector(".session-bar").append(el("assets-toggle"));
 
 const compactTokens = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
 const exactTokens = new Intl.NumberFormat();
@@ -2237,6 +2320,7 @@ window.mercuryImmersiveChanged = visible => {
   const root = document.documentElement;
   immersiveVisible = visible === true;
   if (root.hasAttribute("data-main-spatial")) root.toggleAttribute("data-immersive-active", immersiveVisible);
+  if (assetsOpen) setAssets(true);
   if (spatial()) {
     el("arc-open").textContent = immersiveVisible ? "Immersive workspace open" : "Enter immersive workspace";
     el("arc-open").disabled = immersiveVisible;

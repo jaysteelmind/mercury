@@ -40,9 +40,24 @@ const { webkit } = require(process.argv[2] || "playwright");
                 pane: {host, session, name: "Example", pane: "%" + location.search.slice(6)}} : {}),
               ...(location.search === "?arc-review" ? {arcPanel: true, review: {host, session, name: "Example"},
                 display: {...display, reviewGlass: true}} : {}),
-              appInfo: {version: "0.3.25", build: "51"},
+              appInfo: {version: "0.3.26", build: "52"},
               immersiveWorkspace: platform === "vision", immersiveAutoLaunch: false};
             case "hosts": return [{address: host}];
+            case "assets": {
+              if (window.oldAssets || !request.scope) return {entries: request.path ? [] :
+                [{name: "artifacts", path: "root", directory: true}]};
+              if (request.scope === "task") return {scope: "task", notice: "Missing task baseline", entries: []};
+              const entries = ["report.md", "figure.pdf"].map((name, i) => ({
+                name, path: "project-abc/docs/" + name, kind: i ? "pdf" : "markdown",
+                folder: "docs", modified: 1700000000 - i, size: 4096,
+              }));
+              return {scope: request.scope, entries: entries.filter(entry => !request.kind || entry.kind === request.kind)};
+            }
+            case "preview": return request.path.endsWith(".md") ?
+              {markdown: "# Report\n\n**Summary**\n\n<img src=x onerror=alert(1)>"} : true;
+            case "download":
+              if (window.denyDownload) throw new Error("Download unavailable");
+              return true;
             case "sessions": return {sessions: [{id: session, name: "Example"}]};
             case "snapshot": return {lead: "claude-code", taskAgent: "claude-code", projectPath: "/project",
               panes: ["claude-code", "codex", "mercury-panel", "mercury-live"].map((role, index) => ({
@@ -108,8 +123,8 @@ const { webkit } = require(process.argv[2] || "playwright");
       await page.locator("#session-picker summary").click();
       await page.getByRole("button", {name: "Help & version", exact: true}).click();
       assert.ok(await page.locator("#help-dialog").isVisible());
-      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.25 (build 51)");
-      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.25");
+      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.26 (build 52)");
+      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.26");
       assert.ok(await page.locator("#help-version-message").isHidden());
       await page.getByRole("button", {name: "Close Help", exact: true}).click();
       const lead = page.locator('[data-pane="%0"]');
@@ -267,6 +282,32 @@ const { webkit } = require(process.argv[2] || "playwright");
       await page.getByRole("button", {name: "Conversation", exact: true}).click();
       await lead.getByLabel("Claude Code conversation", {exact: true}).waitFor();
       assert.ok(await lead.getByLabel("Claude Code terminal", {exact: true}).isHidden());
+      await page.getByRole("button", {name: "Assets", exact: true}).click();
+      const drawer = page.locator("#assets");
+      await drawer.getByRole("button", {name: "report.md", exact: true}).click();
+      assert.equal(await page.locator("#asset-document strong").textContent(), "Summary");
+      assert.equal(await page.locator("#asset-document img").count(), 0);
+      await page.locator("#asset-save").click();
+      await page.waitForFunction(() => calls.some(c => c.action === "download" && c.scope === "session" &&
+        c.path === "project-abc/docs/report.md"));
+      await page.locator("#asset-dismiss").click();
+      await drawer.getByRole("button", {name: "This task", exact: true}).click();
+      await drawer.getByText("Missing task baseline").waitFor();
+      await drawer.getByText("No matching files.").waitFor();
+      await drawer.getByRole("button", {name: "Project", exact: true}).click();
+      await page.getByLabel("File type", {exact: true}).selectOption("pdf");
+      await drawer.getByRole("button", {name: "figure.pdf", exact: true}).click();
+      assert.equal(await drawer.locator(".asset-row").count(), 1);
+      assert.ok(await page.evaluate(() => calls.some(c => c.action === "preview" && c.scope === "project" &&
+        c.path === "project-abc/docs/figure.pdf")));
+      await page.evaluate(() => { window.denyDownload = true; window.oldAssets = true; });
+      await drawer.getByRole("button", {name: "Download figure.pdf"}).click();
+      await drawer.getByText("Download unavailable").waitFor();
+      await page.locator("#assets-refresh").click();
+      await drawer.getByText(/Update this host/).waitFor();
+      await drawer.getByRole("button", {name: "artifacts"}).click();
+      await drawer.getByText("This folder is empty.").waitFor();
+      await page.locator("#assets-close").click();
       await page.getByRole("button", {name: "Code Changes", exact: true}).click();
       const taskScope = page.getByRole("button", {name: "This task", exact: true});
       const branchScope = page.getByRole("button", {name: "Whole branch", exact: true});

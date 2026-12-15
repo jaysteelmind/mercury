@@ -14,7 +14,7 @@ For shared-server Codex, suspending the terminal does **not** suspend the shared
 
 ## Install on a Mac
 
-1. Download the `.pkg` and `SHA256SUMS.txt` from the [Mercury Remote GitHub release](https://github.com/jaysteelmind/mercury/releases/tag/mercury-remote-v0.3.25-build51). Sign in to GitHub with an account that can access this private repository.
+1. Download the `.pkg` and `SHA256SUMS.txt` from the [Mercury Remote GitHub release](https://github.com/jaysteelmind/mercury/releases/tag/mercury-remote-v0.3.26-build52). Sign in to GitHub with an account that can access this private repository.
 2. Put both files in the same folder and run `shasum -a 256 -c SHA256SUMS.txt` there to verify the download.
 3. Open the package to install **Mercury Remote** in **Applications**. The universal package supports Apple silicon and Intel Macs running macOS 13 or later. Xcode is only needed to build it from source.
 4. Connect Tailscale, launch Mercury Remote, and choose **Hosts** to add the relay's Tailscale device name or its full HTTPS Serve address. Use the Tailscale account allowed by the relay. [Install the relay below](#install-the-linux-relay).
@@ -106,7 +106,20 @@ systemctl --user restart mercury-remote.service
 systemctl --user status mercury-remote.service
 ```
 
-The **Assets** drawer shows the session collaboration directory's `artifacts/` subfolder when present. To include an additional output directory, add a flag such as `--assets mercury-example=/absolute/path/to/output` when starting the relay. Repeat the flag for additional directories or sessions. Hidden entries and symlinks are excluded. Files up to 16 MB open using the OS Quick Look preview for supported formats.
+### Find and save documents
+
+Choose **Assets** in the active session. The drawer starts in **This session**. Select a file type to narrow the results, or choose **Refresh assets** after a new report is written. Each view lists the newest 2,000 matches with modification time, size, and folder.
+
+| View | Files shown |
+| --- | --- |
+| **This task** | Documents changed since the verified Code Changes task baseline, including uncommitted work. Shared files qualify when the workflow lists them as delivery evidence or an artifact, or their folder or filename stem matches the task ID. Without a verified baseline, only task-linked shared files appear. |
+| **This session** | Files modified since the running tmux session started. Edits by other people or tools count too. A copied file that retained an older timestamp may only appear in Project. |
+| **Project** | Older and newer supported documents in the connected Git checkout, plus shared files. |
+| **Shared folders** | Browse the collaboration directory’s `artifacts/` folder and any extra exports directly, including files outside Git. This also works with older relays. |
+
+Select a name to preview or use its download icon to save a local copy. UTF-8 Markdown up to 1 MB opens as formatted text. Larger Markdown uses the system preview where supported. PDFs use Quick Look on Mac, iPhone, and iPad, and a PDF viewer on Vision Pro. Preview support for other types varies by device. The relay allows previews up to 16 MB and downloads up to 64 MB.
+
+**Host access.** Update the relay as well as the app to enable the three document views. Existing authorized session users gain read access to recognized Markdown, PDF, image, office, and text documents across the session’s Git worktree, including tracked and non-ignored untracked files. Hidden paths and symlinks are excluded. Project scans skip paths deeper than 31 components. Shared folders include all regular file types regardless of Git rules. To include an additional output directory, add `--assets mercury-example=/absolute/path/to/output` when starting the relay. Repeat for each additional folder or session. Only share directories your relay users may read.
 
 ## Build with Xcode
 

@@ -8,6 +8,7 @@ from http.client import HTTPConnection
 from pathlib import Path
 from datetime import datetime, timezone
 import re
+import relay
 import secrets
 import shlex
 import shutil
@@ -414,6 +415,11 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(task["scope"], "task")
         self.assertEqual(task["project"], str(work))
         self.assertIn(start[:8], task["base"])
+        documents = self.request("assets", session=session, scope="task")
+        self.assertEqual({entry["name"] for entry in documents["entries"]}, {"first.txt", "second.txt", "new.txt"})
+        self.assertIn(start[:8], documents["notice"])
+        item = next(entry for entry in documents["entries"] if entry["name"] == "first.txt")
+        self.assertEqual(self.request("file", session=session, scope="task", path=item["path"]), b"task commit one\n")
         self.assertEqual({f["path"] for f in task["files"]}, {"first.txt", "second.txt", "new.txt"})
         branch = self.request("changes", session=session, base="branch")
         self.assertEqual(branch["base"], "tasks")
@@ -429,6 +435,8 @@ class RelayTest(unittest.TestCase):
         # An explicit baseline can narrow a task further, without hiding branch commits.
         (self.collab / "HANDOFF.md").write_text(handoff + f"review_base: {first}\n")
         narrowed = self.request("changes", session=session, base="task")
+        self.assertEqual({entry["name"] for entry in self.request("assets", session=session, scope="task")["entries"]},
+                         {"second.txt", "new.txt"})
         self.assertEqual({f["path"] for f in narrowed["files"]}, {"second.txt", "new.txt"})
         with self.assertRaises(HTTPError) as stale:
             self.request("review", session=session, base="task", path="second.txt", context=task["context"], input={})
@@ -1428,6 +1436,122 @@ class RelayTest(unittest.TestCase):
                 break
             time.sleep(.1)
         self.assertIn("1b 5b 3c 36 34 3b", capture)
+
+    def test_asset_document_dates_filters_downloads_and_boundaries(self):
+        sessions = {record["name"]: record["id"] for record in self.request("sessions")["sessions"]}
+        session = sessions["mercury-alpha"]
+        repo = self.root / "asset repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-qb", "main", str(repo)], check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=t@example.org",
+                        "commit", "-qm", "base", "--allow-empty"], check=True)
+        self.tmux("set-environment", "-t", "mercury-alpha", "MERCURY_REPO", str(repo))
+        docs = repo / "notes"
+        docs.mkdir()
+        (repo / ".gitignore").write_text("private.txt\n")
+        (docs / "private.txt").write_text("ignored")
+        (docs / ".hidden.md").write_text("hidden")
+        (docs / "code.py").write_text("code")
+        (docs / "secret.pdf").symlink_to(self.root / "token")
+        (repo / "linked").symlink_to(self.root)
+        (repo / "old.md").write_text("old")
+        os.utime(repo / "old.md", (1, 1))
+        (docs / "new + résumé.MD").write_text("# New")
+        (docs / "result.PDF").write_bytes(b"%PDF-1.4")
+        (self.collab / "exports" / "table.csv").write_text("test")
+        now = int(time.time())
+        os.utime(docs / "result.PDF", (now + 2, now + 2))
+        os.utime(docs / "new + résumé.MD", (now + 1, now + 1))
+        latest = self.request("assets", session=session, scope="session")["entries"]
+        self.assertEqual([item["name"] for item in latest[:2]], ["result.PDF", "new + résumé.MD"])
+        self.assertIn("table.csv", [item["name"] for item in latest])
+        self.assertNotIn("old.md", [item["name"] for item in latest])
+        project = self.request("assets", session=session, scope="project")["entries"]
+        self.assertEqual({i["name"] for i in project},
+                         {"old.md", "result.PDF", "new + résumé.MD", "report + notes.txt", "table.csv"})
+        self.assertEqual([i["name"] for i in self.request("assets", session=session, scope="session",
+                                                          kind="markdown")["entries"]], ["new + résumé.MD"])
+        path = latest[1]["path"]
+        self.assertEqual(self.request("file", session=session, scope="session", path=path, download="1"), b"# New")
+        key = path.split("/")[0]
+        for route, name in [("file", "notes/private.txt"), ("file", "notes/code.py"), ("file", "notes/secret.pdf"),
+                            ("file", "notes/.hidden.md"), ("file", "linked/data.md"), ("file", "../token"),
+                            ("assets", "notes")]:
+            with self.assertRaises(HTTPError):
+                query = {"scope": "project"} if route == "file" else {}
+                self.request(route, session=session, path=key + "/" + name, **query)
+        with self.assertRaises(HTTPError):
+            self.request("file", session=sessions["mercury-beta"], scope="project", path=path)
+        for bad in ({"scope": "other"}, {"scope": "task", "kind": "all-files"}):
+            with self.assertRaises(HTTPError):
+                self.request("assets", session=session, **bad)
+        (docs / "new + résumé.MD").unlink()
+        (docs / "new + résumé.MD").symlink_to(self.root / "token")
+        with self.assertRaises(HTTPError):
+            self.request("file", session=session, scope="project", path=path)
+
+    def test_asset_export_limits_and_task_evidence(self):
+        session = next(s["id"] for s in self.request("sessions")["sessions"] if s["name"] == "mercury-alpha")
+        shared = self.collab / "artifacts"
+        (shared / "T-2").mkdir()
+        (shared / "T-2" / "figure.png").write_bytes(b"test")
+        (shared / "unrelated.md").write_text("unrelated")
+        (self.collab / "state/workflow.json").write_text(json.dumps({
+            "task": {"launch": "l-test-2026", "id": "T-2"},
+            "delivery": {"evidence": {"review": "artifacts/report + notes.txt"}}}))
+        response = self.request("assets", session=session, scope="task")
+        self.assertIn("shared files only", response["notice"])
+        self.assertEqual({entry["name"] for entry in response["entries"]}, {"report + notes.txt", "figure.png"})
+        large = shared / "large.pdf"
+        with large.open("wb") as output:
+            output.truncate(17 * 1024 * 1024)
+        entry, = self.request("assets", session=session, scope="project", kind="pdf")["entries"]
+        with self.assertRaises(HTTPError) as preview:
+            self.request("file", session=session, path=entry["path"])
+        self.assertEqual(preview.exception.code, 413)
+        self.assertEqual(len(self.request("file", session=session, path=entry["path"], download="1")), large.stat().st_size)
+        with large.open("wb") as output:
+            output.truncate(65 * 1024 * 1024)
+        with self.assertRaises(HTTPError) as overflow:
+            self.request("file", session=session, path=entry["path"], download="1")
+        self.assertEqual(overflow.exception.code, 413)
+        for index in range(2001):
+            path = shared / f"file-{index}.md"
+            path.touch()
+            os.utime(path, (index, index))
+        listing = self.request("assets", session=session, scope="project", kind="markdown")
+        self.assertTrue(listing["truncated"])
+        self.assertEqual(len(listing["entries"]), 2000)
+        self.assertEqual(listing["entries"][0]["name"], "unrelated.md")
+        self.assertEqual(listing["entries"][-1]["name"], "file-2.md")
+        single = self.request("assets", session=session, scope="project", kind="pdf")
+        self.assertFalse(single["truncated"])
+        self.assertEqual([item["path"] for item in single["entries"]], [entry["path"]])
+        self.assertEqual(single["entries"][0]["size"], large.stat().st_size)
+
+    def test_asset_nested_exports_and_rotating_directories(self):
+        root = self.collab / "artifacts"
+        nested = root / "reports"
+        nested.mkdir()
+        (nested / "summary.md").write_text("summary")
+        (root / "rotating").mkdir()
+        roots = {"outer": root, "inner": nested}
+        original = relay.open_asset
+
+        def rotate(folder, parts, directory):
+            if parts == ("rotating",):
+                (folder / "rotating").rmdir()
+                (folder / "rotating").symlink_to(self.root)
+            return original(folder, parts, directory)
+
+        with mock.patch.object(relay, "open_asset", side_effect=rotate):
+            paths = sorted(item["path"] for item in relay.shared_documents(roots, None))
+        self.assertEqual(paths, ["inner/summary.md", "outer/report + notes.txt"])
+        review = mock.Mock(root=self.collab)
+        names = ["artifacts/reports/summary.md"]
+        self.assertEqual(list(relay.project_documents(review, roots, names, None)), [])
+        changed, = relay.project_documents(review, roots, names, ("task-1", set()))
+        self.assertEqual(changed["name"], "summary.md")
 
     def test_asset_scope(self):
         sessions = {record["name"]: record["id"] for record in self.request("sessions")["sessions"]}

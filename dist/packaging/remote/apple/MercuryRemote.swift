@@ -9,8 +9,10 @@ import AppKit
 import UIKit
 #endif
 import SwiftUI
+import UniformTypeIdentifiers
 import WebKit
 #if os(visionOS)
+import PDFKit
 import RealityKit
 import simd
 #endif
@@ -397,6 +399,19 @@ private struct SpatialMercuryWindow: View {
     }
 }
 
+private struct SpatialPDF: UIViewRepresentable {
+    let document: PDFDocument
+    func makeUIView(context: Context) -> PDFView {
+        let view = PDFView()
+        view.autoScales = true
+        view.document = document
+        return view
+    }
+    func updateUIView(_ view: PDFView, context: Context) {
+        if view.document?.documentURL != document.documentURL { view.document = document }
+    }
+}
+
 private struct SpatialAssetPreview: View {
     let file: URL
     @Environment(\.dismiss) private var dismiss
@@ -409,7 +424,9 @@ private struct SpatialAssetPreview: View {
                 ShareLink(item: file)
                 Button("Done") { dismiss() }
             }
-            if let image = UIImage(contentsOfFile: file.path) {
+            if file.pathExtension.lowercased() == "pdf", let document = PDFDocument(url: file) {
+                SpatialPDF(document: document)
+            } else if let image = UIImage(contentsOfFile: file.path) {
                 Image(uiImage: image).resizable().scaledToFit()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let contents = try? Data(contentsOf: file, options: .mappedIfSafe),
@@ -428,11 +445,34 @@ private struct SpatialAssetPreview: View {
 }
 #endif
 
+private struct AssetDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.data] }
+    let name: String
+    let data: Data
+
+    init(name: String, data: Data) {
+        self.name = name
+        self.data = data
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        guard let bytes = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
+        self.init(name: configuration.file.preferredFilename ?? "Document", data: bytes)
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        let file = FileWrapper(regularFileWithContents: data)
+        file.preferredFilename = name
+        return file
+    }
+}
+
 @MainActor
 private struct WorkspaceView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismiss) private var dismiss
     @StateObject private var bridge: RemoteBridge
+    @State private var exportError: String?
     #if os(iOS)
     @State private var review: PanelLocation?
     #endif
@@ -486,6 +526,16 @@ private struct WorkspaceView: View {
                 }
                 #endif
             }
+            .fileExporter(isPresented: Binding(get: { bridge.exportDocument != nil },
+                                                set: { if !$0 { bridge.exportDocument = nil } }),
+                          document: bridge.exportDocument, contentType: .data,
+                          defaultFilename: bridge.exportDocument?.name) { result in
+                if case .failure(let error) = result { exportError = error.localizedDescription }
+            }
+            .alert("Cannot save document", isPresented: Binding(get: { exportError != nil },
+                                                               set: { if !$0 { exportError = nil } })) {
+                Button("OK") { exportError = nil }
+            } message: { Text(exportError ?? "") }
         #if os(iOS)
             .sheet(item: $review) { WorkspaceView(location: $0) }
         #endif
@@ -795,6 +845,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         ]
     }
 
+    @Published var exportDocument: AssetDocument?
     @Published var previewURL: URL? {
         didSet {
             if let previous = oldValue, previous != previewURL {
@@ -1177,20 +1228,42 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
             #endif
             return true
         }
-        let data = try await request(action == "preview" ? "file" : action, host, payload)
-        if action == "preview" {
+        if action == "preview" || action == "download" {
             guard let path = payload["path"] as? String, let name = path.split(separator: "/").last,
-                  !name.hasPrefix("."), data.count <= 16 * 1024 * 1024 else {
+                  !name.hasPrefix("."), !name.contains("\0") else {
                 throw RemoteError("This file cannot be previewed.")
+            }
+            let saving = action == "download"
+            var query = payload
+            query["download"] = saving ? "1" : "0"
+            let data = try await request("file", host, query)
+            guard data.count <= (saving ? 64 : 16) * 1024 * 1024 else {
+                throw RemoteError(saving ? "Downloads are limited to 64 MB." : "Preview limit is 16 MB. Use Download.")
+            }
+            if saving {
+                guard exportDocument == nil else { throw RemoteError("Finish saving the previous document first.") }
+                exportDocument = AssetDocument(name: String(name), data: data)
+                return true
+            }
+            let ext = (path as NSString).pathExtension.lowercased()
+            if ["md", "mdown", "markdown", "mdx"].contains(ext), data.count <= 1024 * 1024,
+               let text = String(data: data, encoding: .utf8) {
+                return ["markdown": text]
             }
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                                     attributes: [.posixPermissions: 0o700])
             let file = directory.appendingPathComponent(String(name))
-            try data.write(to: file, options: .atomic)
+            do {
+                try data.write(to: file, options: .atomic)
+            } catch {
+                try? FileManager.default.removeItem(at: directory)
+                throw error
+            }
             previewURL = file
             return true
         }
+        let data = try await request(action, host, payload)
         return try JSONSerialization.jsonObject(with: data)
     }
 
@@ -1311,7 +1384,10 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         }
         guard var url = URLComponents(string: host) else { throw RemoteError("Invalid host address.") }
         url.path = "/v1/" + route.rawValue
-        url.queryItems = ["session", "pane", "history", "reflow", "path", "base", "context"].compactMap { key in
+        var keys = ["session", "pane", "history", "reflow", "path", "base", "context"]
+        if route == .assets { keys += ["scope", "kind"] }
+        if route == .file { keys += ["scope", "download"] }
+        url.queryItems = keys.compactMap { key in
             (payload[key] as? String).map { URLQueryItem(name: key, value: $0) }
         }
         url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
