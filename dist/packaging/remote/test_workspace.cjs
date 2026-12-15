@@ -34,11 +34,13 @@ const { webkit } = require(process.argv[2] || "playwright");
           calls.push(request);
           switch (request.action) {
             case "workspaceSettings": return {display, cutoffControls: true, reviewWindow: true,
+              ...(!platform ? {githubDesktopInstalled: location.search !== "?no-desktop"} : {}),
+              ...(location.search === "?no-desktop" ? {review: {host, session, name: "Example"}} : {}),
               ...(location.search.startsWith("?pane=") ? {arcPanel: true, immersiveActive: true,
                 pane: {host, session, name: "Example", pane: "%" + location.search.slice(6)}} : {}),
               ...(location.search === "?arc-review" ? {arcPanel: true, review: {host, session, name: "Example"},
                 display: {...display, reviewGlass: true}} : {}),
-              appInfo: {version: "0.3.24", build: "50"},
+              appInfo: {version: "0.3.25", build: "51"},
               immersiveWorkspace: platform === "vision", immersiveAutoLaunch: false};
             case "hosts": return [{address: host}];
             case "sessions": return {sessions: [{id: session, name: "Example"}]};
@@ -65,7 +67,7 @@ const { webkit } = require(process.argv[2] || "playwright");
                 window.noEdits ? [] : ["live.js"];
               const result = {scope: window.oldRelay ? undefined : scope, context: "context-" + scope,
                 project: "/project/task-worktree", base: scope === "task" ? "Task T-1 · branch start abc12345" : scope,
-                files: files.map(path => ({path, status: "M"})), githubURL: "https://github.com/example/project/tree/task",
+                files: files.map(path => ({path, status: "M"})), githubURL: "https://github.com/example/project/tree/feature/task%2B1",
                 diff: "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-before\n+" + scope + " after\n"};
               if (window.delayTask && scope === "task" && !request.path) {
                 window.delayTask = false;
@@ -74,6 +76,10 @@ const { webkit } = require(process.argv[2] || "playwright");
               return result;
             }
             case "openCodeReview": return {ok: true};
+            case "openGitHub": return true;
+            case "openGitHubDesktop":
+              if (window.desktopError) throw Error("Desktop launch failed");
+              return !window.desktopRemoved;
             case "setDisplay": display = {...display, [request.setting]: request.value, revision: display.revision + 1}; return display;
             case "detachPane": detached.set(request.pane, request); return true;
             case "redockPane": window.mercuryPanelReturned(detached.get(request.pane), detached.get(request.pane).state); return true;
@@ -102,8 +108,8 @@ const { webkit } = require(process.argv[2] || "playwright");
       await page.locator("#session-picker summary").click();
       await page.getByRole("button", {name: "Help & version", exact: true}).click();
       assert.ok(await page.locator("#help-dialog").isVisible());
-      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.24 (build 50)");
-      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.24");
+      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.25 (build 51)");
+      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.25");
       assert.ok(await page.locator("#help-version-message").isHidden());
       await page.getByRole("button", {name: "Close Help", exact: true}).click();
       const lead = page.locator('[data-pane="%0"]');
@@ -270,11 +276,26 @@ const { webkit } = require(process.argv[2] || "playwright");
       await page.waitForFunction(() => document.querySelector("#review-lines").textContent.includes("task after"));
       assert.equal(await page.locator("#review-files .review-file").count(), 1);
       assert.equal(await page.locator("#review-path").textContent(), "task.js");
+      const desktop = page.locator("#review-desktop");
+      const download = page.locator("#review-get-desktop");
+      assert.equal(await desktop.isVisible(), !platform);
+      assert.ok(await download.isHidden());
+      await page.locator("#review-github").click();
+      const github = await page.evaluate(() => calls.findLast(c => c.action === "openGitHub"));
+      assert.equal(github.url, "https://github.com/example/project/tree/feature/task%2B1");
       if (platform === "vision") {
         await page.locator("#review-glass").click();
         await page.locator("html[data-review-glass]").waitFor();
       }
       if (!platform) {
+        await desktop.click();
+        const launch = await page.evaluate(() => calls.findLast(c => c.action === "openGitHubDesktop"));
+        assert.deepEqual(launch, {action: "openGitHubDesktop", url: github.url});
+        await page.evaluate(() => {window.desktopError = true;});
+        await desktop.click();
+        await page.locator("#review-launch-status").filter({hasText: "Desktop launch failed"}).waitFor();
+        assert.ok(await desktop.isEnabled());
+        await page.evaluate(() => {window.desktopError = false;});
         await page.getByRole("button", {name: "VS Code", exact: true}).click();
         const request = await page.evaluate(() => calls.findLast(c => c.action === "openCodeReview"));
         assert.equal(request.base, "task"); assert.equal(request.context, "context-task"); assert.equal(request.path, "task.js");
@@ -284,6 +305,7 @@ const { webkit } = require(process.argv[2] || "playwright");
       await page.evaluate(() => {window.delayTask = true;});
       await taskScope.click();
       await page.waitForFunction(() => window.finishOldTask);
+      assert.ok(await desktop.isDisabled());
       assert.equal(await page.locator("#review-files .review-file").count(), 0);
       await liveScope.click();
       await page.waitForFunction(() => document.querySelector("#review-path").textContent === "live.js");
@@ -303,6 +325,23 @@ const { webkit } = require(process.argv[2] || "playwright");
       await page.getByText("Update this host's Mercury relay to choose a comparison scope.", {exact: true}).waitFor();
       assert.equal(await page.locator("#review-files .review-file").count(), 0);
       assert.ok(await page.locator("#review-code").isDisabled());
+      assert.ok(await desktop.isDisabled());
+      if (!platform) {
+        await page.evaluate(() => {window.oldRelay = false; window.desktopRemoved = true;});
+        await liveScope.click();
+        await desktop.click();
+        await download.waitFor();
+        assert.ok(await desktop.isHidden());
+        await page.setViewportSize({width: 570, height: 420});
+        await page.goto(workspaceURL + "?no-desktop");
+        await download.waitFor();
+        assert.ok(await desktop.isHidden());
+        assert.ok(await page.locator(".review-head").evaluate(el => el.scrollWidth <= el.clientWidth));
+        await download.click();
+        assert.equal(await page.evaluate(() => calls.findLast(c => c.action === "openWebLink").url),
+          "https://github.com/apps/desktop");
+        assert.equal(await page.evaluate(() => calls.filter(c => c.action === "openGitHubDesktop").length), 0);
+      }
       if (platform === "vision") {
         for (let index = 0; index < 4; index++) {
           await page.goto(workspaceURL + "?pane=" + index);

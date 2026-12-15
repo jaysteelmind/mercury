@@ -2264,7 +2264,35 @@ let reviewGitHubURL;
 const fileList = el("review-files");
 const reviewCode = el("review-code");
 const reviewGitHub = el("review-github");
+const reviewDesktop = el("review-desktop");
+const getDesktop = el("review-get-desktop");
 const reviewSSH = el("review-ssh");
+
+function showDesktopAction(installed) {
+  reviewDesktop.hidden = installed !== true;
+  getDesktop.hidden = installed !== false;
+}
+
+getDesktop.onclick = event => {
+  event.preventDefault();
+  clearReviewLaunch();
+  invoke("openWebLink", {url: getDesktop.href}).catch(error => displayError("review-launch-status", error));
+};
+
+reviewDesktop.onclick = async () => {
+  const url = reviewGitHubURL, ticket = reviewRequest;
+  if (!url || reviewDesktop.disabled) return;
+  clearReviewLaunch();
+  reviewDesktop.disabled = true;
+  try {
+    const opened = await invoke("openGitHubDesktop", {url});
+    if (opened === false) showDesktopAction(false);
+  } catch (error) {
+    if (ticket === reviewRequest) displayError("review-launch-status", "Could not open GitHub Desktop. " + (error.message ?? error));
+  } finally {
+    reviewDesktop.disabled = !reviewGitHubURL;
+  }
+};
 
 reviewGitHub.onclick = async () => {
   const url = reviewGitHubURL, ticket = reviewRequest;
@@ -2300,6 +2328,8 @@ function updateReviewGitHub(address) {
   } catch {}
   reviewGitHub.disabled = !reviewGitHubURL;
   reviewGitHub.title = reviewGitHubURL ? "Open this branch on GitHub" : "This session has no GitHub branch link";
+  reviewDesktop.disabled = !reviewGitHubURL;
+  reviewDesktop.title = reviewGitHubURL ? "Open or clone this branch on your Mac in GitHub Desktop" : reviewGitHub.title;
 }
 
 function clearReviewLaunch() {
@@ -2659,6 +2689,7 @@ async function start() {
     cutoffControls = settings.cutoffControls === true;
     supportsReviewWindow = settings.reviewWindow === true;
     supportsCodeReview = settings.vscodeReview ?? !(ios() || ipad() || spatial());
+    showDesktopAction(settings.githubDesktopInstalled);
     autoLaunchImmersive = settings.immersiveWorkspace === true && settings.immersiveAutoLaunch === true;
     if (settings.arcPanel) document.documentElement.dataset.arcPanel = "true";
     window.mercuryDisplayChanged(settings.display);

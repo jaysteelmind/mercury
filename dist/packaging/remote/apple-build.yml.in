@@ -26,6 +26,12 @@ jobs:
           swiftc apple/MonitorGeometry.swift test_monitor.swift -o "$RUNNER_TEMP/test-monitor"
           "$RUNNER_TEMP/test-monitor"
 
+      - name: Check GitHub browser and Desktop branch links
+        working-directory: dist/packaging/remote
+        run: |
+          swiftc apple/GitHubBranch.swift test_github_branch.swift -o "$RUNNER_TEMP/test-github-branch"
+          "$RUNNER_TEMP/test-github-branch"
+
       - name: Verify source and build the universal installer
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"

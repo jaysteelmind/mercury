@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="mercury-remote-interface" content="0.3.24">
+  <meta name="mercury-remote-interface" content="0.3.25">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
   <title>Mercury Remote</title>
   <link rel="stylesheet" href="workspace.css">
@@ -76,6 +76,8 @@
         <div><h1>Code Changes</h1><p id="review-session"></p></div>
         <button id="review-code" type="button" class="button accent" hidden disabled><span data-icon="code"></span>VS Code</button>
         <button id="review-github" type="button" class="button" title="Open this branch on GitHub" disabled>GitHub</button>
+        <button id="review-desktop" type="button" class="button" hidden disabled>GitHub Desktop</button>
+        <a id="review-get-desktop" class="button" href="https://github.com/apps/desktop" hidden title="Download GitHub Desktop for Mac">Get GitHub Desktop<span data-icon="detach"></span></a>
         <button id="review-glass" type="button" class="button" aria-pressed="false" hidden>Transparent</button>
         <button id="review-display" type="button" class="icon-button" aria-label="Display settings" title="Display settings"><span data-icon="font"></span></button>
         <button id="review-help" type="button" class="icon-button" aria-label="Help" title="Help"><span data-icon="help"></span></button>
@@ -134,7 +136,7 @@
     <p id="help-version-message" class="field-hint" hidden></p>
     <p><strong>App version</strong> identifies the app installed on this device. To update from Xcode, select this device as the destination and choose <strong>Run (⌘R)</strong>. Build (⌘B) only compiles; it does not install the update.</p>
     <p>New sessions appear automatically under <strong>Sessions</strong> on connected hosts. Choose <strong>Refresh sessions</strong> to check immediately.</p>
-    <p>Open <strong>Code Changes</strong> to find <strong>GitHub</strong> and, on Mac, <strong>VS Code</strong> in the review toolbar.</p>
+    <p>Open <strong>Code Changes</strong> to find <strong>GitHub</strong> in the review toolbar. On Mac, <strong>GitHub Desktop</strong> opens the repository and requests the published branch. Choose <strong>VS Code</strong> for live edits on the remote host.</p>
   </dialog>
   <dialog id="font-dialog" aria-labelledby="font-title">
     <div class="dialog-head"><div><h1 id="font-title">Display</h1><p>These settings apply to all panes and windows.</p></div>

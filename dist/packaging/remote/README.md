@@ -14,7 +14,7 @@ For shared-server Codex, suspending the terminal does **not** suspend the shared
 
 ## Install on a Mac
 
-1. Download the `.pkg` and `SHA256SUMS.txt` from the [Mercury Remote GitHub release](https://github.com/jaysteelmind/mercury/releases/tag/mercury-remote-v0.3.24-build50). Sign in to GitHub with an account that can access this private repository.
+1. Download the `.pkg` and `SHA256SUMS.txt` from the [Mercury Remote GitHub release](https://github.com/jaysteelmind/mercury/releases/tag/mercury-remote-v0.3.25-build51). Sign in to GitHub with an account that can access this private repository.
 2. Put both files in the same folder and run `shasum -a 256 -c SHA256SUMS.txt` there to verify the download.
 3. Open the package to install **Mercury Remote** in **Applications**. The universal package supports Apple silicon and Intel Macs running macOS 13 or later. Xcode is only needed to build it from source.
 4. Connect Tailscale, launch Mercury Remote, and choose **Hosts** to add the relay's Tailscale device name or its full HTTPS Serve address. Use the Tailscale account allowed by the relay. [Install the relay below](#install-the-linux-relay).
@@ -157,6 +157,8 @@ For ongoing private production distribution, choose **Private** in App Store Con
 ## Review code changes
 
 Choose **Code Changes** to open a separate window on Mac or a sheet on iPhone and iPad. The first changed file opens automatically. Select another file on the left to view its read-only comparison on the right. Removed and added lines are highlighted in aligned columns that start at equal width. Drag the divider to resize the columns and double-click it to reset. Choose **GitHub** to open the current branch on its GitHub remote. Use **Wrap** to fit long lines on smaller screens. On Vision Pro, the comparison floats above the curved panes during immersion and opens in its own window from the overview. The immersive diff is always opaque. **Transparent** applies only to the separate review window. Use **Hide diff** or **Show last diff** in the Control Bar to dismiss or reopen it. A workspace using an older native bridge can show the same diff in place.
+
+On Mac, choose **GitHub Desktop** beside **GitHub** to open the repository locally and request the session branch. Desktop may prompt you to clone the repository. The branch must be pushed for another machine to fetch it. For uncommitted changes on the remote host, use **Code Changes** or **VS Code**. If Desktop is missing, **[Get GitHub Desktop](https://github.com/apps/desktop)** opens the download page. Reopen **Code Changes** after installing it.
 
 The relay compares the committed and uncommitted session work with its common ancestor with the parent branch, using Git directly on the Mercury host. When the repository has no local parent reference, the display labels **Git HEAD** as the base.
 

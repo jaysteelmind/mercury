@@ -409,6 +409,12 @@ html[data-immersive-active]:not([data-review]) .work-area { display: none; }
 #review { min-height: 0; flex: 1; display: flex; flex-direction: column; }
 .review-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
 .review-head > div { flex: 1; min-width: 0; }
+#review-get-desktop { color: var(--mint); text-decoration: none; }
+@media (max-width: 720px) {
+  html:not([data-platform]) .review-head { flex-wrap: wrap; }
+  html:not([data-platform]) .review-head > div { flex-basis: 100%; display: flex; align-items: center; gap: 10px; }
+  html:not([data-platform]) .review-head h1 { white-space: nowrap; }
+}
 .review-head h1 { margin: 0 0 3px; font-size: 20px; }
 .review-head p, .review-status { color: var(--muted); margin: 0; font-size: 13px; }
 .review-head p, #review-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

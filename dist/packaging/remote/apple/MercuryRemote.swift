@@ -902,6 +902,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
             #endif
             #if os(macOS)
             settings["vscodeReview"] = true
+            settings["githubDesktopInstalled"] = githubDesktopApp != nil
             if let paneWindow {
                 settings["pane"] = paneWindow.location.fields
                 settings["state"] = paneWindow.state
@@ -933,18 +934,21 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
             guard opened else { throw RemoteError("Could not open the web link in your browser.") }
             return true
         }
-        if action == "openGitHub" {
-            guard let address = payload["url"] as? String, let components = URLComponents(string: address),
-                  components.scheme == "https", components.host == "github.com", components.port == nil,
-                  components.user == nil, components.password == nil, components.query == nil, components.fragment == nil,
-                  components.path.range(of: #"^/[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+/tree/.+"#, options: .regularExpression) != nil,
-                  let url = components.url else {
+        if action == "openGitHub" || action == "openGitHubDesktop" {
+            guard let address = payload["url"] as? String, let branch = GitHubBranch(address) else {
                 throw RemoteError("This Mercury project has no GitHub branch link.")
             }
             #if os(macOS)
-            let opened = NSWorkspace.shared.open(url)
+            if action == "openGitHubDesktop" {
+                guard let app = githubDesktopApp else { return false }
+                _ = try await NSWorkspace.shared.open([branch.desktopURL], withApplicationAt: app,
+                                                      configuration: NSWorkspace.OpenConfiguration())
+                return true
+            }
+            let opened = NSWorkspace.shared.open(branch.webURL)
             #else
-            let opened = await UIApplication.shared.open(url, options: [:])
+            guard action == "openGitHub" else { throw RemoteError("GitHub Desktop requires a Mac.") }
+            let opened = await UIApplication.shared.open(branch.webURL, options: [:])
             #endif
             guard opened else { throw RemoteError("Could not open the GitHub branch.") }
             return true
@@ -1199,6 +1203,10 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
     }
 
     #if os(macOS)
+    private var githubDesktopApp: URL? {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.github.GitHubClient")
+    }
+
     private func launchCodeReview(_ review: CodeReview, sshAlias: String) async throws {
         guard let code = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.microsoft.VSCode") else {
             throw RemoteError("Install Visual Studio Code and its Remote – SSH extension to open the Mercury review.")
