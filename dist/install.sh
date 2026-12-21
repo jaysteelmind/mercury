@@ -5,6 +5,12 @@
 # 2026-09-21 — protocol_version: 1: verified shutdown before updater activation.
 set -euo pipefail
 
+# SSH can forward locale categories unavailable on this machine. Fall back
+# for this process tree only if the system reports a locale problem.
+if [ -n "$(locale charmap 2>&1 >/dev/null || printf unavailable)" ]; then
+  export LC_ALL=C
+fi
+
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 
 # S3a: the installer's physical directory (a symlinked entry point resolves to the real bin/ siblings)

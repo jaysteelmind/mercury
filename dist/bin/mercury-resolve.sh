@@ -37,7 +37,20 @@ mercury_resolve_explicit_home() { # the explicit HOME root (legacy alias COLLAB 
 mercury_resolve_explicit_collab() { # the binding given explicitly, or nothing (never a default)
   if [ -n "${MERCURY_COLLAB:-}" ]; then printf '%s\n' "$MERCURY_COLLAB"; else printf '%s\n' "${MERCURY_HOME:-}"; fi
 }
+# SSH may forward categories missing on the destination. locale can succeed
+# while reporting unusable settings on stderr. Keep valid overrides intact.
+mercury_ensure_locale() {
+  local diagnostics
+  diagnostics="$(locale charmap 2>&1 >/dev/null)" || diagnostics=unavailable
+  [ -n "$diagnostics" ] || return 0
+  if [ "$(env LC_ALL=C.UTF-8 locale charmap 2>/dev/null || :)" = UTF-8 ]; then
+    export LC_ALL=C.UTF-8
+  else
+    export LC_ALL=C
+  fi
+}
 mercury_resolve() { # sets MERCURY_APP_RESOLVED, MERCURY_DEFAULT_HOME, MERCURY_HOME_RESOLVED (root), COLLAB
+  mercury_ensure_locale
   MERCURY_APP_RESOLVED="$(mercury_resolve_app)"
   MERCURY_DEFAULT_HOME="$(mercury_resolve_default_home "$MERCURY_APP_RESOLVED")"
   MERCURY_HOME_RESOLVED="${MERCURY_HOME:-}"
@@ -48,7 +61,7 @@ mercury_resolve() { # sets MERCURY_APP_RESOLVED, MERCURY_DEFAULT_HOME, MERCURY_H
   [ -n "$COLLAB" ] || COLLAB="$MERCURY_DEFAULT_HOME"
   # Resolve the selected directory once; keep explicit environment bindings for
   # the separate target/actor check. This also supports missing bootstrap tails.
-  COLLAB="$(perl "$(mercury_resolve_lib_dir)/../packaging/project-record.pl" directory "$COLLAB")" || return $?
+  COLLAB="$(LC_ALL=C perl "$(mercury_resolve_lib_dir)/../packaging/project-record.pl" directory "$COLLAB")" || return $?
 }
 
 # Selected authority only: the neutral resolver has already bound COLLAB to its
@@ -90,9 +103,9 @@ mercury_home_marker_supported() { [ -z "$(mercury_home_marker_reason "$1")" ]; }
 # (the value is trimmed of leading blanks). The reader and the validator both take the header from
 # mercury_record_header, so no line can be header for one and body for the other. The body (the brief, its
 # ## Rules) is never parsed. Nothing here is evaluated: locators are literal prefixes.
-mercury_record_header() { perl "$(mercury_resolve_lib_dir)/../packaging/project-record.pl" header "$1"; }
+mercury_record_header() { LC_ALL=C perl "$(mercury_resolve_lib_dir)/../packaging/project-record.pl" header "$1"; }
 mercury_record_raw_field() { # FILE KEY -> validated header value (empty when absent)
-  perl "$(mercury_resolve_lib_dir)/../packaging/project-record.pl" field "$1" "$2"
+  LC_ALL=C perl "$(mercury_resolve_lib_dir)/../packaging/project-record.pl" field "$1" "$2"
 }
 mercury_record_home_of() { (cd "$(dirname "$1")/../.." 2>/dev/null && pwd -P); }   # FILE -> the home the record lives in
 # repo_dir locators: `$HOME/x` and `~/x` name the user's home; `$MERCURY_HOME` / `$MERCURY_HOME/x` name the home the
@@ -130,7 +143,9 @@ mercury_project_validate() {
   f="$dirp/project.md"
   if [ -n "$pending_home" ]; then home="$pending_home"; else home="$(cd "$dirp/../.." 2>/dev/null && pwd -P)"; fi
   [ -n "$expect" ] || expect="$(basename "$dirp")"
-  header="$(mercury_record_header "$f" 2>&1)" || { printf '%s\n' "$header"; return 1; }
+  # The validator reports errors on stdout. Redirect outside the command
+  # substitution so helper warnings cannot become project fields.
+  { header="$(mercury_record_header "$f")"; } 2>&1 || return 1
   [ -n "$header" ] || { printf 'empty header: %s\n' "$f"; return 1; }
   while IFS= read -r line; do
     case "$line" in

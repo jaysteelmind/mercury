@@ -14,6 +14,10 @@
 # metadata, not who published it (unsigned) — the trust boundary is the git remote you cloned from.
 # Later updates (consumer slice) verify with the already-installed Mercury instead.
 set -euo pipefail
+# Guard the pre-verification tools before we can load any payload code.
+if [ -n "$(locale charmap 2>&1 >/dev/null || printf unavailable)" ]; then
+  export LC_ALL=C
+fi
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INNER="$HERE/dist/install.sh"
 PKG="$HERE/dist/bin/mercury-package"

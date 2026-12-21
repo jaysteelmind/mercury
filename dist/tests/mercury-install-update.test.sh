@@ -47,7 +47,7 @@ cp "$APP/bin/mercury" "$WS/bin/mercury"
 printf 'user-owned\n' > "$WS/tests/user-test"
 install_run() {
   env -i PATH="$PATH" HOME="$TEST_HOME" TMPDIR="$WORK" \
-    MERCURY_TELEMETRY_DISABLE=1 TEST_FAIL_DOCTOR="${TEST_FAIL_DOCTOR:-0}" \
+    LANG=C LC_NUMERIC="${TEST_NUMERIC:-C}" MERCURY_TELEMETRY_DISABLE=1 TEST_FAIL_DOCTOR="${TEST_FAIL_DOCTOR:-0}" \
     TEST_LINGER_FILE="${TEST_LINGER_FILE:-}" TEST_KILL_JOURNAL="${TEST_KILL_JOURNAL:-0}" TEST_REAL_MKDIR="${real_mkdir:-/usr/bin/mkdir}" \
     TEST_REAL_PERL="${real_perl:-/usr/bin/perl}" TEST_KILL_CURRENT="${TEST_KILL_CURRENT:-}" TEST_KILL_VERSION="${TEST_KILL_VERSION:-}" \
     TEST_OBSTRUCT_LINK="${TEST_OBSTRUCT_LINK:-}" TEST_DOCTOR_GATE="${TEST_DOCTOR_GATE:-}" \
@@ -55,6 +55,61 @@ install_run() {
     --current-link "$PREFIX/current" --bin-dir "$USER_BIN" --workspace "$WS" \
     --project "$WORK" "$@"
 }
+
+# A broken locale inherited over SSH must not create fake project fields.
+fixture="$WORK/records/projects/mercury"
+mkdir -p "$fixture"
+cat > "$fixture/project.md" <<'RECORD'
+protocol_version: 1
+record: project
+project_id: mercury
+project_name: Mercury
+state: ready
+repo_dir: $MERCURY_HOME
+created: 2026-12-20T10:00:00Z
+created_by: init
+finalized: 2026-12-20T10:00:00Z
+RECORD
+broken_locale() {
+  env -i PATH="$PATH" HOME="$TEST_HOME" LANG=C LC_NUMERIC=mercury_unavailable.UTF-8 "$TEST_SHELL" "$@"
+}
+validate_fixture() {
+  broken_locale -c '. "$1"; mercury_project_validate "$2" mercury' _ "$ROOT/bin/mercury-resolve.sh" "$fixture"
+}
+out="$(validate_fixture 2>&1)"; rc=$?
+if [ "$rc" = 0 ] && [ -z "$out" ]; then ok locale-valid-record; else no locale-valid-record "$out"; fi
+out="$(broken_locale "$ROOT/bin/mercury" update --role source --from "$ROOT" --save --dry-run 2>&1)"; rc=$?
+if [ "$rc" = 0 ] && [[ "$out" == *'CHANNEL_DRY_RUN'* && "$out" != *'perl: warning:'* ]]; then ok locale-update-quiet; else no locale-update-quiet "$out"; fi
+out="$(broken_locale -c '. "$1"; mercury_record_header() { printf "perl: warning one\nperl: warning two\n" >&2; cat "$1"; }; mercury_project_validate "$2" mercury' _ "$ROOT/bin/mercury-resolve.sh" "$fixture" 2>&1)"; rc=$?
+if [ "$rc" = 0 ] && [[ "$out" == *"warning two"* ]]; then ok header-keeps-diagnostics-separate; else no header-keeps-diagnostics-separate "$out"; fi
+printf 'project_id: mercury\n' | cat - "$fixture/project.md" > "$fixture/bad"
+mv "$fixture/bad" "$fixture/project.md"
+out="$(validate_fixture 2>&1)"; rc=$?
+if [ "$rc" != 0 ] && [[ "$out" == *'duplicate header key: project_id'* ]]; then ok locale-duplicate-real-field; else no locale-duplicate-real-field "$out"; fi
+
+# Check the shared resolver used by the launcher, doctor and subcommands.
+# Broken settings must be repaired before invoking a normal Perl helper.
+probe_locale() {
+  env -i PATH="$PATH" HOME="$TEST_HOME" "$@" "$TEST_SHELL" -c '
+    . "$1"; mercury_resolve || exit
+    perl -e 1 || exit
+    printf "%s/%s/%s" "${LC_ALL-}" "${LANG-}" "${LC_NUMERIC-}"
+  ' _ "$ROOT/bin/mercury-resolve.sh"
+}
+expected_locale=C
+if [ "$(env LC_ALL=C.UTF-8 locale charmap 2>/dev/null || :)" = UTF-8 ]; then expected_locale=C.UTF-8; fi
+for kind in LANG LC_ALL LC_NUMERIC LC_TIME LC_MESSAGES; do
+  out="$(probe_locale LANG=C "$kind=mercury_missing.UTF-8" 2>&1)"; rc=$?
+  if [ "$rc" -eq 0 ] && [[ "$out" != *'perl: warning:'* && "$out" == *"$expected_locale/"* ]]; then
+    ok "locale-fallback-$kind"
+  else no "locale-fallback-$kind" "$out"; fi
+done
+out="$(probe_locale LANG=C LC_NUMERIC=POSIX 2>&1)"
+if [ "$out" = '/C/POSIX' ]; then ok locale-preserve-valid; else no locale-preserve-valid "$out"; fi
+out="$(probe_locale LANG=C LC_ALL=C LC_NUMERIC=mercury_missing.UTF-8 2>&1)"
+if [ "$out" = 'C/C/mercury_missing.UTF-8' ]; then ok locale-respect-valid-override; else no locale-respect-valid-override "$out"; fi
+out="$(broken_locale "$ROOT/bin/mercury" --check --profile generic 2>&1)"; rc=$?
+if [ "$rc" = 0 ] && [[ "$out" != *'perl: warning:'* ]]; then ok locale-generic-check; else no locale-generic-check "$out"; fi
 
 # U1: direct repeated install may never delete the currently running marked directory.
 out="$(install_run --install-dir "$PREFIX/versions/old" --version old 2>&1)"; rc=$?
@@ -68,7 +123,8 @@ ln -sfn "$PREFIX/versions/old" "$PREFIX/current"
 printf 'user-owned\n' > "$WS/tests/user-test"
 
 # U2: successful app upgrade preserves an existing workspace byte-for-byte at the modified sentinel.
-out="$(install_run --install-dir "$PREFIX/versions/good" --version good 2>&1)"; rc=$?
+out="$(TEST_NUMERIC=mercury_unavailable.UTF-8 install_run --install-dir "$PREFIX/versions/good" --version good 2>&1)"; rc=$?
+if [[ "$out" != *'perl: warning:'* ]]; then ok locale-install-quiet; else no locale-install-quiet 'unexpected Perl warning'; fi
 if [ "$rc" -eq 0 ] && [ "$(cat "$WS/tests/user-test")" = user-owned ] && \
   [ "$(readlink "$PREFIX/current")" = "$PREFIX/versions/good" ]; then
   ok U2-update-does-not-refresh-workspace

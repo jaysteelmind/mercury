@@ -6,6 +6,12 @@
 # 2026-09-21 — protocol_version: 1: stop owned sessions before normal update activation.
 set -euo pipefail
 
+# SSH can forward locale categories unavailable on this machine. Fall back
+# for this process tree only if the system reports a locale problem.
+if [ -n "$(locale charmap 2>&1 >/dev/null || printf unavailable)" ]; then
+  export LC_ALL=C
+fi
+
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 
 resolve_script_path() {
