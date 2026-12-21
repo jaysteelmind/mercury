@@ -283,6 +283,7 @@ else no U21-failed-install-never-consumes-grant "$rc $out"; fi
 rm -f "$TEST_HOME/.config/mercury/cloud-bootstrap.json" "$TEST_HOME/cloud-hooks"
 mkdir -p "$APP/packaging/cloud"
 for helper in mercury-package mercury-install-state.sh mercury-resolve.sh; do cp -p "$ROOT/bin/$helper" "$APP/bin/$helper"; done
+cp -p "$ROOT/packaging/project-record.pl" "$APP/packaging/project-record.pl"
 printf '{}\n' > "$APP/packaging/cloud/lab-profile.json"
 printf 'ship\tprefix\tpackaging/\tfixture\n' >> "$APP/packaging/manifest.tsv"
 out="$(install_run --install-dir "$PREFIX/versions/cloud-lab" --version cloud-lab 2>&1)"; rc=$?

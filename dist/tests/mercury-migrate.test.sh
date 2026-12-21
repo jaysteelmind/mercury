@@ -43,7 +43,7 @@ exit 0
 SHIM
 chmod +x "$tmuxdir/tmux"; export MTEST_SK="$TSK" MTEST_TMUX_ENV="$TENV" MTEST_TMUX_SESSION="$TSESS"
 reset_launch() { : > "$TSK"; : > "$TENV"; : > "$TSESS"; }
-argv_of() { local cmd="$1"; cmd="${cmd#*&& env }"; eval "set -- $cmd"; printf '%s\n' "$@"; }
+argv_of() { local cmd="$1"; cmd="${cmd#*&& exec env }"; eval "set -- $cmd"; printf '%s\n' "$@"; }
 pane_argv() { argv_of "$(sed -n "${1}p" "$TSK")"; }
 word_after() { awk -v k="$1" 'f{print; exit} $0==k{f=1}'; }
 base() { # HOME-FIXTURE cmd... -> run under a hermetic HOME; the launcher's root is that HOME's default ($HOME/.mercury for a source app)
@@ -197,7 +197,13 @@ reset_launch; out="$(base "$H11" "$TEST_SHELL" "$MERC" --select 3 2>&1)"; rc=$?;
 [ "$rc" -eq 0 ] && [ -n "$mint2" ] && awk -F'\t' -v i="$mint2" -v c="$H11/.mercury/projects/alpha" '$1==i && $4==c {f=1} END{exit f?0:1}' "$H11/.mercury/projects/alpha/state/conversations.tsv" && [ "$(pane_argv 1 | awk -v k="MERCURY_HOME=" 'index($0,k)==1{v=substr($0,length(k)+1)} END{print v}')" = "$H11/.mercury" ] && ok M11-fresh-launch-on-migrated-project-appends-and-binds-root || no M11-fresh-launch-on-migrated-project-appends-and-binds-root "rc=$rc mint2=[$mint2] $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
 
 # ---- M12: the installer: a fresh home is v2; a legacy home is preserved byte-for-byte; a v2 home is validated ----
-APP="$WORK/app"; mkdir -p "$APP"; for x in bin templates tests packaging install.sh PROTOCOL.md PROTOCOL_VERSION README.md STARTUP.md .gitignore; do cp -a "$ROOT/$x" "$APP/"; done; rm -rf "$APP/packaging/frozen-repo" "$APP/local-profile" "$APP/README.md" "$APP/STARTUP.md" "$APP/PROTOCOL.md"
+# Build the ship set through its actual boundary; source-only helpers must not
+# enter installer fixtures through a broad packaging/ or tests/ copy.
+APP="$WORK/app"
+if ! "$TEST_SHELL" "$ROOT/bin/mercury-package" prepare --source "$ROOT" --output "$APP" > "$WORK/prepare-app.log" 2>&1; then
+  cat "$WORK/prepare-app.log" >&2
+  exit 2
+fi
 inst() { local h="$1" ws="$2"; shift 2; base "$h" env MERCURY_INSTALL_WORKSPACE="$ws" "$TEST_SHELL" "$APP/install.sh" --install --confirm --source "$APP" --install-dir "$h/prefix/versions/v1" --current-link "$h/prefix/current" --bin-dir "$h/bin" --workspace "$ws" --project "$h/repo" --version v1 "$@"; }
 H12="$WORK/h12"; mkdir -p "$H12/repo"; out="$(inst "$H12" "$H12/.mercury" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q "^WORKSPACE init=$H12/.mercury layout=v2" && [ -f "$H12/.mercury/.mercury-home" ] && [ "$(lib "$H12" mercury_home_boundary "$H12/.mercury" 2>&1)" = "" ] && grep -q "^repo_dir: $H12/.mercury$" "$H12/.mercury/projects/mercury/project.md" && grep -qxF "working_tree: $H12/.mercury" "$H12/.mercury/HANDOFF.md" && ok M12-fresh-install-creates-a-v2-home-named-by-its-final-path || no M12-fresh-install-creates-a-v2-home-named-by-its-final-path "rc=$rc $(printf '%s' "$out" | grep -i 'WORKSPACE\|FAIL\|error' | head -n 3 | tr '\n' '|' | cut -c1-240)"
@@ -356,7 +362,7 @@ oldapp() { # SRC DST -> a ship-only copy of an older accepted tree
   rm -rf "$2"; mkdir -p "$2"; for x in bin templates tests packaging install.sh PROTOCOL_VERSION .gitignore; do [ -e "$1/$x" ] && cp -a "$1/$x" "$2/"; done; rm -rf "$2/packaging/frozen-repo" "$2/local-profile"; }
 instx() { local h="$1" ws="$2" app="$3"; shift 3; base "$h" env MERCURY_INSTALL_WORKSPACE="$ws" "$TEST_SHELL" "$ROOT/install.sh" --install --confirm --source "$app" --install-dir "$h/prefix/versions/v1" --current-link "$h/prefix/current" --bin-dir "$h/bin" --workspace "$ws" --project "$h/repo" --version v1 "$@"; }
 FIX="$ROOT/tests/fixtures/older-initializers"   # RC6: real accepted initializers shipped as test data (PROVENANCE.md)
-withinit() { oldapp "$ROOT" "$2"; rm -f "$2/README.md" "$2/STARTUP.md" "$2/PROTOCOL.md"; cp "$FIX/$1/mercury-init" "$2/bin/mercury-init"; chmod +x "$2/bin/mercury-init"; }   # KIND DST
+withinit() { oldapp "$APP" "$2"; rm -f "$2/README.md" "$2/STARTUP.md" "$2/PROTOCOL.md"; cp "$FIX/$1/mercury-init" "$2/bin/mercury-init"; chmod +x "$2/bin/mercury-init"; }   # KIND DST
 if [ -f "$FIX/s3b/mercury-init" ] && [ -f "$FIX/s3a/mercury-init" ]; then
   H34="$WORK/h34"; mkdir -p "$H34/repo"; withinit s3b "$WORK/app-s3b"; out="$(instx "$H34" "$H34/.mercury" "$WORK/app-s3b" 2>&1)"; rc=$?
   [ "$rc" -eq 0 ] && [ -f "$H34/.mercury/.mercury-home" ] && [ "$(lib "$H34" mercury_home_boundary "$H34/.mercury" 2>&1)" = "" ] && printf '%s' "$out" | grep -q 'WORKSPACE init=.*layout=v2' && ok R8-s3b-initializer-without-final-home-creates-a-valid-v2-home || no R8-s3b-initializer-without-final-home-creates-a-valid-v2-home "rc=$rc $(printf '%s' "$out" | grep -i 'WORKSPACE\|usage\|install.sh:' | head -n 3 | tr '\n' '|' | cut -c1-240)"
@@ -487,7 +493,7 @@ rm -f "$WORK/ready52" "$WORK/release52"; reset_launch
 lp=$!; for i in $(seq 1 100); do [ -f "$WORK/ready52" ] && break; kill -0 "$lp" 2>/dev/null || break; sleep 0.05; done
 if [ -f "$WORK/ready52" ]; then
   out="$(mig "$H52" layout --rollback 2>&1)"; rc=$?; : > "$WORK/release52"; wait "$lp" 2>/dev/null; lrc="$(cat "$WORK/launch52.rc" 2>/dev/null)"
-  [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qi 'runtime lock held\|launch is in progress' && [ "$lrc" = 0 ] && [ -s "$TSESS" ] && [ -d "$H52/.mercury/projects/alpha" ] && [ -f "$H52/.mercury/.mercury-home" ] && ok RC5-rollback-refuses-while-an-admitted-launch-holds-the-runtime || no RC5-rollback-refuses-while-an-admitted-launch-holds-the-runtime "rollback_rc=$rc launch_rc=$lrc new-session=$([ -s "$TSESS" ] && echo y || echo n) record=$([ -d "$H52/.mercury/projects/alpha" ] && echo present || echo GONE) $(printf '%s' "$out" | tail -n 1 | cut -c1-140)"
+  [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qi 'runtime lock held\|launch is in progress' && [ "$lrc" = 0 ] && [ -s "$TSESS" ] && [ -d "$H52/.mercury/projects/alpha" ] && [ -f "$H52/.mercury/.mercury-home" ] && ok RC5-rollback-refuses-while-an-admitted-launch-holds-the-runtime || no RC5-rollback-refuses-while-an-admitted-launch-holds-the-runtime "launch_diagnostic=$(tail -n 2 "$WORK/launch52.log" | tr '\n' '|') rollback_rc=$rc launch_rc=$lrc new-session=$([ -s "$TSESS" ] && echo y || echo n) record=$([ -d "$H52/.mercury/projects/alpha" ] && echo present || echo GONE) $(printf '%s' "$out" | tail -n 1 | cut -c1-140)"
 else no RC5-rollback-refuses-while-an-admitted-launch-holds-the-runtime "the launcher never reached its claim gate: $(tail -n 2 "$WORK/launch52.log" | tr '\n' '|' | cut -c1-200)"; : > "$WORK/release52"; wait "$lp" 2>/dev/null; fi
 # once the launch is live (its coordinator owns the migrated runtime), rollback refuses on liveness; once nothing is live, it proceeds
 mkdir -p "$H52/.mercury/projects/alpha/state/live"; printf '%s\n' "$$" > "$H52/.mercury/projects/alpha/state/live/mercury-live.pid"

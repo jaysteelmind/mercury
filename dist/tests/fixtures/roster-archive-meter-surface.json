@@ -1,0 +1,293 @@
+{
+  "schema": 1,
+  "files": {
+    "roster-archive.pl": {
+      "imports": [
+        "useDigest::SHA();",
+        "useFile::Basenameqw(dirname);",
+        "useJSON::PP();",
+        "useScalar::Utilqw(refaddr);",
+        "useStorable();",
+        "usestrict;",
+        "usewarnings;"
+      ],
+      "requires": [
+        "require(dirname(__FILE__).'/roster-frontier.pl');",
+        "require(dirname(__FILE__).'/team-model.pl');"
+      ],
+      "captures": [
+        "JSON::PP::encode",
+        "MercuryChange::decode_uncached",
+        "MercuryHistoryIndex::sha256_hex",
+        "Storable::dclone"
+      ],
+      "constructors": [
+        "JSON::PP"
+      ],
+      "calls": [
+        "Digest::SHA",
+        "Digest::SHA::sha256_hex",
+        "JSON::PP",
+        "JSON::PP::is_bool",
+        "MercuryChange::decode",
+        "MercuryHistoryIndex::binding",
+        "MercuryHistoryIndex::descriptor",
+        "MercuryHistoryIndex::key",
+        "MercuryHistoryIndex::page",
+        "MercuryInput::exact",
+        "MercuryInput::integer",
+        "MercuryRoster::lookup_change_attempt",
+        "MercuryRosterFrontier::_canonical_runtime",
+        "MercuryRosterFrontier::_canonical_runtime",
+        "MercuryRosterFrontier::_canonical_runtime",
+        "MercuryRosterFrontier::_project_receipt",
+        "MercuryRosterFrontier::project_legacy",
+        "MercuryRosterFrontier::project_legacy",
+        "MercuryTeamModel::normalize",
+        "MercuryTeamModel::view",
+        "Storable::dclone"
+      ]
+    },
+    "roster-frontier.pl": {
+      "imports": [
+        "useFile::Basenameqw(dirname);",
+        "useJSON::PP();",
+        "usePOSIX();",
+        "useStorable();",
+        "usestrict;",
+        "usewarnings;"
+      ],
+      "requires": [
+        "require(dirname(__FILE__).'/history-index.pl');",
+        "require(dirname(__FILE__).'/roster.pl');",
+        "required');",
+        "required');",
+        "required');"
+      ],
+      "captures": [],
+      "constructors": [
+        "JSON::PP"
+      ],
+      "calls": [
+        "JSON::PP",
+        "JSON::PP::is_bool",
+        "JSON::PP::is_bool",
+        "JSON::PP::is_bool",
+        "JSON::PP::is_bool",
+        "MercuryHistoryIndex::binding",
+        "MercuryHistoryIndex::bytes",
+        "MercuryHistoryIndex::bytes",
+        "MercuryHistoryIndex::descriptor",
+        "MercuryHistoryIndex::verify",
+        "MercuryInput::exact",
+        "MercuryInput::integer",
+        "MercuryInput::string",
+        "MercuryInput::string",
+        "MercuryRoster::_change_id",
+        "MercuryRoster::_int",
+        "MercuryRoster::_receipt_tuple",
+        "MercuryRoster::launch_ok",
+        "MercuryRoster::validate",
+        "MercuryRoster::validate",
+        "MercuryRoster::validate",
+        "POSIX::isfinite",
+        "Storable::dclone"
+      ]
+    },
+    "roster.pl": {
+      "imports": [
+        "useFile::Basenameqw(dirname);",
+        "useJSON::PP();",
+        "usestrict;",
+        "usewarnings;"
+      ],
+      "requires": [
+        "require$reader;",
+        "required')unlessdefined($ci)&&$cine'';",
+        "required')unlessdefined($ci)&&$cine'';",
+        "required\\n\";"
+      ],
+      "captures": [],
+      "constructors": [
+        "JSON::PP",
+        "JSON::PP",
+        "JSON::PP"
+      ],
+      "calls": [
+        "JSON::PP",
+        "MercuryAgentKinds::load_live"
+      ]
+    },
+    "history-index.pl": {
+      "imports": [
+        "useDigest::SHAqw(sha256_hex);",
+        "useFile::Basenameqw(dirname);",
+        "useJSON::PP();",
+        "usestrict;",
+        "usewarnings;"
+      ],
+      "requires": [
+        "require(dirname(__FILE__).'/agent-change.pl');",
+        "require(dirname(__FILE__).'/input-transport.pl');"
+      ],
+      "captures": [],
+      "constructors": [
+        "JSON::PP"
+      ],
+      "calls": [
+        "JSON::PP",
+        "MercuryChange::decode",
+        "MercuryInput::exact",
+        "MercuryInput::integer",
+        "MercuryInput::string"
+      ]
+    },
+    "team-model.pl": {
+      "imports": [
+        "useFile::Basename();",
+        "useJSON::PP();",
+        "useStorable();",
+        "usestrict;",
+        "usewarnings;"
+      ],
+      "requires": [
+        "require(File::Basename::dirname(__FILE__).'/roster.pl');"
+      ],
+      "captures": [],
+      "constructors": [
+        "JSON::PP"
+      ],
+      "calls": [
+        "File::Basename",
+        "File::Basename::dirname",
+        "JSON::PP",
+        "MercuryRoster::active",
+        "MercuryRoster::active",
+        "MercuryRoster::active",
+        "MercuryRoster::active",
+        "MercuryRoster::active_ids",
+        "MercuryRoster::default_ids",
+        "MercuryRoster::default_roster",
+        "MercuryRoster::known",
+        "MercuryRoster::known",
+        "MercuryRoster::known",
+        "MercuryRoster::known",
+        "MercuryRoster::known",
+        "MercuryRoster::nondefault",
+        "MercuryRoster::validate",
+        "Storable::dclone",
+        "Storable::dclone"
+      ]
+    },
+    "agent-change.pl": {
+      "imports": [
+        "useCwdqw(abs_path);",
+        "useDigest::SHAqw(sha256_hex);",
+        "useFcntlqw(:DEFAULT:flock:modeO_NOFOLLOWO_NONBLOCK);",
+        "useFile::Basenameqw(dirname);",
+        "useFile::Spec;",
+        "useFile::Tempqw(tempfile);",
+        "useIO::Handle();",
+        "useJSON::PP();",
+        "useStorable();",
+        "useTime::HiResqw(timesleep);",
+        "usestrict;",
+        "usewarnings;"
+      ],
+      "requires": [
+        "require(File::Spec->rel2abs(dirname(__FILE__)).'/project-format.pl');",
+        "required');",
+        "required');",
+        "required');",
+        "required');",
+        "requirescompletedpreflight');",
+        "requiresitsexactcurrentreceipt');",
+        "requiresoneattempt');"
+      ],
+      "captures": [],
+      "constructors": [
+        "JSON::PP",
+        "JSON::PP"
+      ],
+      "calls": [
+        "IO::Handle",
+        "JSON::PP",
+        "MercuryBootstrap::inherited_ex_lock",
+        "MercuryProjectFormat::assert_project",
+        "MercuryProjectFormat::assert_project",
+        "MercuryProjectFormat::assert_project",
+        "MercuryProjectFormat::assert_project",
+        "MercuryRoster::_change_id",
+        "MercuryRoster::_copy",
+        "MercuryRoster::_int",
+        "MercuryRoster::_same",
+        "MercuryRoster::launch_ok",
+        "MercuryRoster::lookup_change_attempt",
+        "MercuryRoster::lookup_change_attempt",
+        "MercuryRoster::reconcile_change_attempt",
+        "MercuryRoster::reserve_change_attempt",
+        "MercuryRoster::reserve_change_attempt",
+        "Storable::freeze",
+        "Storable::thaw"
+      ]
+    },
+    "input-transport.pl": {
+      "imports": [
+        "useDigest::SHAqw(sha256_hex);",
+        "useEncodeqw(encodedecodeFB_CROAKLEAVE_SRC);",
+        "useErrnoqw(EINTREAGAINEWOULDBLOCK);",
+        "useFcntlqw(F_GETFDF_SETFDFD_CLOEXECF_GETFLF_SETFLO_NONBLOCK);",
+        "useIO::Select;",
+        "useJSON::PP();",
+        "usePOSIXqw(setsidWNOHANG);",
+        "useTime::HiResqw(clock_gettimeCLOCK_MONOTONICsleepalarm);",
+        "usestrict;",
+        "usewarnings;"
+      ],
+      "requires": [],
+      "captures": [],
+      "constructors": [
+        "IO::Select",
+        "JSON::PP"
+      ],
+      "calls": [
+        "JSON::PP",
+        "POSIX::_exit",
+        "POSIX::_exit",
+        "POSIX::_exit",
+        "POSIX::_exit",
+        "POSIX::_exit",
+        "POSIX::_exit",
+        "POSIX::_exit",
+        "POSIX::_exit",
+        "POSIX::_exit",
+        "POSIX::_exit"
+      ]
+    }
+  },
+  "evals": {
+    "roster-archive.pl": [],
+    "roster-frontier.pl": [],
+    "roster.pl": [
+      "eval { require $reader; 1 }"
+    ],
+    "history-index.pl": [],
+    "team-model.pl": [],
+    "agent-change.pl": [
+      "eval{$JSON->max_depth(64)->decode($raw)}"
+    ],
+    "input-transport.pl": [
+      "eval {\n            if(utf8::is_utf8($characters)) {$bytes=encode('UTF-8',$characters,FB_CROAK|LEAVE_SRC)}\n            else {$bytes=$characters;$characters=decode('UTF-8',$bytes,FB_CROAK|LEAVE_SRC)}\n            1;\n        }",
+      "eval {parse_state($raw)}",
+      "eval {\n            if(defined($prior_end)) {\n                my $left=$prior_end-clock_gettime(CLOCK_MONOTONIC);\n                if($left>0) {alarm($left)}\n                else {$s->{alarm_pending}=1;$s->{cancelled}='ALRM'}\n            }\n            $out=run_client_body($a,$s);1;\n        }"
+    ]
+  },
+  "required": {
+    "roster-archive.pl": [
+      "my $decode=\\&MercuryChange::decode_uncached;"
+    ],
+    "agent-change.pl": [
+      "sub decode_uncached { @_==1 or fail('uncached-decode-arguments');return _decode($_[0]); }"
+    ]
+  }
+}

@@ -31,7 +31,7 @@ chmod +x "$H/.local/bin/tmux"
 base() { env -i HOME="$H" USER=tester PATH="$H/.local/bin:$PATH" TMPDIR="$WORK/tmp" MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1 MERCURY_LAUNCH_CLAIM_WAIT_SECONDS=0 "$@"; }
 base "$TS" "$ROOT/bin/mercury-init" "$HR" --layout v2 > "$WORK/init.log" 2>&1 || { cat "$WORK/init.log"; exit 1; }
 base "$TS" "$ROOT/bin/mercury" add-project Alpha "$WORK/repo" > "$WORK/add.log" 2>&1 || { cat "$WORK/add.log"; exit 1; }
-argv() { local c="$1"; case "$c" in *'&& env '*) c="${c#*&& env }";; 'env '*) c="${c#env }";; esac; eval "set -- $c"; printf '%s\n' "$@"; }
+argv() { local c="$1"; case "$c" in *'&& exec env '*) c="${c#*&& exec env }";; 'env '*) c="${c#env }";; esac; eval "set -- $c"; printf '%s\n' "$@"; }
 value() { awk -v k="$1=" 'index($0,k)==1{v=substr($0,length(k)+1)} END{print v}'; }
 for mode in self project new import; do
  case "$mode" in self) sel=2; expected="$HR";; project) sel=3; expected="$WORK/repo";; new) sel=0; expected="";; import) sel=1; expected="";; esac
@@ -43,7 +43,10 @@ for mode in self project new import; do
   i=$((i+1)); args="$(argv "$cmd")"
   if ! printf '%s\n' "$args" | grep -Eq '^MERCURY_PROJECT=|^MERCURY_PROJECT_BRIEF=' && printf '%s\n' "$args" | grep -qx MERCURY_PROJECT && printf '%s\n' "$args" | grep -qx MERCURY_PROJECT_BRIEF; then ok "A2-$mode-command-$i-aliases-scrubbed"; else no "A2-$mode-command-$i-aliases-scrubbed"; fi
   if printf '%s\n' "$args" | grep -Fxq "$ROOT/bin/mercury-panel"; then
-    id="$(printf '%s\n' "$args" | tail -n 1)"; collab="$(printf '%s\n' "$args" | tail -n 2 | head -n 1)"
+    # The record binding is the first pair after the executable. Runtime
+    # arguments follow it; the last pair is not the project identity.
+    panel_args="$(printf '%s\n' "$args" | awk -v p="$ROOT/bin/mercury-panel" '$0==p{hit=1;next} hit{print}')"
+    collab="$(printf '%s\n' "$panel_args" | sed -n '1p')"; id="$(printf '%s\n' "$panel_args" | sed -n '2p')"
     [ -n "$id" ] && [ "$collab" = "$HR/projects/$id" ] && ok "A3-$mode-panel-explicit-record-binding" || no "A3-$mode-panel-explicit-record-binding" "$args"
   else
     repo="$(printf '%s\n' "$args" | value MERCURY_REPO)"; id="$(printf '%s\n' "$args" | value MERCURY_PROJECT_ID)"; collab="$(printf '%s\n' "$args" | value MERCURY_COLLAB)"

@@ -27,7 +27,7 @@ sub codex_admission {
     return { status => 'pending' } unless defined $n;
     last unless $n; $head .= $p;
   }
-  my ($meta, @identities, $closed); my $end = 0;
+  my ($meta, @identities, %owners, $closed); my $end = 0;
   # Do not guess from a cwd while startup context may still be incomplete or beyond the cap.
   for my $line ($head =~ /([^\n]*\n)/g) {
     $end += length $line;
@@ -47,6 +47,13 @@ sub codex_admission {
       for my $l (split /\n/, $b->{text}) {
         # Native JSON is decoded text; project paths are filesystem bytes, also in switch snapshots.
         utf8::encode($l);
+        # agentchange S2d-2b: source-owner evidence is a DEDICATED line, never text inside the identity line:
+        # exactly `MERCURY binding: participant=<id> incarnation=<n>`. Any other line starting with the marker is
+        # malformed evidence and the source is refused; several binding lines must agree.
+        if ($l =~ /\A[ \t]*MERCURY binding:/) {
+          $l =~ /\A[ \t]*MERCURY binding: participant=([a-z][a-z0-9-]{0,39}) incarnation=([1-9][0-9]{0,15})\z/ or return { status => 'other' };
+          $owners{"$1 $2"} = 1; next;   # the full (participant, incarnation) pair must agree across lines
+        }
         next unless $l =~ /MERCURY identity:/;
         return { status => 'other' } unless $l =~ /\A[ \t]*MERCURY identity: project_id=\Q$project\E mode=\S+ collab=\Q$collab\E app=.*? launch_id=([A-Za-z0-9_-]+) record=/;
         push @identities, $1;
@@ -67,7 +74,11 @@ sub codex_admission {
     return { status => 'other' } unless $paths{$cwd};
     $binding = 'heuristic'; $why = 'session_meta working directory matches the project';
   }
+  # One consistent (participant, incarnation) binding, or none (legacy sources without a binding line).
+  return { status => 'other' } if keys(%owners) > 1;
+  my ($participant, $incarnation) = split / /, ((keys %owners)[0] // '');
   return { status => 'match', binding => $binding, evidence => $why, launch => $launch, session => $meta->{id},
+    (defined $participant ? (participant => $participant, incarnation => 0 + $incarnation) : ()),
     fingerprint => Digest::SHA::sha256_hex(substr($head, 0, $end)) };
 }
 sub codex_rollouts {

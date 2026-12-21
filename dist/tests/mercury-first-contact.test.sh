@@ -245,7 +245,8 @@ fi
 SK="$WORK/sendkeys.txt"; : > "$SK"
 MCOPY="$WORK/mercury-fnshim"
 # The wrapper has PATH setup on line 1, the complete %q-quoted payload on line 2,
-# and the interactive-shell fallback on line 3. Inspect the payload without executing it.
+# and the terminal exit (agents) or shell fallback (management) on line 3.
+# Inspect the payload without executing it.
 awk 'NR==3{print; print "tmux(){ case \"$1\" in has-session) return 1;; new-session|split-window) echo \"%1\";; respawn-pane) printf \"%s\\n\" \"$5\" | sed -n 2p >> \"$MERCURY_TEST_SK\";; *) return 0;; esac; }"; next} {print}' "$MERC" > "$MCOPY"
 env -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_COLLAB -u MERCURY_HOME \
   MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_SOURCE_ROOT="$ROOT" MERCURY_INIT_BIN="$ROOT/bin/mercury-init" \
@@ -621,6 +622,7 @@ done
 [ "$arms_ok" = "1" ] && [ ! -e "$CA/bin" ] && ok T30e-subcommand-arms-route-to-app-tree || no T30e-subcommand-arms-route-to-app-tree "$arms_out"
 # T30f: mercurynew uses its sibling launcher; archive/reset is retired, session tool not required.
 SIB="$WORK/sib"; mkdir -p "$SIB"; cp "$ROOT/bin/mercurynew" "$ROOT/bin/mercury-resolve.sh" "$SIB/"
+mkdir -p "$WORK/packaging"; cp "$ROOT/packaging/project-record.pl" "$WORK/packaging/"
 printf '#!/usr/bin/env bash\nprintf "LAUNCH_STUB %%s\\n" "$*"\n' > "$SIB/mercury"; chmod +x "$SIB/mercury" "$SIB/mercurynew"
 NEW_HOME="$WORK/new-home"; mkdir -p "$NEW_HOME"
 env -u MERCURY_HOME -u MERCURY_COLLAB HOME="$NEW_HOME" MERCURY_SOURCE_ROOT="$ROOT" "$ROOT/bin/mercury-init" --layout v2 >/dev/null 2>&1

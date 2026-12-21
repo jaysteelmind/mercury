@@ -53,6 +53,16 @@ with tempfile.TemporaryDirectory(prefix='mercury-form-') as tmp:
     def validate(value):
         return call('perl', str(helper), 'validate', data=json.dumps(value))
 
+    def bootstrap(c, panes):
+        # agentchange S2d-4: the activated launcher created this launch's provisional bootstrap roster and gave each pane
+        # its seat and incarnation; verify both (the fixture no longer performs begin-launch itself).
+        launch = panes['codex'][0]['MERCURY_LAUNCH_ID']
+        try: pr = json.loads((c/'state/roster.provisional.json').read_text())
+        except Exception: pr = {}
+        check('bootstrap roster allocated by the launcher for this launch', pr.get('phase') == 'bootstrap' and pr.get('launch_id') == launch, pr)
+        check('panes carry their seat and incarnation', all((panes[a][0].get('MERCURY_SEAT'), panes[a][0].get('MERCURY_INCARNATION')) == (seat, str(pr.get('seats', {}).get(seat, {}).get('incarnation')))
+                                                            for a, seat in (('claude-code', 'left'), ('codex', 'right'))), {a: panes[a][0].get('MERCURY_SEAT') for a in panes})
+
     p = validate(request)
     check('valid context round trips literally', p.returncode == 0 and json.loads(p.stdout) == request, p.stderr)
     for key, value in [('project_name', ''), ('repo_dir', ''), ('first_job', '  '),
@@ -253,6 +263,13 @@ if sys.argv[1] == '-V': print('tmux 3.4')
     check('both agents receive explicit non-cybersecurity context', all('not cybersecurity-related' in pane[1] for pane in panes.values()))
     check('raw form text never becomes shell commands', not (h/'SHOULD_NOT_EXIST').exists() and
           all(request['special_instructions'] not in cmd for cmd in cmds))
+    # agentchange S2d-3 (B1) / S2d-4: a pane without a seat and incarnation (a session from an older launcher) is a legacy
+    # session: bound registration is refused with restart-required and nothing is written.
+    legacy_record = (collab/'project.md').read_bytes()
+    legacy_env = {k: v for k, v in panes['codex'][0].items() if k not in ('MERCURY_SEAT', 'MERCURY_INCARNATION')}
+    p = call('bash', str(src/'bin/mercury'), 'add-project', 'Café test', str(repo), extra=legacy_env)
+    check('legacy session bound registration restart-required', p.returncode != 0 and 'restart-required' in p.stderr and (collab/'project.md').read_bytes() == legacy_record, p.stderr)
+    bootstrap(collab, panes)
     def finalize(agent, name='Café test', path=str(repo)):
         return call('bash', str(src/'bin/mercury'), 'add-project', name, path, extra=panes[agent][0])
     old_record = (collab/'project.md').read_bytes()
@@ -301,6 +318,7 @@ if sys.argv[1] == '-V': print('tmux 3.4')
         argv = shlex.split(x[-1].splitlines()[1])
         bindings = dict(x.split('=',1) for x in argv if x.startswith('MERCURY_') and '=' in x)
         if 'MERCURY_AGENT' in bindings: panes[bindings['MERCURY_AGENT']] = (bindings, argv[-1])
+    bootstrap(second, panes)
     check('Claude lead and Codex reviewer prompts swapped', 'registration lead' in panes['claude-code'][1] and 'Do not register' in panes['codex'][1])
     check('both agents receive cybersecurity purpose literally', all(minimal['cybersecurity_intent'] in pane[1] and 'Example company' in pane[1] and 'not authorization' in pane[1] for pane in panes.values()))
     check('purpose text is never executed', not (h/'SHOULD_NOT_EXIST').exists())
@@ -336,6 +354,7 @@ if sys.argv[1] == '-V': print('tmux 3.4')
         if x[0]!='respawn-pane': continue
         argv=shlex.split(x[-1].splitlines()[1]); bindings=dict(x.split('=',1) for x in argv if x.startswith('MERCURY_') and '=' in x)
         if 'MERCURY_AGENT' in bindings: panes[bindings['MERCURY_AGENT']]=(bindings,argv[-1])
+    bootstrap(third, panes)
     check('both prompts require competition without assigning lead',all('Neither agent is lead or reviewer' in p[1] and 'mercury team guide' in p[1] for p in panes.values()))
     check('Competition passes purpose to both agents', all('not cybersecurity-related' in p[1] for p in panes.values()))
     check('only bootstrap registrar creates repository', 'bootstrap registrar' in panes['claude-code'][1] and 'Do not register' in panes['codex'][1])

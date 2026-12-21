@@ -276,14 +276,70 @@ build_managed_scaffold() {
   if [ -d "$SOURCE_ROOT/packaging/forensics" ]; then
     copy_tree "$SOURCE_ROOT/packaging/forensics" "$target/packaging/forensics" || return 1
   fi
+  # The source package owns the current manifest and command contract. Only
+  # the listed native client files ship. Other native work is source-only.
+  local helper
+  for helper in manifest.tsv installed-command-contract.md \
+    restart-change.pl agent-change-cli.pl history-index.pl project-notice.pl \
+    roster-archive.pl roster-frontier.pl authority-store authority-store.py \
+    input-boundary.pl input-execution.pl input-maintenance.pl input-recovery.pl \
+    input-runtime.pl input-server-image.pl native/README.md native/build-retention-client.py \
+    native/retention-broker-fds.c native/retention-broker.h native/retention-client-core.c \
+    native/retention-client-io.c native/retention-client.c native/retention-client.h native/start-linux-x86_64.S
+  do
+    copy_file "$SOURCE_ROOT/packaging/$helper" "$target/packaging/$helper" || return 1
+  done
   # The migration command loads this support file from its application tree.
   copy_file "$SOURCE_ROOT/packaging/migration-references.pl" "$target/packaging/migration-references.pl" || return 1
   # 2026-09-24 — protocol_version: 1
   copy_file "$SOURCE_ROOT/packaging/workflow.pl" "$target/packaging/workflow.pl" || return 1
+  copy_file "$SOURCE_ROOT/packaging/project-record.pl" "$target/packaging/project-record.pl" || return 1
+  copy_file "$SOURCE_ROOT/packaging/project-format.pl" "$target/packaging/project-format.pl" || return 1
+  # Canonical models are runtime dependencies of the existing workflow/lifecycle
+  # commands, including homes scaffolded before the change controller is enabled.
+  copy_file "$SOURCE_ROOT/packaging/workflow-model.pl" "$target/packaging/workflow-model.pl" || return 1
+  copy_file "$SOURCE_ROOT/packaging/agent-change.pl" "$target/packaging/agent-change.pl" || return 1
+  copy_file "$SOURCE_ROOT/packaging/agent-admission.pl" "$target/packaging/agent-admission.pl" || return 1
+  copy_file "$SOURCE_ROOT/packaging/plan-state.pl" "$target/packaging/plan-state.pl" || return 1
+  copy_file "$SOURCE_ROOT/packaging/plan-history.pl" "$target/packaging/plan-history.pl" || return 1
+  copy_file "$SOURCE_ROOT/packaging/plan-archive.pl" "$target/packaging/plan-archive.pl" || return 1
+  copy_file "$SOURCE_ROOT/packaging/live-admission.pl" "$target/packaging/live-admission.pl" || return 1
+  copy_file "$SOURCE_ROOT/packaging/live-input.pl" "$target/packaging/live-input.pl" || return 1
+  copy_file "$SOURCE_ROOT/packaging/shutdown-model.pl" "$target/packaging/shutdown-model.pl" || return 1
+  copy_file "$SOURCE_ROOT/packaging/lifecycle-model.pl" "$target/packaging/lifecycle-model.pl" || return 1
+  copy_file "$SOURCE_ROOT/packaging/input-transport.pl" "$target/packaging/input-transport.pl" || return 1
+  copy_file "$SOURCE_ROOT/packaging/input-request-model.pl" "$target/packaging/input-request-model.pl" || return 1
+  copy_file "$SOURCE_ROOT/packaging/input-request.pl" "$target/packaging/input-request.pl" || return 1
+  copy_file "$SOURCE_ROOT/packaging/input-state.pl" "$target/packaging/input-state.pl" || return 1
+  copy_file "$SOURCE_ROOT/packaging/input-store.pl" "$target/packaging/input-store.pl" || return 1
+  copy_file "$SOURCE_ROOT/packaging/input-file-store.pl" "$target/packaging/input-file-store.pl" || return 1
+  copy_file "$SOURCE_ROOT/packaging/input-queue-model.pl" "$target/packaging/input-queue-model.pl" || return 1
+  copy_file "$SOURCE_ROOT/packaging/input-queue-store.pl" "$target/packaging/input-queue-store.pl" || return 1
+  copy_file "$SOURCE_ROOT/packaging/input-queue-bridge.pl" "$target/packaging/input-queue-bridge.pl" || return 1
+  copy_file "$SOURCE_ROOT/packaging/input-observation.pl" "$target/packaging/input-observation.pl" || return 1
+  copy_file "$SOURCE_ROOT/packaging/input-process.pl" "$target/packaging/input-process.pl" || return 1
   copy_file "$SOURCE_ROOT/packaging/team.pl" "$target/packaging/team.pl" || return 1
+  copy_file "$SOURCE_ROOT/packaging/team-model.pl" "$target/packaging/team-model.pl" || return 1
   # 2026-09-22 — protocol_version: 1: new/copied homes need the dashboard collector too.
   copy_file "$SOURCE_ROOT/packaging/panel-state.pl" "$target/packaging/panel-state.pl" || return 1
+  # 2026-12-09 — protocol_version: 1: the dashboard and future agentchange read the agent-kind registry.
+  copy_file "$SOURCE_ROOT/packaging/agent-kinds.pl" "$target/packaging/agent-kinds.pl" || return 1
+  # 2026-12-09 — protocol_version: 1: team.pl loads the roster model (agentchange S2a).
+  copy_file "$SOURCE_ROOT/packaging/roster.pl" "$target/packaging/roster.pl" || return 1
+  # 2026-12-09 — protocol_version: 1: shell writers re-run under team.lock through this helper (agentchange S2c).
+  copy_file "$SOURCE_ROOT/packaging/bound-exec.pl" "$target/packaging/bound-exec.pl" || return 1
+  # 2026-12-09 — protocol_version: 1: plan, memory and doctor read participant ids from the roster (agentchange S2d-2a).
+  copy_file "$SOURCE_ROOT/packaging/roster-ids.pl" "$target/packaging/roster-ids.pl" || return 1
+  # 2026-12-10 — protocol_version: 1: provisional bootstrap roster and exclusive finalization lock (agentchange S2d-3).
+  copy_file "$SOURCE_ROOT/packaging/bootstrap.pl" "$target/packaging/bootstrap.pl" || return 1
+  copy_file "$SOURCE_ROOT/packaging/team-lock-exec.pl" "$target/packaging/team-lock-exec.pl" || return 1
+  copy_file "$SOURCE_ROOT/packaging/activation.pl" "$target/packaging/activation.pl" || return 1
   copy_file "$SOURCE_ROOT/packaging/prompt-indicator.pl" "$target/packaging/prompt-indicator.pl" || return 1
+  # 2026-12-12 — protocol_version: 1: Antigravity launch pieces (agentchange S3b; no launch-path caller yet).
+  copy_file "$SOURCE_ROOT/packaging/antigravity-flags.pl" "$target/packaging/antigravity-flags.pl" || return 1
+  copy_file "$SOURCE_ROOT/packaging/antigravity-preflight.pl" "$target/packaging/antigravity-preflight.pl" || return 1
+  # 2026-12-12 — protocol_version: 1: Antigravity screen classifier (agentchange S3c-1).
+  copy_file "$SOURCE_ROOT/packaging/antigravity-screen.pl" "$target/packaging/antigravity-screen.pl" || return 1
   # 2026-09-27 — protocol_version: 1: project export/import helper.
   copy_file "$SOURCE_ROOT/packaging/transfer.pl" "$target/packaging/transfer.pl" || return 1
   # 2026-09-29 — protocol_version: 1: shared screen primitives of the interactive import screens.

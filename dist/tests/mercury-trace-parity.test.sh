@@ -2,6 +2,7 @@
 # Codex-authored S0 oracle: freeze normalized coordination behavior before S1 moves runtime constants.
 # protocol_version: 1; date: 2026-08-27T21:54:00-0500
 set -uo pipefail
+unset MERCURY_AGENT MERCURY_SEAT MERCURY_INCARNATION MERCURY_LAUNCH_ID MERCURY_TEAM_LOCK_FD MERCURY_WORKFLOW MERCURY_PROJECT_ID
 
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
 LIVE_SRC="${MERCURY_LIVE_SRC:-$SELF_DIR/../bin/mercury-live}"
@@ -20,6 +21,7 @@ awk 'index($0, "case \"${1:-run}\"")==1 { exit } { print }' "$LIVE_SRC" \
   | sed 's/^set -euo pipefail/# neutralized for hermetic sourcing/' > "$FUNCS"
 # shellcheck disable=SC1090
 source "$FUNCS"
+LIVE_SELF_DIR="$(cd "$(dirname "$LIVE_SRC")" && pwd)"
 m_emit() { :; }
 log_shard() { printf '%s/log/handoff.%s.md\n' "$COLLAB" "$1"; }
 
@@ -57,7 +59,9 @@ sed -E 's/[0-9]{10,}/N/g' "$(baton_ledger_file)" >> "$TRACE"
 # Queue append, flush, cap, and gate/timeout vocabulary.
 section queue-append
 queue_prompt codex 'queued body' - trace-cap handoff
-sed $'s/\t/|/g' "$(queue_file codex)" >> "$TRACE"
+# The tuple binds physical fixture identity, so normalize its opaque bytes.
+# The real queue flush below still validates it through the canonical reader.
+awk -F '\t' 'BEGIN{OFS="|"} NF==5 {$4="<TUPLE>"} {print}' "$(queue_file codex)" >> "$TRACE"
 send_prompt_to_agent() { LAST_INBOX_FILE=""; return 0; }
 flush_agent_queue codex >/dev/null
 [ ! -s "$(queue_file codex)" ] && printf 'queue=flushed\n' >> "$TRACE"

@@ -105,6 +105,10 @@ compact_prompts_enabled() { return 0; }
 write_inbox_prompt_file() { echo /inbox/test.md; }
 pane_accepts_input() { return 0; }
 tmux() { return 0; }
+# Indicator metadata unit; transport authority is tested in agent-change-input-integration.
+live_delivery_capture() { echo fixture-token; }
+live_delivery_check() { return 0; }
+live_input_key() { local pane="$2"; shift 3; local action="$1"; shift; if [ "$action" = text ]; then tmux send-keys -t "$pane" -l "$1"; else tmux send-keys -t "$pane" "$@"; fi; }
 submit_text_to_agent() {
   [ "$scenario" != failure ] || return 1
   record_submission_time

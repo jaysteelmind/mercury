@@ -54,7 +54,7 @@ check('every registry row has five fields', all(len(r) == 5 for r in rows), [r f
 seen = set(); dup = [(r[0], r[1]) for r in rows if (r[0], r[1]) in seen or seen.add((r[0], r[1]))]
 check('registry entries are unique per type', not dup, dup)
 kinds = {r[1] for r in rows if r[0] == 'kind'}; actors = {r[1] for r in rows if r[0] == 'actor'}
-check('registry types are the known ones', {r[0] for r in rows} == {'actor', 'kind', 'label', 'link', 'flag', 'coverage', 'source-kind'}, {r[0] for r in rows})
+check('registry types are the known ones', {r[0] for r in rows} == {'actor', 'actor-class', 'kind', 'label', 'link', 'flag', 'coverage', 'source-kind'}, {r[0] for r in rows})
 bad = [r for r in rows if r[0] == 'label' and not re.fullmatch(r'string|integer|boolean|enum:[a-z0-9-]+(\|[a-z0-9-]+)*', r[2])]
 check('every label has a valid value type', not bad, bad)
 bad = [r for r in rows if r[0] == 'label' and r[3] != '*' and not set(r[3].split(',')) <= kinds]
@@ -86,11 +86,11 @@ STORE, DAY = 'store-1', '2026-10-02'
 def mk(seq, kind_, actor_, labels=None, **over):
     raw = ('raw-%d' % seq).encode()
     ev = {'schema': 'maudit-v1', 'event_id': None, 'seq': seq, 'ingested': '2026-10-02T10:00:%02d.000Z' % seq,
-          'ts': None, 'host': 'white', 'home': '/home/ice/.mercury', 'project_id': 'mercury', 'task_id': None,
+          'ts': None, 'host': 'example-host', 'home': '/home/example/.mercury', 'project_id': 'mercury', 'task_id': None,
           'launch_id': None, 'session_id': None, 'actor': actor_, 'role': None, 'kind': kind_, 'labels': labels or {},
           'summary': 'event %d' % seq, 'content': {'inline': 'x', 'blob': None, 'bytes': 1, 'complete_inline': True},
           'links': {}, 'flags': [],
-          'source': {'kind': 'dispatch-log', 'identity': 'home=/home/ice/.mercury|stream=state/live/dispatch.log',
+          'source': {'kind': 'dispatch-log', 'identity': 'home=/home/example/.mercury|stream=state/live/dispatch.log',
                      'generation': '1:2:0', 'range': [seq * 10, seq * 10 + len(raw)], 'digest': 'sha256:' + sha(raw), 'discriminator': 'record',
                      'format': None, 'parser_version': '1a', 'coverage': 'append-stream'},
           'prev': None, 'hash': None}
@@ -119,7 +119,7 @@ def invalid(name, evs, raw_lines=None, cmd='validate'):
     check('rejected: ' + name, rc != 0 and err.strip(), (rc, out, err))
 def bad(**over): return chain([mk(1, 'mercury-dispatch', 'mercury', {'outcome': 'sent'}, **over)])
 invalid('unregistered kind', bad(kind='made-up'))
-invalid('unregistered actor', bad(actor='someone'))
+invalid('unregistered actor', bad(actor='Some One'))  # S2d-2c: a lowercase id is now a valid participant-class actor
 invalid('unregistered label', chain([mk(1, 'check', 'codex', {'colour': 'blue'})]))
 invalid('label of the wrong type', chain([mk(1, 'check', 'codex', {'passed': '254'})]))
 invalid('enum label outside its values', chain([mk(1, 'check', 'codex', {'result': 'maybe'})]))
@@ -168,7 +168,7 @@ for field, value in (('identity', 'origin' + chr(0) + 'split'), ('identity', 'ta
     e['event_id'] = event_id(e['source']['identity'], e['source']['generation'], *e['source']['range'], e['source']['digest'], e['source']['discriminator'])
     e = chain([e])[0]; rc, out, err = validate_one(e)
     check('validate rejects source.%s = %r' % (field, value), rc != 0, (rc, err))
-e = json.loads(canon(base)); e['source']['identity'] = 'home=/home/ice/Prøjekt 漢|claude-session=é'
+e = json.loads(canon(base)); e['source']['identity'] = 'home=/home/example/Prøjekt 漢|claude-session=é'
 e['event_id'] = event_id(e['source']['identity'], e['source']['generation'], *e['source']['range'], e['source']['digest'], e['source']['discriminator'])
 rc, out, err = validate_one(chain([e])[0]); check('a non-ASCII source identity is valid', rc == 0, err)
 sch = (audit / 'SCHEMA.md').read_text()

@@ -119,6 +119,14 @@ sleep 600 & wait
         provisional = next(p for p in (home/'.mercury/projects').glob('*/project.md') if 'state: provisional\n' in p.read_text())
         command = 'env MERCURY_PROJECT_NAME=Wrong MERCURY_REPO=/wrong '+shlex.join([str(src/'bin/mercury-panel'),str(provisional.parent),provisional.parent.name])
         pending = tx('new-window','-d','-t','=panel-test','-n','provisional','-P','-F','#{pane_id}',command).strip()
+        check('panel refuses inherited identity of another project',
+              wait_for(lambda: 'PROJECT IDENTITY/FORMAT REFUSAL' in capture(pending)))
+        tx('kill-window','-t',pending)
+        command = shlex.join(['env','MERCURY_PROJECT_ID='+provisional.parent.name,
+                              'MERCURY_COLLAB='+str(provisional.parent),
+                              'MERCURY_PROJECT_NAME=Wrong','MERCURY_REPO=/wrong',
+                              str(src/'bin/mercury-panel'),str(provisional.parent),provisional.parent.name])
+        pending = tx('new-window','-d','-t','=panel-test','-n','registered','-P','-F','#{pane_id}',command).strip()
         check('provisional panel awaits registration and ignores stale bindings', wait_for(lambda: 'Awaiting registration' in capture(pending) and 'Wrong' not in capture(pending)))
         new_repo = home/'registered'; new_repo.mkdir()
         p = mercury('add-project','--finalize',provisional.parent.name,'Registered project',str(new_repo)); assert p.returncode==0, p.stderr

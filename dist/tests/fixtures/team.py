@@ -30,6 +30,11 @@ with tempfile.TemporaryDirectory(prefix='mercury-team-') as tmp:
     check('create project', p.returncode == 0, p.stderr)
     c = next(x for x in (h/'.mercury/projects').iterdir() if x.name != 'mercury' and (x/'project.md').exists())
     env.update(MERCURY_HOME=str(h/'.mercury'), MERCURY_COLLAB=str(c), MERCURY_PROJECT_ID=c.name)
+    # 2026-12-09 — protocol_version: 1: agents act within a running launch's workflow authority (agentchange S2c).
+    env.update(MERCURY_LAUNCH_ID='l-team')
+    (c/'state').mkdir(exist_ok=True)
+    (c/'state/workflow.json').write_text(json.dumps({'protocol_version':1,'project_id':c.name,'revision':0,'launch':'l-team',
+        'ready':{},'receipts':{},'asked':0,'continued':0,'standing_lead':'unassigned','task':None}))
     p=run('team','status')
     check('legacy project keeps prior roles without guessing',p.returncode==0 and json.loads(p.stdout)['phase']=='unassigned' and not (c/'state/team.json').exists(),p.stderr)
     req = dict(project_name='Contest', repo_dir=str(repo), first_job='Find and solve the first real defect.',
@@ -121,6 +126,9 @@ with tempfile.TemporaryDirectory(prefix='mercury-team-') as tmp:
         check('create '+kind,p.returncode==0,p.stderr)
         c=h/'.mercury/projects'/kind
         env.update(MERCURY_COLLAB=str(c),MERCURY_PROJECT_ID=kind)
+        (c/'state').mkdir(exist_ok=True)
+        (c/'state/workflow.json').write_text(json.dumps({'protocol_version':1,'project_id':kind,'revision':0,'launch':'l-team',
+            'ready':{},'receipts':{},'asked':0,'continued':0,'standing_lead':'unassigned','task':None}))
         (c/'state').mkdir(exist_ok=True)
         (c/'state/registration.json').write_text(json.dumps({**req,'project_name':kind,'repo_dir':str(r)}))
         check('competition cannot silently switch to solo',team('mode','single','--expect-revision','0','--operator-request','Solo').returncode!=0)

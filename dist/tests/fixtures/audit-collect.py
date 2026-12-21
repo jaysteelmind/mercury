@@ -307,7 +307,9 @@ check('C2 the linked root is reported as unsafe health', any(e['kind'] == 'healt
 C2b = project('c2b'); ext2 = tmp / 'c2-external-state'; ext2.mkdir(mode=0o700)
 shutil.rmtree(C2b / 'state'); (C2b / 'state').symlink_to(ext2, target_is_directory=True)
 rc, out, err = collect(C2b, tmp / 'c2b-store')
-check('C2 a linked state folder is neither read nor written through', rc == 0 and list(ext2.iterdir()) == [], list(ext2.rglob('*')))
+# agentchange S2d-4 r2 (R1): the team roster is read through state/, so with a linked state folder the project's activation
+# cannot be established: the pass is refused (exit 1) before any content is admitted - still nothing through the link.
+check('C2 a linked state folder is neither read nor written through', rc == 1 and list(ext2.iterdir()) == [], (rc, list(ext2.rglob('*'))))
 # C3: the whole-record sidecar is retained in the store itself
 C3 = project('c3'); S3 = tmp / 'c3-store'
 journal(C3, 'mercury-dispatch', 'unregistered_meta=' + 'M' * 76000 + 'END-OF-META')

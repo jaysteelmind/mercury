@@ -15,6 +15,7 @@
 # read-only commands only; nothing may fall back to the real home.
 set -uo pipefail
 unset MERCURY_PROJECT MERCURY_REPO MERCURY_COLLAB MERCURY_HOME MERCURY_SOURCE_ROOT MERCURY_LIVE_DIR MERCURY_SESSION MERCURY_LAUNCH_ID MERCURY_IDENTITY_LINE
+unset MERCURY_PROJECT_ID MERCURY_AGENT MERCURY_SEAT MERCURY_INCARNATION
 ROOT="${MERCURY_SOURCE_ROOT_UNDER_TEST:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)}"
 TEST_SHELL="${MERCURY_TEST_OLDBASH:-bash}"
 case "$TEST_SHELL" in */*) TEST_SHELL="$(cd "$(dirname "$TEST_SHELL")" && pwd)/$(basename "$TEST_SHELL")" ;; esac
@@ -43,8 +44,9 @@ for t in mercury-doctor mercury-verify mercury-session mercurynew mercury-plan m
   printf '#!/usr/bin/env bash\nprintf "ARM_ROUTED %s HOME=%%s COLLAB=%%s cwd=%%s args=%%s\\n" "${MERCURY_HOME-<unset>}" "${MERCURY_COLLAB-<unset>}" "$PWD" "$*"\n' "$t" > "$FAKE/bin/$t"; chmod +x "$FAKE/bin/$t"
 done
 cp "$ROOT/bin/mercury" "$FAKE/bin/mercury"; cp "$ROOT/bin/mercury-install-state.sh" "$ROOT/bin/mercury-workspace.sh" "$FAKE/bin/" 2>/dev/null; [ -f "$ROOT/bin/mercury-resolve.sh" ] && cp "$ROOT/bin/mercury-resolve.sh" "$FAKE/bin/"
+mkdir -p "$FAKE/packaging"; cp "$ROOT/packaging/project-record.pl" "$FAKE/packaging/"
 tmux_shim="$H/.local/bin/tmux"; printf '#!/usr/bin/env bash\nexit 0\n' > "$tmux_shim"; chmod +x "$tmux_shim"
-base() { env -u MERCURY_HOME -u MERCURY_COLLAB -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_SOURCE_ROOT -u TMUX HOME="$H" USER=tester TMPDIR="$WORK/tmp" PATH="$H/.local/bin:$PATH" MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_PROJECTS_FILE="$REG" MERCURY_TELEMETRY_DISABLE=1 "$@"; }
+base() { env -u MERCURY_HOME -u MERCURY_COLLAB -u MERCURY_PROJECT -u MERCURY_REPO -u MERCURY_SOURCE_ROOT -u TMUX HOME="$H" USER=tester TMPDIR="$WORK/tmp" PATH="$H/.local/bin:$PATH" MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_PROJECTS_FILE="$REG" MERCURY_TELEMETRY_DISABLE=1 MERCURY_CLAUDE_BIN=/bin/true MERCURY_CODEX_BIN=/bin/true "$@"; }
 snapshot() { (cd "$1" && find . -print 2>/dev/null | LC_ALL=C sort); }
 
 # ---- R1: an explicit COLLAB without any marker routes a bound helper; an explicit COLLAB beats a poisoned HOME ----

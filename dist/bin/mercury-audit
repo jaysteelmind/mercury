@@ -210,8 +210,61 @@ switch() {   # switch ACTION (disable | enable | status) — everything through 
           my $st = eval { JSON::PP->new->decode($raw // "") };
           my $failraw = $diagnostic->($c, "state", "audit", "journal-failures"); my $fails = defined $failraw ? length $failraw : 0;
           chdir $root or next;
-          printf "project %s: %s; last pass %s%s%s\n", $c, (kill(0, $r->{pid}) ? "running" : "not running"), (ref $st eq "HASH" ? $st->{last_pass} // "never" : "unavailable (missing or unsafe diagnostics)"),
-            (ref $st eq "HASH" && ($st->{streak} // 0) ? sprintf("; %d failed pass(es): %s", $st->{streak}, $st->{last_error} // "") : ""), ($fails ? "; $fails journal write failure(s)" : "");
+          # agentchange S3c-2: name each seat whose kind has no transcript collector (e.g. antigravity). An OPTIONAL,
+          # observational diagnostic (r2, codex.s3c2-r1 F2): team.pl roster-peek (canonical validation; never waits on
+          # team.lock, never recovers a pending adoption, writes nothing) in its own process group under a 3 s bound.
+          # Pending, unavailable or slow state leaves the note out.
+          my $unsupported = "";
+          {
+            # r3 (codex.s3c2-r2 F2a/F2b): the helper runs under a small supervisor that leads its own process group,
+            # reports the exit status of the helper on a pipe and then waits to be killed, so the group always has a live
+            # leader when it is stopped. ONE deadline covers the output (EOF) and the exit of the helper; a complete
+            # answer whose helper exits 0 within it is kept. On timeout, failure, or TERM/INT/HUP while waiting, the
+            # owned group is killed and its leader reaped before anything else happens.
+            pipe(my $rr, my $rw) or last; pipe(my $sr, my $sw) or last;
+            my $rp = fork(); defined $rp or last;
+            if (!$rp) {
+              $SIG{$_} = "DEFAULT" for qw(TERM INT HUP);
+              close $rr; close $sr; setpgrp(0, 0);
+              my $gc = fork(); defined $gc or POSIX::_exit(125);
+              if (!$gc) { close $sw; open(STDOUT, ">&", $rw); open(STDERR, ">", "/dev/null"); open(STDIN, "<", "/dev/null");
+                my $pid = $c; $pid =~ s{.*/}{};
+                exec { "perl" } "perl", "$libdir/../team.pl", $c, $pid, "roster-peek" or POSIX::_exit(127) }
+              close $rw; waitpid($gc, 0); syswrite($sw, "$?\n"); close $sw;
+              select(undef, undef, undef, 3600) while 1;
+            }
+            close $rw; close $sw;
+            my $stop = sub { if ($rp) { kill "KILL", -$rp; kill "KILL", $rp; waitpid($rp, 0); $rp = 0 } };
+            local $SIG{TERM} = sub { $stop->(); exit 143 };
+            local $SIG{INT} = sub { $stop->(); exit 130 };
+            local $SIG{HUP} = sub { $stop->(); exit 129 };
+            my ($out, $sbuf, $eof, $status, $end) = ("", "", 0, undef, Time::HiRes::time() + 3);
+            my $sel = ""; vec($sel, fileno($rr), 1) = 1; vec($sel, fileno($sr), 1) = 1;
+            while (!($eof && defined $status) && (my $left = $end - Time::HiRes::time()) > 0) {
+              my $n = select(my $ready = $sel, undef, undef, $left); last if $n < 0; next unless $n;
+              if (!$eof && vec($ready, fileno($rr), 1)) {
+                my $got = sysread($rr, my $buf, 65536);
+                if (!$got) { $eof = 1; vec($sel, fileno($rr), 1) = 0 } else { $out .= $buf; if (length($out) > 262144) { $status = -1; last } }
+              }
+              if (!defined $status && vec($ready, fileno($sr), 1)) {
+                my $got = sysread($sr, my $buf, 64);
+                $sbuf .= $buf if $got; $status = $sbuf =~ /\A([0-9]+)\n/ ? $1 : -1 unless $got && $sbuf !~ /\n/;
+                vec($sel, fileno($sr), 1) = 0 if defined $status;
+              }
+            }
+            close $rr; close $sr; $stop->();
+            my $r = ($eof && defined $status && $status eq "0") && eval { JSON::PP->new->utf8->decode($out) };
+            if (ref $r eq "HASH" && ref $r->{seats} eq "HASH" && ref $r->{seats}{left} eq "HASH" && ref $r->{seats}{right} eq "HASH") {
+              require "$libdir/../agent-kinds.pl";
+              for my $seat (qw(left right)) {
+                my ($p, $k) = @{$r->{seats}{$seat}}{qw(participant kind)};
+                $unsupported .= "; $p ($k): capture unsupported" if defined $p && defined $k && !ref $p && !ref $k && !MercuryAgentKinds::input_observed($k);
+              }
+            }
+          }
+          chdir $root or next;
+          printf "project %s: %s; last pass %s%s%s%s\n", $c, (kill(0, $r->{pid}) ? "running" : "not running"), (ref $st eq "HASH" ? $st->{last_pass} // "never" : "unavailable (missing or unsafe diagnostics)"),
+            (ref $st eq "HASH" && ($st->{streak} // 0) ? sprintf("; %d failed pass(es): %s", $st->{streak}, $st->{last_error} // "") : ""), ($fails ? "; $fails journal write failure(s)" : ""), $unsupported;
         }
       }
     } elsif ($action eq "disable") {
@@ -294,6 +347,13 @@ case "${1:-status}" in
     if [ ! -e "$STORE" ] && [ ! -L "$STORE" ]; then printf 'audit: already on\n'; exit 0; fi
     switch enable
     ;;
+  vocabulary-boundary)   # internal (agentchange S2d-4, plan r2 R2): the participant vocabulary boundary, before activation.
+    # Metadata only and independent of the switch: the store is created if absent (an absent store already means "on",
+    # so this changes nothing), DISABLED / ENABLING / MERCURY_AUDIT=0 are left as they are, no source is captured and no
+    # observation runs. Synchronous and writer-serialized (store.pl ensure-vocabulary-boundary); a failure is the
+    # caller's refusal.
+    prepare_store >/dev/null
+    perl "$STORE_PL" ensure-vocabulary-boundary "$STORE" ;;
   creation-policy)   # internal: before Mercury starts constructing a new project or copying an import
     [ "${MERCURY_AUDIT:-1}" != 0 ] || exit 0
     prepare_store >/dev/null

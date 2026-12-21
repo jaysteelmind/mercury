@@ -7,7 +7,7 @@ import shlex
 from collections import Counter, defaultdict
 import tasks
 
-VERSION = 'check-review-v1'
+VERSION = 'check-review-v2'
 STATUSES = {'attempted', 'observed', 'verified', 'claimed', 'conflicting'}
 OUTCOMES = {'passed', 'failed', 'warnings', 'unknown', 'incomplete'}
 DISPOSITIONS = {'open', 'accepted', 'rejected', 'deferred', 'resolved'}
@@ -221,9 +221,12 @@ def result_payload(e, raw_record, text, native_execution=True):
     return dict(text=text, code=code, pid=pid, partial=partial)
 
 
+MEMBERS = None   # the Membership of the snapshot being resolved (set by resolve)
+
+
 def base(e, attribution, rid):
     return dict(version=VERSION, id=rid, event_id=e['event_id'], seq=e['seq'], home=e['home'], project_id=e['project_id'],
-                task=attribution.get(e['event_id'], tasks.answer()), actor=e['actor'], ts=e['ts'] or e['ingested'], evidence=[e['event_id']])
+                task=attribution.get(e['event_id'], tasks.answer()), actor=MEMBERS.actor(e) if MEMBERS else e['actor'], ts=e['ts'] or e['ingested'], evidence=[e['event_id']])
 
 
 def visible_lines(text):
@@ -259,8 +262,13 @@ def review_blocks(text):
 
 def review_rows(e, text, attribution):
     path = e['labels'].get('path', '')
-    path_author = re.search(r'/(codex|claude-code)[._-]', path)
-    author = path_author[1] if path_author else None
+    if MEMBERS and MEMBERS.after(e):
+        # v2: the complete participant id that begins the file name, committed by the collector with its proof.
+        m = re.search(r'/([a-z][a-z0-9-]{0,39})\.[^/]*\Z', path)
+        author = m[1] if m and e['labels'].get('participant') == m[1] and e['labels'].get('participant_evidence') == 'path' and MEMBERS.ok(e, m[1]) else None
+    else:   # v1 (records before the participant vocabulary boundary)
+        path_author = re.search(r'/(codex|claude-code)[._-]', path)
+        author = path_author[1] if path_author else None
     rows = []
     def add(kind, data, tag):
         row = base(e, attribution, e['event_id'] + ':' + tag)
@@ -290,7 +298,11 @@ def review_rows(e, text, attribution):
                 for d in dispositions:
                     if not isinstance(d, dict) or not tasks.task_id(d.get('review_id')) or not tasks.task_id(d.get('finding_id')) or d.get('action') not in DISPOSITIONS or not isinstance(d.get('reason'), str): raise ValueError('invalid disposition')
                     if set(d) - {'review_id','finding_id','action','reason'}: raise ValueError('unsupported disposition fields')
-                common = dict(author=who, author_basis='declared', review_id=obj['review_id'])
+                if MEMBERS and MEMBERS.after(e) and not MEMBERS.ok(e, who):
+                    # v2: a declared author is a claim; without committed roster proof it is not attribution.
+                    common = dict(author=None, author_basis='unproven', declared_author=who, review_id=obj['review_id'])
+                else:
+                    common = dict(author=who, author_basis='declared', review_id=obj['review_id'])
                 add('review', dict(common, verdict=obj['verdict'], supersedes=supersedes), str(n)+':review')
                 for i, f in enumerate(findings): add('finding', dict(common, finding_id=f['id'], severity=f['severity'], title=f['title']), str(n)+':finding:'+str(i))
                 for i, d in enumerate(dispositions): add('disposition', dict(common, finding_id=d['finding_id'], target_review=d['review_id'], action=d['action'], reason=d['reason'], relation='unresolved'), str(n)+':disposition:'+str(i))
@@ -342,10 +354,14 @@ def cycle_nodes(edges):
 
 
 def resolve(store, attribution):
+    global MEMBERS
     groups = defaultdict(list); checks = []; reviews = []; last = None; raw_rows = []
+    MEMBERS = tasks.Membership()
     for key in store.segments():
         for _, _, e in store.lines(key):
             kind, sk = e['kind'], e['source']['kind']
+            if kind in ('roster', 'vocabulary'):
+                MEMBERS.observe(e, tasks.text_content(store, e))
             if kind == 'review' and sk == 'collab-snapshot':
                 reviews.extend(review_rows(e, tasks.text_content(store, e), attribution))
             if kind in ('agent-message', 'review'):

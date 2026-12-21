@@ -24,7 +24,242 @@ local-state	exact	SESSION-HANDOFF.md	live session cold-resume brief
 local-state	exact	update.sh	one-time local host transition helper; never exported
 local-profile	prefix	local-profile/	trusted local profile overlay
 local-profile	prefix	packaging/frozen-repo/	SOURCE-ONLY frozen-repo publish tooling + operator policy + furniture; MUST NOT ship (rule precedes the broad packaging/ ship prefix; still classified so COVERAGE stays fail-closed)
+local-profile	exact	packaging/authority-epoch.py	SOURCE-ONLY bound epoch recovery; no operational activation
+local-profile	exact	packaging/authority-repair	SOURCE-ONLY read-only repair inspection; no funding or mutation
+local-profile	exact	packaging/authority-repair.py	SOURCE-ONLY read-only repair inspection; no funding or mutation
+local-profile	exact	packaging/authority-repair-codec.py	SOURCE-ONLY repair observation codec; no authority grants
+local-profile	exact	packaging/authority-repair-capsule.py	SOURCE-ONLY evidence capsule format; no file writer or grants
+local-profile	exact	packaging/authority-repair-records.py	SOURCE-ONLY repair record codecs and accounting; no head selection or grants
+local-profile	exact	packaging/authority-repair-head.py	SOURCE-ONLY repair head observations and transition checks; no writer or grants
+local-profile	exact	tests/mercury-authority-repair-head.test.sh	SOURCE-ONLY repair head tests
+local-profile	exact	tests/fixtures/authority-repair-head.py	SOURCE-ONLY repair head tests
+local-profile	exact	tests/mercury-authority-repair-unbound.test.sh	SOURCE-ONLY repair unbound terminal tests
+local-profile	exact	tests/fixtures/authority-repair-unbound.py	SOURCE-ONLY repair unbound terminal tests
+local-profile	exact	packaging/authority-repair-audit.py	SOURCE-ONLY manifest and audit codecs; no producer or writer
+local-profile	exact	tests/mercury-authority-repair-audit.test.sh	SOURCE-ONLY manifest and audit tests
+local-profile	exact	tests/fixtures/authority-repair-audit.py	SOURCE-ONLY manifest and audit tests
+local-profile	exact	tests/mercury-authority-repair-records.test.sh	SOURCE-ONLY repair record tests
+local-profile	exact	tests/fixtures/authority-repair-records.py	SOURCE-ONLY repair record tests
+local-profile	exact	tests/mercury-authority-repair-capsule.test.sh	SOURCE-ONLY evidence capsule format tests
+local-profile	exact	tests/fixtures/authority-repair-capsule.py	SOURCE-ONLY evidence capsule format tests
+local-profile	exact	packaging/authority-repair-capsule-v2.py	SOURCE-ONLY renewal capsule codec; no producer or v11 state validator
+local-profile	exact	tests/mercury-authority-repair-capsule-v2.test.sh	SOURCE-ONLY renewal capsule tests
+local-profile	exact	tests/fixtures/authority-repair-capsule-v2.py	SOURCE-ONLY renewal capsule tests
+local-profile	exact	packaging/authority-generation-records.py	SOURCE-ONLY v11 metadata and root claims; no selected-state validator or writer
+local-profile	exact	tests/mercury-authority-generation-records.test.sh	SOURCE-ONLY v11 metadata and root tests
+local-profile	exact	tests/fixtures/authority-generation-records.py	SOURCE-ONLY v11 metadata and root tests
+local-profile	exact	packaging/authority-generation-transitions.py	SOURCE-ONLY v11 adjacent publication bytes; no selected-state validator or writer
+local-profile	exact	tests/mercury-authority-generation-transitions.test.sh	SOURCE-ONLY v11 adjacent publication tests
+local-profile	exact	tests/fixtures/authority-generation-transitions.py	SOURCE-ONLY v11 adjacent publication tests
+local-profile	exact	packaging/authority-generation-pages.py	SOURCE-ONLY v11 selected operation-page data; no physical IO or source join
+local-profile	exact	tests/mercury-authority-generation-pages.test.sh	SOURCE-ONLY v11 operation-page tests
+local-profile	exact	tests/fixtures/authority-generation-pages.py	SOURCE-ONLY v11 operation-page tests
+local-profile	exact	packaging/authority-generation-selected.py	SOURCE-ONLY v11 selected literal ranges; no physical IO or source join
+local-profile	exact	tests/mercury-authority-generation-selected.test.sh	SOURCE-ONLY v11 selected-range tests
+local-profile	exact	tests/fixtures/authority-generation-selected.py	SOURCE-ONLY v11 selected-range tests
+local-profile	exact	packaging/authority-generation-link.py	SOURCE-ONLY captured v11 data links; no birth qualification or authority
+local-profile	exact	packaging/authority-generation-expectation.py	SOURCE-ONLY v11 inspection expectation projection; no runtime grant
+local-profile	exact	tests/mercury-authority-generation-expectation.test.sh	SOURCE-ONLY v11 expectation tests
+local-profile	exact	tests/fixtures/authority-generation-expectation.py	SOURCE-ONLY disposable v11 expectation fixtures
+local-profile	exact	tests/mercury-authority-generation-link.test.sh	SOURCE-ONLY captured v11 data-link tests
+local-profile	exact	tests/fixtures/authority-generation-link.py	SOURCE-ONLY captured v11 data-link tests
+local-profile	exact	packaging/authority-captured-source.py	SOURCE-ONLY captured historical and generation data composition; no runtime grant
+local-profile	exact	packaging/authority-source-reader.py	SOURCE-ONLY held-file selected observations; no capture or runtime grant
+local-profile	exact	packaging/authority-funded-source.py	SOURCE-ONLY actual funded-source data checks; no capture or runtime grant
+local-profile	exact	packaging/authority-repair-inspector.py	SOURCE-ONLY held idle and pending repair diagnostics; no mutation grant
+local-profile	exact	packaging/authority-repair-release.py	SOURCE-ONLY fixed retained release verification; no provider grant
+local-profile	exact	packaging/offline-repair/release-key.json	SOURCE-ONLY empty fixed qualification key
+local-profile	exact	tests/mercury-authority-repair-release.test.sh	SOURCE-ONLY disposable installed-release verification tests
+local-profile	exact	tests/fixtures/authority-repair-release.py	SOURCE-ONLY retained release fixture tests
+local-profile	exact	packaging/authority-repair-history-writer.py	SOURCE-ONLY private retained history publication core; runtime unavailable
+local-profile	exact	tests/mercury-authority-repair-history-writer.test.sh	SOURCE-ONLY durable history fault tests
+local-profile	exact	tests/fixtures/authority-repair-history-writer.py	SOURCE-ONLY disposable history publication fixtures
+local-profile	exact	packaging/authority-repair-history.py	SOURCE-ONLY release history and pin record codec; no provider
+local-profile	exact	packaging/authority-repair-history-reader.py	SOURCE-ONLY read-only release history candidate comparison
+local-profile	exact	tests/mercury-authority-repair-birth-inventory.test.sh	SOURCE-ONLY held original birth inventory tests
+local-profile	exact	tests/fixtures/authority-repair-birth-inventory.py	SOURCE-ONLY disposable birth inventory fixtures
+local-profile	exact	tests/mercury-authority-repair-history.test.sh	SOURCE-ONLY independent release history tests
+local-profile	exact	tests/fixtures/authority-repair-history.py	SOURCE-ONLY disposable release history fixtures
+local-profile	exact	packaging/authority-repair-origin.py	SOURCE-ONLY closed repair origin and activation records; no provider or writer
+local-profile	exact	packaging/authority-repair-origin-reader.py	SOURCE-ONLY held origin candidate comparison; no pin loading
+local-profile	exact	packaging/authority-repair-enrolled-birth.py	SOURCE-ONLY versioned enrolled birth and origin comparison data
+local-profile	exact	packaging/authority-repair-enrolled-creator.py	SOURCE-ONLY private durable new birth creator core; provider unavailable
+local-profile	exact	tests/mercury-authority-repair-enrolled-creator.test.sh	SOURCE-ONLY staged enrolled creator fault tests
+local-profile	exact	tests/fixtures/authority-repair-enrolled-creator.py	SOURCE-ONLY disposable creator fixtures
+local-profile	exact	packaging/authority-repair-first-head.py	SOURCE-ONLY private enrolled first-head publication; provider unavailable
+local-profile	exact	tests/mercury-authority-repair-first-head.test.sh	SOURCE-ONLY first-head publication fault tests
+local-profile	exact	tests/fixtures/authority-repair-first-head.py	SOURCE-ONLY disposable first-head fixtures
+local-profile	exact	tests/mercury-authority-repair-origin-recovery.test.sh	SOURCE-ONLY origin forward recovery faults
+local-profile	exact	tests/fixtures/authority-repair-origin-recovery.py	SOURCE-ONLY disposable forward recovery fixtures
+local-profile	exact	packaging/authority-repair-renewal-fund.py	SOURCE-ONLY actual v11 renewal FUND and recovery; provider unavailable
+local-profile	exact	tests/mercury-authority-repair-renewal-fund.test.sh	SOURCE-ONLY v11 renewal funding fault fixtures
+local-profile	exact	tests/fixtures/authority-repair-renewal-fund.py	SOURCE-ONLY disposable v11 renewal funding fixtures
+local-profile	exact	packaging/authority-repair-renewal-binding.py	SOURCE-ONLY actual v11 renewal binding; provider unavailable
+local-profile	exact	tests/mercury-authority-repair-renewal-binding.test.sh	SOURCE-ONLY v11 renewal binding fault fixtures
+local-profile	exact	tests/fixtures/authority-repair-renewal-binding.py	SOURCE-ONLY disposable v11 renewal binding fixtures
+local-profile	exact	packaging/authority-repair-renewal-initialization.py	SOURCE-ONLY actual v11 renewal anchor/segment initialization; provider unavailable
+local-profile	exact	tests/mercury-authority-repair-renewal-initialization.test.sh	SOURCE-ONLY v11 renewal initialization fault fixtures
+local-profile	exact	tests/fixtures/authority-repair-renewal-initialization.py	SOURCE-ONLY disposable v11 renewal initialization fixtures
+local-profile	exact	packaging/authority-repair-renewal-capsule.py	SOURCE-ONLY actual v11 capsule v2 capture and recovery; provider unavailable
+local-profile	exact	tests/mercury-authority-repair-renewal-capsule.test.sh	SOURCE-ONLY v11 renewal capsule fault fixtures
+local-profile	exact	tests/fixtures/authority-repair-renewal-capsule.py	SOURCE-ONLY disposable v11 renewal capsule fixtures
+local-profile	exact	packaging/authority-repair-renewal-prepared.py	SOURCE-ONLY actual v11 preparation and recovery; provider unavailable
+local-profile	exact	tests/mercury-authority-repair-renewal-prepared.test.sh	SOURCE-ONLY v11 renewal preparation fault fixtures
+local-profile	exact	tests/fixtures/authority-repair-renewal-prepared.py	SOURCE-ONLY disposable v11 renewal preparation fixtures
+local-profile	exact	packaging/authority-repair-renewal-publication.py	SOURCE-ONLY actual v11 publication and retained-route recovery; provider unavailable
+local-profile	exact	tests/mercury-authority-repair-renewal-publication.test.sh	SOURCE-ONLY v11 renewal publication fault fixtures
+local-profile	exact	tests/fixtures/authority-repair-renewal-publication.py	SOURCE-ONLY disposable v11 renewal publication fixtures
+local-profile	exact	packaging/authority-repair-renewal-terminal.py	SOURCE-ONLY actual v11 renewal terminal closure; provider unavailable
+local-profile	exact	tests/mercury-authority-repair-renewal-terminal.test.sh	SOURCE-ONLY v11 renewal terminal closure fault fixtures
+local-profile	exact	tests/fixtures/authority-repair-renewal-terminal.py	SOURCE-ONLY disposable v11 renewal terminal closure fixtures
+local-profile	exact	packaging/authority-repair-renewal-clean.py	SOURCE-ONLY actual v11 renewal clean abandonment and audited closure; provider unavailable
+local-profile	exact	tests/mercury-authority-repair-renewal-clean.test.sh	SOURCE-ONLY v11 renewal clean abandonment fault fixtures
+local-profile	exact	tests/fixtures/authority-repair-renewal-clean.py	SOURCE-ONLY disposable v11 renewal clean abandonment fixtures
+local-profile	exact	packaging/authority-repair-fund.py	SOURCE-ONLY enrolled initial-generation FUND; provider unavailable
+local-profile	exact	tests/mercury-authority-repair-fund.test.sh	SOURCE-ONLY enrolled FUND fault tests
+local-profile	exact	tests/fixtures/authority-repair-fund.py	SOURCE-ONLY disposable enrolled FUND fixtures
+local-profile	exact	packaging/authority-repair-fund-recovery.py	SOURCE-ONLY enrolled FUND recovery and unbound close; provider unavailable
+local-profile	exact	tests/mercury-authority-repair-fund-recovery.test.sh	SOURCE-ONLY FUND recovery and close faults
+local-profile	exact	tests/fixtures/authority-repair-fund-recovery.py	SOURCE-ONLY disposable FUND recovery fixtures
+local-profile	exact	packaging/authority-repair-audit-binding.py	SOURCE-ONLY audit-first reservation and binding; provider unavailable
+local-profile	exact	tests/mercury-authority-repair-audit-binding.test.sh	SOURCE-ONLY audit first binding faults
+local-profile	exact	tests/fixtures/authority-repair-audit-binding.py	SOURCE-ONLY disposable audit binding fixtures
+local-profile	exact	packaging/authority-repair-audit-recovery.py	SOURCE-ONLY audit first binding recovery; provider unavailable
+local-profile	exact	tests/mercury-authority-repair-audit-recovery.test.sh	SOURCE-ONLY audit binding recovery faults
+local-profile	exact	tests/fixtures/authority-repair-audit-recovery.py	SOURCE-ONLY disposable audit recovery fixtures
+local-profile	exact	packaging/authority-repair-target-binding.py	SOURCE-ONLY target reservation and binding recovery; provider unavailable
+local-profile	exact	tests/mercury-authority-repair-target-binding.test.sh	SOURCE-ONLY target reservation and binding faults
+local-profile	exact	tests/fixtures/authority-repair-target-binding.py	SOURCE-ONLY disposable target binding fixtures
+local-profile	exact	packaging/authority-repair-anchor.py	SOURCE-ONLY anchor initialization and recovery; provider unavailable
+local-profile	exact	tests/mercury-authority-repair-anchor.test.sh	SOURCE-ONLY anchor initialization faults
+local-profile	exact	tests/fixtures/authority-repair-anchor.py	SOURCE-ONLY disposable anchor fixtures
+local-profile	exact	packaging/authority-repair-segment.py	SOURCE-ONLY segment and manifest initialization; provider unavailable
+local-profile	exact	tests/mercury-authority-repair-segment.test.sh	SOURCE-ONLY segment initialization faults
+local-profile	exact	tests/fixtures/authority-repair-segment.py	SOURCE-ONLY disposable segment fixtures
+local-profile	exact	packaging/authority-repair-enrolled-capsule.py	SOURCE-ONLY enrolled capsule and metadata; provider unavailable
+local-profile	exact	tests/mercury-authority-repair-enrolled-capsule.test.sh	SOURCE-ONLY capsule writer faults
+local-profile	exact	tests/fixtures/authority-repair-enrolled-capsule.py	SOURCE-ONLY disposable capsule fixtures
+local-profile	exact	packaging/authority-repair-clean-abandonment.py	SOURCE-ONLY clean prepublication abandonment and audited close; provider unavailable
+local-profile	exact	tests/mercury-authority-repair-clean-abandonment.test.sh	SOURCE-ONLY clean abandonment recovery fixtures
+local-profile	exact	tests/fixtures/authority-repair-clean-abandonment.py	SOURCE-ONLY disposable clean abandonment fixtures
+local-profile	exact	packaging/authority-repair-abandonment.py	SOURCE-ONLY exact B2 stale abandonment and audited close; provider unavailable
+local-profile	exact	tests/mercury-authority-repair-abandonment.test.sh	SOURCE-ONLY stale abandonment fault fixtures
+local-profile	exact	tests/fixtures/authority-repair-abandonment.py	SOURCE-ONLY disposable stale abandonment fixtures
+local-profile	exact	packaging/authority-repair-terminal-close.py	SOURCE-ONLY exact committed terminal audit and close; provider unavailable
+local-profile	exact	tests/mercury-authority-repair-terminal-close.test.sh	SOURCE-ONLY terminal close fault fixtures
+local-profile	exact	tests/fixtures/authority-repair-terminal-close.py	SOURCE-ONLY disposable terminal close fixtures
+local-profile	exact	packaging/authority-repair-publication.py	SOURCE-ONLY exact route publication and recovery; provider unavailable
+local-profile	exact	tests/mercury-authority-repair-publication.test.sh	SOURCE-ONLY publication fault fixtures
+local-profile	exact	tests/fixtures/authority-repair-publication.py	SOURCE-ONLY disposable publication fixtures
+local-profile	exact	packaging/authority-repair-prepared.py	SOURCE-ONLY generation preparation and seal; provider unavailable
+local-profile	exact	tests/mercury-authority-repair-prepared.test.sh	SOURCE-ONLY preparation faults
+local-profile	exact	tests/fixtures/authority-repair-prepared.py	SOURCE-ONLY disposable preparation fixtures
+local-profile	exact	packaging/offline-repair/enrolled-birth-key.json	SOURCE-ONLY empty fixed enrolled creator qualification key
+local-profile	exact	tests/mercury-authority-repair-enrolled-birth.test.sh	SOURCE-ONLY enrolled birth and held origin tests
+local-profile	exact	tests/fixtures/authority-repair-enrolled-birth.py	SOURCE-ONLY disposable enrolled birth fixture tests
+local-profile	exact	tests/mercury-authority-repair-origin.test.sh	SOURCE-ONLY origin record and held diagnostics tests
+local-profile	exact	tests/fixtures/authority-repair-origin.py	SOURCE-ONLY disposable origin fixtures
+local-profile	exact	packaging/authority-repair-locks.py	SOURCE-ONLY held home/team lock observations; no custody or writer grant
+local-profile	exact	tests/mercury-authority-repair-locks.test.sh	SOURCE-ONLY lock ownership diagnostic tests
+local-profile	exact	tests/fixtures/authority-repair-locks.py	SOURCE-ONLY disposable kernel lock fixtures
+local-profile	exact	tests/mercury-authority-repair-inspector.test.sh	SOURCE-ONLY held repair inspector tests
+local-profile	exact	tests/fixtures/authority-repair-inspector.py	SOURCE-ONLY disposable actual-head and audit inspector fixtures
+local-profile	exact	tests/mercury-authority-funded-source.test.sh	SOURCE-ONLY funded-source diagnostic tests
+local-profile	exact	tests/fixtures/authority-funded-source.py	SOURCE-ONLY disposable funded-source fixtures
+local-profile	exact	tests/mercury-authority-source-reader.test.sh	SOURCE-ONLY held-file selected reader tests
+local-profile	exact	tests/fixtures/authority-source-reader.py	SOURCE-ONLY disposable physical selected reader fixtures
+local-profile	exact	tests/mercury-authority-captured-source.test.sh	SOURCE-ONLY captured source composition tests; no runtime grant
+local-profile	exact	tests/fixtures/authority-captured-source.py	SOURCE-ONLY literal captured source composition tests; no runtime grant
+local-profile	exact	packaging/authority-historical-selected.py	SOURCE-ONLY fixed historical selected byte reader; no runtime grant
+local-profile	exact	packaging/offline-repair/historical-codecs-835.json	SOURCE-ONLY pinned original pure codec statements; no runtime grant
+local-profile	exact	packaging/offline-repair/build-historical-codecs.py	SOURCE-ONLY reproducible fixed original codec extraction; no runtime grant
+local-profile	exact	tests/mercury-authority-historical-selected.test.sh	SOURCE-ONLY historical selected tests; no runtime grant
+local-profile	exact	tests/fixtures/authority-historical-selected.py	SOURCE-ONLY literal historical selected tests; no runtime grant
+local-profile	exact	packaging/authority-historical.py	SOURCE-ONLY exact historical birth dispatcher; no runtime or capture grant
+local-profile	exact	packaging/authority-birth-835.py	SOURCE-ONLY pinned original birth-data semantics
+local-profile	exact	packaging/offline-repair/historical-birth-835.json	SOURCE-ONLY historical birth key and adapter integrity manifest
+local-profile	exact	tests/mercury-authority-historical.test.sh	SOURCE-ONLY historical birth tests
+local-profile	exact	tests/fixtures/authority-historical.py	SOURCE-ONLY historical birth tests
+local-profile	exact	tests/fixtures/authority-historical-835.json	SOURCE-ONLY original creator birth data fixtures
+local-profile	prefix	packaging/offline-repair/	SOURCE-ONLY offline repair documentation; no operational activation
+local-profile	exact	tests/mercury-authority-repair.test.sh	SOURCE-ONLY read-only repair qualification
+local-profile	exact	tests/fixtures/authority-repair.py	SOURCE-ONLY read-only repair qualification
+local-profile	exact	packaging/authority-epoch-store.py	SOURCE-ONLY bound epoch recovery; no operational activation
+local-profile	exact	packaging/authority-epoch-launch.py	SOURCE-ONLY bound epoch recovery; no operational activation
+local-profile	prefix	packaging/native/epoch/	SOURCE-ONLY bound epoch recovery; no operational activation
+local-profile	exact	tests/mercury-authority-epoch.test.sh	SOURCE-ONLY bound epoch recovery; no operational activation
+local-profile	exact	tests/fixtures/authority-epoch.py	SOURCE-ONLY bound epoch recovery; no operational activation
+local-profile	exact	tests/fixtures/authority-epoch-trace.py	SOURCE-ONLY bound epoch recovery; no operational activation
+local-profile	exact	packaging/authority-domain.py	SOURCE-ONLY owned domain observations; no recovery authority
+local-profile	prefix	packaging/native/domain/	SOURCE-ONLY owned domain observations; no recovery authority
+local-profile	exact	tests/mercury-authority-domain.test.sh	SOURCE-ONLY owned domain qualification
+local-profile	exact	tests/fixtures/authority-domain.py	SOURCE-ONLY owned domain qualification
+local-profile	prefix	packaging/native/origin/	SOURCE-ONLY native construction adapter; no service or storage grants
+local-profile	prefix	packaging/native/claim/	SOURCE-ONLY root-authorized native claim preparation
+local-profile	exact	packaging/authority-claim.py	SOURCE-ONLY closed v5 storage claim codec
+local-profile	exact	tests/mercury-authority-claim.test.sh	SOURCE-ONLY native claim preparation tests
+local-profile	exact	tests/mercury-retention-claim.test.sh	SOURCE-ONLY native claim preparation tests
+local-profile	exact	tests/fixtures/authority-claim.py	SOURCE-ONLY native claim preparation tests
+local-profile	exact	tests/fixtures/retention-claim.py	SOURCE-ONLY native claim preparation tests
+local-profile	prefix	packaging/native/family/	SOURCE-ONLY parked family construction; no workload or grants
+local-profile	exact	tests/mercury-retention-family.test.sh	SOURCE-ONLY native family construction tests
+local-profile	exact	tests/fixtures/retention-family.py	SOURCE-ONLY native family construction tests
+local-profile	exact	tests/mercury-retention-origin.test.sh	SOURCE-ONLY native origin measurement tests
+local-profile	exact	tests/fixtures/retention-origin.py	SOURCE-ONLY native origin measurement tests
+local-profile	exact	packaging/authority-root	SOURCE-ONLY genesis constructor; home-wide writer qualification required before release
+local-profile	exact	packaging/authority-root.py	SOURCE-ONLY genesis constructor; home-wide writer qualification required before release
+local-profile	exact	packaging/authority-control.py	SOURCE-ONLY storage-policy journal; capacity extension and writer qualification required before release
+local-profile	exact	tests/mercury-authority-control.test.sh	SOURCE-ONLY policy publication/recovery tests
+local-profile	exact	tests/fixtures/authority-control.py	SOURCE-ONLY policy publication/recovery tests
+local-profile	exact	tests/mercury-authority-origin.test.sh	SOURCE-ONLY root-owned native construction tests
+local-profile	exact	tests/fixtures/authority-origin.py	SOURCE-ONLY root-owned native construction tests
+local-profile	exact	tests/mercury-authority-no-launch.test.sh	SOURCE-ONLY proven no-launch settlement tests
+local-profile	exact	tests/fixtures/authority-no-launch.py	SOURCE-ONLY proven no-launch settlement tests
+local-profile	prefix	tests/fixtures/authority-origin-v3/	SOURCE-ONLY immutable historical v3 boundary fixtures
+local-profile	exact	packaging/authority-genesis.pl	SOURCE-ONLY canonical genesis constructor; not a runtime grant
+local-profile	exact	tests/mercury-authority-root.test.sh	SOURCE-ONLY tests for unreleased genesis constructor
+local-profile	exact	tests/fixtures/authority-root.py	SOURCE-ONLY tests for unreleased genesis constructor
+local-profile	prefix	tests/fixtures/authority-root-v1/	SOURCE-ONLY immutable historical creator test data; never a runtime dependency
+local-state	prefix	.mercury-authority-staging/	retained incomplete or completed genesis creation evidence; never exported
 local-state	glob	*/__pycache__/*	generated Python bytecode cache; never exported
+local-profile	exact	packaging/authority-retention.py	SOURCE-ONLY registered native validation/controller; not qualified for release
+local-profile	prefix	packaging/native/retention-session/	SOURCE-ONLY registered native validation/controller; not qualified for release
+local-profile	exact	tests/mercury-authority-retention.test.sh	SOURCE-ONLY registered native validation/controller; not qualified for release
+local-profile	exact	tests/mercury-retention-session.test.sh	SOURCE-ONLY registered native validation/controller; not qualified for release
+local-profile	exact	tests/fixtures/authority-retention.py	SOURCE-ONLY registered native validation/controller; not qualified for release
+local-profile	exact	tests/fixtures/retention-session.py	SOURCE-ONLY registered native validation/controller; not qualified for release
+local-profile	exact	packaging/authority-joined.py	SOURCE-ONLY joined native operation; not qualified for release
+local-profile	exact	packaging/authority-operation.py	SOURCE-ONLY fixed operation bank codecs; not qualified for release
+local-profile	exact	packaging/authority-pair.py	SOURCE-ONLY pair native operation; not qualified for release
+local-profile	exact	packaging/authority-identity.py	SOURCE-ONLY lifecycle bound-file identity; not qualified for release
+local-profile	exact	packaging/authority-lifecycle.py	SOURCE-ONLY lifecycle root codec; not qualified for release
+local-profile	exact	packaging/authority-lifecycle-store.py	SOURCE-ONLY lifecycle physical segments; not qualified for release
+local-profile	exact	tests/mercury-authority-lifecycle.test.sh	SOURCE-ONLY lifecycle physical authority tests
+local-profile	exact	tests/fixtures/authority-lifecycle.py	SOURCE-ONLY lifecycle physical authority tests
+local-profile	exact	tests/mercury-authority-identity.test.sh	SOURCE-ONLY lifecycle file identity tests
+local-profile	exact	tests/fixtures/authority-identity.py	SOURCE-ONLY lifecycle file identity tests
+local-profile	exact	tests/fixtures/authority-pair-trace.py	SOURCE-ONLY pair native operation; not qualified for release
+local-profile	exact	packaging/native/storage-core.c	SOURCE-ONLY joined native operation; not qualified for release
+local-profile	exact	packaging/native/storage-core.h	SOURCE-ONLY joined native operation; not qualified for release
+local-profile	exact	tests/mercury-authority-joined.test.sh	SOURCE-ONLY joined native operation; not qualified for release
+local-profile	exact	tests/mercury-native-joined.test.sh	SOURCE-ONLY joined native operation; not qualified for release
+local-profile	exact	tests/fixtures/authority-joined.py	SOURCE-ONLY joined native operation; not qualified for release
+local-profile	exact	tests/fixtures/native-joined.py	SOURCE-ONLY joined native operation; not qualified for release
+local-profile	prefix	packaging/native/joined/	SOURCE-ONLY joined native operation; not qualified for release
+local-profile	prefix	packaging/native/pair/	SOURCE-ONLY pair native operation; not qualified for release
+local-profile	exact	packaging/native/storage-session.c	SOURCE-ONLY pair native operation; not qualified for release
+local-profile	exact	packaging/native/storage-session.h	SOURCE-ONLY pair native operation; not qualified for release
+local-profile	exact	packaging/native/session-io.c	SOURCE-ONLY pair native operation; not qualified for release
+local-profile	exact	packaging/native/session-io.h	SOURCE-ONLY pair native operation; not qualified for release
+local-profile	exact	tests/mercury-native-pair.test.sh	SOURCE-ONLY pair native operation; not qualified for release
+local-profile	exact	tests/fixtures/native-pair.py	SOURCE-ONLY pair native operation; not qualified for release
+local-profile	exact	tests/mercury-authority-pair.test.sh	SOURCE-ONLY pair authority tests; not qualified for release
+local-profile	exact	tests/fixtures/authority-pair.py	SOURCE-ONLY pair authority tests; not qualified for release
+local-profile	prefix	packaging/native/lifecycle/	SOURCE-ONLY lifecycle operation; not qualified for release
+local-profile	exact	tests/mercury-native-lifecycle.test.sh	SOURCE-ONLY lifecycle operation; not qualified for release
+local-profile	exact	tests/fixtures/native-lifecycle.py	SOURCE-ONLY lifecycle operation; not qualified for release
+local-profile	exact	tests/fixtures/authority-lifecycle-trace.py	SOURCE-ONLY lifecycle fault schedules; not qualified for release
+local-profile	exact	tests/fixtures/authority-lifecycle-native.py	SOURCE-ONLY lifecycle actual-process qualification; not qualified for release
 ship	prefix	bin/	generic Mercury executable tooling
 ship	prefix	packaging/	package manifest and export tooling
 ship	prefix	templates/	generic workspace templates

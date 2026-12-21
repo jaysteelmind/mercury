@@ -1,0 +1,15 @@
+#!/bin/sh
+# Optional external storage preparation; no runtime activation or grant authority.
+if ! command -v python3 >/dev/null 2>&1; then
+    printf '%s\n' 'authority store: python3-required (version 3.8 or later)' >&2
+    exit 2
+fi
+if ! python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 8))'; then
+    printf '%s\n' 'authority store: python3-version (version 3.8 or later required)' >&2
+    exit 2
+fi
+case $0 in
+    */*) sibling=${0%/*} ;;
+    *) printf '%s\n' 'authority store: invoke the packaged helper by path' >&2; exit 2 ;;
+esac
+exec python3 -I -B "$sibling/authority-store.py" "$@"

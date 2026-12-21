@@ -7,9 +7,71 @@ import json
 import re
 from collections import defaultdict
 
-VERSION = 'task-attribution-v1'
+VERSION = 'task-attribution-v2'
 NATIVE = {'claude-jsonl', 'codex-rollout'}
 INPUT = {'agent-input', 'operator-prompt', 'mercury-wake'}
+
+
+DEFAULT_IDS = ('codex', 'claude-code', 'operator')
+PARTICIPANT = re.compile(r'[a-z][a-z0-9-]{0,39}')
+PREEMPTED = 'recorded by an older collector after the participant vocabulary boundary; its participant is not established'
+
+
+class Membership:
+    """Participant evidence from the committed snapshot only (agentchange S2d-2c, v2 interpretations).
+
+    Every decision is specific to the event: its position relative to the store's `vocabulary` boundary (by seq)
+    and the committed `roster` event it links (roster_proof). Before the boundary the v1 rules hold unchanged.
+    After it a participant id in a record counts only when its linked earlier same-scope roster lists it, and a
+    native event without ownership labels (written by an older collector) is not established attribution."""
+
+    def __init__(self):
+        self.boundary_seq = None
+        self.rosters = {}                  # roster event id -> (scope, seq, known ids)
+
+    def observe(self, e, text):
+        if self.boundary_seq is None and e['kind'] == 'vocabulary' and e['source']['identity'].startswith('store=') and e['source']['identity'].endswith('|component=vocabulary'):
+            self.boundary_seq = e['seq']
+        if e['kind'] == 'roster':
+            try:
+                ids = {x['participant'] for x in json.loads(text)['known'] if isinstance(x, dict) and isinstance(x.get('participant'), str)}
+            except (ValueError, TypeError, KeyError):
+                return
+            self.rosters[e['event_id']] = ((e['home'], e['project_id']), e['seq'], ids)
+
+    def after(self, e):
+        return self.boundary_seq is not None and e['seq'] > self.boundary_seq
+
+    def proven(self, e, pid):
+        r = self.rosters.get(e['links'].get('roster_proof'))
+        return bool(r) and r[0] == (e['home'], e['project_id']) and r[1] < e['seq'] and pid in r[2]
+
+    def ok(self, e, pid):
+        if not isinstance(pid, str):
+            return False
+        if not self.after(e):
+            return pid in DEFAULT_IDS
+        return pid == 'operator' or (PARTICIPANT.fullmatch(pid) is not None and self.proven(e, pid))
+
+    def preempted(self, e):
+        return self.after(e) and e['source']['kind'] in NATIVE and 'participant_evidence' not in e['labels']
+
+    def owner(self, e):
+        """The native source's established participant, or None (unestablished or preempted)."""
+        l = e['labels']
+        if 'participant_evidence' in l:
+            p = l.get('participant')
+            return p if p and self.proven(e, p) else None
+        if self.preempted(e):
+            return None
+        return 'codex' if e['source']['kind'] == 'codex-rollout' else 'claude-code'
+
+    def actor(self, e):
+        """The actor a view presents: a preempted agent claim is shown as unestablished, never as attribution."""
+        return 'unestablished' if self.preempted(e) and e['actor'] not in ('mercury', 'operator', 'tool', 'unknown') else e['actor']
+
+
+PREEMPTED_IDS = set()   # event ids the last resolve() found preempted (views present them as unestablished)
 
 
 def task_id(value):
@@ -35,11 +97,12 @@ def headers(text):
     return result
 
 
-def fingerprint(value):
+def fingerprint(value, ok=None):
     if not isinstance(value, str):
         return None
+    ok = ok or (lambda p: p in DEFAULT_IDS)
     fields = value.split('|')
-    return task_id(fields[0]) if len(fields) == 6 and fields[1] in ('codex', 'claude-code', 'operator') and fields[2] in ('codex', 'claude-code', 'operator') and fields[3] in ('ready', 'in-progress', 'needs-validation', 'needs-revision', 'blocked', 'done') else None
+    return task_id(fields[0]) if len(fields) == 6 and ok(fields[1]) and ok(fields[2]) and fields[3] in ('ready', 'in-progress', 'needs-validation', 'needs-revision', 'blocked', 'done') else None
 
 
 def answer(task=None, confidence='unknown', method='none', evidence=(), candidates=(), reason='no committed task evidence'):
@@ -75,7 +138,7 @@ def text_content(store, e):
     return ''
 
 
-def declaration(e, text):
+def declaration(e, text, ok=None):
     """Task metadata has an explicit source and grammar, never a search through arbitrary prose."""
     claims = set()
     direct = task_id(e['task_id'])
@@ -98,20 +161,20 @@ def declaration(e, text):
                 confidence, method = 'inferred', 'review-path'
             claims.add(path_task)
     if sk == 'mercury-inbox' and h.get('generated_by') == ['mercury-live'] and h.get('protocol_version') == ['1']:
-        claims.update(t for t in (fingerprint(v) for v in h.get('expected_handoff_fingerprint', [])) if t)
+        claims.update(t for t in (fingerprint(v, ok) for v in h.get('expected_handoff_fingerprint', [])) if t)
         if claims:
             method = 'inbox-fingerprint'
     if sk == 'mercury-journal':
-        t = fingerprint(e['labels'].get('fingerprint'))
+        t = fingerprint(e['labels'].get('fingerprint'), ok)
         if kind == 'baton':
             m = re.search(r'^new: ([^\t\n]+)\t', text, re.M)
-            t = fingerprint(m[1]) if m else None
+            t = fingerprint(m[1], ok) if m else None
         if t:
             claims.add(t); method = 'journal-fingerprint'
     if sk == 'collab-snapshot' and kind == 'handoff':
-        m = re.match(r'^\S+ (?:codex|claude-code): task=([A-Za-z0-9_.:-]+)(?:\s|$)', text)
-        if m and task_id(m[1]):
-            claims.add(m[1]); method = 'handoff-header'
+        m = re.match(r'^\S+ ([a-z][a-z0-9-]{0,39}): task=([A-Za-z0-9_.:-]+)(?:\s|$)', text)
+        if m and (ok or (lambda p: p in DEFAULT_IDS))(m[1]) and m[1] != 'operator' and task_id(m[2]):
+            claims.add(m[2]); method = 'handoff-header'
     if len(claims) > 1:
         return answer(confidence='ambiguous', method='conflicting-declarations', evidence=[e['event_id']], candidates=claims, reason='committed task declarations disagree')
     if claims:
@@ -216,14 +279,19 @@ def resolve(store):
     off_boundaries = defaultdict(list)
     native_groups = defaultdict(list)
     last_capture, raw_rows = None, []
+    members = Membership()
+    PREEMPTED_IDS.clear()
     for key in store.segments():
         for _, _, original in store.lines(key):
             # Keep metadata, not potentially huge inline payloads, across the complete traversal.
-            e = {k: original[k] for k in ('event_id', 'kind', 'actor', 'home', 'project_id', 'task_id', 'launch_id', 'session_id', 'ts', 'source', 'links', 'labels')}
+            e = {k: original[k] for k in ('event_id', 'seq', 'kind', 'actor', 'home', 'project_id', 'task_id', 'launch_id', 'session_id', 'ts', 'source', 'links', 'labels')}
             eid = e['event_id']; events[eid] = e
             sk = e['source']['kind']
             text = text_content(store, original) if sk not in NATIVE or e['kind'] in INPUT else ''
-            seed = declaration(e, text)
+            members.observe(e, text)
+            if members.preempted(e):
+                PREEMPTED_IDS.add(eid)
+            seed = declaration(e, text, lambda p, e=e: members.ok(e, p))
             if seed:
                 seeds[eid] = seed
             if e['kind'] == 'gap' and e['labels'].get('gap_reason') == 'audit-off' and e['ts'] and scoped(e):
@@ -251,7 +319,7 @@ def resolve(store):
                 batons[(*scope(e), e['launch_id'])].append(eid)
                 row = re.search(r'^new: ([^\t\n]+)\t', text, re.M)
                 fields = row[1].split('|') if row else []
-                baton_states[eid] = (fields[2], fields[3] != 'done') if len(fields) == 6 and fingerprint(row[1]) else (None, False)
+                baton_states[eid] = (fields[2], fields[3] != 'done') if len(fields) == 6 and fingerprint(row[1], lambda p, e=e: members.ok(e, p)) else (None, False)
             if sk not in NATIVE:
                 continue
             s = e['source']; capture = (s['identity'], s['generation'], tuple(s['range']), s['digest'])
@@ -265,7 +333,10 @@ def resolve(store):
             if m.get('prompt') and e['kind'] in INPUT and scoped(e):
                 if m.get('prompt_text') is not None:
                     text = m['prompt_text']
-                target = 'codex' if sk == 'codex-rollout' else 'claude-code'
+                target = m['target'] = members.owner(e)
+                if target is None:   # v2: an unestablished or preempted recipient is never a delivery destination
+                    m['unestablished'] = PREEMPTED if members.preempted(e) else 'the recipient participant of this input is not established'
+                    continue
                 wake = re.fullmatch(r'Mercury wake: read ([^\n]+) and follow it only if still applicable\.(?: This was auto-submitted by mercury-live; Operator should not forward or resend it\.)?\n?', text)
                 # Complete collection order is resolved below, once all committed deliveries are known.
                 m['delivery'] = (*scope(e), target, hashlib.sha256(text.encode()).hexdigest())
@@ -354,7 +425,10 @@ def resolve(store):
                 terminal[eid] = answer(method='baton-interval', evidence=fences, reason='a recorded audit-off gap interrupts the baton interval')
                 continue
             refs = [x for x in bs if events[x]['ts'] == latest]
-            target = 'codex' if e['source']['kind'] == 'codex-rollout' else 'claude-code'
+            target = m.get('target')
+            if target is None:
+                terminal[eid] = answer(method='baton-interval', evidence=refs, reason=m.get('unestablished', 'the recipient participant of this input is not established'))
+                continue
             if all(baton_states[x] == (target, True) for x in refs):
                 edges[eid] = (refs, 'baton-interval', True)
             else:

@@ -1,0 +1,260 @@
+{
+  "status": "disconnected fixture profile; never normal-client or authority API",
+  "byte_order": "little",
+  "envelope_size": 384,
+  "packet_size": 448,
+  "packet_data_buffer": 449,
+  "ancillary_buffer": 80,
+  "installed_rights_max": 16,
+  "transport_calls_per_phase": 32,
+  "fixture_watchdog_seconds": 10,
+  "normal_client_unchanged": true,
+  "envelope": [
+    {
+      "name": "magic",
+      "offset": 0,
+      "bytes": 8
+    },
+    {
+      "name": "envelope_size",
+      "offset": 8,
+      "bytes": 4
+    },
+    {
+      "name": "version",
+      "offset": 12,
+      "bytes": 4
+    },
+    {
+      "name": "broker_generation",
+      "offset": 16,
+      "bytes": 32
+    },
+    {
+      "name": "job_id",
+      "offset": 48,
+      "bytes": 32
+    },
+    {
+      "name": "selected_image_digest",
+      "offset": 80,
+      "bytes": 32
+    },
+    {
+      "name": "original_start_ns",
+      "offset": 112,
+      "bytes": 8
+    },
+    {
+      "name": "sequence",
+      "offset": 120,
+      "bytes": 8
+    },
+    {
+      "name": "validation_request",
+      "offset": 128,
+      "bytes": 256
+    }
+  ],
+  "tail": [
+    {
+      "name": "kind",
+      "offset": 384,
+      "bytes": 4
+    },
+    {
+      "name": "outcome",
+      "offset": 388,
+      "bytes": 4
+    },
+    {
+      "name": "child_pid",
+      "offset": 392,
+      "bytes": 4
+    },
+    {
+      "name": "wait_status",
+      "offset": 396,
+      "bytes": 4
+    },
+    {
+      "name": "observed_ns",
+      "offset": 400,
+      "bytes": 8
+    },
+    {
+      "name": "effects",
+      "offset": 408,
+      "bytes": 8
+    },
+    {
+      "name": "reserved",
+      "offset": 416,
+      "bytes": 32
+    }
+  ],
+  "kinds": [
+    {
+      "value": 1,
+      "name": "SPAWN",
+      "direction": "owner->broker",
+      "rights": 0,
+      "allowed_effect_mask": 0,
+      "exact_effects": 0
+    },
+    {
+      "value": 2,
+      "name": "OFFER",
+      "direction": "broker->owner",
+      "rights": 1,
+      "allowed_effect_mask": 15,
+      "exact_effects": 15
+    },
+    {
+      "value": 3,
+      "name": "CLOSED",
+      "direction": "broker->owner",
+      "rights": 0,
+      "allowed_effect_mask": 63,
+      "exact_effects": 63
+    },
+    {
+      "value": 4,
+      "name": "SCRUBBED",
+      "direction": "stub->owner",
+      "rights": 0,
+      "allowed_effect_mask": 0,
+      "exact_effects": 0
+    },
+    {
+      "value": 5,
+      "name": "ATTACH",
+      "direction": "owner->stub",
+      "rights": 4,
+      "allowed_effect_mask": 0,
+      "exact_effects": 0
+    },
+    {
+      "value": 6,
+      "name": "ATTACHED",
+      "direction": "stub->owner",
+      "rights": 0,
+      "allowed_effect_mask": 0,
+      "exact_effects": 0
+    },
+    {
+      "value": 7,
+      "name": "PROCEED",
+      "direction": "owner->stub",
+      "rights": 0,
+      "allowed_effect_mask": 0,
+      "exact_effects": 0
+    },
+    {
+      "value": 8,
+      "name": "COLLECT",
+      "direction": "owner->broker",
+      "rights": 0,
+      "allowed_effect_mask": 0,
+      "exact_effects": 0
+    },
+    {
+      "value": 9,
+      "name": "TERMINAL",
+      "direction": "broker->owner",
+      "rights": 0,
+      "allowed_effect_mask": 127,
+      "exact_effects": null
+    },
+    {
+      "value": 10,
+      "name": "REFUSED",
+      "direction": "broker->owner",
+      "rights": 0,
+      "allowed_effect_mask": 63,
+      "exact_effects": null
+    }
+  ],
+  "outcomes": [
+    "phase_ok",
+    "malformed",
+    "expired",
+    "clock_failure",
+    "transport_failure",
+    "unexpected_descriptors",
+    "resource_failure",
+    "uncertain_close",
+    "sequence_failure",
+    "child_failure",
+    "unresolved_cleanup"
+  ],
+  "effect_bits": [
+    "pair_allocated",
+    "fork_attempted",
+    "child_created",
+    "offer_send_attempted",
+    "offer_send_completed",
+    "local_pair_copies_closed",
+    "child_collected"
+  ],
+  "steady_roles": [
+    "B_CTL",
+    "B_IMAGE"
+  ],
+  "fork_roles": [
+    "B_CTL",
+    "B_IMAGE",
+    "O_j",
+    "C_j"
+  ],
+  "attached_roles": [
+    "input",
+    "validation",
+    "worker_SH",
+    "lifetime_writer"
+  ],
+  "exec_slots": {
+    "image": 0,
+    "input": 3,
+    "validation": 4,
+    "worker_SH": 5,
+    "lifetime_writer": 6
+  },
+  "final_slots": [
+    3,
+    4,
+    5,
+    6
+  ],
+  "original_end_rule": "min(enclosing_end, requested_end, saturating(original_start+1000000000))",
+  "post_expiry_command": "COLLECT: exact existing job cleanup only, unchanged experiment watchdog",
+  "effect_implications": [
+    [
+      1,
+      0
+    ],
+    [
+      2,
+      1
+    ],
+    [
+      3,
+      2
+    ],
+    [
+      4,
+      3
+    ],
+    [
+      5,
+      0
+    ],
+    [
+      6,
+      2
+    ]
+  ],
+  "offer_requires_child_endpoint_closed": true,
+  "unresolved_terminal": "occupied old slot; no next sequence consumed; stop receive/dispatch, owned cleanup then fixture exits",
+  "short_positive_send": "defensive fault-only branch"
+}

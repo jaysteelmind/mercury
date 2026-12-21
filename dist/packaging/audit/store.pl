@@ -20,6 +20,7 @@ use Fcntl qw(:flock O_RDONLY O_WRONLY O_RDWR O_CREAT O_EXCL O_APPEND O_NOFOLLOW)
 use File::Spec ();
 use File::Temp ();
 use FindBin;
+use Storable ();
 use IO::Compress::Gzip qw(gzip $GzipError);
 use IO::Handle;
 use IO::Uncompress::Gunzip qw(gunzip $GunzipError);
@@ -889,6 +890,141 @@ sub cmd_codex_calls {
   print $jout->encode({ calls => \%found }), "\n";
 }
 
+# ---- participant vocabulary (agentchange S2d-2c) ----
+# The boundary is one committed `vocabulary` event of the store's own source "store=<id>|component=vocabulary".
+# Its seq divides the history: every native-source event after it carries ownership labels (SCHEMA.md §2).
+# Ownership of a native source within one (home, project) is the labels of its FIRST committed post-boundary event
+# in that scope, with that event's original roster_proof; nothing else (hints, today's roster) decides it.
+sub vocab_identity { "store=$_[0]{store_id}|component=vocabulary" }
+sub slice_events {   # the validated events a validated record commits
+  my ($inv, $r, $k, $logs, $j) = @_;
+  # Validation reads counters in string contexts; it gets its own decoding of the log so a scan's shared records
+  # keep their exact JSON number types for the records validated after them.
+  ($logs) = commit_log_lines($k); $r = $logs->[$j];
+  validate_source_record($inv, $k, $logs, $j);
+  my $data = read_day_any($inv, $k); my $start = $j ? $logs->[$j - 1]{day_len} : 0; my @out;
+  for my $line (grep { length } split /\n/, substr($data, $start, $r->{day_len} - $start)) {
+    my $e = dec($line, 'ownership evidence');
+    eval { canon_bytes($e) eq $line or die "noncanonical evidence\n"; check_event($e); chain_hash($e->{prev}, $e) eq $e->{hash} or die "evidence hash differs\n"; 1 } or damaged($@ =~ s/\n\z//r);
+    push @out, $e;
+  }
+  return @out;
+}
+# scan_source(INV, FROM, ID, AFTER_SEQ, CB): the completion records of source ID that end after AFTER_SEQ, in commit
+# order from segment FROM on, each validated exactly as validate_source_record does, with its events validated, then
+# CB->(record, [events]) (true stops). Linear: each segment's log is decoded once and its data read once; the base
+# of each record is checked against the source's previous record carried forward (one backward lookup, for the
+# first). Validation works on private copies, so shared records keep their exact JSON number types.
+sub scan_source {
+  my ($inv, $from, $id, $after, $cb) = @_;
+  my ($prev, $started);
+  for my $k (sort { key_cmp($a, $b) } keys %{ $inv->{days} }) {
+    next if defined $from && key_cmp($k, $from) < 0;
+    my ($logs) = commit_log_lines($k); my $data;
+    for my $j (0 .. $#$logs) {
+      my $x = $logs->[$j];
+      next unless ref $x eq 'HASH' && defined $x->{identity} && !ref $x->{identity} && $x->{identity} eq $id && is_int($x->{last_seq}) && $x->{last_seq} > $after;
+      my $r = Storable::dclone($x); my $pr = $j ? Storable::dclone($logs->[$j - 1]) : undef;
+      unless ($started++) { my ($p) = find_source_record($inv, $id, $r->{n}); $prev = $p ? Storable::dclone($p) : undef }
+      $data //= read_day_any($inv, $k) // damaged("the history of $k is missing");
+      my @events;
+      eval {
+        check_record_shape($_, "a commit record of $k") for ($pr // ()), $r;
+        check_record_slice($k, $r, $pr, $pr ? $pr->{last_seq} : prior_last_seq($inv, $k), $data, $inv->{store_id});
+        id_known($_) or die_rec("commit record $r->{n} of $k names evidence that was never committed") for known_ids($r);
+        my $raw = object_bytes('raw', substr($r->{digest}, 7));
+        defined $raw && 'sha256:' . sha256_hex($raw) eq $r->{digest} && length($raw) == $r->{range}[1] - $r->{range}[0] or die_rec("commit record $r->{n} of $k names raw evidence that is missing or does not match");
+        ($prev ? defined $r->{base_generation} && $r->{base_generation} eq $prev->{generation} && $r->{base_cursor} == $prev->{cursor} : !defined $r->{base_generation})
+          or die_rec("commit record $r->{n} of $k starts from source progress that its source's history does not show");
+        my $start = $pr ? $pr->{day_len} : 0;
+        for my $line (grep { length } split /\n/, substr($data, $start, $r->{day_len} - $start)) {
+          my $e = dec($line, 'ownership evidence');
+          canon_bytes($e) eq $line or die "noncanonical evidence\n"; check_event($e); chain_hash($e->{prev}, $e) eq $e->{hash} or die "evidence hash differs\n";
+          push @events, $e;
+        }
+        1;
+      } or damaged($@ =~ s/\n\z//r);
+      $prev = Storable::dclone($x);
+      return 1 if $cb->($r, \@events);
+    }
+  }
+  return 0;
+}
+sub find_boundary {   # → (the validated boundary event, its segment key), or ()
+  my ($inv) = @_;
+  my $id = vocab_identity($inv); my $first = source_first($id); return () unless defined $first;
+  my ($r, $k, $logs, $j) = find_source_record($inv, $id, $first + 1); return () unless $r;
+  for my $e (slice_events($inv, $r, $k, $logs, $j)) { return ($e, $k) if $e->{kind} eq 'vocabulary' }
+  damaged('the vocabulary boundary source does not commit its boundary event');
+}
+sub cmd_vocabulary_boundary {
+  my ($root) = @_;
+  open_store($root, LOCK_EX); load_registry(); my $inv = recover_all(inventory());
+  my ($b) = find_boundary($inv);
+  print $jout->encode($b ? { event_id => $b->{event_id}, seq => $b->{seq} } : { event_id => undef }), "\n";
+}
+sub cmd_ensure_vocabulary_boundary {   # synchronous and idempotent: the writer's lock serializes commits, the event id dedupes
+  my ($root) = @_;
+  my $self = "$FindBin::RealBin/$FindBin::RealScript";
+  my $look = sub { my $o = `perl \Q$self\E vocabulary-boundary \Q$root\E`; $? and die_msg('cannot read the vocabulary boundary', 6); my $v = eval { $jout->decode($o) }; ref $v eq 'HASH' or damaged('boundary lookup'); return $v->{event_id} };
+  my $id = $look->();
+  unless (defined $id) {
+    my $inv0 = do { hold_root($root); my $i = inventory(); $i };   # the store id only (no lock is taken here)
+    my $cap = { source => { kind => 'store', identity => vocab_identity($inv0), generation => '0:0:0', coverage => 'producer-journal', format => undef, parser_version => 'store-vocab-1' },
+      range => [0, 0], raw_b64 => '', events => [{ discriminator => 'participants-1', ts => undef, home => undef, project_id => undef, task_id => undef, launch_id => undef, session_id => undef,
+        actor => 'mercury', role => undef, kind => 'vocabulary', labels => {}, summary => 'participant vocabulary boundary (participants-1)', text => '{"vocabulary":"participants-1"}', links => {}, flags => [] }] };
+    my $pid = open(my $w, '|-') // die_msg('cannot start the writer', 7);
+    if (!$pid) { open STDOUT, '>', '/dev/null'; exec 'perl', $self, 'commit', $root, '-'; exit 1 }
+    print {$w} $jout->encode($cap), "\n"; close $w; $? and die_msg('the writer refused the vocabulary boundary (exit ' . ($? >> 8) . ')', 7);
+    $id = $look->();
+  }
+  defined $id or damaged('the vocabulary boundary was committed but cannot be found');
+  print "$id\n";
+}
+sub find_event_in_source {   # the validated event $eid committed by source $id after seq $after (from segment $from), or undef
+  my ($inv, $from, $after, $id, $eid) = @_; my $found;
+  scan_source($inv, $from, $id, $after, sub { my ($r, $evs) = @_; for (@$evs) { if ($_->{event_id} eq $eid) { $found = $_; return 1 } } return 0 });
+  return $found;
+}
+sub cmd_source_owners {
+  my ($root) = @_;
+  my $in = do { local $/; <STDIN> // '' }; length($in) <= 4194304 or die_msg('owner lookup is too large', 2);
+  my ($ok, $q) = decode_exact($in);
+  $ok && ref $q eq 'HASH' && is_str($q->{home}) && is_str($q->{project_id}) && ref $q->{identities} eq 'ARRAY' && @{ $q->{identities} } <= 100000 &&
+    !grep { !identity_field_ok($_) } @{ $q->{identities} } or die_msg('invalid owner lookup', 2);
+  my $rid = defined $q->{roster_identity} ? $q->{roster_identity} : undef; !defined $rid || identity_field_ok($rid) or die_msg('invalid owner lookup', 2);
+  open_store($root, LOCK_EX); load_registry(); my $inv = recover_all(inventory());
+  my ($b, $bkey) = find_boundary($inv); my %out;
+  my $owner_of = sub {   # the ownership a same-scope post-boundary event establishes, or undef when it is not in scope
+    my ($id, $e) = @_;
+    return undef unless $e->{seq} > $b->{seq} && ($e->{home} // '') eq $q->{home} && ($e->{project_id} // '') eq $q->{project_id};
+    my $l = $e->{labels};
+    return { event_id => $e->{event_id}, participant => undef, incarnation => undef, participant_evidence => 'unestablished', preempted => JSON::PP::true } unless defined $l->{participant_evidence};
+    my $o = { event_id => $e->{event_id}, participant => $l->{participant}, incarnation => $l->{incarnation}, participant_evidence => $l->{participant_evidence}, roster_proof => $e->{links}{roster_proof} };
+    if (defined $o->{participant}) {   # the original proof: a same-scope roster event committed earlier that knows the participant
+      my $pf = defined $o->{roster_proof} && defined $rid ? find_event_in_source($inv, $bkey, $b->{seq}, $rid, $o->{roster_proof}) : undef;
+      my $text = !$pf ? undef : $pf->{content}{complete_inline} ? enc($pf->{content}{inline} // '') : defined $pf->{content}{blob} ? object_bytes('blobs', substr($pf->{content}{blob}, 7)) : undef;
+      my $r = defined $text ? eval { JSON::PP->new->decode($text) } : undef;
+      $pf && $pf->{kind} eq 'roster' && $pf->{seq} < $e->{seq} && ($pf->{home} // '') eq $q->{home} && ($pf->{project_id} // '') eq $q->{project_id} &&
+        ref $r eq 'HASH' && ref $r->{known} eq 'ARRAY' && grep { ref $_ eq 'HASH' && ($_->{participant} // '') eq $o->{participant} } @{ $r->{known} }
+        or damaged("the ownership of $id names roster proof that does not establish $o->{participant}");
+    }
+    return $o;
+  };
+  if ($b) {
+    # One forward pass from the boundary's segment: the FIRST same-scope post-boundary event of the source decides.
+    # No derived pointer is consulted, so nothing but committed order can select the establishing event.
+    for my $id (@{ $q->{identities} }) {
+      next unless defined source_first($id);
+      scan_source($inv, $bkey, $id, $b->{seq}, sub { my ($r, $evs) = @_;
+        for my $e (@$evs) { my $o = $owner_of->($id, $e) or next; $out{$id} = $o; return 1 }
+        return 0 });
+    }
+  }
+  my @known = grep { /\A[0-9a-f]{64}\z/ && id_known($_) } @{ ref $q->{ids} eq 'ARRAY' ? $q->{ids} : [] };
+  print $jout->encode({ boundary => ($b ? $b->{event_id} : undef), owners => \%out, known_ids => \@known }), "\n";
+}
+
 my $cmd = shift // '';
 if ($cmd eq 'init' && @ARGV == 1) { cmd_init(@ARGV) }
 elsif ($cmd eq 'commit' && @ARGV == 2) { cmd_commit(@ARGV) }
@@ -904,4 +1040,7 @@ elsif ($cmd eq 'creation-policy' && @ARGV == 1) { open_store($ARGV[0], LOCK_SH);
 elsif ($cmd eq 'status' && @ARGV == 1) { cmd_status(@ARGV) }
 elsif ($cmd eq 'progress' && @ARGV == 1) { cmd_progress(@ARGV) }
 elsif ($cmd eq 'codex-calls' && @ARGV == 1) { cmd_codex_calls(@ARGV) }
+elsif ($cmd eq 'vocabulary-boundary' && @ARGV == 1) { cmd_vocabulary_boundary(@ARGV) }
+elsif ($cmd eq 'ensure-vocabulary-boundary' && @ARGV == 1) { cmd_ensure_vocabulary_boundary(@ARGV) }
+elsif ($cmd eq 'source-owners' && @ARGV == 1) { cmd_source_owners(@ARGV) }
 else { print STDERR "usage: store.pl init|commit|seal|verify|status|progress STORE [FILE|-]\n"; exit 2 }

@@ -27,6 +27,11 @@ with tempfile.TemporaryDirectory(prefix='mercury-role-control-') as temp:
     p = run(str(src/'bin/mercury'), 'add-project', 'Rolecheck', str(repo)); assert p.returncode == 0, p.stderr
     collab = home/'.mercury/projects/rolecheck'; team_file = collab/'state/team.json'
     bound = dict(MERCURY_HOME=str(home/'.mercury'), MERCURY_COLLAB=str(collab), MERCURY_PROJECT_ID='rolecheck')
+    # 2026-12-09 — protocol_version: 1: agents act within a running launch's workflow authority (agentchange S2c).
+    bound['MERCURY_LAUNCH_ID'] = 'l-roles'
+    (collab/'state').mkdir(exist_ok=True)
+    (collab/'state/workflow.json').write_text(json.dumps({'protocol_version':1,'project_id':'rolecheck','revision':0,'launch':'l-roles',
+        'ready':{},'receipts':{},'asked':0,'continued':0,'standing_lead':'unassigned','task':None}))
     def team(*args, agent='codex'):
         return run('bash', str(src/'bin/mercury'), 'team', *args, extra=bound, agent=agent)
     def status():
@@ -59,7 +64,9 @@ with tempfile.TemporaryDirectory(prefix='mercury-role-control-') as temp:
     cc = home/'.mercury/projects/contest'; (cc/'state').mkdir(exist_ok=True)
     (cc/'state/registration.json').write_text(json.dumps(dict(project_name='Contest', repo_dir=str(comp_repo), first_job='Solve it.',
         investigation_dir='', reference_url='', special_instructions='', lead='competition', reviewer='unassigned')))
-    cb = dict(MERCURY_HOME=str(home/'.mercury'), MERCURY_COLLAB=str(cc), MERCURY_PROJECT_ID='contest')
+    cb = dict(MERCURY_HOME=str(home/'.mercury'), MERCURY_COLLAB=str(cc), MERCURY_PROJECT_ID='contest', MERCURY_LAUNCH_ID='l-roles')
+    (cc/'state/workflow.json').write_text(json.dumps({'protocol_version':1,'project_id':'contest','revision':0,'launch':'l-roles',
+        'ready':{},'receipts':{},'asked':0,'continued':0,'standing_lead':'unassigned','task':None}))
     paper = home/'paper.md'; paper.write_text('sealed codex solution')
     p = run('bash', str(src/'bin/mercury'), 'team', 'submit', str(paper), extra=cb, agent='codex')
     assert p.returncode == 0, p.stderr
@@ -122,8 +129,8 @@ with tempfile.TemporaryDirectory(prefix='mercury-role-control-') as temp:
         check('Right steps to Claude leading', wait(lambda: 'Claude leads, Codex reviews' in picked()) and revision() == start, shot())
         key('Escape')
         check('Escape discards a pending choice', wait(lambda: marker not in shot()) and revision() == start, shot())
-        select_row('CODEX'); key('Right'); key('Up')
-        check('moving away discards a pending choice', revision() == start and 'ROLES ◀' not in shot(), shot())
+        select_row('CODEX'); key('Right'); assert wait(lambda: 'Codex leads, Claude reviews' in picked()), shot(); key('Up')
+        check('moving away discards a pending choice', wait(lambda: 'ROLES ◀' not in shot()) and revision() == start, shot())
         key('y')
         check('y without a pending choice changes nothing', revision() == start, shot())
         select_row('CODEX'); key('Left','Left','Left','Left')
@@ -144,10 +151,11 @@ with tempfile.TemporaryDirectory(prefix='mercury-role-control-') as temp:
         check('team state stays private', mode == 0o600, oct(mode))
         # 2026-09-23 — protocol_version: 1: single choices prefer lead; dual preserves saved roles.
         select_row('CODEX');key('Right')
-        check('first single option defaults to Claude lead','Single: Claude' in picked(),shot())
+        check('first single option defaults to Claude lead',wait(lambda: 'Single: Claude' in picked()),shot())
         solo_base=revision();key('Escape')
         check('solo selection is cancellable',revision()==solo_base and status()['work_mode']=='dual')
         select_row('CODEX');key('Right')
+        assert wait(lambda: 'Single: Claude' in picked()), shot()
         p=team('mode','dual','--expect-revision',str(revision()),'--operator-request','Concurrent assignment confirmation.')
         assert p.returncode==0,p.stderr
         concurrent=revision();key('y')
@@ -217,6 +225,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-role-control-') as temp:
             check(label + ' refuses pending apply without changing state',
                   wait(lambda: 'CHANGE REFUSED' in shot()) and team_file.read_bytes() == before_state, shot())
             key('Escape'); record.write_text(good_record)
+            assert wait(lambda: 'CODEX UNASSIGNED' in shot() and 'Rolecheck' in shot()), shot()
         # R2: a choice whose row disappears is discarded and can never be applied.
         select_row('CODEX'); key('Right')
         wait(lambda: 'Codex leads, Claude reviews' in picked())

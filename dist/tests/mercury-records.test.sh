@@ -43,7 +43,7 @@ exit 0
 SHIM
 chmod +x "$tmuxdir/tmux"; export MTEST_SK="$TSK" MTEST_TMUX_ENV="$TENV" MTEST_TMUX_SESSION="$TSESS"
 reset_launch() { : > "$TSK"; : > "$TENV"; : > "$TSESS"; }
-argv_of() { local cmd="$1"; cmd="${cmd#*&& env }"; eval "set -- $cmd"; printf '%s\n' "$@"; }
+argv_of() { local cmd="$1"; cmd="${cmd#*&& exec env }"; eval "set -- $cmd"; printf '%s\n' "$@"; }
 pane_argv() { argv_of "$(sed -n "${1}p" "$TSK")"; }
 live_argv() { local cmd; cmd="$(sed -n '3p' "$TSK")"; cmd="${cmd#env }"; eval "set -- $cmd"; printf '%s\n' "$@"; }
 assignment() { awk -v k="$1=" 'index($0,k)==1{print substr($0,length(k)+1); exit}'; }

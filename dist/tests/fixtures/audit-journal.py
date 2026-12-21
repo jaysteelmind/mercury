@@ -139,8 +139,8 @@ funcs = live[:live.index('case "${1:-run}"')].replace('set -euo pipefail', '# ne
 (region / 'live-functions.sh').write_text(funcs); shutil.copy(lib, region / 'mercury-audit-journal.sh')
 collab = tmp / 'proj'; (collab / 'state/live').mkdir(parents=True); (collab / 'state/inbox/codex').mkdir(parents=True)
 def site(body, **kw):
-    pre = 'set -u; source "$1" >/dev/null 2>&1; m_emit() { :; }; mkdir -p "$LIVE_DIR"\n'
-    return subprocess.run(['bash', '-c', pre + body, '_', str(region / 'live-functions.sh')], capture_output=True, text=True,
+    pre = 'set -u; source "$1" >/dev/null 2>&1; LIVE_SELF_DIR="$2"; m_emit() { :; }; mkdir -p "$LIVE_DIR"\n'
+    return subprocess.run(['bash', '-c', pre + body, '_', str(region / 'live-functions.sh'), str(src/'bin')], capture_output=True, text=True,
                           env=env(MERCURY_HOME=str(collab), MERCURY_COLLAB=str(collab), MERCURY_LIVE_DIR=str(collab / 'state/live'), MERCURY_AUDIT_STORE=str(tmp / 'site-store'), **kw), timeout=60)
 def new_records(n0): return records(collab)[n0:]
 n0 = len(records(collab)); p = site('f="$(write_inbox_prompt_file codex fixture-label "the full wake body" handoff 9:9)"; printf "%s" "$f"')
@@ -263,8 +263,8 @@ dflt = fresh_home / '.local/share/mercury/audit'
 check('J4 the default store is created on first use, with private parents', p.returncode == 0 and (dflt / 'DISABLED').is_file() and mode(dflt) == 0o700 and mode(dflt.parent) == 0o700, (p.returncode, p.stdout, p.stderr))
 # J5: every queue removal is recorded once, with its reason
 def qsite(c, body, **kw):
-    pre = 'set -u; source "$1" >/dev/null 2>&1; m_emit() { :; }; mkdir -p "$LIVE_DIR"\n'
-    return subprocess.run(['bash', '-c', pre + body, '_', str(region / 'live-functions.sh')], capture_output=True, text=True,
+    pre = 'set -u; source "$1" >/dev/null 2>&1; LIVE_SELF_DIR="$2"; m_emit() { :; }; mkdir -p "$LIVE_DIR"\n'
+    return subprocess.run(['bash', '-c', pre + body, '_', str(region / 'live-functions.sh'), str(src/'bin')], capture_output=True, text=True,
                           env=env(MERCURY_HOME=str(c), MERCURY_COLLAB=str(c), MERCURY_LIVE_DIR=str(c / 'state/live'), MERCURY_LAUNCH_ID='l-q', MERCURY_AUDIT_STORE=str(tmp / 'unused-store'), **kw), timeout=60)
 for name, cap, transport, wf, over, want in [
     ('stale handoff', 'handoff', 'handoff', 1, 'queued_handoff_changed() { return 0; };', ('dropped', 'stale-handoff')),
@@ -277,17 +277,19 @@ for name, cap, transport, wf, over, want in [
     c = tmp / ('j5-' + name.replace(' ', '-')); (c / 'state/live').mkdir(parents=True)
     wfs = 'workflow_enabled() { return %d; };' % wf
     p = qsite(c, wfs + ' queue_prompt codex "queued body" 3:3 ' + cap + ' ' + transport); assert p.returncode == 0, p.stderr
+    pending=(c/'state/live'/('queued-codex-l-q.prompts' if wf==0 else 'queued-codex.prompts')).read_text().rstrip('\n')
     n = len(records(c))
     p = qsite(c, 'shutdown_active() { return 1; }; ' + wfs + ' current_actionable_handoff_targets() { return 1; }; queued_handoff_changed() { return 1; }; ' + over
               + ' flush_agent_queue codex; printf "remaining=%s" "$(wc -c < "$(queue_file codex)")"')
     rs = [r for r in records(c)[n:] if r['kind'] == 'queue']
     check('J5 a queue removal (%s) is recorded exactly once with its reason and item' % name, 'remaining=0' in p.stdout and len(rs) == 1
-          and (rs[0]['labels']['queue_action'], rs[0]['labels']['outcome']) == want and rs[0]['labels']['fingerprint'] == '3:3' and rs[0]['content'] == '3:3\t' + cap + '\t' + transport + '\tqueued body', (p.stdout, p.stderr, rs))
+          and (rs[0]['labels']['queue_action'], rs[0]['labels']['outcome']) == want and rs[0]['labels']['fingerprint'] == '3:3' and rs[0]['content'] == pending, (p.stdout, p.stderr, rs))
 c = tmp / 'j5-replace'; (c / 'state/live').mkdir(parents=True)
 qsite(c, 'workflow_enabled() { return 1; }; queue_prompt codex "team one" 1:1 team:1:review default; queue_prompt codex "team two" 2:2 team:1:review default')
 rs = [r for r in records(c) if r['kind'] == 'queue']
+tuple_token=(c/'state/live/queued-codex.prompts').read_text().split('\t')[3]
 check('J5 a coalescing enqueue records the replaced item as dropped (replaced) and the new one as queued', [(r['labels']['queue_action'], r['labels'].get('outcome')) for r in rs] == [('queued', None), ('dropped', 'replaced'), ('queued', None)]
-      and rs[1]['content'] == '1:1\tteam:1:review\tdefault\tteam one', [(r['labels'], r['content']) for r in rs])
+      and rs[1]['content'] == '1:1\tteam:1:review\tdefault\t'+tuple_token+'\tteam one', [(r['labels'], r['content']) for r in rs])
 # J6: presence briefs are recorded byte for byte
 c = tmp / 'j6'; (c / 'state/live').mkdir(parents=True); (c / 'HANDOFF.md').write_text('task_id: fx\nfrom: claude-code\nto: codex\nstatus: ready\nupdated: fx\n')
 p = qsite(c, 'write_presence_brief claude-code codex "synthetic summary" presence 0 7:7 yes; presence_file claude-code')
@@ -359,17 +361,19 @@ check('J4-R1 after a crash-torn history line, disable records a complete transit
 # J5-R1: empty queue fields keep their place
 c = tmp / 'j5r1'; (c / 'state/live').mkdir(parents=True)
 qsite(c, 'workflow_enabled() { return 1; }; queue_prompt codex "queued body"')   # defaults: fingerprint -, empty cap key, transport default
+pending=(c/'state/live/queued-codex.prompts').read_text().rstrip('\n')
 n = len(records(c))
 p = qsite(c, 'shutdown_active() { return 1; }; workflow_enabled() { return 1; }; current_actionable_handoff_targets() { return 1; }; queued_handoff_changed() { return 1; }; '
           'send_prompt_to_agent() { LAST_INBOX_FILE=""; return 0; }; flush_agent_queue codex')
 rs = [r for r in records(c)[n:] if r['kind'] == 'queue']
 check('J5-R1 an empty cap key stays empty in the removal labels; the prompt stays whole', len(rs) == 1 and rs[0]['labels']['fingerprint'] == '-' and rs[0]['labels']['cap_key'] == ''
-      and rs[0]['labels']['transport'] == 'default' and rs[0]['content'] == '-\t\tdefault\tqueued body', rs)
+      and rs[0]['labels']['transport'] == 'default' and rs[0]['content'] == pending and pending.split('\t',4)[4] == 'queued body', rs)
 c = tmp / 'j5r1-tabs'; (c / 'state/live').mkdir(parents=True)
 qsite(c, 'workflow_enabled() { return 0; }; queue_prompt codex "body\twith tab" 4:4 "" handoff; queue_prompt codex "second" 4:4 "" handoff')
 rs = [r for r in records(c) if r['kind'] == 'queue']
+tuple_token=(c/'state/live/queued-codex-l-q.prompts').read_text().split('\t')[3]
 check('J5-R1 a coalesced entry with an empty cap key and a tab in its prompt keeps every field', [(r['labels']['queue_action'], r['labels'].get('outcome')) for r in rs] == [('queued', None), ('dropped', 'replaced'), ('queued', None)]
-      and rs[1]['labels']['cap_key'] == '' and rs[1]['labels']['transport'] == 'handoff' and rs[1]['content'] == '4:4\t\thandoff\tbody\twith tab', [(r['labels'], r['content']) for r in rs])
+      and rs[1]['labels']['cap_key'] == '' and rs[1]['labels']['transport'] == 'handoff' and rs[1]['content'] == '4:4\t\thandoff\t'+tuple_token+'\tbody\twith tab', [(r['labels'], r['content']) for r in rs])
 # J7: concurrent first use: a directory another producer just created is reopened and checked, not a failure
 (mods / 'PauseMkdir.pm').write_text(r"""package PauseMkdir; use strict; use warnings; my %done;
 BEGIN { *CORE::GLOBAL::mkdir = sub { my ($d, $m) = @_; if ($d eq $ENV{PAUSE_AT} && !$done{$d}++) { open my $r, '>', $ENV{PROBE_READY} or die; close $r; my $n = 0; while (!-e $ENV{PROBE_RELEASE}) { select undef, undef, undef, 0.01; last if ++$n > 1500 } }

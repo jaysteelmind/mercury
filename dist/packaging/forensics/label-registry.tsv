@@ -13,6 +13,8 @@
 # inference. "Insight" labels (needs_info/asked_operator/blocked/retried/fell_back/deferred/gave_up)
 # are first-class so the training corpus records where Mercury lacked information or changed course.
 launcher	L01	launch.started	success	every mercury launch begins (launch_id minted + exported here)
+launcher	L02	launch.id	success	the launch path chose its final fresh launch id (inbound=inherited id, final=the id every launch record carries; agentchange S2d-4)
+launcher	L03	launch.activated	success	begin-launch reserved both seats' incarnations under the final launch id (agentchange S2d-4)
 live	session-start	live.session-started	success	coordinator run_feed begins (session_id minted here)
 live	dispatch	live.dispatch	success needs_info asked_operator blocked refused retried fell_back degraded suppressed deferred noop	one dispatch.log line; outcome derived from its leading token
 live	plan-event	plan.event	success validated blocked refused retried fell_back deferred superseded recovered noop	one plan FSM event

@@ -1,0 +1,729 @@
+{
+  "protocol_version": 1,
+  "scope": "disconnected native storage executor fixture; no production issuer or live construction authority",
+  "runtime_qualified": false,
+  "families": [
+    {
+      "magic": "MRXE0001",
+      "bytes": 512,
+      "version": 1,
+      "fields": [
+        {
+          "name": "magic",
+          "offset": 0,
+          "bytes": 8
+        },
+        {
+          "name": "length",
+          "offset": 8,
+          "bytes": 4
+        },
+        {
+          "name": "version",
+          "offset": 12,
+          "bytes": 4
+        },
+        {
+          "name": "kind",
+          "offset": 16,
+          "bytes": 4
+        },
+        {
+          "name": "status",
+          "offset": 20,
+          "bytes": 4
+        },
+        {
+          "name": "sequence",
+          "offset": 24,
+          "bytes": 8
+        },
+        {
+          "name": "project",
+          "offset": 32,
+          "bytes": 32
+        },
+        {
+          "name": "epoch",
+          "offset": 64,
+          "bytes": 32
+        },
+        {
+          "name": "construction",
+          "offset": 96,
+          "bytes": 32
+        },
+        {
+          "name": "arming_root",
+          "offset": 128,
+          "bytes": 32
+        },
+        {
+          "name": "startup_authority",
+          "offset": 160,
+          "bytes": 32
+        },
+        {
+          "name": "c2",
+          "offset": 192,
+          "bytes": 32
+        },
+        {
+          "name": "executor_id",
+          "offset": 224,
+          "bytes": 32
+        },
+        {
+          "name": "start",
+          "offset": 256,
+          "bytes": 8
+        },
+        {
+          "name": "startup_end",
+          "offset": 264,
+          "bytes": 8
+        },
+        {
+          "name": "service_end",
+          "offset": 272,
+          "bytes": 8
+        },
+        {
+          "name": "broker_image",
+          "offset": 280,
+          "bytes": 32
+        },
+        {
+          "name": "body_tag",
+          "offset": 312,
+          "bytes": 32
+        },
+        {
+          "name": "last_ordinal",
+          "offset": 344,
+          "bytes": 8
+        },
+        {
+          "name": "effects",
+          "offset": 352,
+          "bytes": 8
+        },
+        {
+          "name": "wait_status",
+          "offset": 360,
+          "bytes": 8
+        },
+        {
+          "name": "observed_at",
+          "offset": 368,
+          "bytes": 8
+        },
+        {
+          "name": "reserved",
+          "offset": 376,
+          "bytes": 136
+        }
+      ],
+      "kinds": [
+        {
+          "value": 1,
+          "name": "SPAWN",
+          "sender": "owner",
+          "receiver": "broker",
+          "rights": 0
+        },
+        {
+          "value": 2,
+          "name": "OFFER",
+          "sender": "broker",
+          "receiver": "owner",
+          "rights": 1
+        },
+        {
+          "value": 3,
+          "name": "CLOSED",
+          "sender": "broker",
+          "receiver": "owner",
+          "rights": 0
+        },
+        {
+          "value": 4,
+          "name": "SCRUB",
+          "sender": "storage",
+          "receiver": "owner",
+          "rights": 0
+        },
+        {
+          "value": 5,
+          "name": "ARM",
+          "sender": "owner",
+          "receiver": "storage",
+          "rights": 0
+        },
+        {
+          "value": 6,
+          "name": "READY",
+          "sender": "storage",
+          "receiver": "owner",
+          "rights": 0
+        },
+        {
+          "value": 7,
+          "name": "STOP",
+          "sender": "owner",
+          "receiver": "storage",
+          "rights": 0
+        },
+        {
+          "value": 8,
+          "name": "REPORT",
+          "sender": "storage",
+          "receiver": "owner",
+          "rights": 0
+        },
+        {
+          "value": 9,
+          "name": "COLLECT",
+          "sender": "owner",
+          "receiver": "broker",
+          "rights": 0
+        },
+        {
+          "value": 10,
+          "name": "TERMINAL",
+          "sender": "broker",
+          "receiver": "owner",
+          "rights": 0
+        }
+      ],
+      "nonzero_status_kinds": [
+        8,
+        10
+      ],
+      "report_effect_mask": 7,
+      "terminal_effect_mask": 7
+    },
+    {
+      "magic": "MRXJ0001",
+      "bytes": 1024,
+      "version": 1,
+      "fields": [
+        {
+          "name": "magic",
+          "offset": 0,
+          "bytes": 8
+        },
+        {
+          "name": "length",
+          "offset": 8,
+          "bytes": 4
+        },
+        {
+          "name": "version",
+          "offset": 12,
+          "bytes": 4
+        },
+        {
+          "name": "kind",
+          "offset": 16,
+          "bytes": 4
+        },
+        {
+          "name": "status",
+          "offset": 20,
+          "bytes": 4
+        },
+        {
+          "name": "ordinal",
+          "offset": 24,
+          "bytes": 8
+        },
+        {
+          "name": "project",
+          "offset": 32,
+          "bytes": 32
+        },
+        {
+          "name": "epoch",
+          "offset": 64,
+          "bytes": 32
+        },
+        {
+          "name": "construction",
+          "offset": 96,
+          "bytes": 32
+        },
+        {
+          "name": "executor_id",
+          "offset": 128,
+          "bytes": 32
+        },
+        {
+          "name": "grant_digest",
+          "offset": 160,
+          "bytes": 32
+        },
+        {
+          "name": "issuance_root",
+          "offset": 192,
+          "bytes": 32
+        },
+        {
+          "name": "envelope_id",
+          "offset": 224,
+          "bytes": 32
+        },
+        {
+          "name": "request_id",
+          "offset": 256,
+          "bytes": 32
+        },
+        {
+          "name": "slot_domain",
+          "offset": 288,
+          "bytes": 32
+        },
+        {
+          "name": "slot_id",
+          "offset": 320,
+          "bytes": 32
+        },
+        {
+          "name": "start",
+          "offset": 352,
+          "bytes": 8
+        },
+        {
+          "name": "enclosing_end",
+          "offset": 360,
+          "bytes": 8
+        },
+        {
+          "name": "end",
+          "offset": 368,
+          "bytes": 8
+        },
+        {
+          "name": "local_effects",
+          "offset": 376,
+          "bytes": 8
+        },
+        {
+          "name": "result_payload",
+          "offset": 384,
+          "bytes": 128
+        },
+        {
+          "name": "claim_payload",
+          "offset": 512,
+          "bytes": 512
+        }
+      ],
+      "kinds": [
+        {
+          "value": 1,
+          "name": "ATTACH",
+          "sender": "owner",
+          "receiver": "storage",
+          "rights": 1
+        },
+        {
+          "value": 2,
+          "name": "ATTACHED",
+          "sender": "storage",
+          "receiver": "owner",
+          "rights": 0
+        },
+        {
+          "value": 3,
+          "name": "PROCEED",
+          "sender": "owner",
+          "receiver": "storage",
+          "rights": 0
+        },
+        {
+          "value": 4,
+          "name": "RESULT",
+          "sender": "storage",
+          "receiver": "owner",
+          "rights": 0
+        }
+      ],
+      "nonzero_status_kinds": [
+        4
+      ],
+      "local_effects": {
+        "slot_received": 1,
+        "input_validated": 2,
+        "slot_close_attempted": 4,
+        "slot_close_confirmed": 8,
+        "body_returned": 16,
+        "next_job_ready": 32
+      },
+      "success_mask": 63,
+      "local_implications": [
+        [
+          2,
+          1
+        ],
+        [
+          4,
+          1
+        ],
+        [
+          8,
+          4
+        ],
+        [
+          16,
+          2
+        ]
+      ],
+      "result_kind": 4,
+      "input_kind": 1
+    },
+    {
+      "magic": "MRXQ0001",
+      "bytes": 512,
+      "version": 1,
+      "fields": [
+        {
+          "name": "magic",
+          "offset": 0,
+          "bytes": 8
+        },
+        {
+          "name": "length",
+          "offset": 8,
+          "bytes": 4
+        },
+        {
+          "name": "version",
+          "offset": 12,
+          "bytes": 4
+        },
+        {
+          "name": "kind",
+          "offset": 16,
+          "bytes": 4
+        },
+        {
+          "name": "reserved_header",
+          "offset": 20,
+          "bytes": 4
+        },
+        {
+          "name": "ordinal",
+          "offset": 24,
+          "bytes": 8
+        },
+        {
+          "name": "project",
+          "offset": 32,
+          "bytes": 32
+        },
+        {
+          "name": "epoch",
+          "offset": 64,
+          "bytes": 32
+        },
+        {
+          "name": "construction",
+          "offset": 96,
+          "bytes": 32
+        },
+        {
+          "name": "grant_digest",
+          "offset": 128,
+          "bytes": 32
+        },
+        {
+          "name": "issuance_root",
+          "offset": 160,
+          "bytes": 32
+        },
+        {
+          "name": "authority",
+          "offset": 192,
+          "bytes": 32
+        },
+        {
+          "name": "c2",
+          "offset": 224,
+          "bytes": 32
+        },
+        {
+          "name": "request_id",
+          "offset": 256,
+          "bytes": 32
+        },
+        {
+          "name": "image",
+          "offset": 288,
+          "bytes": 32
+        },
+        {
+          "name": "policy",
+          "offset": 320,
+          "bytes": 32
+        },
+        {
+          "name": "slot_domain",
+          "offset": 352,
+          "bytes": 32
+        },
+        {
+          "name": "slot_device",
+          "offset": 384,
+          "bytes": 8
+        },
+        {
+          "name": "slot_inode",
+          "offset": 392,
+          "bytes": 8
+        },
+        {
+          "name": "start",
+          "offset": 400,
+          "bytes": 8
+        },
+        {
+          "name": "enclosing_end",
+          "offset": 408,
+          "bytes": 8
+        },
+        {
+          "name": "end",
+          "offset": 416,
+          "bytes": 8
+        },
+        {
+          "name": "record_bytes",
+          "offset": 424,
+          "bytes": 8
+        },
+        {
+          "name": "envelope_id",
+          "offset": 432,
+          "bytes": 32
+        },
+        {
+          "name": "slot_id",
+          "offset": 464,
+          "bytes": 32
+        },
+        {
+          "name": "reserved",
+          "offset": 496,
+          "bytes": 16
+        }
+      ],
+      "kind": 1,
+      "rights": 0
+    },
+    {
+      "magic": "MRXR0001",
+      "bytes": 128,
+      "version": 1,
+      "fields": [
+        {
+          "name": "magic",
+          "offset": 0,
+          "bytes": 8
+        },
+        {
+          "name": "length",
+          "offset": 8,
+          "bytes": 4
+        },
+        {
+          "name": "version",
+          "offset": 12,
+          "bytes": 4
+        },
+        {
+          "name": "status",
+          "offset": 16,
+          "bytes": 4
+        },
+        {
+          "name": "effects",
+          "offset": 20,
+          "bytes": 4
+        },
+        {
+          "name": "filesystem",
+          "offset": 24,
+          "bytes": 8
+        },
+        {
+          "name": "grant_digest",
+          "offset": 32,
+          "bytes": 32
+        },
+        {
+          "name": "request_id",
+          "offset": 64,
+          "bytes": 32
+        },
+        {
+          "name": "end",
+          "offset": 96,
+          "bytes": 8
+        },
+        {
+          "name": "observed_at",
+          "offset": 104,
+          "bytes": 8
+        },
+        {
+          "name": "written",
+          "offset": 112,
+          "bytes": 8
+        },
+        {
+          "name": "kernel_error",
+          "offset": 120,
+          "bytes": 4
+        },
+        {
+          "name": "reserved",
+          "offset": 124,
+          "bytes": 4
+        }
+      ],
+      "rights": 0,
+      "storage_effect_mask": 127,
+      "success_mask": 127
+    }
+  ],
+  "bounds": {
+    "root_authority": "unimplemented fixture oracle",
+    "phase_calls": 32,
+    "owner_turns": 1024,
+    "owner_poll_roles": 10,
+    "storage_poll_roles": 1,
+    "storage_startups": 1,
+    "storage_active": 1,
+    "implicit_queue": 0,
+    "storage_records": 3,
+    "worker_slots": 2,
+    "process_peak": 6,
+    "write_calls": 32,
+    "create_calls": 1,
+    "file_sync_calls": 1,
+    "directory_sync_calls": 1,
+    "parsed_rights": 16,
+    "ancillary_bytes": 80,
+    "broker_receive_bytes": 513,
+    "owner_storage_receive_bytes": 1025,
+    "request_ns": 1000000000,
+    "episode_ns": 10000000000,
+    "safety_inspection_ns": 3000000000,
+    "storage_probe_calls": 1024,
+    "storage_collect_calls": 1024,
+    "controller_probe_calls": 1024,
+    "controller_collect_calls": 1024,
+    "combined_service_wait_calls": 4096,
+    "ordinal_max": 9007199254740991
+  },
+  "fd_limits": {
+    "owner": 44,
+    "broker": 18,
+    "storage": 18,
+    "controller": 20,
+    "startup_stub": 6,
+    "job_stub": 18,
+    "client": 20
+  },
+  "inventories": {
+    "owner_initial": [
+      "B_EXEC",
+      "B_IMAGE"
+    ],
+    "owner_fork": [
+      "B_EXEC",
+      "B_IMAGE",
+      "O_CTL",
+      "B_CTL"
+    ],
+    "broker_steady": [
+      "B_CTL",
+      "B_IMAGE"
+    ],
+    "storage_fork": [
+      "B_CTL",
+      "B_IMAGE",
+      "O_X",
+      "S_X"
+    ],
+    "storage_before_scrub": [
+      "B_IMAGE",
+      "S_X"
+    ],
+    "storage_idle": [
+      "S_X"
+    ],
+    "storage_attached": [
+      "S_X",
+      "F_SLOT"
+    ],
+    "storage_claim": [
+      "S_X",
+      "F_SLOT",
+      "F_CLAIM"
+    ],
+    "worker_fork": [
+      "B_CTL",
+      "B_IMAGE",
+      "O_BOOT",
+      "W_BOOT"
+    ]
+  },
+  "terminal_order": [
+    "workers",
+    "controller",
+    "storage",
+    "broker"
+  ],
+  "identity": "E and exact live construction remain external prerequisites",
+  "claim_transport": "512 copied bytes inside one 1024 byte private packet; one slot right; old PC sealed-input API unchanged",
+  "job_completion": "selected-body local closures and timely commit, not wait/reap",
+  "process_collection": "exact broker-owned direct child and actual wait status",
+  "abnormal_job_policy": "stop new jobs; cleanup; no in-epoch replacement",
+  "counter_policy": "owner strict order; storage only increasing high-water permits abandoned gaps",
+  "physical_funding": false,
+  "production_issuer": false,
+  "fixture_current_head": "H1; three selected fixture grants share this independently selected head; root changes before send or preparation refuse",
+  "idle_inventory": "one known endpoint after successful known closes; no one-role scanner API; each next ATTACH audits two roles before creation",
+  "startup_controller_deadline": "original controller end includes executor construction and three claim-only/storage-gated claims; never reset",
+  "required_storage_syscalls": [
+    1,
+    3,
+    5,
+    46,
+    47,
+    55,
+    72,
+    74,
+    138,
+    217,
+    228,
+    231,
+    257,
+    271
+  ],
+  "prohibited_storage_syscalls": [
+    "fork",
+    "clone",
+    "exec",
+    "connect",
+    "listen",
+    "flock",
+    "unlink",
+    "rename",
+    "slot discovery"
+  ],
+  "parser_buffers": "stable and disjoint; output must not partly overlap input",
+  "qualified_set": []
+}

@@ -67,7 +67,7 @@ launch() { # TAG launcher-args... (extra env in LENV) -> rc; evidence in $WORK/T
 }
 dry() { base "$TEST_SHELL" "$MERC" --select "$1" --dry-run 2>"$WORK/dry.err"; }
 field() { printf '%s\n' "$1" | awk -v k="$2=" 'index($0,k)==1{print substr($0,length(k)+1); exit}'; }
-argv_of() { local cmd="$1"; cmd="${cmd#*&& env }"; eval "set -- $cmd"; printf '%s\n' "$@"; }
+argv_of() { local cmd="$1"; cmd="${cmd#*&& exec env }"; eval "set -- $cmd"; printf '%s\n' "$@"; }
 pane_argv() { argv_of "$(sed -n "${2}p" "$WORK/$1.sk")"; }                       # TAG N (1 = claude, 2 = codex)
 live_argv() { local cmd; cmd="$(sed -n '3p' "$WORK/$1.sk")"; cmd="${cmd#env }"; eval "set -- $cmd"; printf '%s\n' "$@"; }
 assignment() { awk -v k="$1=" 'index($0,k)==1{print substr($0,length(k)+1); exit}'; }
@@ -78,7 +78,12 @@ in_pane() { local tag="$1" n="$2" l; shift 2; local e=(); while IFS= read -r l; 
 snapshot() { # every path + file contents/modes, or 'absent'
   [ -d "$1" ] || { printf 'absent\n'; return 0; }
   (cd "$1" && find . -print0 2>/dev/null | LC_ALL=C sort -z | tr '\0' '\n'; find . -type f -print0 2>/dev/null | LC_ALL=C sort -z | xargs -0 cksum 2>/dev/null | awk '{print $1":"$2":"$3}'); }
-snap_x() { snapshot "$1" | grep -v 'project\.md$' | grep -v '/imports'; }   # the collab's retained state: everything but the record and imports/
+snap_x() { snapshot "$1" | grep -v 'project\.md$' | grep -v '/imports' | grep -v 'state/team\.json\|state/workflow\.json\|state/roster\.provisional\.json\|state/[a-z]*\.lock$'; }   # the collab's retained state: everything but the record, imports/ and (agentchange S2d-3) the bootstrap adoption's team/workflow state and locks
+# agentchange S2d-3 (B1/B2) / S2d-4: bound registration needs the provisional bootstrap roster, which the activated
+# launcher now creates for each launch (and exports each pane's seat and incarnation). boot TAG only verifies it exists
+# for launch TAG; in_bound runs a command in pane N with the launcher-given seat and incarnation (asserted, not added).
+boot() { local c l; c="$(pane_env "$1" 1 MERCURY_COLLAB)"; l="$(pane_env "$1" 1 MERCURY_LAUNCH_ID)"; grep -q "\"launch_id\" : \"$l\"" "$c/state/roster.provisional.json" 2>/dev/null || no "boot-$1-launcher-created-the-bootstrap-roster" "$(cat "$c/state/roster.provisional.json" 2>/dev/null | head -c 300)"; }
+in_bound() { local tag="$1" n="$2" seat=left; shift 2; [ "$n" = 2 ] && seat=right; [ "$(pane_env "$tag" "$n" MERCURY_SEAT)" = "$seat" ] && [ -n "$(pane_env "$tag" "$n" MERCURY_INCARNATION)" ] || no "in_bound-$tag-$n-launcher-seat" "$(pane_env "$tag" "$n" MERCURY_SEAT)"; in_pane "$tag" "$n" "$@"; }
 ids_of() { local d s=""; for d in "$P"/*/; do d="${d%/}"; [ -f "$d/project.md" ] && s="$s ${d##*/}"; done; printf '%s\n' "${s# }"; }
 vt() { (cd "$WORK" && env -i HOME="$H" PATH="$PATH" "$TEST_SHELL" -c 'source "$1"; mercury_project_validate "$2"' _ "$LIB" "$1" >"$WORK/v.out" 2>&1); printf '%s' "$?"; }
 rf() { sed -n "s/^$2: //p" "$1/project.md" | head -n 1; }   # DIR KEY -> raw header value
@@ -191,10 +196,19 @@ ia="$(pane_env b4a 1 MERCURY_PROJECT_ID)"; ib="$(pane_env b4b 1 MERCURY_PROJECT_
   && [ "$(cat "$P/$ia/state/live/session" 2>/dev/null)" = "mercury-$ia" ] && [ "$(cat "$P/$ib/state/live/session" 2>/dev/null)" = "mercury-$ib" ] && [ "$(vt "$P/$ia")" = 0 ] && [ "$(vt "$P/$ib")" = 0 ] \
   && ok B4-simultaneous-launches-are-independent || no B4-simultaneous-launches-are-independent "ra=$ra rb=$rb ia=[$ia] ib=[$ib] $(tail -n 1 "$WORK/b4a.out" | cut -c1-100) | $(tail -n 1 "$WORK/b4b.out" | cut -c1-100)"
 
+# ---- B5L (agentchange S2d-3, B1; S2d-4): a legacy session (a pane without a seat and incarnation, as an older launcher
+# started it) cannot register bound; the Operator can ----
+launch b5l --select 0; id5l="$(pane_env b5l 1 MERCURY_PROJECT_ID)"; C5l="$P/$id5l"; rec_before="$(cat "$C5l/project.md" 2>/dev/null)"
+out="$(in_pane b5l 2 env -u MERCURY_SEAT -u MERCURY_INCARNATION "$TEST_SHELL" "$MERC" add-project "Legacy Five" "$WORK/rNew" 2>&1)"; rc=$?
+[ "$rc" -eq 2 ] && printf '%s' "$out" | grep -q 'restart-required' && [ "$(cat "$C5l/project.md")" = "$rec_before" ] && ok B5L-legacy-session-bound-registration-restart-required || no B5L-legacy-session-bound-registration-restart-required "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-200)"
+out="$(base "$TEST_SHELL" "$MERC" add-project --finalize "$id5l" "Legacy Five" "$WORK/rNew" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && [ "$(rf "$C5l" state)" = ready ] && [ "$(rf "$C5l" project_name)" = "Legacy Five" ] && ok B5L-operator-finalizes-legacy-session || no B5L-operator-finalizes-legacy-session "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-200)"
+
 # ---- B5: registration inside the bound session finalizes the SAME record in place, retaining every other file ----
+boot b1
 created_before="$(rf "$C" created)"; state_before="$(snap_x "$C")"; ids_before="$(ids_of)"; printf 'note\n' > "$C/notes/keep.md" 2>/dev/null || { mkdir -p "$C/notes"; printf 'note\n' > "$C/notes/keep.md"; }
 mkdir -p "$C/state/live"; printf 'x\n' > "$C/state/live/baton-ledger"; state_before="$(snap_x "$C")"
-out="$(in_pane b1 1 "$TEST_SHELL" "$MERC" add-project "Gamma Project" "$WORK/rNew" 2>&1)"; rc=$?
+out="$(in_bound b1 1 "$TEST_SHELL" "$MERC" add-project "Gamma Project" "$WORK/rNew" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qi 'finalized' && printf '%s' "$out" | grep -qi 'in place' && printf '%s' "$out" | grep -q "$C/project.md" && ! printf '%s' "$out" | grep -qi 'future mercury launches' \
   && ok B5-bound-add-project-finalizes-in-place || no B5-bound-add-project-finalizes-in-place "rc=$rc $(printf '%s' "$out" | tail -n 2 | tr '\n' ' ' | cut -c1-220)"
 [ "$(vt "$C")" = 0 ] && [ "$(rf "$C" project_id)" = "$id" ] && [ "$(rf "$C" created)" = "$created_before" ] && [ "$(rf "$C" state)" = ready ] && [ "$(rf "$C" project_name)" = "Gamma Project" ] && [ "$(rf "$C" repo_dir)" = "$WORK/rNew" ] && [ -n "$(rf "$C" finalized)" ] && [ "$(rf "$C" created_by)" = add-project ] \
@@ -205,13 +219,14 @@ out="$(dry 4)"; [ "$(field "$out" project_id)" = "$id" ] && [ "$(field "$out" pr
 out="$(in_pane b1 2 "$TEST_SHELL" "$MERC" whoami 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ "$(field "$out" mode)" = first-contact ] && [ "$(field "$out" project_name)" = "Gamma Project" ] && [ "$(field "$out" repo)" = "$WORK/rNew" ] && [ "$(field "$out" record_state)" = ready ] && [ "$(field "$out" record_project_id)" = "$id" ] \
   && ok B5-whoami-resolves-name-and-repo-from-the-finalized-record || no B5-whoami-resolves-name-and-repo-from-the-finalized-record "rc=$rc $(printf '%s' "$out" | grep '^project_name=\|^repo=\|^record_state=' | tr '\n' ' ')"
-out="$(in_pane b1 2 "$TEST_SHELL" "$MERC" add-project "Again" "$WORK/rAlpha" 2>&1)"; rc=$?
+out="$(in_bound b1 2 "$TEST_SHELL" "$MERC" add-project "Again" "$WORK/rAlpha" 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && printf '%s' "$out" | grep -qi 'already finalized' && [ "$(rf "$C" project_name)" = "Gamma Project" ] && [ "$(ids_of)" = "$ids_before" ] \
   && ok B5-second-registration-in-a-finalized-session-refused || no B5-second-registration-in-a-finalized-session-refused "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-160)"
 
 # ---- B6: two competing finalizers (one per agent) -> exactly one consistent result ----
-( in_pane b3 1 "$TEST_SHELL" "$MERC" add-project "Six A" "$WORK/r6a" > "$WORK/b6a.out" 2>&1; echo $? > "$WORK/b6a.rc" ) & pa=$!
-( in_pane b3 2 "$TEST_SHELL" "$MERC" add-project "Six B" "$WORK/r6b" > "$WORK/b6b.out" 2>&1; echo $? > "$WORK/b6b.rc" ) & pb=$!
+boot b3
+( in_bound b3 1 "$TEST_SHELL" "$MERC" add-project "Six A" "$WORK/r6a" > "$WORK/b6a.out" 2>&1; echo $? > "$WORK/b6a.rc" ) & pa=$!
+( in_bound b3 2 "$TEST_SHELL" "$MERC" add-project "Six B" "$WORK/r6b" > "$WORK/b6b.out" 2>&1; echo $? > "$WORK/b6b.rc" ) & pb=$!
 wait $pa; wait $pb; ra="$(cat "$WORK/b6a.rc")"; rb="$(cat "$WORK/b6b.rc")"
 nm="$(rf "$C3" project_name)"; rp="$(rf "$C3" repo_dir)"
 if [ "$ra" -eq 0 ] && [ "$rb" -ne 0 ]; then win=A; elif [ "$rb" -eq 0 ] && [ "$ra" -ne 0 ]; then win=B; else win=none; fi
@@ -220,28 +235,28 @@ if [ "$ra" -eq 0 ] && [ "$rb" -ne 0 ]; then win=A; elif [ "$rb" -eq 0 ] && [ "$r
   && ok B6-competing-finalizers-one-wins-other-refused || no B6-competing-finalizers-one-wins-other-refused "ra=$ra rb=$rb name=[$nm] repo=[$rp] $(tail -n 1 "$WORK/b6a.out" | cut -c1-100) | $(tail -n 1 "$WORK/b6b.out" | cut -c1-100)"
 
 # ---- B7/B8: missing repo refused without writes; a shared repo can finalize once in either agent ----
-launch b7 --select 0; rc=$?; id7="$(pane_env b7 1 MERCURY_PROJECT_ID)"; C7="$P/$id7"
+launch b7 --select 0; rc=$?; id7="$(pane_env b7 1 MERCURY_PROJECT_ID)"; C7="$P/$id7"; boot b7
 rec_before="$(cat "$C7/project.md" 2>/dev/null)"; full_before="$(snapshot "$C7")"
-out="$(in_pane b7 1 "$TEST_SHELL" "$MERC" add-project "Missing Repo" "$WORK/no-such-repo" 2>&1)"; rc=$?
+out="$(in_bound b7 1 "$TEST_SHELL" "$MERC" add-project "Missing Repo" "$WORK/no-such-repo" 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && printf '%s' "$out" | grep -qi 'does not exist' && [ "$(cat "$C7/project.md")" = "$rec_before" ] && [ "$(snapshot "$C7")" = "$full_before" ] && [ "$(rf "$C7" state)" = provisional ] \
   && ok B8-missing-repo-refused-record-byte-identical || no B8-missing-repo-refused-record-byte-identical "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-160)"
-out="$(in_pane b7 2 "$TEST_SHELL" "$MERC" add-project "Seven" "$WORK/rA" 2>&1)"; rc=$?
+out="$(in_bound b7 2 "$TEST_SHELL" "$MERC" add-project "Seven" "$WORK/rA" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ "$(rf "$C7" state)" = ready ] && [ "$(rf "$C7" project_name)" = Seven ] && [ "$(rf "$C7" repo_dir)" = "$WORK/rA" ] && [ "$(pane_env b7 2 MERCURY_AGENT)" = codex ] && ok B7-codex-pane-finalizes-shared-repo-bound-record || no B7-codex-pane-finalizes-shared-repo-bound-record "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-160)"
-out="$(in_pane b7 1 "$TEST_SHELL" "$MERC" add-project "Seven Again" "$WORK/rDup" 2>&1)"; rc=$?
+out="$(in_bound b7 1 "$TEST_SHELL" "$MERC" add-project "Seven Again" "$WORK/rDup" 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && printf '%s' "$out" | grep -qi 'already finalized' && printf '%s' "$out" | grep -q 'Seven' && [ ! -e "$P/seven-again" ] && ok B7-claude-pane-refused-after-peer-finalized || no B7-claude-pane-refused-after-peer-finalized "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-160)"
 
 # ---- B9: import inside the bound import session: dry-run and failures preserve state byte-for-byte; a valid import finalizes in place ----
-mkdos "$WORK/d-imp.md" "Imported Nine" "$WORK/rA"; mkdos "$WORK/d-dup.md" "Dup Import" "$WORK/rA"; printf 'not a dossier\n' > "$WORK/d-bad.md"
+mkdos "$WORK/d-imp.md" "Imported Nine" "$WORK/rA"; mkdos "$WORK/d-dup.md" "Dup Import" "$WORK/rA"; printf 'not a dossier\n' > "$WORK/d-bad.md"; boot b2
 full_before="$(snapshot "$C2")"; ids_before="$(ids_of)"
-out="$(in_pane b2 1 "$TEST_SHELL" "$MERC" import --dry-run "$WORK/d-imp.md" 2>&1)"; rc=$?
+out="$(in_bound b2 1 "$TEST_SHELL" "$MERC" import --dry-run "$WORK/d-imp.md" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q "record: $C2/project.md" && printf '%s' "$out" | grep -qi 'in place' && [ "$(snapshot "$C2")" = "$full_before" ] && [ "$(ids_of)" = "$ids_before" ] \
   && ok B9-import-dry-run-names-the-bound-record-zero-writes || no B9-import-dry-run-names-the-bound-record-zero-writes "rc=$rc $(printf '%s' "$out" | grep -i 'record\|place' | head -n 2 | tr '\n' ' ' | cut -c1-200)"
-out="$(in_pane b2 1 "$TEST_SHELL" "$MERC" import "$WORK/d-bad.md" 2>&1)"; rc=$?
+out="$(in_bound b2 1 "$TEST_SHELL" "$MERC" import "$WORK/d-bad.md" 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && [ "$(snapshot "$C2")" = "$full_before" ] && [ "$(ids_of)" = "$ids_before" ] && ok B9-invalid-dossier-writes-nothing || no B9-invalid-dossier-writes-nothing "rc=$rc"
-out="$(in_pane b2 1 "$TEST_SHELL" "$MERC" import --dry-run "$WORK/d-dup.md" 2>&1)"; rc=$?
+out="$(in_bound b2 1 "$TEST_SHELL" "$MERC" import --dry-run "$WORK/d-dup.md" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ "$(snapshot "$C2")" = "$full_before" ] && [ "$(ids_of)" = "$ids_before" ] && ok B9-shared-repo-import-dry-run-writes-nothing || no B9-shared-repo-import-dry-run-writes-nothing "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-120)"
 state_before="$(snap_x "$C2")"; created_before="$(rf "$C2" created)"
-out="$(in_pane b2 2 "$TEST_SHELL" "$MERC" import "$WORK/d-imp.md" 2>&1)"; rc=$?
+out="$(in_bound b2 2 "$TEST_SHELL" "$MERC" import "$WORK/d-imp.md" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qi 'in place' && [ "$(vt "$C2")" = 0 ] && [ "$(rf "$C2" state)" = ready ] && [ "$(rf "$C2" project_id)" = "$id2" ] && [ "$(rf "$C2" created)" = "$created_before" ] && [ "$(rf "$C2" project_name)" = "Imported Nine" ] && [ "$(rf "$C2" repo_dir)" = "$WORK/rA" ] && [ "$(rf "$C2" created_by)" = import ] \
   && cmp -s "$C2/imports/$id2-dossier.md" "$WORK/d-imp.md" && grep -q 'UNVERIFIED' "$C2/project.md" && [ "$(snap_x "$C2")" = "$state_before" ] && [ "$(ids_of)" = "$ids_before" ] && ! printf '%s' "$out" | grep -qi 'future mercury launches' \
   && ok B9-valid-import-finalizes-in-place-with-dossier-copy || no B9-valid-import-finalizes-in-place-with-dossier-copy "rc=$rc $(printf '%s' "$out" | tail -n 1 | cut -c1-160) state=$(rf "$C2" state) by=$(rf "$C2" created_by)"
@@ -385,6 +400,9 @@ if command -v tmux >/dev/null 2>&1; then
       ok B20-provisional-new-window-masks-aliases-and-preserves-server
     else no B20-provisional-new-window-masks-aliases-and-preserves-server "$(cat "$RT/cap/window.env" 2>/dev/null)"; fi
     penv=(); while IFS= read -r l; do penv+=("$l"); done < "$RT/cap/codex.env"
+    # agentchange S2d-3: the bootstrap roster the activated launcher (S2d-4) creates; the pane then carries its seat/incarnation
+    rl="$(grep '^MERCURY_LAUNCH_ID=' "$RT/cap/codex.env" | cut -d= -f2-)"; env HOME="$RH" PATH="$PATH" perl "$ROOT/packaging/team.pl" "$RC" "$rid" begin-launch --launch "$rl" --expect-roster-revision 0 >/dev/null
+    penv+=(MERCURY_SEAT=right MERCURY_INCARNATION=1)
     out="$(env $UNSET_MERCURY HOME="$RH" USER=tester TMPDIR="$RT/tmp" PATH="$RH/.local/bin:$PATH" MERCURY_DISABLE_LOCAL_PROFILE=1 MERCURY_TELEMETRY_DISABLE=1 MERCURY_PROJECTS_FILE="$RT/none.tsv" ${penv[@]+"${penv[@]}"} "$TEST_SHELL" "$MERC" add-project "Real Twenty" "$RT/repo" 2>&1)"; rc=$?
     who="$(env $UNSET_MERCURY HOME="$RH" USER=tester TMPDIR="$RT/tmp" PATH="$RH/.local/bin:$PATH" MERCURY_DISABLE_LOCAL_PROFILE=1 ${penv[@]+"${penv[@]}"} "$TEST_SHELL" "$MERC" whoami 2>&1)"
     [ "$rc" -eq 0 ] && [ "$(rf "$RC" state)" = ready ] && [ "$(rf "$RC" project_name)" = "Real Twenty" ] && [ "$(field "$who" record_state)" = ready ] && [ "$(field "$who" repo)" = "$RT/repo" ] && tm has-session -t "=mercury-$rid" 2>/dev/null \
@@ -454,10 +472,10 @@ out="$(base env "PATH=$PSHIM:$SHIM:$PATH" MTEST_GATE_HIT="$WORK/gate25" "$TEST_S
 [ -f "$WORK/gate25" ] && [ "$rc" -ne 0 ] && [ "$(snapshot "$C25")" = "$before" ] && [ -f "$C25/imports/two-five-dossier.md" ] && [ -f "$C25/imports/other.md" ] \
   && ok B25-failed-publication-keeps-pre-existing-provenance || no B25-failed-publication-keeps-pre-existing-provenance "rc=$rc $(diff <(printf '%s\n' "$before") <(snapshot "$C25") | head -n 3 | tr '\n' ' ')"
 # the bound-session import path shares the recovery: a failed publication inside a new-project session is retryable
-launch b26 --select 1; id26="$(pane_env b26 1 MERCURY_PROJECT_ID)"; C26="$P/$id26"; mkdos "$WORK/d-26.md" "Two Six Imported" "$WORK/r26"; mkdir -p "$WORK/r26"
+launch b26 --select 1; id26="$(pane_env b26 1 MERCURY_PROJECT_ID)"; C26="$P/$id26"; boot b26; mkdos "$WORK/d-26.md" "Two Six Imported" "$WORK/r26"; mkdir -p "$WORK/r26"
 before="$(snapshot "$C26")"; rm -f "$WORK/gate26"
-out="$(in_pane b26 1 env "PATH=$PSHIM:$SHIM:$PATH" MTEST_GATE_HIT="$WORK/gate26" "$TEST_SHELL" "$MERC" import "$WORK/d-26.md" 2>&1)"; rc=$?
-out2="$(in_pane b26 2 "$TEST_SHELL" "$MERC" import "$WORK/d-26.md" 2>&1)"; rc2=$?
+out="$(in_bound b26 1 env "PATH=$PSHIM:$SHIM:$PATH" MTEST_GATE_HIT="$WORK/gate26" "$TEST_SHELL" "$MERC" import "$WORK/d-26.md" 2>&1)"; rc=$?
+out2="$(in_bound b26 2 "$TEST_SHELL" "$MERC" import "$WORK/d-26.md" 2>&1)"; rc2=$?
 [ -f "$WORK/gate26" ] && [ "$rc" -ne 0 ] && [ "$rc2" -eq 0 ] && [ "$(rf "$C26" state)" = ready ] && [ "$(rf "$C26" project_id)" = "$id26" ] && cmp -s "$C26/imports/$id26-dossier.md" "$WORK/d-26.md" \
   && ok B26-bound-session-failed-import-retries-from-the-peer-pane || no B26-bound-session-failed-import-retries-from-the-peer-pane "rc=$rc rc2=$rc2 $(printf '%s' "$out2" | tail -n 1 | cut -c1-140)"
 

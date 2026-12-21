@@ -115,6 +115,24 @@ class PackageClassification(unittest.TestCase):
                          'local-state\tbin/__pycache__/cache\tbytecode']:
             self.assertIn(expected, result.stdout)
 
+    def test_lifecycle_source_profile_rules_precede_generic_exports(self):
+        self.manifest.write_bytes((SOURCE / 'packaging/manifest.tsv').read_bytes())
+        paths = ['packaging/authority-identity.py', 'packaging/authority-lifecycle.py',
+                 'packaging/authority-lifecycle-store.py', 'packaging/native/pair/wire.py',
+                 'packaging/native/lifecycle/adapter.py', 'packaging/native/lifecycle/README.md',
+                 'tests/mercury-native-lifecycle.test.sh', 'tests/mercury-authority-lifecycle.test.sh',
+                 'tests/mercury-authority-identity.test.sh', 'tests/fixtures/authority-identity.py',
+                 'tests/fixtures/authority-lifecycle.py', 'tests/fixtures/native-lifecycle.py',
+                 'tests/fixtures/authority-lifecycle-trace.py', 'tests/fixtures/authority-lifecycle-native.py']
+        for name in paths:
+            self.write(self.source / name)
+        result = self.package('classify')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        classes = {row.split('\t')[1]: row.split('\t')[0]
+                   for row in result.stdout.splitlines() if '\t' in row}
+        self.assertEqual({name: classes.get(name) for name in paths},
+                         {name: 'local-profile' for name in paths})
+
     def test_first_matching_rule_and_literal_paths(self):
         self.manifest.write_text('ship\texact\tpackaging/manifest.tsv\tmanifest\n'
                                  'local-state\texact\tbin/private\texact override\n'

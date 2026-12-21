@@ -1,6 +1,7 @@
 # 2026-10-02 — protocol_version: 1
 # Closed vocabulary of the audit store (maudit-v1). type<TAB>name<TAB>value_type<TAB>applies_to<TAB>meaning.
-# value_type: labels string | integer | boolean | enum:a|b|...; links event-id | native-id; kinds - or requires:<link>.
+# value_type: labels string | integer | boolean | enum:a|b|...; links event-id | native-id; kinds - or requires:<link>;
+#   actor-class pattern:<anchored regex> (an actor matching it is valid; exact actor rows take precedence).
 # applies_to: comma-separated kinds, or * for any kind.
 actor	operator	-	*	the human Operator
 actor	mercury	-	*	Mercury itself (launcher, coordinator, collectors)
@@ -8,10 +9,13 @@ actor	claude-code	-	*	the Claude Code agent
 actor	codex	-	*	the codex agent
 actor	tool	-	*	a tool or process acting for an agent (subagent, hook)
 actor	unknown	-	*	origin not established
+actor-class	participant	pattern:[a-z][a-z0-9-]{0,39}	*	a Mercury roster participant id (the actual id is stored; fixed actors take precedence)
 kind	operator-prompt	-	-	text the Operator typed to an agent, admitted only with positive evidence of human authorship (a Mercury Operator-prompt marker or a native field identifying human input); without it the text is agent-input
 kind	agent-input	-	-	text given to an agent whose origin is not established (not a known Mercury wake, tool result or evidenced Operator prompt)
 kind	mercury-wake	-	-	a prompt Mercury delivered to an agent (inbox file content, wake line)
 kind	mercury-dispatch	-	-	a coordinator dispatch decision
+kind	roster	-	-	a committed observation of a project's roster (known participants, active seats)
+kind	vocabulary	-	-	the store's participant-vocabulary boundary (participants-1); events after it carry ownership labels
 kind	startup-doc	-	-	a startup or protocol document given to an agent at launch
 kind	baton	-	-	a HANDOFF baton version (producer journal or observed snapshot)
 kind	agent-message	-	-	visible text an agent produced
@@ -72,6 +76,9 @@ label	baton_to	string	baton	to field of the baton
 label	baton_from	string	baton	from field of the baton
 label	binding	enum:exact|heuristic|unmatched	*	how the source was tied to a Mercury launch
 label	binding_evidence	string	*	short description of the binding evidence
+label	participant	string	*	established owner/recipient participant of the event's native source
+label	incarnation	integer	*	incarnation of the owning participant, when the source evidences one
+label	participant_evidence	enum:binding|ledger|shard|path|legacy-default|unestablished	*	how the source owner was established
 label	task_inference	enum:explicit|baton-interval|none	*	how task_id was established
 label	reasoning_exposure	enum:plain|summary|encrypted|redacted	agent-reasoning	how the source exposes reasoning
 label	gap_reason	enum:truncated|rotated|disappeared|inaccessible|audit-off|store-unwritable|unknown	gap	why coverage is missing
@@ -87,6 +94,7 @@ link	turn_id	native-id	*	namespaced turn or prompt id
 link	parent	event-id	*	event that caused this one
 link	launch	event-id	*	launch event of the session
 link	wake	event-id	*	mercury-wake event this agent turn answers
+link	roster_proof	event-id	*	committed roster event proving the attributed participant known to the project
 flag	possible-secret:private-key	-	*	PEM or OpenSSH private key block
 flag	possible-secret:aws-key	-	*	AWS access key id
 flag	possible-secret:github-token	-	*	GitHub token

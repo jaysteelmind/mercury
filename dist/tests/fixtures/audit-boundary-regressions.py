@@ -165,7 +165,7 @@ with tempfile.TemporaryDirectory(prefix='mccp-') as td:
  def lost(c):
   (c/'state/audit/collector-state.json').unlink(missing_ok=True)
  for preexisting in (False,True):
-  name='late-reg-'+str(preexisting);st=T/(name+'-store');assert aud(st,'disable')['rc']==0
+  name='late-reg-'+str(preexisting).lower();st=T/(name+'-store');assert aud(st,'disable')['rc']==0
   if preexisting:
    c=project(name);paths,extra=content_paths(c,name);write_content(paths,'OFF-LATE-REG')
   assert aud(st,'enable')['rc']==0
@@ -184,7 +184,7 @@ with tempfile.TemporaryDirectory(prefix='mccp-') as td:
  report('F1 ambiguous first discovery records policy uncertainty, not a false proven-off claim',r['rc']==0 and gaps and all('unknown age at first observation' in e['labels'].get('detail','') and 'pre-disable prefix' not in e['labels'].get('detail','') for e in gaps) and b'UNKNOWN-AGE-SECRET' not in allraw(st),gaps=[e['labels'] for e in gaps])
  # A stop for a launch is never a global enable, for either scoped or legacy records.
  for legacy in (False,True):
-  name='after-stop-'+str(legacy);st=T/(name+'-store');assert aud(st,'disable')['rc']==0;c=project(name);paths,extra=content_paths(c,name)
+  name='after-stop-'+str(legacy).lower();st=T/(name+'-store');assert aud(st,'disable')['rc']==0;c=project(name);paths,extra=content_paths(c,name)
   assert marks(c,st,'start','session')['rc']==0;assert marks(c,st,'stop','session')['rc']==0
   if legacy:
    off=c/'state/audit/off.ndjson';rows=[json.loads(x) for x in off.read_text().splitlines()]
@@ -230,7 +230,7 @@ with tempfile.TemporaryDirectory(prefix='mccp-') as td:
  report('F1 registration retry commits its boundary after a writer failure',r['rc']==0 and b'ON-AFTER-FAILED-REGISTER-RETRY' in allraw(st),result=r)
  # Equal millisecond timestamps must not reorder a real start/stop or alias two launch scopes.
  for ended in (False,True):
-  name='same-ms-'+str(ended);c=project(name);st=T/(name+'-store');f=c/'state/live/dispatch.log';f.write_text('t\tON-BEFORE-SAME-MS\n');reg(c,st)
+  name='same-ms-'+str(ended).lower();c=project(name);st=T/(name+'-store');f=c/'state/live/dispatch.log';f.write_text('t\tON-BEFORE-SAME-MS\n');reg(c,st)
   assert marks(c,st,'start','first',True)['rc']==0;append(f,'t\tOFF-SAME-MS-FIRST\n');assert marks(c,st,'start','second',True)['rc']==0
   append(f,'t\tOFF-SAME-MS-SECOND\n')
   if ended:

@@ -46,6 +46,15 @@ mercury_resolve() { # sets MERCURY_APP_RESOLVED, MERCURY_DEFAULT_HOME, MERCURY_H
   COLLAB="${MERCURY_COLLAB:-}"
   [ -n "$COLLAB" ] || COLLAB="${MERCURY_HOME:-}"
   [ -n "$COLLAB" ] || COLLAB="$MERCURY_DEFAULT_HOME"
+  # Resolve the selected directory once; keep explicit environment bindings for
+  # the separate target/actor check. This also supports missing bootstrap tails.
+  COLLAB="$(perl "$(mercury_resolve_lib_dir)/../packaging/project-record.pl" directory "$COLLAB")" || return $?
+}
+
+# Selected authority only: the neutral resolver has already bound COLLAB to its
+# physical path. Never relabel exported bindings or resolve this context again.
+mercury_selected_project_id() {
+  perl "$(mercury_resolve_lib_dir)/../packaging/project-format.pl" project-id "$COLLAB" "${1:-}"
 }
 
 # ---- S3b: project records (projects/<id>/project.md) — ONE parser, ONE validator, ONE enumeration ----------
@@ -81,9 +90,9 @@ mercury_home_marker_supported() { [ -z "$(mercury_home_marker_reason "$1")" ]; }
 # (the value is trimmed of leading blanks). The reader and the validator both take the header from
 # mercury_record_header, so no line can be header for one and body for the other. The body (the brief, its
 # ## Rules) is never parsed. Nothing here is evaluated: locators are literal prefixes.
-mercury_record_header() { awk '{ if ($0 ~ /^[[:space:]]*$/) exit; print }' "$1" 2>/dev/null; }
-mercury_record_raw_field() { # FILE KEY -> raw header value (first occurrence; empty when absent)
-  mercury_record_header "$1" | awk -v k="$2" '{ i=index($0, ":"); if (i > 0 && substr($0, 1, i-1) == k) { v=substr($0, i+1); sub(/^[ \t]+/, "", v); print v; exit } }'
+mercury_record_header() { perl "$(mercury_resolve_lib_dir)/../packaging/project-record.pl" header "$1"; }
+mercury_record_raw_field() { # FILE KEY -> validated header value (empty when absent)
+  perl "$(mercury_resolve_lib_dir)/../packaging/project-record.pl" field "$1" "$2"
 }
 mercury_record_home_of() { (cd "$(dirname "$1")/../.." 2>/dev/null && pwd -P); }   # FILE -> the home the record lives in
 # repo_dir locators: `$HOME/x` and `~/x` name the user's home; `$MERCURY_HOME` / `$MERCURY_HOME/x` name the home the
@@ -98,7 +107,7 @@ mercury_record_locator() { # FILE VALUE -> expanded path
   printf '%s\n' "$v"
 }
 mercury_project_field() { # FILE KEY -> value (empty when absent); repo_dir locators expanded
-  local v; v="$(mercury_record_raw_field "$1" "$2")"
+  local v; v="$(mercury_record_raw_field "$1" "$2")" || return $?
   [ "$2" != repo_dir ] || v="$(mercury_record_locator "$1" "$v")"
   printf '%s\n' "$v"
 }
@@ -118,11 +127,10 @@ mercury_project_validate() {
   local dir="$1" expect="${2:-}" f="$1/project.md" bad=0 line key dirp home id name state repo created ver rec origin fin repop header n seen=" " pending_home="${3:-}"
   [ -f "$f" ] && [ ! -L "$f" ] || { printf 'record missing: %s\n' "$f"; return 1; }
   dirp="$(cd "$dir" 2>/dev/null && pwd -P)" || { printf 'record directory unreadable: %s\n' "$dir"; return 1; }
+  f="$dirp/project.md"
   if [ -n "$pending_home" ]; then home="$pending_home"; else home="$(cd "$dirp/../.." 2>/dev/null && pwd -P)"; fi
   [ -n "$expect" ] || expect="$(basename "$dirp")"
-  n="$(mercury_record_header "$f" | LC_ALL=C grep -a -n '[[:cntrl:]]' | head -n 1 | cut -d: -f1)"
-  [ -z "$n" ] || { printf 'control byte in header line %s (tabs, newlines and other control characters are not allowed)\n' "$n"; return 1; }
-  header="$(mercury_record_header "$f")"
+  header="$(mercury_record_header "$f" 2>&1)" || { printf '%s\n' "$header"; return 1; }
   [ -n "$header" ] || { printf 'empty header: %s\n' "$f"; return 1; }
   while IFS= read -r line; do
     case "$line" in
@@ -239,7 +247,12 @@ mercury_v2_registration_preflight() { # HOME NAME REPO [FINALIZE_ID]
     [ -f "$home/projects/$fin/project.md" ] || { printf "project '%s' has no record at %s/projects/%s/project.md (nothing to finalize)\n" "$fin" "$home" "$fin"; return 2; }
     if ! fstate="$(mercury_project_validate "$home/projects/$fin" "$fin" 2>&1)"; then printf "project '%s' has an invalid record: %s\n" "$fin" "$(printf '%s' "$fstate" | head -n 1)"; return 2; fi
     fstate="$(mercury_record_raw_field "$home/projects/$fin/project.md" state)"; fname="$(mercury_record_raw_field "$home/projects/$fin/project.md" project_name)"
-    [ "$fstate" = provisional ] || { printf "project '%s' is not provisional (state %s): already finalized as '%s' - nothing was written\n" "$fin" "$fstate" "$fname"; return 2; }
+    # agentchange S2d-3 (R2): a ready record that still holds its provisional bootstrap roster is an unfinished
+    # adoption - the one finalization retry admitted here (revalidated under the final locks); any other ready record
+    # is finalized.
+    if [ "$fstate" != provisional ] && ! { [ "$fstate" = ready ] && [ -f "$home/projects/$fin/state/roster.provisional.json" ] && [ ! -L "$home/projects/$fin/state/roster.provisional.json" ]; }; then
+      printf "project '%s' is not provisional (state %s): already finalized as '%s' - nothing was written\n" "$fin" "$fstate" "$fname"; return 2
+    fi
   else
     slug="$(mercury_record_slug "$name")"; [ -n "$slug" ] || { printf "project name '%s' has no usable slug characters\n" "$name"; return 2; }
     mercury_record_id_reserved "$slug" && { printf "project id '%s' is reserved (mercury, bootstrap and the provisional p-<stamp> form)\n" "$slug"; return 2; }

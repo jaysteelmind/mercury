@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 2026-09-21 — protocol_version: 1
 set -euo pipefail
+unset MERCURY_AGENT MERCURY_SEAT MERCURY_INCARNATION MERCURY_LAUNCH_ID MERCURY_TEAM_LOCK_FD MERCURY_WORKFLOW MERCURY_PROJECT_ID
 # 2026-09-22 — protocol_version: 1: negated greps never trip set -e; assert absence explicitly.
 ROOT="${MERCURY_SOURCE_ROOT_UNDER_TEST:-$(cd "$(dirname "$0")/.." && pwd -P)}"
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
@@ -10,7 +11,12 @@ mkdir -p "$MERCURY_COLLAB/state/live" "$WORK/bin"
 awk 'index($0, "case \"${1:-run}\"")==1 { exit } { print }' "$ROOT/bin/mercury-live" > "$WORK/functions"
 source "$WORK/functions"
 LIVE_SELF_DIR="$WORK/bin"
-printf '#!/usr/bin/env bash\ncat "$HOME/status.json"\n' > "$LIVE_SELF_DIR/mercury-team"
+# This suite isolates team-notice policy with a sealed, deliberately unreadable
+# team payload. Real tuple readers and queued replay are covered by agent-change.
+live_delivery_capture() { printf 'fixture-provenance\n'; }
+live_delivery_check() { return 0; }
+# 2026-12-09 — protocol_version: 1: the coordinator also reads the team roster (agentchange S2b).
+printf '#!/usr/bin/env bash\nif [ "${1:-}" = roster ]; then printf %%s "{\\"roster_revision\\":0,\\"seats\\":{\\"left\\":{\\"participant\\":\\"claude-code\\",\\"kind\\":\\"claude\\",\\"incarnation\\":0},\\"right\\":{\\"participant\\":\\"codex\\",\\"kind\\":\\"codex\\",\\"incarnation\\":0}}}"; exit; fi\ncat "$HOME/status.json"\n' > "$LIVE_SELF_DIR/mercury-team"
 chmod +x "$LIVE_SELF_DIR/mercury-team"
 printf 'PRIVATE sealed solution\n' > "$COLLAB/state/team.json"
 deliver_or_queue_prompt() { printf '%s\n' "$*" >> "$HOME/sent"; }

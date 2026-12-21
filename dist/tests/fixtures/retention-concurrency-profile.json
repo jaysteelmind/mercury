@@ -1,0 +1,224 @@
+{
+  "status": "disconnected concurrent native fixture; no production authority",
+  "source_count": 481,
+  "product_changes": 14,
+  "normal_entry_unchanged": true,
+  "normal_qualified_set": [],
+  "production_authority": false,
+  "observations_durable": false,
+  "registration_authority": "fixture_oracle",
+  "owner_fork_attempts": 1,
+  "child_slots": 2,
+  "attempt_records": 3,
+  "attempt_sequences": [
+    1,
+    2,
+    3
+  ],
+  "max_simultaneous_native_processes": 4,
+  "attempt_history_erased": false,
+  "consumed_before_action_time_check": true,
+  "slot_reuse_restores_attempt": false,
+  "ordinary_schedule": [
+    "start_A",
+    "start_B_before_A_exit",
+    "collect_A",
+    "owner_A_final_success",
+    "start_C_before_B_exit",
+    "collect_B_and_C"
+  ],
+  "alternate_collection_order": [
+    "B",
+    "A"
+  ],
+  "full_schedule": [
+    "start_A",
+    "start_B",
+    "consume_C_without_pair_child_or_attachments",
+    "REFUSED_C",
+    "COLLECT_C",
+    "TERMINAL_C",
+    "finish_A_and_B",
+    "C_remains_consumed"
+  ],
+  "capacity_refusal": {
+    "kind": 10,
+    "outcome": 6,
+    "effects": 0,
+    "reason": "child_capacity_full"
+  },
+  "no_child_terminal": {
+    "kind": 9,
+    "outcome": 6,
+    "child_pid": 0,
+    "wait_status": 0,
+    "effects": 0
+  },
+  "slot_free_after": [
+    "actual_owned_child_collection",
+    "complete_TERMINAL_send_within_original_cleanup_horizon"
+  ],
+  "owner_new_reuse_after": [
+    "matching_TERMINAL",
+    "own_EOF_descriptor_checks",
+    "final_success_before_original_job_end"
+  ],
+  "max_owner_poll_descriptors": 7,
+  "io_calls_per_phase": 32,
+  "max_scheduler_turns": 1024,
+  "turn_limit_outcome": "unresolved transport/resource-limit; known cleanup only",
+  "round_robin_jobs": true,
+  "job_step_per_turn": 1,
+  "control_receipts_per_turn": 1,
+  "counters_reset_by_other_job": false,
+  "expired_action_removed_from_poll_deadlines": true,
+  "startup_cap_ns": 1000000000,
+  "job_cap_ns": 1000000000,
+  "experiment_cleanup_cap_ns": 10000000000,
+  "harness_watchdog_ns": 12000000000,
+  "concurrent_start_floor": [
+    "READY_observed",
+    "previous_consumed_SPAWN_start"
+  ],
+  "concurrent_start_ceiling": "broker_actual_now",
+  "sequential_start_floor_unchanged": true,
+  "cleanup_renews_action": false,
+  "start_before_any_job_allocation": true,
+  "owner_preparation_after": [
+    "OFFER",
+    "CHILD_HANDLE",
+    "CLOSED",
+    "SCRUBBED"
+  ],
+  "owner_preparation_before": "ATTACH",
+  "private_keepers_retained": "all prepared attempts through final reconciliation",
+  "broker_steady": [
+    3,
+    4
+  ],
+  "broker_fork_roles": [
+    "B_CTL",
+    "B_IMAGE",
+    "O_j",
+    "C_j"
+  ],
+  "broker_handoff_order": [
+    "fork",
+    "pidfd_open_own_unreaped_child",
+    "close_C_j",
+    "OFFER",
+    "CHILD_HANDLE",
+    "close_O_j_and_pidfd_independently",
+    "exact_two_inventory",
+    "CLOSED"
+  ],
+  "child_preexec": [
+    0,
+    3,
+    4,
+    5,
+    6
+  ],
+  "client_entry": [
+    3,
+    4,
+    5,
+    6
+  ],
+  "owner_worker_pid_lookup": false,
+  "owner_worker_wait": false,
+  "owner_worker_nonzero_signal": false,
+  "handle_shape": "PIDFS plus signal-zero before COLLECT; not identity",
+  "sigchld": "native default handler and no SA_NOCLDWAIT in owner and broker",
+  "families": [
+    {
+      "magic": "MRSB0001",
+      "bytes": 320,
+      "kinds": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "magic": "MRTL0001",
+      "bytes": 448,
+      "kinds": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ]
+    }
+  ],
+  "control_buffer_bytes": 449,
+  "ancillary_buffer_bytes": 80,
+  "max_installed_rights": 16,
+  "legacy_phase_acceptance_unchanged": true,
+  "broker_concurrent_commands": [
+    "next_SPAWN",
+    "exact_COLLECT_for_retained_attempt",
+    "STOP_only_reconciled_empty"
+  ],
+  "receipt_routing": "full immutable envelope then per-attempt phase/order",
+  "unknown_ancillary_stops_dispatch": true,
+  "descriptor_ceilings": {
+    "owner": 37,
+    "broker": 18,
+    "job_stub": 18,
+    "client": 20,
+    "startup_stub": 6
+  },
+  "descriptor_ceilings_status": "planned measured upper bounds; not funded production limits",
+  "lifetime_eagain": {
+    "outcome": 4,
+    "meaning": "unresolved surviving writer reference",
+    "implies_collection": false,
+    "implies_settlement": false
+  },
+  "normal_collect_after": "that_job_received_pidfd_readable",
+  "child_reaper": "broker only; external cleanup distinct",
+  "known_local_failure_other_job": "may finish within own original end if custody/control known",
+  "global_poison": [
+    "unknown_control_layout",
+    "unknown_or_crossed_envelope",
+    "shared_channel_loss",
+    "uncertain_close_or_inventory",
+    "unresolved_collection"
+  ],
+  "global_poison_blocks": [
+    "SPAWN",
+    "ATTACH",
+    "PROCEED",
+    "new_peer_decision"
+  ],
+  "global_poison_cleanup": "independent known closes and owned children within fixed horizon; no receive when layout unknown",
+  "duplicate_collect_never_reuses_pid": true,
+  "old_suites": {
+    "integration": 1560,
+    "startup": 1251,
+    "timing": 951,
+    "fds": 421,
+    "fork": 156,
+    "native": 99,
+    "io": 397,
+    "boundaries": 917,
+    "package": 30,
+    "package_unit": 8
+  },
+  "baseline_source_count": 473,
+  "observed_level_roles_removed": true,
+  "no_action_turns_separate": true,
+  "startup_and_cleanup_prepare_peaks_measured": true,
+  "owner_observation_bytes": 1088,
+  "broker_observation_bytes": 256,
+  "startup_owner_scanner_peak": 5,
+  "startup_stub_peak_correction": "The unchanged normalization holds three original and three scratch descriptions (six). Distinct from startup owner scanner peak five."
+}

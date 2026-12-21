@@ -84,7 +84,7 @@ sub decode_exact {   # returns (ok, value, error); a valid JSON null decodes to 
 }
 
 # ---- vocabulary ----
-my (%reg, %label_type, %label_kinds, %link_type, %kind_requires);
+my (%reg, %label_type, %label_kinds, %link_type, %kind_requires, @actor_class);
 sub load_registry {
   open my $f, '<:encoding(UTF-8)', $REGISTRY or fail("cannot read $REGISTRY: $!");
   while (<$f>) {
@@ -93,6 +93,7 @@ sub load_registry {
     $reg{$type}{$name} = 1;
     if ($type eq 'label') { $label_type{$name} = $vtype; $label_kinds{$name} = { map { $_ => 1 } split /,/, $applies } }
     if ($type eq 'link') { $link_type{$name} = $vtype }
+    if ($type eq 'actor-class') { $vtype =~ /\Apattern:(.+)\z/ or fail("bad actor-class row $name"); my $re = $1; push @actor_class, qr/\A(?:$re)\z/ }
     if ($type eq 'kind' && $vtype =~ /\Arequires:(\S+)\z/) { $kind_requires{$name} = $1 }
   }
 }
@@ -129,7 +130,7 @@ sub check_event {
   !defined $e->{ts} || (is_str($e->{ts}) && real_time($e->{ts})) or die "ts must be null or a real UTC millisecond timestamp\n";
   is_str($e->{host}) or die "host must be a string\n";
   for (qw(home project_id task_id launch_id session_id)) { !defined $e->{$_} || is_str($e->{$_}) or die "$_ must be a string or null\n" }
-  is_str($e->{actor}) && $reg{actor}{$e->{actor}} or die "unregistered actor\n";
+  is_str($e->{actor}) && ($reg{actor}{$e->{actor}} || grep { $e->{actor} =~ $_ } @actor_class) or die "unregistered actor\n";
   !defined $e->{role} || (is_str($e->{role}) && $e->{role} =~ /\A(?:lead|reviewer)\z/) or die "role must be lead, reviewer or null\n";
   is_str($e->{kind}) && $reg{kind}{$e->{kind}} or die "unregistered kind\n";
   is_str($e->{summary}) or die "summary must be a string\n";

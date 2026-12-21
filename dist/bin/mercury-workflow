@@ -11,6 +11,7 @@ mercury_home_marker_supported "$MERCURY_HOME_RESOLVED" || fail 'requires a suppo
 COLLAB="$(cd "$COLLAB" && pwd -P)"
 ROOT="$(cd "$MERCURY_HOME_RESOLVED" && pwd -P)"
 ID="$(mercury_record_raw_field "$COLLAB/project.md" project_id)"
+ID="$(mercury_selected_project_id "$ID")"
 [ -n "$ID" ] && [ "$COLLAB" = "$ROOT/projects/$ID" ] && [ ! -L "$ROOT/projects" ] || fail 'selected project binding required'
 [ -z "${MERCURY_PROJECT_ID:-}" ] || [ "$ID" = "$MERCURY_PROJECT_ID" ] || fail 'project identity conflict'
 mercury_project_validate "$COLLAB" "$ID" "$ROOT" allow-missing-repo || fail 'invalid project record'

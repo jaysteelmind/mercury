@@ -3,7 +3,7 @@
 The fixture retains the reported visible text with a generic project path/title.
 SGR dim styling for the placeholder is modeled on tmux capture-pane -e; this is
 a reconstruction, not an original byte-for-byte capture from the affected Mac.
-Only tmux I/O and task authorization are stubbed; readiness, goal recovery,
+Only the finite key endpoint, tmux I/O and task authorization are stubbed; readiness, goal recovery,
 inbox creation, queue retry and submission run the production shell functions.
 """
 import os
@@ -46,6 +46,9 @@ class CodexFooter(unittest.TestCase):
         (self.home / 'screen').write_text(screen)
         setup = r'''
 . "$1"
+LIVE_SELF_DIR="$2"
+# Synthetic UI endpoint; real locked keys are covered by agent-change-input-integration.
+live_input_key() { local pane="$2"; shift 3; local action="$1"; shift; if [ "$action" = text ]; then tmux send-keys -t "$pane" -l "$1"; else tmux send-keys -t "$pane" "$@"; fi; }
 tmux() {
   case "$1" in
     display-message) printf '0\n' ;;
@@ -55,7 +58,7 @@ tmux() {
   esac
 }
 '''
-        p = subprocess.run([SHELL, '-c', setup + body, 'fixture', str(self.functions)],
+        p = subprocess.run([SHELL, '-c', setup + body, 'fixture', str(self.functions), str(ROOT/'bin')],
                            env={**self.env, 'MERCURY_WORKFLOW': workflow},
                            capture_output=True, text=True, timeout=20)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)

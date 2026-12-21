@@ -11,6 +11,12 @@ use Time::Local qw(timegm);
 use Digest::SHA qw(sha256_hex);
 require "$RealBin/audit/boundary.pl";
 
+# --support KIND (agentchange S3c-2): `supported` when this indicator reads KIND's native transcripts, else
+# `unsupported` (antigravity: no transcript reader in v1). Needs no launch binding.
+if(($ARGV[0]//'') eq '--support'){
+  require "$RealBin/agent-kinds.pl";
+  print MercuryAgentKinds::input_observed($ARGV[1]) ? "supported\n" : "unsupported\n"; exit 0;
+}
 my $collab=$ENV{MERCURY_COLLAB}//'';
 my $launch=$ENV{MERCURY_LAUNCH_ID}//'';
 my $session=$ENV{MERCURY_SESSION}//'';
@@ -20,8 +26,31 @@ exit 0 unless $collab =~ m{\A/} && $launch =~ /\A[A-Za-z0-9_-]{1,128}\z/ && leng
 my $json=JSON::PP->new->utf8->canonical;
 my $mode=shift(@ARGV)//'--watch';
 $mode =~ /\A--(?:once|watch|handoff)\z/ or die "usage: prompt-indicator.pl --watch|--once|--handoff AGENT\n";
+# agentchange S2d-2b: transcripts are read per KIND (their formats); each kind's input is reported for the
+# roster participant running that kind. Only ACTIVE participants are recorded; an unreadable roster records
+# nothing (fail closed).
+# Membership is re-read on every observation cycle (refresh_roster); a source admitted for a participant that
+# is no longer the one running its kind is dropped, so old handles never stay authoritative.
+my (%KIND_PARTICIPANT,%ACTIVE);
+# Legacy identity lines carry no participant: such a source belongs to its kind's default participant.
+my %DEFAULT_PARTICIPANT;
+{ require "$RealBin/agent-kinds.pl"; my ($k)=MercuryAgentKinds::load_live("$RealBin/../bin/mercury-live");
+  %DEFAULT_PARTICIPANT=map {$_=>$k->{$_}{participant}} keys %{$k||{}}; }
 my $latest;
 my %sources;
+sub refresh_roster {
+  my %m;
+  if(open(my $h,'-|','perl',"$RealBin/roster-ids.pl",$collab,'seats')){
+    while(my $l=<$h>){my(undef,$p,$k)=split ' ',$l;$m{$k}=$p if defined $k}
+    close $h; %m=() if $? || keys(%m)!=2;
+  }
+  my $changed=join(',',map {"$_=$m{$_}"} sort keys %m) ne join(',',map {"$_=$KIND_PARTICIPANT{$_}"} sort keys %KIND_PARTICIPANT);
+  %KIND_PARTICIPANT=%m;%ACTIVE=map {$_=>1} values %m;
+  for my $id (keys %sources){delete $sources{$id} unless ($KIND_PARTICIPANT{$sources{$id}{kind}}//'') eq $sources{$id}{agent}}
+  # A pending (unpersisted) marker for a participant that is no longer active is never published.
+  $latest=undef if $latest && !$ACTIVE{$latest->{agent}};
+  return $changed;
+}
 my $launch_start;
 if($launch =~ /\Al-(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z-/){
   $launch_start=eval{timegm($6,$5,$4,$3,$2-1,$1)};
@@ -51,12 +80,12 @@ sub stamp {
 }
 sub generated {
   my ($text)=@_;
-  return $text =~ /\A\s*(?:Mercury (?:wake:|automated handoff:|peer update|peer reconcile:|observer update:|presence:|update:)|You are (?:codex|claude-code) in the Mercury collaboration\.)/;
+  return $text =~ /\A\s*(?:Mercury (?:wake:|automated handoff:|peer update|peer reconcile:|observer update:|presence:|update:)|You are [a-z][a-z0-9-]{0,39} in the Mercury collaboration\.)/;
 }
 sub offer {
   my ($agent,$kind,$at,$event)=@_;
   return unless defined($at) && !ref($at) && $at =~ /\A\d+(?:\.\d+)?\z/ && $at<=time()+5
-    && $agent =~ /\A(?:codex|claude-code)\z/ && $kind =~ /\A(?:Prompt|Handoff)\z/;
+    && $ACTIVE{$agent} && $kind =~ /\A(?:Prompt|Handoff)\z/;
   return if !defined($launch_start) || $at<$launch_start;
   return if $latest && $at<=$latest->{at};
   $latest={protocol_version=>1,collab=>$collab,session=>$session,launch_id=>$launch,
@@ -87,7 +116,7 @@ sub record {
   my $r=eval{$json->decode($line)};return unless ref($r) eq 'HASH';
   my $at=stamp($r->{timestamp});return unless defined $at;
   my $text;
-  if($source->{agent} eq 'codex'){
+  if($source->{kind} eq 'codex'){
     my $p=$r->{payload};return unless ($r->{type}//'') eq 'event_msg' && ref($p) eq 'HASH';
     if(($p->{type}//'') eq 'user_message'){$text=$p->{message}}
     elsif(($p->{type}//'') eq 'item_completed'){
@@ -126,22 +155,27 @@ sub read_source {
   # Discard an oversized record through its newline, never parse its suffix.
   if(length($s->{buffer})>2097152){$s->{buffer}='';$s->{skip}=1}
 }
+# admit(ID, KIND, SESSION, FH, OWNER): OWNER is the participant the source's own evidence names (the Claude
+# ledger row; the Codex identity line, or the default codex participant for legacy lines without one). It is
+# admitted only while OWNER is the participant currently running KIND; a source is never reassigned.
 sub admit {
-  my ($id,$agent,$sid,$fh)=@_;my @st=stat $fh;
+  my ($id,$kind,$sid,$fh,$owner)=@_;my @st=stat $fh;
+  my $agent=$KIND_PARTICIPANT{$kind} or return;
+  return unless defined($owner) && $owner eq $agent;
   my $old=$sources{$id};
   return if $old && $old->{device}==$st[0] && $old->{inode}==$st[1];
-  $sources{$id}={id=>$id,agent=>$agent,session=>$sid,file=>$fh,device=>$st[0],inode=>$st[1]};
+  $sources{$id}={id=>$id,agent=>$agent,kind=>$kind,session=>$sid,file=>$fh,device=>$st[0],inode=>$st[1]};
 }
 sub discover {
   # Claude's minted/resumed conversation ledger is exact; cwd alone is not a binding.
   if(my $f=regular("$collab/state/conversations.tsv")){
     my %sessions;while(<$f>){my($id,$agent,undef,undef,$l)=split /\t/;
-      $sessions{$id}=1 if defined($l) && $l eq $launch && ($agent//'') eq 'claude-code'
+      $sessions{$id}=$agent if defined($l) && $l eq $launch && defined($agent) && $agent =~ /\A[a-z][a-z0-9-]{0,39}\z/
         && $id=~/\A[A-Za-z0-9_-]{1,128}\z/;
     }
     for my $dir(claude_dirs($collab)){for my $sid(keys %sessions){
       my $path="$dir->[1]/$sid.jsonl";my $fh=regular($path) or next;
-      admit($path,'claude-code',$sid,$fh);
+      admit($path,'claude',$sid,$fh,$sessions{$sid});
     }}
   }
   codex_rollouts($collab,undef,sub{
@@ -155,15 +189,18 @@ sub discover {
     my $meta=eval{$json->decode($line//'')};return unless ref($meta) eq 'HASH'
       && ref($meta->{payload}) eq 'HASH' && !ref($meta->{payload}{source})
       && ($meta->{payload}{source}//'') eq 'cli';
-    admit('codex:'.$s->{rel},'codex',$b->{session},$fh);
+    admit('codex:'.$s->{rel},'codex',$b->{session},$fh,$b->{participant}//$DEFAULT_PARTICIPANT{codex});   # kind codex
   });
 }
 if($mode eq '--handoff'){
+  refresh_roster();
   my $agent=shift(@ARGV)//'';my $at=@ARGV?shift(@ARGV):time();
   offer($agent,'Handoff',$at,'delivery');persist();exit;
 }
 my $last_discovery=0;
 while(1){
+  # A roster change (or failure/recovery) takes effect now: stale sources are dropped and discovery reruns.
+  $last_discovery=0 if refresh_roster();
   if(time()-$last_discovery>=5){
     # The supervised observer cannot block the coordinator or the dashboard.
     eval{local $SIG{ALRM}=sub{die "discovery budget\n"};alarm 2;discover();alarm 0};alarm 0;

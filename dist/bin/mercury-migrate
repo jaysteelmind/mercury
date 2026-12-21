@@ -47,7 +47,7 @@ NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 FORMAT="mercury-migration-v1"
 STATE_ENTRIES="HANDOFF.md log memory notes reviews artifacts tasks locks state sessions plans imports"
 CLONE_ENTRIES="bin templates tests packaging install.sh README.md STARTUP.md PROTOCOL.md PROTOCOL_VERSION .gitignore"
-ROOT_KEEP="$CLONE_ENTRIES .git local-profile verification .mercury-install-root .mercury-home .mercury-home.lock .migrate"
+ROOT_KEEP="$CLONE_ENTRIES .git local-profile verification .mercury-install-root .mercury-home .mercury-home.lock .migrate .mercury-authority-staging"
 JOURNAL_ROOT="$ROOT/.migrate"
 
 # ---- read-only helpers ----------------------------------------------------------------------------------------------
@@ -757,6 +757,16 @@ references() {
 }
 [ $# -ge 1 ] || { usage >&2; exit 2; }
 verb="$1"; shift
+# Root-format creation evidence is retained at home scope. Never move, sweep or
+# interpret it as a legacy collaboration; qualification of that format is pending.
+# This dispatch is also repeated by the existing lock re-exec before any effect.
+if [ -e "$ROOT/.mercury-authority-staging" ] || [ -L "$ROOT/.mercury-authority-staging" ]; then
+  if [ "$verb" = status ]; then
+    say "AUTHORITY_STAGING retained path=$ROOT/.mercury-authority-staging recovery=unavailable"
+  else
+    refuse "authority-staging-present: retain $ROOT/.mercury-authority-staging; root-format recovery is not supported by layout/reference migration"
+  fi
+fi
 case "$verb" in
   references)
     [ $# -eq 1 ] || { usage >&2; exit 2; }

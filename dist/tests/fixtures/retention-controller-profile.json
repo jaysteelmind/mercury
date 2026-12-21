@@ -1,0 +1,238 @@
+{
+  "scope": "disconnected fixture profile; no production authority",
+  "magic": "MRCB0001",
+  "bytes": 512,
+  "version": 1,
+  "sequence": 1,
+  "fields": [
+    {
+      "name": "magic",
+      "offset": 0,
+      "bytes": 8
+    },
+    {
+      "name": "length",
+      "offset": 8,
+      "bytes": 4
+    },
+    {
+      "name": "version",
+      "offset": 12,
+      "bytes": 4
+    },
+    {
+      "name": "kind",
+      "offset": 16,
+      "bytes": 4
+    },
+    {
+      "name": "status",
+      "offset": 20,
+      "bytes": 4
+    },
+    {
+      "name": "sequence",
+      "offset": 24,
+      "bytes": 8
+    },
+    {
+      "name": "project",
+      "offset": 32,
+      "bytes": 32
+    },
+    {
+      "name": "generation",
+      "offset": 64,
+      "bytes": 32
+    },
+    {
+      "name": "owner",
+      "offset": 96,
+      "bytes": 32
+    },
+    {
+      "name": "root",
+      "offset": 128,
+      "bytes": 32
+    },
+    {
+      "name": "authority",
+      "offset": 160,
+      "bytes": 32
+    },
+    {
+      "name": "c2",
+      "offset": 192,
+      "bytes": 32
+    },
+    {
+      "name": "controller_id",
+      "offset": 224,
+      "bytes": 32
+    },
+    {
+      "name": "start",
+      "offset": 256,
+      "bytes": 8
+    },
+    {
+      "name": "enclosing_end",
+      "offset": 264,
+      "bytes": 8
+    },
+    {
+      "name": "rpc_end",
+      "offset": 272,
+      "bytes": 8
+    },
+    {
+      "name": "broker_image",
+      "offset": 280,
+      "bytes": 32
+    },
+    {
+      "name": "body_tag",
+      "offset": 312,
+      "bytes": 32
+    },
+    {
+      "name": "team_device",
+      "offset": 344,
+      "bytes": 8
+    },
+    {
+      "name": "team_inode",
+      "offset": 352,
+      "bytes": 8
+    },
+    {
+      "name": "effects",
+      "offset": 360,
+      "bytes": 8
+    },
+    {
+      "name": "wait_status",
+      "offset": 368,
+      "bytes": 8
+    },
+    {
+      "name": "observed_at",
+      "offset": 376,
+      "bytes": 8
+    },
+    {
+      "name": "reserved",
+      "offset": 384,
+      "bytes": 128
+    }
+  ],
+  "kinds": [
+    {
+      "value": 1,
+      "name": "SPAWN",
+      "sender": "owner",
+      "receiver": "broker",
+      "rights": 0
+    },
+    {
+      "value": 2,
+      "name": "OFFER",
+      "sender": "broker",
+      "receiver": "owner",
+      "rights": 1
+    },
+    {
+      "value": 3,
+      "name": "CLOSED",
+      "sender": "broker",
+      "receiver": "owner",
+      "rights": 0
+    },
+    {
+      "value": 4,
+      "name": "SCRUB",
+      "sender": "controller",
+      "receiver": "owner",
+      "rights": 0
+    },
+    {
+      "value": 5,
+      "name": "ATTACH",
+      "sender": "owner",
+      "receiver": "controller",
+      "rights": 2
+    },
+    {
+      "value": 6,
+      "name": "ATTACHED",
+      "sender": "controller",
+      "receiver": "owner",
+      "rights": 0
+    },
+    {
+      "value": 7,
+      "name": "PROCEED",
+      "sender": "owner",
+      "receiver": "controller",
+      "rights": 0
+    },
+    {
+      "value": 8,
+      "name": "RESULT",
+      "sender": "controller",
+      "receiver": "owner",
+      "rights": 0
+    },
+    {
+      "value": 9,
+      "name": "COLLECT",
+      "sender": "owner",
+      "receiver": "broker",
+      "rights": 0
+    },
+    {
+      "value": 10,
+      "name": "TERMINAL",
+      "sender": "broker",
+      "receiver": "owner",
+      "rights": 0
+    }
+  ],
+  "nonzero_status_kinds": [
+    8,
+    10
+  ],
+  "result_effect_mask": 63,
+  "terminal_effect_mask": 7,
+  "phase_calls": 32,
+  "owner_turns": 1024,
+  "ex_attempts": 1024,
+  "max_ex_wait_ms": 10,
+  "owner_poll_roles": 9,
+  "controller_poll_roles": 2,
+  "controller_launches": 1,
+  "controller_probe_calls": 1024,
+  "controller_collect_calls": 1024,
+  "controller_total_wait_calls": 2048,
+  "controller_budget_exhausted_bits": {"probe": 1, "collection": 2},
+  "worker_slots": 2,
+  "process_peak": 5,
+  "fd_limits": {
+    "owner": 42,
+    "broker": 18,
+    "startup_stub": 6,
+    "controller": 20,
+    "job_stub": 18,
+    "client": 20
+  },
+  "broker_steady": 2,
+  "broker_fork": 4,
+  "controller_scrub": 1,
+  "controller_normal": 3,
+  "rpc_ns": 1000000000,
+  "enclosing_ns": 10000000000,
+  "normal_bytes": 9280,
+  "runtime_qualified": false,
+  "production_authority": false,
+  "product_changes": 0
+}

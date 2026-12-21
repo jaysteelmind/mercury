@@ -1,5 +1,5 @@
 # 2026-09-19 — protocol_version: 1: disposable one-command transition acceptance.
-import os, sys, tempfile, shutil, subprocess, hashlib, json, fcntl
+import os, sys, tempfile, shutil, subprocess, hashlib, json, fcntl, re
 from pathlib import Path
 app, script, bundle, old = map(lambda x: Path(x).resolve(), sys.argv[1:])
 assert script.is_file(), 'root update.sh must exist'
@@ -15,7 +15,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-bootstrap-test-') as tmp:
     shutil.copytree(old,previous,symlinks=True); (prefix/'current').symlink_to(previous)
     (prefix/'update.conf').write_text(f'role=source\nsource={root}\n')
     # Legacy scaffold from the historical initializer, with explicit disposable bindings.
-    env={'HOME':str(h),'USER':os.environ.get('USER','ice'),'PATH':'/usr/bin:/bin','MERCURY_HOME':str(root),
+    env={'HOME':str(h),'USER':os.environ.get('USER','tester'),'PATH':'/usr/bin:/bin','MERCURY_HOME':str(root),
          'MERCURY_DISABLE_LOCAL_PROFILE':'1','MERCURY_TELEMETRY_DISABLE':'1','TMUX_TMPDIR':str(w)}
     init=w/'old-app'; shutil.copytree(recovery/'app/bin',init/'bin')
     shutil.copy2(recovery/'app/tests/fixtures/older-initializers/s3a/mercury-init',init/'bin/mercury-init')
@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-bootstrap-test-') as tmp:
     (root/checkpoint).write_bytes((recovery/'AGENT-CONTINUATION.md').read_bytes())
     for agent in ('codex','claude-code'):
         (root/f'memory/INDEX.{agent}.md').write_text(checkpoint+'\n')
-    baton=(recovery/'HANDOFF.after-restart.md').read_text().replace('/home/ice/.mercury',str(root))
+    baton=re.sub(r'/home/[^/\s]+/\.mercury\b',lambda _:str(root),(recovery/'HANDOFF.after-restart.md').read_text())
     (recovery/'HANDOFF.after-restart.md').write_text(baton)
     (root/'artifacts/sentinel').write_bytes(b'preserve me\x00\xff')
     original_baton=b'protocol_version: 1\r\ntask: original continuation\r\n'

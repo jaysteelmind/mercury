@@ -167,7 +167,8 @@ if ($AUDIT_SAFE && pin($ROOTH, 'state', 'audit')) {
 }
 $STATE = {} unless ref $STATE eq 'HASH' && ($STATE->{store_id} // '') eq $STORE_ID;   # hints of another store mean nothing here
 $STATE->{store_id} = $STORE_ID;   # every part of the hints is checked for its shape; a malformed part is discarded
-for (qw(snap stream unsafe)) { $STATE->{$_} = {} unless ref $STATE->{$_} eq 'HASH' }
+for (qw(snap stream unsafe defer)) { $STATE->{$_} = {} unless ref $STATE->{$_} eq 'HASH' }
+for (keys %{ $STATE->{defer} }) { delete $STATE->{defer}{$_} unless ($STATE->{defer}{$_} // '') =~ /\A[0-9]{1,6}\z/ }
 for my $t (qw(snap stream)) { for (keys %{ $STATE->{$t} }) { delete $STATE->{$t}{$_} unless ref $STATE->{$t}{$_} eq 'HASH' } }
 for (qw(rr streak)) { $STATE->{$_} = 0 unless defined $STATE->{$_} && !ref $STATE->{$_} && $STATE->{$_} =~ /\A[0-9]{1,9}\z/ }
 
@@ -267,8 +268,9 @@ if ($INBOXH) {
 # Claude Code transcripts (phase 2): only this project's folders (boundary.pl claude_dirs), read-only, never written;
 # each folder is an authorized root, and below it nothing is followed through a link.
 my %CLAUDE_BIND;   # session id → [binding, evidence, launch id]
+my %LEDGER_AGENTS;   # session id → { participant named by a ledger row → 1 } (agentchange S2d-2c ownership evidence)
 { my %ledger;
-  if (pin($ROOTH, 'state')) { for (split /\n/, slurp_here('conversations.tsv') // '') { next if /\A#/; my ($nid, $agent, undef, undef, $launch) = split /\t/; $ledger{$nid} = $launch if defined $launch && ($agent // '') eq 'claude-code' } }
+  if (pin($ROOTH, 'state')) { for (split /\n/, slurp_here('conversations.tsv') // '') { next if /\A#/; my ($nid, $agent, undef, undef, $launch) = split /\t/; next unless defined $nid && length $nid; $LEDGER_AGENTS{$nid}{$agent} = 1 if defined $agent && length $agent; $ledger{$nid} = $launch if defined $launch && ($agent // '') eq 'claude-code' } }
   my %paths = map { $_ => 1 } claude_project_paths($COLLAB);
   for my $cd (claude_dirs($COLLAB)) {
     my ($name, $path) = @$cd; my $dh; sysopen($dh, $path, O_RDONLY | $O_DIRECTORY) or next;
@@ -296,6 +298,144 @@ codex_rollouts($COLLAB, $STORE, sub {
   push @SRC, { %$s, id => "home=$COLLAB|codex=" . codex_home() . "/sessions/$s->{rel}", ivkey => "codex=$s->{rel}",
     skind => 'codex-rollout', coverage => 'append-stream', parser => 'codex', mode => 'stream' };
 });
+# ---- participant ownership (agentchange S2d-2c; SCHEMA.md §2) ----
+# Before the store's vocabulary boundary collection is unchanged (v1), except that a source whose own evidence names
+# a non-default participant is deferred, never attributed under v1 rules. After it, every event of a native source
+# (Claude transcript, Codex rollout) or handoff shard carries the source's ownership: the committed ownership of its
+# first post-boundary event in this (home, project), or — for a source with none — first admission against the
+# project's roster, proven by a committed roster event (roster_proof). Hints never decide ownership.
+my %LEGACY = (codex => 'codex', claude => 'claude-code');   # each kind's historic compatibility participant
+my $DEFER_MAX = 30;   # passes a new source waits for a readable roster before it is admitted unestablished (terminal)
+sub store_query {
+  my ($cmd, $q) = @_;
+  my $in = File::Temp->new(UNLINK => 1); binmode $in; print {$in} $J->encode($q); close $in or return undef;
+  my $pid = open(my $kid, '-|') // return undef;
+  if (!$pid) { open STDIN, '<', $in->filename or exit 1; open STDERR, '>', '/dev/null'; exec 'perl', $STORE_PL, $cmd, $STORE; exit 1 }
+  local $/; my $out = <$kid>; close $kid; return undef if $?;
+  my $v = eval { $JR->decode($out // '') }; return ref $v eq 'HASH' ? $v : undef;
+}
+my $ROSTER_ID = "home=$COLLAB|roster=state/team.json";
+# Committed ownership is authoritative metadata, read once for every enumerated owned source before the reading
+# budget starts: each writer query opens and recovers the whole store, so one query per captured source (seconds each
+# on a large store) would otherwise exhaust the pass before later sources, and a single pass could miss them.
+# r2 (R3): the lookup is batched within the writer's input contract (store.pl source-owners: at most 4 MiB and 100,000
+# identities per request) and the ownership maps are merged; no enumerated source is dropped. A failed batch fails the
+# lookup as a whole. MERCURY_AUDIT_OWNER_BATCH_IDS (tests only) lowers the per-request identity count.
+my %OWN_ASKED = map { $_->{id} => 1 } grep { owned_kind($_) } @SRC;
+sub owners_query {
+  my (@ids) = @_;
+  my $max_ids = ($ENV{MERCURY_AUDIT_OWNER_BATCH_IDS} // '') =~ /\A[1-9][0-9]{0,5}\z/ ? $ENV{MERCURY_AUDIT_OWNER_BATCH_IDS} : 50000;
+  $max_ids = 50000 if $max_ids > 50000;
+  my $max_bytes = 3500000;   # under the writer's 4,194,304-byte cap, leaving room for the fixed fields
+  my $base = { home => $HOME, project_id => $PROJECT, roster_identity => $ROSTER_ID };
+  my $fixed = length($J->encode({ %$base, identities => [] }));
+  my (@batches, @cur); my $bytes = $fixed;
+  for my $id (@ids) {
+    my $n = length($J->encode([$id])) - 1;   # the encoded identity plus its separator
+    if (@cur && (@cur >= $max_ids || $bytes + $n > $max_bytes)) { push @batches, [@cur]; @cur = (); $bytes = $fixed }
+    push @cur, $id; $bytes += $n;
+  }
+  push @batches, [@cur];   # always at least one request (it also reports the boundary)
+  my $out;
+  for my $b (@batches) {
+    my $r = store_query('source-owners', { %$base, identities => $b }) // return undef;
+    if (!$out) { $out = { %$r, owners => { %{ $r->{owners} // {} } } } }
+    else {
+      return undef unless ($r->{boundary} // '') eq ($out->{boundary} // '');   # the store changed between batches: retry the pass
+      $out->{owners}{$_} = $r->{owners}{$_} for keys %{ $r->{owners} // {} };
+    }
+  }
+  return $out;
+}
+my $OWN0 = owners_query(sort keys %OWN_ASKED) // fail_pass('cannot read the store vocabulary boundary');
+my $BOUNDARY = $OWN0->{boundary};
+sub read_roster {   # the project's roster in force (team.json, or the provisional bootstrap roster), or undef
+  my $pid = open(my $kid, '-|');
+  if (defined $pid && !$pid) { open STDERR, '>', '/dev/null'; exec 'perl', "$LIBDIR/../team.pl", $COLLAB, $PROJECT, 'roster'; exit 1 }
+  return defined $pid ? do { local $/; my $o = <$kid>; close $kid; $? ? undef : eval { $JR->decode($o // '') } } : undef;
+}
+# agentchange S2d-4 (plan r2 R2, C): every collection entry (the CLI collect, a direct collect.pl, the observe-only
+# register/created routes) first ensures the boundary for a project whose roster has entered strict binding, so no
+# bound source is ever collected without it. Writer-serialized and idempotent; if it cannot be established, this
+# project's pass is refused (named), never collected without it.
+# r2 (R1): only a SUCCESSFUL roster read without `binding` proves a not-yet-activated project. An unreadable or invalid
+# roster leaves activation unknown: the pass is refused before any content is admitted (never collected under the
+# pre-boundary rules), and retried once the team state is readable again.
+if (!defined $BOUNDARY) {
+  my $r0 = read_roster();
+  ref $r0 eq 'HASH' && ref $r0->{seats} eq 'HASH'
+    or fail_pass('cannot establish whether this project is activated (its roster cannot be read); nothing was collected - repair the team state and retry');
+  if (ref $r0->{binding} eq 'HASH') {
+    my $pid = fork() // fail_pass('cannot establish the vocabulary boundary for this activated project');
+    if (!$pid) { open STDOUT, '>', '/dev/null'; open STDERR, '>', '/dev/null'; exec 'perl', $STORE_PL, 'ensure-vocabulary-boundary', $STORE; exit 1 }
+    waitpid($pid, 0); $? == 0 or fail_pass('cannot establish the vocabulary boundary for this activated project');
+    $OWN0 = owners_query(sort keys %OWN_ASKED) // fail_pass('cannot read the store vocabulary boundary');
+    $BOUNDARY = $OWN0->{boundary};
+    defined $BOUNDARY or fail_pass('the vocabulary boundary for this activated project was not found after it was established');
+  }
+}
+$PARSER = 'collect-4-participants-1' if defined $BOUNDARY;
+my ($ROSTER, $ROSTER_NEEDED);   # ROSTER_NEEDED: this pass admitted a source against the current roster
+if (defined $BOUNDARY) {
+  my $r = read_roster();
+  if (ref $r eq 'HASH' && ref $r->{known} eq 'ARRAY' && ref $r->{seats} eq 'HASH') {
+    my %k = map { ($_->{participant} => $_->{kind}) } grep { ref $_ eq 'HASH' && defined $_->{participant} && defined $_->{kind} } @{ $r->{known} };
+    my $obs = { roster_revision => $r->{roster_revision}, known => [map { { participant => $_->{participant}, kind => $_->{kind} } } @{ $r->{known} }],
+      active => { map { my $x = $r->{seats}{$_}; ($_ => { participant => $x->{participant}, kind => $x->{kind}, incarnation => $x->{incarnation} }) } qw(left right) } };
+    my $content = $J->encode($obs); my $disc = 'roster=' . sha256_hex($content);
+    $ROSTER = { known => \%k, content => $content, disc => $disc, id => event_id($ROSTER_ID, '0:0:0', 0, 0, 'sha256:' . sha256_hex(''), $disc),
+      # A roster that has never entered strict binding predates activation for this project: only then may a
+      # Claude session without a ledger row be the historic participant's (r2 §3).
+      activated => (ref $r->{binding} eq 'HASH' ? 1 : 0) };
+  }
+}
+sub owned_kind { my ($s) = @_; return $s->{parser} eq 'claude' ? 'claude' : $s->{parser} eq 'codex' ? 'codex' : $s->{parser} eq 'handoff' ? '*' : undef }
+sub first_admission {   # → (participant, evidence, incarnation) from the source's own evidence, or () when none is established
+  my ($s) = @_;
+  if ($s->{parser} eq 'codex') { my $b = $s->{binding} || {}; return defined $b->{participant} ? ($b->{participant}, 'binding', $b->{incarnation}) : ($LEGACY{codex}, 'legacy-default', undef) }
+  if ($s->{parser} eq 'claude') {
+    my @a = sort keys %{ $LEDGER_AGENTS{ $s->{session} } || {} };
+    return ($a[0], 'ledger', undef) if @a == 1;
+    return () if @a > 1;
+    return $ROSTER->{activated} ? () : ($LEGACY{claude}, 'legacy-default', undef);
+  }
+  return ($s->{agent}, 'shard', undef) if $s->{parser} eq 'handoff';
+  return ();
+}
+my %OWNER;
+sub owner_of {   # → undef (v1: before the boundary), 'defer', or the ownership hash
+  my ($s) = @_;
+  my $kind = owned_kind($s) // return undef;
+  return $OWNER{ $s->{id} } if exists $OWNER{ $s->{id} };
+  unless (defined $BOUNDARY) {   # v1, but never v1 attribution of a non-default participant's own evidence
+    my $nondefault = $s->{parser} eq 'codex' ? defined $s->{binding}{participant} && $s->{binding}{participant} ne $LEGACY{codex}
+                   : $s->{parser} eq 'claude' ? scalar(grep { $_ ne $LEGACY{claude} } keys %{ $LEDGER_AGENTS{ $s->{session} } || {} }) : 0;
+    return $OWNER{ $s->{id} } = $nondefault ? 'defer' : undef;
+  }
+  my $o = $OWN_ASKED{ $s->{id} } ? $OWN0 : store_query('source-owners', { home => $HOME, project_id => $PROJECT, identities => [$s->{id}], roster_identity => $ROSTER_ID }) // fail_pass('cannot read committed source ownership');
+  if (my $c = $o->{owners}{ $s->{id} }) { delete $STATE->{defer}{ $s->{id} }; return $OWNER{ $s->{id} } = $c }
+  unless ($ROSTER) {
+    return $OWNER{ $s->{id} } = 'defer' if ++$STATE->{defer}{ $s->{id} } <= $DEFER_MAX;
+    delete $STATE->{defer}{ $s->{id} }; return $OWNER{ $s->{id} } = { participant => undef, participant_evidence => 'unestablished' };
+  }
+  delete $STATE->{defer}{ $s->{id} };
+  my ($who, $how, $inc) = first_admission($s);
+  if (defined $who && defined $ROSTER->{known}{$who} && ($kind eq '*' || $ROSTER->{known}{$who} eq $kind)) {
+    $ROSTER_NEEDED = 1;
+    return $OWNER{ $s->{id} } = { participant => $who, incarnation => $inc, participant_evidence => $how, roster_proof => $ROSTER->{id} };
+  }
+  return $OWNER{ $s->{id} } = { participant => undef, participant_evidence => 'unestablished' };
+}
+sub apply_owner {   # actors keep their meanings; only agent-authored events take the owner (or unknown)
+  my ($s, $o, $e) = @_;
+  $e->{labels}{participant_evidence} = $o->{participant_evidence};
+  if (defined $o->{participant}) { $e->{labels}{participant} = $o->{participant}; $e->{links}{roster_proof} = $o->{roster_proof} }
+  $e->{labels}{incarnation} = 0 + $o->{incarnation} if defined $o->{incarnation} && defined $o->{participant};
+  my $agent = $s->{parser} eq 'handoff' ? 1 : ($e->{actor} // '') =~ /\A(?:claude-code|codex)\z/;
+  $e->{actor} = $o->{participant} // 'unknown' if $agent;
+  if ($e->{kind} eq 'mercury-wake') { if (defined $o->{participant}) { $e->{labels}{wake_target} = $o->{participant} } else { delete $e->{labels}{wake_target} } }
+}
+
 my %WAKE;   # content digests of Mercury's own deliveries (state/audit/wake-digests, written by the journal)
 if ($AUDIT_SAFE && pin($ROOTH, 'state', 'audit')) { $WAKE{$_} = 1 for grep { /\A[0-9a-f]{64}\z/ } split /\n/, slurp_here('wake-digests') // '' }
 # streams this project has committed before (kept in the store itself), so a vanished one is noticed
@@ -534,6 +674,21 @@ my @CAP; my $USED = 0; my $now = Time::HiRes::time(); my %NEWHINT; my %NEWSTREAM
 sub capture {
   my ($s, $gen, $from, $raw, $events) = @_;
   return unless @$events;
+  return if $s->{deferred};
+  if (owned_kind($s)) {
+    my $o = owner_of($s);
+    if (defined $o && !ref $o) { $s->{deferred} = 1; return }
+    if (ref $o) { apply_owner($s, $o, $_) for @$events }
+  } elsif (defined $BOUNDARY && $ROSTER && ($s->{parser} // '') ne 'roster' && index($s->{id}, "home=$COLLAB|") == 0) {
+    # Records of the project's own sources name participants (fingerprints, review authors, headers): each links
+    # the roster observation committed before it, so v2 accepts only ids that roster lists (r3 §2).
+    for my $e (@$events) {
+      $e->{links}{roster_proof} = $ROSTER->{id};
+      if ($e->{kind} eq 'review' && ($s->{rel} // '') =~ m{/([a-z][a-z0-9-]{0,39})\.[^/]*\z} && $1 ne 'operator' && defined $ROSTER->{known}{$1}) {
+        $e->{labels}{participant} = $1; $e->{labels}{participant_evidence} = 'path';
+      }
+    }
+  }
   push @CAP, { source => { kind => $s->{skind}, identity => $s->{id}, generation => $gen, coverage => $s->{coverage}, format => undef, parser_version => $PARSER },
     range => [$from, $from + length $raw], raw_b64 => encode_base64($raw, ''), events => $events, cursor => $from + length $raw };
   $USED += length $raw;
@@ -863,6 +1018,11 @@ sub do_stream {
     }
     last unless read_chunks($s, $fh, \$from, $lim, $size, $gen) && $from >= $lim && $lim < $size && @rg;
   }
+  if ($s->{deferred}) {   # ownership cannot be decided in this pass: nothing of it is committed, the cursor stays
+    splice @CAP, $cap_start; $USED = $used_start; delete $NEWHINT{"stream:$s->{id}"};
+    push @UNSAFE, "$s->{id}: source ownership not established yet (non-default participant before the vocabulary boundary, or roster unreadable); deferred";
+    return;
+  }
   if ($s->{parser} eq 'codex') {
     pause_at('after-codex-read');
     my @after = Time::HiRes::stat($fh); my $binding = codex_admission($fh, $COLLAB);
@@ -991,6 +1151,16 @@ for my $h (@HEALTH) {
 }
 
 # ---- hand the captures to the single writer ----
+# After the boundary the current roster observation is committed (once per distinct roster) before the pass's
+# records, so journal/review participant names and new owners have earlier committed proof.
+if ($ROSTER && @CAP) {
+  my $k = store_query('source-owners', { home => $HOME, project_id => $PROJECT, identities => [], ids => [$ROSTER->{id}] }) // fail_pass('cannot read the store');
+  unless (grep { $_ eq $ROSTER->{id} } @{ $k->{known_ids} || [] }) {
+    my $s = { id => $ROSTER_ID, skind => 'collab-snapshot', coverage => 'observed-snapshot', parser => 'roster' };
+    capture($s, '0:0:0', 0, '', [ev(disc => $ROSTER->{disc}, kind => 'roster', actor => 'mercury', summary => 'project roster observed for participant attribution', content => $ROSTER->{content})]);
+    unshift @CAP, pop @CAP;
+  }
+}
 if (@CAP) {
   chdir $LIBDIR;
   my $pid = open(my $w, '|-') // fail_pass('cannot start the writer');

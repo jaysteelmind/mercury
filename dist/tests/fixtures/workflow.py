@@ -92,7 +92,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-workflow-') as td:
         return run('/bin/bash','-c','. "$1"; LIVE_SELF_DIR="$2"; '+body,'test',str(functions),str(src/'bin'),extra=bound)
     p=shell('if is_presence_trigger_line claude-code "19:39:10 [claude-code] ❯ "; then exit 9; fi')
     check('empty NBSP prompt is not user input',p.returncode==0,p.stderr)
-    p=shell('draft_checks=0; pane_has_generated_prompt_draft() { draft_checks=$((draft_checks+1)); [ "$draft_checks" = 1 ]; }; pane_accepts_input() { return 0; }; codex_submit_retry_seconds() { echo 0; }; tmux() { echo UNWANTED; }; ensure_codex_generated_prompt_submitted "%1"')
+    p=shell('draft_checks=0; pane_has_generated_prompt_draft() { draft_checks=$((draft_checks+1)); [ "$draft_checks" = 1 ]; }; pane_accepts_input() { return 0; }; codex_submit_retry_seconds() { echo 0; }; tmux() { echo UNWANTED; }; ensure_codex_generated_prompt_submitted codex "%1"')
     check('submission verification never presses Enter after draft disappeared',p.returncode==0 and 'UNWANTED' not in p.stdout,p.stdout+p.stderr)
     p=shell('deliver_or_queue_prompt() { echo UNWANTED; }; dispatch_peer_update codex "codex: ready and waiting"; dispatch_presence_marker_if_any codex "codex: PRESENCE op-prompt: startup | baton=task-one/done" 1')
     check('routine logs and presence markers do not wake',p.returncode==0 and 'UNWANTED' not in p.stdout,p.stdout+p.stderr)

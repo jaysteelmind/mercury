@@ -5,6 +5,7 @@
 # MERCURY_COLLAB point at fresh temp dirs BEFORE sourcing, so it can never touch real state (the harness
 # real-state-clobber lesson, applied to a shipped artifact).
 set -uo pipefail
+unset MERCURY_AGENT MERCURY_SEAT MERCURY_INCARNATION MERCURY_LAUNCH_ID MERCURY_TEAM_LOCK_FD MERCURY_WORKFLOW MERCURY_PROJECT_ID
 
 # Resolve bin/mercury-live relative to THIS test (tests/ and bin/ are siblings in source AND the export).
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -27,11 +28,15 @@ real_state() { # legacy registry + the FULL owned record tree: every path (dirs,
 }
 REAL_BEFORE="$(real_state)"
 
-TMP_COLLAB="$(mktemp -d)"; TMP_LIVE="$(mktemp -d)"; TMP_HOME="$TMP_COLLAB/home"
+TMP_HOME="$(mktemp -d)" || exit 1
+TMP_COLLAB="$TMP_HOME/.mercury/projects/fixture"
+TMP_LIVE="$TMP_COLLAB/state/live"
+mkdir -p "$TMP_LIVE" || exit 1
 mkdir -p "$TMP_HOME/.config/mercury" "$TMP_COLLAB/log"
 : > "$TMP_HOME/.config/mercury/projects.tsv"   # empty registry = fresh install
 export HOME="$TMP_HOME"
-export MERCURY_HOME="$TMP_COLLAB" MERCURY_COLLAB="$TMP_COLLAB"
+export MERCURY_HOME="$TMP_HOME/.mercury" MERCURY_COLLAB="$TMP_COLLAB"
+export MERCURY_PROJECT_ID=fixture
 export MERCURY_LIVE_DIR="$TMP_LIVE" LIVE_DIR="$TMP_LIVE"
 export MERCURY_PROJECTS_FILE="$TMP_HOME/.config/mercury/projects.tsv"
 
@@ -40,6 +45,7 @@ awk 'index($0, "case \"${1:-run}\"")==1 { exit } { print }' "$LIVE_SRC" \
   | sed 's/^set -euo pipefail/# neutralized for hermetic sourcing/' > "$FUNCS"
 # shellcheck disable=SC1090
 source "$FUNCS"
+LIVE_SELF_DIR="$(cd "$(dirname "$LIVE_SRC")" && pwd)"
 [ "$COLLAB" = "$TMP_COLLAB" ] && ok "env pinned to temp ($COLLAB)" || bad "COLLAB leaked to $COLLAB"
 # override log_shard to the temp tree (production points into $COLLAB/log anyway).
 log_shard() { printf '%s/log/handoff.%s.md\n' "$COLLAB" "$1"; }
@@ -71,8 +77,9 @@ for att in 0 1 2 3 4 5 6; do s=$att; [ $s -gt 4 ] && s=4; bo=$((45*(1<<s))); [ $
 
 # stale-lock-no-hang
 QUEUE_LOCK_STALE_SECONDS=1; mkdir -p "$(queue_lock_dir codex)"; touch -t 202001010000 "$(queue_lock_dir codex)" 2>/dev/null || true
-t0=$(date +%s); ( queue_prompt codex "x" "-" "" default ); t1=$(date +%s)
+t0=$(date +%s); ( queue_prompt codex "x" "-" "" default ) && queue_rc=0 || queue_rc=$?; t1=$(date +%s)
 [ $((t1-t0)) -le 8 ] && ok "stale-lock-no-hang" || bad "stale-lock HUNG $((t1-t0))s"
+[ "$queue_rc" -eq 0 ] && [ -s "$(queue_file codex)" ] && ok "stale-lock-queue-write-succeeded" || bad "stale-lock-queue-write-failed"
 
 # FRESH-INSTALL IDLE PROOF (LOAD-BEARING, codex F2): actually RUN a reconcile tick with no HANDOFF, no
 # plan, empty registry, empty ledger, and assert it dispatched NOTHING. This exercises the real
@@ -136,6 +143,6 @@ presence_trigger_content_seen claude-code "❯ different prompt" && bad "dedup-n
 REAL_AFTER="$(real_state)"
 [ "$REAL_BEFORE" = "$REAL_AFTER" ] && ok "real-registry-immutable" || bad "REAL REGISTRY MUTATED"
 
-rm -rf "$TMP_COLLAB" "$TMP_LIVE"
+rm -rf "$TMP_HOME"
 printf '\n== mercury-handoff shipped test: %s passed, %s failed ==\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tasks
 import results
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 def die(msg, code=1):
     sys.stderr.write('mercury audit: %s\n' % msg); sys.exit(code)
@@ -303,6 +303,10 @@ def build(store, rebuild=False):
         db.executemany('INSERT INTO task_attribution VALUES (?,?,?,?)',
                        ((eid, a['task_id'], a['confidence'], canon(a)) for eid, a in attribution.items()))
         db.execute('CREATE INDEX task_attribution_task ON task_attribution(task_id)')
+        # v2 (agentchange S2d-2c): native events an older collector committed after the participant boundary.
+        db.execute('DROP TABLE IF EXISTS unestablished')
+        db.execute('CREATE TABLE unestablished (event_id TEXT PRIMARY KEY)')
+        db.executemany('INSERT INTO unestablished VALUES (?)', ((x,) for x in sorted(tasks.PREEMPTED_IDS)))
         checks, reviews = results.resolve(store, attribution)
         for table, records in (('check_results', checks), ('review_results', reviews)):
             db.execute('DROP TABLE IF EXISTS ' + table)
@@ -386,6 +390,8 @@ def main(argv):
     def attribution(eid):
         row = db.execute('SELECT interpretation FROM task_attribution WHERE event_id=?', (eid,)).fetchone()
         return exact(row[0]) if row else tasks.answer()
+    def preempted(eid):
+        return db.execute('SELECT 1 FROM unestablished WHERE event_id=?', (eid,)).fetchone() is not None
     limit = int(args.get('limit') or 1000)
     if cmd == 'index':
         n = db.execute('SELECT COUNT(*) FROM events').fetchone()[0]
@@ -396,9 +402,12 @@ def main(argv):
         for eid, seq, t, kind, actor, summ in rows:
             if args.get('json'):
                 e = event_line(store, db, eid)
-                sys.stdout.write(canon({'event': e, 'attribution': attribution(eid)} if args.get('attribution') else e) + '\n')
+                w = {'event': e, 'attribution': attribution(eid)}
+                if preempted(eid): w['participant'] = {'actor': 'unestablished', 'recorded_actor': e['actor'], 'reason': tasks.PREEMPTED}
+                sys.stdout.write(canon(w if args.get('attribution') else e) + '\n')
             else:
                 a = attribution(eid)
+                if preempted(eid): actor, summ = 'unestablished', summ + '  [recorded actor %s: %s]' % (actor, tasks.PREEMPTED)
                 sys.stdout.write('%d  %s  %-16s %-12s %s  [task=%s; %s]\n' % (seq, t, kind, actor, summ, a['task_id'] or '-', a['confidence']))
         return 0
     if cmd in ('show', 'attribution'):
@@ -410,6 +419,8 @@ def main(argv):
         sys.stdout.write(json.dumps(e, sort_keys=True, indent=2, ensure_ascii=False) + '\n')
         sys.stdout.write('--- task attribution (derived; original event above is unchanged) ---\n')
         sys.stdout.write(json.dumps(attribution(pos[0]), sort_keys=True, indent=2, ensure_ascii=False) + '\n')
+        if preempted(pos[0]):
+            sys.stdout.write('--- participant (derived) ---\nactor: unestablished (recorded actor %s)\nreason: %s\n' % (e['actor'], tasks.PREEMPTED))
         c = e['content']
         if c.get('blob'):
             b = store.obj('blobs', c['blob'])

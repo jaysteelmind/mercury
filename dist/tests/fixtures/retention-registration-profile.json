@@ -1,0 +1,334 @@
+{
+  "status": "disconnected native registration/closing fixture; unqualified",
+  "source_count": 487,
+  "product_changes": 10,
+  "runtime_qualified": false,
+  "normal_entry_unchanged": true,
+  "qualified_set": [],
+  "swaps_enabled": false,
+  "persistent_denial_writer": false,
+  "observations_durable": false,
+  "registry_decisions": "native_single_writer",
+  "serializer": "one_native_event_loop",
+  "actual_mutex_test": false,
+  "production_mutex_adapter_qualified": false,
+  "fixture_oracles": [
+    "origin",
+    "selected_image_authority",
+    "physical_project_root_authority_C2",
+    "immutable_grant_provenance",
+    "resource_funding",
+    "controller_identity",
+    "schedule"
+  ],
+  "positive_registry_result_override": false,
+  "controller_role": "independently_launched_owned_Python_fixture",
+  "controller_qualifies_native_runtime": false,
+  "cells": 2,
+  "child_slots": 2,
+  "fixture_grants": 3,
+  "audit_attempts": 3,
+  "native_jobs": [
+    "A",
+    "B"
+  ],
+  "post_close_probe": "C",
+  "post_close_probe_allocates": false,
+  "post_close_probe_consumes_entitlement": false,
+  "reserve_before": [
+    "SPAWN",
+    "job_allocation"
+  ],
+  "register_converts_same_cell": true,
+  "consumed_entitlement_refunded": false,
+  "cell_reuse": false,
+  "attempt_history_erased": false,
+  "transitions": [
+    "RESERVE",
+    "REGISTER",
+    "CLOSE",
+    "VALIDATE_EXISTING",
+    "RETIRE_RESOURCES"
+  ],
+  "decision_records": 32,
+  "decision_array_overflow": "poison_new_decisions_known_cleanup",
+  "transition_syscalls": [
+    228
+  ],
+  "transition_forbidden": [
+    "socket_io",
+    "disk_io",
+    "prepare_handles",
+    "flock",
+    "wait",
+    "fork",
+    "callback"
+  ],
+  "closing_first": "deny_register_no_PROCEED",
+  "register_first": "existing_validation_until_original_end",
+  "existing_validation_during_closing": true,
+  "commit_clock": "direct_kernel_immediately_before_state_write",
+  "late_commit": "retain_performed_state_no_untouched_refusal",
+  "lost_ack": "no_dispatch_no_retry_no_rollback",
+  "shared_lock_leaf": "team.lock",
+  "private_keeper_and_worker_distinct_opens": true,
+  "controller_inherits_retention_fds": false,
+  "common_request_context_offsets": [
+    80,
+    112,
+    144,
+    176,
+    208
+  ],
+  "per_attempt_request_context_offsets": [
+    16,
+    48
+  ],
+  "validation_scope": "existing_registration_only",
+  "keeper_retirement": [
+    "matching_known_collection",
+    "own_lifetime_EOF",
+    "independent_known_job_closes",
+    "private_keeper_close"
+  ],
+  "lifetime_eagain": 4,
+  "retirement_implies_funding_settlement": false,
+  "controller_success_requires_actual_EX": true,
+  "controller_success_before_owner_exit": true,
+  "retained_independent_SH_blocks_EX": true,
+  "control": {
+    "socket": "AF_UNIX_SOCK_STREAM",
+    "leaf": "registration.sock",
+    "created_after": "pristine_startup_READY",
+    "start_before": "listener_allocation",
+    "backlog": 1,
+    "max_accepted_connections": 1,
+    "listener_close_after_accept": true,
+    "rebind": false,
+    "unlink": false,
+    "query_or_reopen": false,
+    "normal_exposed": false,
+    "request_magic": "MRTC0001",
+    "reply_magic": "MRTD0001",
+    "bytes": 320,
+    "numeric_version": 1,
+    "kind": 1,
+    "sequence": 1,
+    "request_status": 0,
+    "reply_statuses": [
+      0,
+      2,
+      3
+    ],
+    "request_requires_EOF": true,
+    "reply_requires_EOF": true,
+    "data_buffer": 321,
+    "ancillary_buffer": 80,
+    "max_parsed_rights": 16,
+    "allowed_rights": 0,
+    "fields": [
+      {
+        "name": "magic",
+        "offset": 0,
+        "bytes": 8
+      },
+      {
+        "name": "length",
+        "offset": 8,
+        "bytes": 4
+      },
+      {
+        "name": "version",
+        "offset": 12,
+        "bytes": 4
+      },
+      {
+        "name": "kind",
+        "offset": 16,
+        "bytes": 4
+      },
+      {
+        "name": "status",
+        "offset": 20,
+        "bytes": 4
+      },
+      {
+        "name": "sequence",
+        "offset": 24,
+        "bytes": 8
+      },
+      {
+        "name": "project",
+        "offset": 32,
+        "bytes": 32
+      },
+      {
+        "name": "generation",
+        "offset": 64,
+        "bytes": 32
+      },
+      {
+        "name": "owner",
+        "offset": 96,
+        "bytes": 32
+      },
+      {
+        "name": "root",
+        "offset": 128,
+        "bytes": 32
+      },
+      {
+        "name": "authority",
+        "offset": 160,
+        "bytes": 32
+      },
+      {
+        "name": "C2",
+        "offset": 192,
+        "bytes": 32
+      },
+      {
+        "name": "control",
+        "offset": 224,
+        "bytes": 32
+      },
+      {
+        "name": "original_start",
+        "offset": 256,
+        "bytes": 8
+      },
+      {
+        "name": "enclosing_end",
+        "offset": 264,
+        "bytes": 8
+      },
+      {
+        "name": "rpc_end",
+        "offset": 272,
+        "bytes": 8
+      },
+      {
+        "name": "decision_sequence",
+        "offset": 280,
+        "bytes": 8
+      },
+      {
+        "name": "registered_mask",
+        "offset": 288,
+        "bytes": 8
+      },
+      {
+        "name": "consumed_mask",
+        "offset": 296,
+        "bytes": 8
+      },
+      {
+        "name": "closing",
+        "offset": 304,
+        "bytes": 8
+      },
+      {
+        "name": "reserved",
+        "offset": 312,
+        "bytes": 8
+      }
+    ],
+    "request_zero_tail": [
+      280,
+      320
+    ],
+    "reply_mask_bits": [
+      0,
+      1
+    ],
+    "known_wrong_context": "refuse_control_keep_existing_registrations",
+    "unknown_ancillary": "poison_new_dispatch_preserve_performed_known_cleanup"
+  },
+  "owner_new_syscalls": [
+    41,
+    49,
+    50,
+    288
+  ],
+  "max_poll_roles": 8,
+  "phase_call_limit": 32,
+  "scheduler_turn_limit": 1024,
+  "no_action_accounting": true,
+  "startup_cap_ns": 1000000000,
+  "job_cap_ns": 1000000000,
+  "control_rpc_cap_ns": 1000000000,
+  "cleanup_cap_ns": 10000000000,
+  "harness_watchdog_ns": 12000000000,
+  "cleanup_renews_action": false,
+  "control_EX_wait": {
+    "mode": "LOCK_EX|LOCK_NB",
+    "max_attempts": 1024,
+    "max_interval_ns": 10000000,
+    "end": "original_enclosing_control_end",
+    "fresh_end_after_ACK": false,
+    "late_acquisition": "record_effect_close_no_timely_success"
+  },
+  "native_process_limit": 4,
+  "external_controller_count": 1,
+  "experiment_role_limit": 5,
+  "owner_fork_attempts": 1,
+  "descriptor_ceilings": {
+    "owner": 39,
+    "broker": 18,
+    "job_stub": 18,
+    "client": 20
+  },
+  "descriptor_ceiling_status": "conservative test limits, not funded production limits",
+  "old_suites": {
+    "concurrency": 1370,
+    "integration": 1560,
+    "startup": 1251,
+    "timing": 951,
+    "fds": 421,
+    "fork": 156,
+    "native": 99,
+    "io": 397,
+    "boundaries": 917,
+    "package": 30,
+    "package_unit": 8
+  },
+  "required_barrier": [
+    "A_registered",
+    "B_SH_ATTACHED_pending_register",
+    "CLOSE_commit",
+    "ACK_complete",
+    "EX_refused_while_B_pending",
+    "B_registration_denied_no_PROCEED",
+    "A_validation_while_EX_waiting",
+    "known_collection_EOF_retirement",
+    "actual_EX_before_owner_exit",
+    "C_no_reserve_or_allocation"
+  ],
+  "open_gates": [
+    "real_origin_custody",
+    "physical_root_C2_authority",
+    "grant_resource_durable_accounting",
+    "restart_recovery",
+    "root_publication_closure",
+    "six_shell_refusal_sites",
+    "native_delivery",
+    "all_callers_and_executables",
+    "retention_history_capacity",
+    "production_mutex_adapter_if_used"
+  ],
+  "baseline_source_count": 481,
+  "decision_high_water_observed": true,
+  "verification": "See emitted test/build evidence; this profile stores no run counts.",
+  "journal_exhaustion_scope": "native state probe drives actual32-row array; process experiments retain their observed high water",
+  "fixture_connection_liveness": "first accepted same-uid interloper can consume the one-use opportunity; no authentication or retry",
+  "schedule_bits": {
+    "hold_B_registration": 1,
+    "hold_A_validation": 2,
+    "hold_owner_finish": 4,
+    "hold_initial_reserve": 8,
+    "hold_initial_SPAWN": 16,
+    "hold_B_validation": 32,
+    "hold_B_partial_preparation": 64,
+    "hold_B_full_preparation": 128
+  }
+}

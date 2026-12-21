@@ -57,6 +57,42 @@ fi
   exit 2
 }
 
+# Memory writes (index, recall --packet, prune-state without --dry-run) re-run
+# under team.lock and the change gate. Bound callers also prove their binding.
+# Classified from argv TOKENS exactly as the parser below consumes them (option values are skipped).
+memory_writes=0
+case "$command_name" in
+  index) memory_writes=1 ;;
+  recall)
+    memory_skip=0
+    for memory_arg in "$@"; do
+      if [ "$memory_skip" = 1 ]; then memory_skip=0; continue; fi
+      case "$memory_arg" in --packet) memory_writes=1 ;; --limit) memory_skip=1 ;; esac
+    done ;;
+  prune-state)
+    memory_writes=1; memory_skip=0
+    for memory_arg in "$@"; do
+      if [ "$memory_skip" = 1 ]; then memory_skip=0; continue; fi
+      case "$memory_arg" in --dry-run) memory_writes=0 ;; --days) memory_skip=1 ;; esac
+    done ;;
+esac
+if [ "$memory_writes" = 1 ]; then
+  bound_helper="$MERCURY_LIB_DIR/../packaging/bound-exec.pl"; bound_rc=1
+  # Re-entry: lock the inherited descriptor and re-check the binding under it (never trust it as proof).
+  if [ -n "${MERCURY_TEAM_LOCK_FD:-}" ]; then perl "$bound_helper" --enter "$COLLAB" "$MERCURY_TEAM_LOCK_FD" && bound_rc=0 || bound_rc=$?; fi
+  case "$bound_rc" in
+    0) ;;
+    1) exec perl "$bound_helper" "$COLLAB" -- "$BASH" "$MERCURY_LIB_DIR/mercury-memory" "$command_name" "$@" ;;
+    *) exit 2 ;;
+  esac
+fi
+
+# agentchange S2d-2a: participant ids come from the team roster (known: history; active: new facts).
+MERCURY_ROSTER_ACTIVE="$(perl "$MERCURY_LIB_DIR/../packaging/roster-ids.pl" "$COLLAB" active)" || { echo "mercury-memory: team roster unavailable" >&2; exit 2; }
+MERCURY_ROSTER_KNOWN="$(perl "$MERCURY_LIB_DIR/../packaging/roster-ids.pl" "$COLLAB" known)" || { echo "mercury-memory: team roster unavailable" >&2; exit 2; }
+MERCURY_ROSTER_RIGHT="${MERCURY_ROSTER_ACTIVE##* }"
+export MERCURY_ROSTER_ACTIVE MERCURY_ROSTER_KNOWN MERCURY_ROSTER_RIGHT
+
 perl - "$COLLAB" "$command_name" "$@" <<'PERL'
 use strict;
 use warnings;
@@ -219,8 +255,9 @@ sub validate_facts {
       if length($fact->{protocol_version}) && $fact->{protocol_version} ne "1";
     push @$failures, "$fact->{path}: id does not match filename ($fact->{id} != $fact->{file_id})"
       if length($fact->{id}) && $fact->{id} ne $fact->{file_id};
-    push @$failures, "$fact->{path}: author must be claude-code or codex"
-      if length($fact->{author}) && $fact->{author} !~ /^(claude-code|codex)$/;
+    my %known = map { $_ => 1 } split ' ', ($ENV{MERCURY_ROSTER_KNOWN} // '');
+    push @$failures, "$fact->{path}: author must be a known participant (" . join(' ', sort keys %known) . ")"
+      if length($fact->{author}) && !$known{$fact->{author}};
   }
   my $id_counts = fact_id_counts();
   for my $id (sort keys %$id_counts) {
@@ -267,10 +304,7 @@ sub validate_facts {
 
 sub validate_legacy_indexes {
   my ($facts, $superseded, $failures) = @_;
-  my %indexed_by_agent = (
-    "claude-code" => { map { $_ => 1 } read_index_ids("claude-code") },
-    "codex" => { map { $_ => 1 } read_index_ids("codex") },
-  );
+  my %indexed_by_agent = map { my $a = $_; ($a => { map { $_ => 1 } read_index_ids($a) }) } split ' ', ($ENV{MERCURY_ROSTER_KNOWN} // '');
   for my $agent (sort keys %indexed_by_agent) {
     for my $id (sort keys %{$indexed_by_agent{$agent}}) {
       push @$failures, "INDEX.$agent.md references missing fact $id" unless exists $facts->{$id};
@@ -280,7 +314,7 @@ sub validate_legacy_indexes {
   for my $id (sort keys %$facts) {
     next if exists $superseded->{$id};
     my $author = $facts->{$id}{author};
-    next unless $author eq "claude-code" || $author eq "codex";
+    next unless exists $indexed_by_agent{$author};
     push @$failures, "active fact $id missing from memory/INDEX.$author.md"
       unless $indexed_by_agent{$author}{$id};
   }
@@ -559,7 +593,8 @@ sub command_recall {
 }
 
 sub command_promote {
-  my $agent = "codex";
+  my %active = map { $_ => 1 } split ' ', ($ENV{MERCURY_ROSTER_ACTIVE} // '');
+  my $agent = ($ENV{MERCURY_AGENT} && $active{$ENV{MERCURY_AGENT}}) ? $ENV{MERCURY_AGENT} : ($ENV{MERCURY_ROSTER_RIGHT} // '');
   my $type = "implementation";
   my @rest;
   while (@args) {
@@ -569,11 +604,11 @@ sub command_promote {
     else { push @rest, $arg; }
   }
   my $task_id = $rest[0] // die "mercury-memory promote: task_id required\n";
-  die "mercury-memory promote: agent must be codex or claude-code\n" unless $agent =~ /^(codex|claude-code)$/;
+  die "mercury-memory promote: agent must be an active participant (" . join(' ', sort keys %active) . ")\n" unless $active{$agent};
   my $now = strftime("%Y-%m-%d", localtime);
   my $handoff = -f "$collab/HANDOFF.md" ? slurp("$collab/HANDOFF.md") : "";
   my @log_hits;
-  for my $log ("$collab/log/handoff.codex.md", "$collab/log/handoff.claude-code.md") {
+  for my $log (map { "$collab/log/handoff.$_.md" } split ' ', ($ENV{MERCURY_ROSTER_KNOWN} // '')) {
     next unless -f $log;
     for my $line (split /\n/, slurp($log)) {
       push @log_hits, $line if index($line, $task_id) >= 0;

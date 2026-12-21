@@ -140,18 +140,20 @@ run() { env -u MERCURY_SESSION -u MERCURY_LIVE_DIR -u MERCURY_LAUNCH_ID -u TMUX 
 reset_logs() { : > "$TLOG"; : > "$TENV"; : > "$TSK"; : > "$TSK.nul"; : > "$CXLOG"; : > "$CXARGV"; }
 # NUL-safe decode of pane command N (1 = claude, 2 = codex): the exact argv the pane shell would execute,
 # one element per NUL record (newlines are data)
-pane_argv0() { local cmd; cmd="$(python3 -c 'import sys; print(open(sys.argv[1],"rb").read().decode().split("\0")[int(sys.argv[2])-1], end="")' "$TSK.nul" "$1")"; cmd="${cmd#*&& env }"; eval "set -- $cmd"; printf '%s\0' "$@"; }
-# The pane command is `cd <dir> && env <words...>`; the words are %q-quoted for the pane shell, so evaluate
+pane_argv0() { local cmd; cmd="$(python3 -c 'import sys; print(open(sys.argv[1],"rb").read().decode().split("\0")[int(sys.argv[2])-1], end="")' "$TSK.nul" "$1")"; cmd="${cmd#*&& exec env }"; eval "set -- $cmd"; printf '%s\0' "$@"; }
+# The pane command is `cd <dir> && exec env <words...>`; the words are %q-quoted for the pane shell, so evaluate
 # them exactly as that shell would and print one argv word per line.
-argv_of() { local cmd="$1"; cmd="${cmd#*&& env }"; eval "set -- $cmd"; printf '%s\n' "$@"; }
+argv_of() { local cmd="$1"; cmd="${cmd#*&& exec env }"; eval "set -- $cmd"; printf '%s\n' "$@"; }
 pane_argv() { argv_of "$(sed -n "${1}p" "$TSK")"; }                 # 1 = claude, 2 = codex
 live_argv() { local cmd; cmd="$(sed -n '3p' "$TSK")"; cmd="${cmd#env }"; eval "set -- $cmd"; printf '%s\n' "$@"; }
 word_after() { awk -v f="$1" 'hit{print; exit} $0==f{hit=1}'; }      # FIRST value after a flag word
 last_word_after() { awk -v f="$1" 'hit{v=$0; hit=0} $0==f{hit=1} END{print v}'; }   # LAST value (the effective one)
 assignment() { awk -v k="$1=" 'index($0,k)==1{print substr($0,length(k)+1); exit}'; }
 codex_di() { awk '(prev=="-c" || prev=="--config") && index($0,"developer_instructions=")==1 {v=substr($0,length("developer_instructions=")+1)} {prev=$0} END{print v}'; }
-# Identity assertions below ignore the independently tested trailing credit policy.
-without_credit() { sed '/^MERCURY human-only credit:/d'; }
+# Identity assertions below ignore the independently tested trailing credit policy, and (agentchange S2d-4) the per-seat
+# binding line, whose exact presence is asserted separately (S2-1-*-binding-line).
+without_credit() { sed '/^MERCURY human-only credit:/d; /^MERCURY binding: participant=[a-z][a-z0-9-]* incarnation=[1-9][0-9]*$/d'; }
+toml_raw() { python3 -c 'import sys,tomllib; print(tomllib.loads("v = "+sys.stdin.read())["v"], end="")' 2>/dev/null; }
 toml_decode() { python3 -c 'import sys,tomllib; print(tomllib.loads("v = "+sys.stdin.read())["v"], end="")' 2>/dev/null | without_credit; }
 dry() { run "$MERC" --select "$1" --dry-run 2>/dev/null; }
 field() { printf '%s\n' "$1" | awk -v k="$2=" 'index($0,k)==1{print substr($0,length(k)+1); exit}'; }
@@ -296,6 +298,11 @@ for sel in 2 3 0 1; do
   [ "$cl" = "$want" ] && ok "S2-1-$tag-claude-append-system-prompt" || no "S2-1-$tag-claude-append-system-prompt" "got=[$cl] want=[$want]"
   cx="$(pane_argv 2 | codex_di | toml_decode)"
   [ "$cx" = "$want" ] && ok "S2-1-$tag-codex-developer-instructions" || no "S2-1-$tag-codex-developer-instructions" "got=[$cx]"
+  # agentchange S2d-4: each agent's context carries exactly one binding line for its own participant and incarnation
+  ic="$(pane_argv 1 | assignment MERCURY_INCARNATION)"; ix="$(pane_argv 2 | assignment MERCURY_INCARNATION)"
+  bc="$(pane_argv0 1 | python3 -c 'import sys; a=sys.stdin.buffer.read().decode().split("\0"); v=[a[i+1] for i in range(len(a)-1) if a[i]=="--append-system-prompt"][-1]; print(sum(1 for l in v.split("\n") if l.startswith("MERCURY binding:")), "MERCURY binding: participant=claude-code incarnation="+sys.argv[1] in v.split("\n"))' "$ic")"
+  bx="$(pane_argv 2 | codex_di | toml_raw | grep -c '^MERCURY binding:') $(pane_argv 2 | codex_di | toml_raw | grep -qx "MERCURY binding: participant=codex incarnation=$ix" && echo True || echo False)"
+  [ -n "$ic" ] && [ "$bc" = "1 True" ] && [ "$bx" = "1 True" ] && ok "S2-1-$tag-binding-line" || no "S2-1-$tag-binding-line" "claude=[$bc] codex=[$bx] inc=$ic/$ix"
   [ "$(live_argv | assignment MERCURY_IDENTITY_LINE)" = "$want" ] && ok "S2-1-$tag-live-cmd-carries-line" || no "S2-1-$tag-live-cmd-carries-line" "$(sed -n 3p "$TSK" | cut -c1-200)"
   { [ "$(pane_argv 1 | assignment MERCURY_IDENTITY_LINE)" = "$want" ] && [ "$(pane_argv 2 | assignment MERCURY_IDENTITY_LINE)" = "$want" ]; } \
     && ok "S2-1-$tag-pane-env-carries-line" || no "S2-1-$tag-pane-env-carries-line"
@@ -529,15 +536,21 @@ reset_logs; out="$(MERCURY_IDENTITY_FLAGS=0 MERCURY_CLAUDE_FLAGS="--resume $mint
 [ "$rc" -eq 2 ] && [ ! -s "$TLOG" ] && ok S2-9b-kill-switch-keeps-resume-guard || no S2-9b-kill-switch-keeps-resume-guard "rc=$rc"
 
 # ---- S2-11 (B3): the coordinator never types into codex's native trust dialog; a ready prompt is dispatched ----
+# agentchange S2d-4: its own fresh collab (no team state). Earlier launches in this suite now activate bravo (state/team.json),
+# which this function-level fixture (MERCURY_HOME = the collab, not a v2 home) cannot read through mercury-team.
 DIALOG="$FIXTURES/codex-trust-dialog-0.153.4.ansi"
 if [ -f "$DIALOG" ]; then
-  gate_out="$( cd "$WORK" && env -i HOME="$H" PATH="$PATH" MERCURY_HOME="$H/.mercury/projects/bravo" MERCURY_COLLAB="$H/.mercury/projects/bravo" MERCURY_LIVE_DIR="$WORK/live11" \
+  gate_out="$( cd "$WORK" && env -i HOME="$H" PATH="$PATH" MERCURY_HOME="$WORK/s211-collab" MERCURY_COLLAB="$WORK/s211-collab" MERCURY_LIVE_DIR="$WORK/live11" \
     MTEST_DIALOG="$DIALOG" bash -c '
       set -u; source "$1" >/dev/null 2>&1; mkdir -p "$LIVE_DIR" "$COLLAB/state"
       CAPTURE="$MTEST_DIALOG"; SENDLOG="$COLLAB/state/sends"
       # 2026-09-23 — protocol_version: 1: fixture exposes a normal-input pane.
       tmux() { case "$1" in display-message) printf "0\n";; capture-pane) cat "$CAPTURE";; send-keys) printf "%s\n" "$*" >> "$SENDLOG";; *) :;; esac; }
       resolve_agent_pane() { printf "fixture-pane\n"; }
+      # This unit models terminal readiness; real admission is covered by agent-change input integration.
+      live_delivery_capture() { echo fixture-token; }
+      live_delivery_check() { return 0; }
+      live_input_key() { local pane="$2"; shift 3; local action="$1"; shift; if [ "$action" = text ]; then tmux send-keys -t "$pane" -l "$1"; else tmux send-keys -t "$pane" "$@"; fi; }
       reserve_auto_send() { return 0; }
       maybe_resume_codex_goal() { return 0; }
       submit_text_to_agent() { printf "SUBMIT %s\n" "$*" >> "$SENDLOG"; }
@@ -748,7 +761,9 @@ check_append_data() {
 import sys
 a=sys.stdin.buffer.read().decode().split("\0")[:-1]
 # Mercury appends its own flag/value immediately before the startup prompt.
-print(bool(len(a)>=3 and a[-3]=="--append-system-prompt" and a[-2].split("\nMERCURY human-only credit:",1)[0]==sys.argv[1]+"\n"+sys.argv[2]))
+v=a[-2].split("\nMERCURY human-only credit:",1)[0] if len(a)>=3 else ""
+v="\n".join(l for l in v.split("\n") if not l.startswith("MERCURY binding: "))   # the per-seat binding line (S2d-4) is asserted in S2-1
+print(bool(len(a)>=3 and a[-3]=="--append-system-prompt" and v==sys.argv[1]+"\n"+sys.argv[2]))
 ' "$expected" "$want")"
   [ "$rc" -eq 0 ] && [ "$got" = True ] && ok "S2-19-$label" || no "S2-19-$label" "rc=$rc composed_matches=$got"
 }

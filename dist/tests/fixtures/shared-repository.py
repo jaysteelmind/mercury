@@ -42,6 +42,12 @@ while True:time.sleep(600)
    time.sleep(.1)
   return False
  def bound(id,**extra):return dict(MERCURY_HOME=str(home),MERCURY_COLLAB=str(projects/id),MERCURY_PROJECT_ID=id,MERCURY_AGENT='codex',**extra)
+ def boot(id):
+  # agentchange S2d-3 (B1/B2): bound registration needs the provisional bootstrap roster the activated launcher (S2d-4)
+  # creates; the pane then carries its launch, seat and incarnation.
+  p=subprocess.run(['perl',str(src/'packaging/team.pl'),str(projects/id),id,'begin-launch','--launch','l-'+id,'--expect-roster-revision','0'],env=env,capture_output=True,text=True,timeout=30)
+  assert p.returncode==0,p.stderr
+  return dict(MERCURY_LAUNCH_ID='l-'+id,MERCURY_SEAT='right',MERCURY_INCARNATION='1')
  def selector(name):
   p=run('--dry-run');assert p.returncode==0,p.stderr
   match=re.search(r'^\s*(?:[›>]\s*)?(\d+)\. '+re.escape(name)+r'\s*$',p.stderr,re.M)
@@ -53,8 +59,19 @@ while True:time.sleep(600)
   return str(p)
  try:
   p=run('init',str(home));check('initialize disposable home',p.returncode==0,p.stderr)
+  for dep in ('restart-change.pl','agent-change-cli.pl','manifest.tsv','installed-command-contract.md'):
+   check('new source home preserves '+dep,(home/'packaging'/dep).is_file() and
+         (home/'packaging'/dep).read_bytes()==(src/'packaging'/dep).read_bytes())
   helper=home/'packaging/panel-state.pl'
   check('new source home preserves dashboard helper',helper.is_file() and helper.read_bytes()==(src/'packaging/panel-state.pl').read_bytes())
+  kinds=home/'packaging/agent-kinds.pl'
+  check('new source home carries the agent-kind registry reader',kinds.is_file() and kinds.read_bytes()==(src/'packaging/agent-kinds.pl').read_bytes())
+  roster=home/'packaging/roster.pl'
+  check('new source home carries the team roster model',roster.is_file() and roster.read_bytes()==(src/'packaging/roster.pl').read_bytes())
+  bexec=home/'packaging/bound-exec.pl'
+  check('new source home carries the bound-writer helper',bexec.is_file() and bexec.read_bytes()==(src/'packaging/bound-exec.pl').read_bytes())
+  rids=home/'packaging/roster-ids.pl'
+  check('new source home carries the roster id reader',rids.is_file() and rids.read_bytes()==(src/'packaging/roster-ids.pl').read_bytes())
   helper=home/'packaging/prompt-indicator.pl'
   check('new source home preserves prompt indicator helper',helper.is_file() and helper.read_bytes()==(src/'packaging/prompt-indicator.pl').read_bytes() and os.access(helper,os.X_OK)==os.access(src/'packaging/prompt-indicator.pl',os.X_OK))
   before=snapshot(home);p=run('init',str(home),'--refresh')
@@ -78,13 +95,13 @@ while True:time.sleep(600)
   check('concurrent same-id registration still has exactly one winner',sum(p.returncode==0 for p in results)==1)
   p=run('add-project','--provisional','sample-onboarding');assert p.returncode==0,p.stderr
   c=projects/'sample-onboarding';(c/'memory/kept.txt').write_text('onboarding history')
-  p=run('add-project','sample onboarding',str(repo),extra=bound(c.name,MERCURY_FIRST_CONTACT='1'))
+  p=run('add-project','sample onboarding',str(repo),extra=bound(c.name,MERCURY_FIRST_CONTACT='1',**boot(c.name)))
   check('bound onboarding finalizes in place on shared repo',p.returncode==0 and fields(c/'project.md')['state']=='ready' and (c/'memory/kept.txt').read_text()=='onboarding history',p.stderr)
   p=run('add-project','--provisional','sample-import');assert p.returncode==0,p.stderr
   c=projects/'sample-import';d=dossier('sample import');before=snapshot(projects)
   p=run('import','--dry-run','--finalize',c.name,d)
   check('shared-repo import dry-run is read-only',p.returncode==0 and snapshot(projects)==before,p.stderr)
-  p=run('import',d,extra=bound(c.name,MERCURY_IMPORT_MODE='1'))
+  p=run('import',d,extra=bound(c.name,MERCURY_IMPORT_MODE='1',**boot(c.name)))
   check('bound import finalizes independently on shared repo',p.returncode==0 and (c/'imports/sample-import-dossier.md').read_bytes()==Path(d).read_bytes(),p.stderr)
   d=dossier('sample imported direct');p=run('import',d)
   check('unbound import creates another shared-repo project',p.returncode==0 and (projects/'sample-imported-direct/project.md').is_file(),p.stderr)
@@ -99,7 +116,8 @@ while True:time.sleep(600)
    check('shared-repo support preserves '+label+' guard',p.returncode!=0 and snapshot(projects)==before,p.stderr)
   # Distinct teams and histories remain keyed by project, never by repo path.
   for id,lead in (('sample-ui','codex'),('sample-mcp','claude-code')):
-   p=run('team','set',lead,'--expect-revision','0','--operator-request','Operator assigns '+lead+' to '+id,extra=bound(id))
+   # Prelaunch role setup is the Operator's (unbound) route: no agent is running yet (agentchange S2c).
+   p=run('team','set',lead,'--expect-revision','0','--operator-request','Operator assigns '+lead+' to '+id,extra={**bound(id),'MERCURY_AGENT':''})
    check('set independent team '+id,p.returncode==0,p.stdout+p.stderr)
    (projects/id/'memory/fixture.txt').write_text(id+' private history')
   p=run('team','status',extra=bound('sample-memory'))

@@ -39,7 +39,6 @@ TEMPLATE="${MERCURY_PLAN_TEMPLATE:-$SOURCE_ROOT/templates/plans/plan.template.md
 # The coordinator engine that owns plan-state writes; control verbs delegate to it (pure expansion here).
 LIVE_BIN="${MERCURY_LIVE_BIN:-$SELF/mercury-live}"
 
-AGENTS_RE='^(claude-code|codex)$'
 
 die() { printf 'mercury-plan: %s\n' "$*" >&2; exit 1; }
 
@@ -53,7 +52,10 @@ usage: mercury plan <command>
   validate <plan-id>                  check a plan spec is well-formed; exit nonzero on any error
   status                              show the active plan's live phase/state/round (read-only)
 
-  start <plan-id>                     arm autonomous walking of a validated, autonomy-on plan
+  archive <plan-id> | --finished [--dry-run]   retain finished state in an audited archive
+  history <plan-id> [--after <archive-id>]     read archived and prepared attempts
+
+  start <plan-id> [--rerun-archived]    arm autonomous walking of a validated, autonomy-on plan
   pause                               halt the coordinator on the active plan (reversible)
   resume                              un-halt a paused plan, or retry an operator-review phase
   advance [<plan-id>]                 manually force the current phase done and hand to the next
@@ -64,6 +66,10 @@ control verbs (start/pause/resume/advance/abort) delegate to the coordinator eng
 writer of plan state. Plan instances live in plans/ (never shipped); a fresh install has none and every
 command degrades cleanly.
 USAGE
+}
+
+plan_history() {
+  perl "$SELF/../packaging/plan-history.pl" "$COLLAB" "" "$@"
 }
 
 # Mutating verbs delegate to the coordinator engine (mercury-live plan-ctl <verb>), which runs the walker's
@@ -194,6 +200,7 @@ cmd_list() {
     autonomy="$(plan_meta "$file" autonomy)"
     phases="$(plan_phases "$file" | awk 'END { print NR + 0 }')"
     printf 'PLAN\tid=%s\ttitle=%s\tphases=%s\tautonomy=%s\n' "$id" "${title:-?}" "$phases" "${autonomy:-off}"
+    plan_history describe "$id"
   done
   [ "$any" -eq 1 ] || printf 'PLANS none dir=%s\n' "$PLANS_DIR"
 }
@@ -206,6 +213,7 @@ cmd_show() {
   [ -f "$file" ] || die "no such plan: $file"
   printf 'PLAN id=%s title=%s autonomy=%s created=%s\n' \
     "$plan_id" "$(plan_meta "$file" title)" "$(plan_meta "$file" autonomy)" "$(plan_meta "$file" created)"
+  plan_history describe "$plan_id"
   local sf; sf="$(state_file "$plan_id")"
   local pid title impl valr accept rounds artifact st
   while IFS=$'\037' read -r pid title impl valr accept rounds artifact; do
@@ -233,14 +241,21 @@ cmd_validate() {
   local autonomy; autonomy="$(plan_meta "$file" autonomy)"
   case "$autonomy" in on|off) ;; *) err "autonomy must be on|off (got '$autonomy')" ;; esac
 
-  local n=0 expect=1 pid title impl valr accept rounds artifact
+  local n=0 expect=1 pid title impl valr accept rounds artifact plan_roster_ids plan_roster_which=active plan_saved_status
+  # agentchange S2d-2a: a FINISHED plan (complete/aborted) is retained history and validates against KNOWN
+  # participants; anything else is to be run and needs ACTIVE ones. (Restarting a finished plan is a new
+  # action: the coordinator's plan control re-checks ACTIVE membership before publishing any actor.)
+  plan_saved_status="$(awk -F'\t' '$1=="_plan"{print $2;exit}' "$STATE_DIR/$plan_id.state.tsv" 2>/dev/null || true)"
+  case "$plan_saved_status" in complete|aborted) plan_roster_which=known ;; esac
+  plan_roster_ids="$(perl "$SELF/../packaging/roster-ids.pl" "$COLLAB" "$plan_roster_which")" || { err "team roster unavailable"; plan_roster_ids=''; }
   while IFS=$'\037' read -r pid title impl valr accept rounds artifact; do
     n=$((n + 1))
     [ "$pid" = "$expect" ] || err "phase #$n has phase_id '$pid', expected sequential '$expect'"
     expect=$((expect + 1))
     [ -n "${title//[[:space:]]/}" ] || err "phase $pid has empty title"
-    case "$impl" in claude-code|codex) ;; *) err "phase $pid implementer '$impl' not claude-code|codex" ;; esac
-    case "$valr" in claude-code|codex) ;; *) err "phase $pid validator '$valr' not claude-code|codex" ;; esac
+    # Exactly ONE participant id each (never a substring of the joined list).
+    plan_is_member "$impl" "$plan_roster_ids" || err "phase $pid implementer '$impl' is not one of the $plan_roster_which participants ($plan_roster_ids)"
+    plan_is_member "$valr" "$plan_roster_ids" || err "phase $pid validator '$valr' is not one of the $plan_roster_which participants ($plan_roster_ids)"
     [ "$impl" != "$valr" ] || err "phase $pid implementer and validator are the same agent ('$impl')"
     [ -n "${accept//[[:space:]]/}" ] || err "phase $pid has empty acceptance criteria"
     case "$rounds" in ''|*[!0-9]*) err "phase $pid max_revision_rounds '$rounds' not a non-negative integer" ;; esac
@@ -271,6 +286,7 @@ hf_field() {
 # READ-ONLY live dashboard for the active plan (no lock, no delegation; degrades cleanly on a fresh install).
 cmd_status() {
   if [ ! -f "$ACTIVE_PLAN_FILE" ]; then
+    plan_history describe
     local n=0
     [ -d "$PLANS_DIR" ] && n="$(find "$PLANS_DIR" -maxdepth 1 -name '*.md' 2>/dev/null | wc -l | tr -d ' ')"
     printf 'PLAN_STATUS none (no active plan; %s defined; run: mercury plan start <id>)\n' "$n"
@@ -284,8 +300,11 @@ cmd_status() {
   local title autonomy total
   title="$(plan_meta "$spec" title)"; autonomy="$(plan_meta "$spec" autonomy)"
   total="$(plan_phases "$spec" | awk 'END{print NR+0}')"
+  local history; history="$(plan_history describe "$id")"
+  [ -z "$history" ] || printf '%s\n' "$history"
   local sf; sf="$(state_file "$id")"
   if [ ! -f "$sf" ]; then
+    [ -z "$history" ] || return 0
     printf 'PLAN_STATUS id=%s status=(not yet walked) autonomy=%s phases=%s title=%s\n' "$id" "${autonomy:-off}" "$total" "${title:-?}"
     return 0
   fi
@@ -320,21 +339,46 @@ cmd_status() {
   esac
 }
 
+# plan_is_member ID "ID ID..." — exact membership of one participant id (agentchange S2d-2a).
+plan_is_member() {
+  local want="$1" one
+  case "$want" in ''|*[!a-z0-9-]*) return 1 ;; esac
+  for one in $2; do [ "$one" = "$want" ] && return 0; done
+  return 1
+}
+
+# Plan writes (init and every control verb) hold team.lock and check the change
+# gate; bound callers also prove their binding. Inherited locks are verified.
+plan_bound_writer() {
+  # Refusing an impossible control is read-only. Preserve the fresh-workspace
+  # contract without allocating state just to lock a plan that cannot exist.
+  case "${1:-}" in pause|resume|advance|abort)
+    [ -e "$COLLAB/state" ] || [ -L "$COLLAB/state" ] || die 'no active plan' ;;
+  esac
+  local helper="$SELF/../packaging/bound-exec.pl" rc=1
+  # Re-entry: lock the inherited descriptor and re-check the binding under it (never trust it as proof).
+  if [ -n "${MERCURY_TEAM_LOCK_FD:-}" ]; then perl "$helper" --enter "$COLLAB" "$MERCURY_TEAM_LOCK_FD" && rc=0 || rc=$?; fi
+  case "$rc" in 0) return 0 ;; 1) exec perl "$helper" "$COLLAB" -- "$BASH" "$SELF/mercury-plan" "$@" ;; *) exit 2 ;; esac
+}
+
 case "${1:-}" in
-  init)     shift; cmd_init "$@" ;;
+  init)     plan_bound_writer "$@"; shift; cmd_init "$@" ;;
   list)     shift; cmd_list "$@" ;;
   show)     shift; cmd_show "$@" ;;
   validate) shift; cmd_validate "$@" ;;
   status)   shift; cmd_status "$@" ;;
-  start)    shift; [ -n "${1:-}" ] || die "start requires a plan id"; assert_plan_id "$1"
+  history)  shift; plan_history history "$@" ;;
+  archive)  shift; exec perl "$SELF/../packaging/plan-archive.pl" "$COLLAB" "" "$@" ;;
+  start)    plan_bound_writer "$@"; shift; [ -n "${1:-}" ] || die "start requires a plan id"; assert_plan_id "$1"
             [ -f "$(plan_file "$1")" ] || die "no such plan: $(plan_file "$1")"
             # defense-in-depth: validate before arming; on failure re-run to stderr for the operator.
             cmd_validate "$1" >/dev/null 2>&1 || { cmd_validate "$1" >&2 || true; die "plan $1 is not valid; fix it before start"; }
-            delegate_live start "$1" ;;
-  pause)    shift; delegate_live pause ;;
-  resume)   shift; delegate_live resume ;;
-  advance)  shift; delegate_live advance "$@" ;;
-  abort)    shift; delegate_live abort "$@" ;;
+            plan_history assert-start "$@"
+            delegate_live start "$@" ;;
+  pause)    plan_bound_writer "$@"; shift; delegate_live pause ;;
+  resume)   plan_bound_writer "$@"; shift; delegate_live resume ;;
+  advance)  plan_bound_writer "$@"; shift; delegate_live advance "$@" ;;
+  abort)    plan_bound_writer "$@"; shift; delegate_live abort "$@" ;;
   ''|help|--help|-h) usage ;;
   *) usage >&2; exit 2 ;;
 esac

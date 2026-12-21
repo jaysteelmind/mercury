@@ -49,8 +49,10 @@ class WorkflowHardening(unittest.TestCase):
         (self.c/'HANDOFF.md').write_text(self.body)
         return self.rid()
     def rid(self):return hashlib.sha256((self.c/'HANDOFF.md').read_bytes()).hexdigest()
+    # Synthetic screens keep an inert key endpoint; real token/lock fencing is
+    # exercised by agent-change-input-integration.py, not these UI unit cases.
     def shell(self,body,extra=None):
-        return self.run_cmd('/bin/bash','-c','. "$1"; LIVE_SELF_DIR="$2"; HANDOFF_STABLE_SECONDS=0; '+body,
+        return self.run_cmd('/bin/bash','-c','. "$1"; LIVE_SELF_DIR="$2"; HANDOFF_STABLE_SECONDS=0; live_input_key() { local pane="$2"; shift 3; local action="$1"; shift; if [ "$action" = text ]; then tmux send-keys -t "$pane" -l "$1"; else tmux send-keys -t "$pane" "$@"; fi; }; '+body,
                             'test',str(self.functions),str(SRC/'bin'),extra=extra)
     def request(self):
         return self.good('review','--expect-request',self.rid(),'--artifact','notes/codex/checkpoint.md',actor='codex')
@@ -150,7 +152,7 @@ tmux() {
         for case in ['owned','edited','foreign-launch','foreign-pane','linked','dialog','untracked','locked']:
             with self.subTest(case=case):
                 record=self.live/'claude-wake-draft.json';record.unlink(missing_ok=True)
-                self.assertEqual(self.shell('remember_claude_wake %fake "$WAKE"',extra={'WAKE':wake}).returncode,0)
+                self.assertEqual(self.shell('remember_claude_wake %fake "$WAKE" "$(live_delivery_capture claude-code)"',extra={'WAKE':wake}).returncode,0)
                 screen='❯ '+wake+'\n───\n? for shortcuts\n'
                 if case=='edited': screen=screen.replace(wake,wake+' KEEP MY WORDS')
                 if case=='dialog': screen+='Allow this command? Yes / No\n'
@@ -191,7 +193,7 @@ tmux() {
  printf '%s\n' "$*" >> "$HOME/keys"
  if [ "${4:-}" = -l ] && [ "${5:-}" = 0 ]; then sed '/Bug report drafted:/d;/^1 to review/d' "$HOME/screen" > "$HOME/new-screen"; mv "$HOME/new-screen" "$HOME/screen"; fi
 }
-if dismiss_claude_feedback %fake "$OWNED"; then echo dismissed; else echo held; fi
+if dismiss_claude_feedback claude-code %fake "$OWNED" "$(live_delivery_capture claude-code)"; then echo dismissed; else echo held; fi
 ''',extra={'OWNED':'Mercury wake: read /owned.md' if case=='owned' else ''})
                 self.assertEqual(p.stdout.strip(),'dismissed' if want else 'held',p.stderr)
                 keys=(self.h/'keys').read_text()

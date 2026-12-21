@@ -19,6 +19,13 @@ my $json=JSON::PP->new->utf8->canonical;
 my $app=abs_path("$RealBin/..");
 my ($action,$collab,$id,@args)=@ARGV;
 sub fail {die "mercury shutdown: $_[0]\n"}
+# 2026-12-09 — protocol_version: 1: agentchange S2c. Agents reach the lifecycle only through begin and
+# acknowledge, and only as the exact current binding (MercuryRoster::assert_bound), checked under
+# team.lock (shared, taken before shutdown.lock and held through the write). Every other mutating action is
+# the launcher/panel/coordinator/Operator route and refuses a bound caller.
+if(($ENV{MERCURY_AGENT}//'') ne '' && ($action//'') =~ /^(start|start-documents|cancel|resume|deliver|prompt|force)$/) {
+ fail("$action is not available to a bound agent; agents use begin and acknowledge");
+}
 if(($action//'') =~ /^(start|start-documents)$/) {
  my $timeout=($action eq 'start-documents'?$ENV{MERCURY_DOCUMENTS_TIMEOUT}:undef)//$ENV{MERCURY_SHUTDOWN_TIMEOUT}//90;
  $timeout =~ /^\d+$/ && $timeout>=8 && $timeout<=3600 or fail('invalid checkpoint timeout');
@@ -67,6 +74,18 @@ sub validate_project {
   'mercury-shutdown',"$app/bin/mercury-resolve.sh",$collab,$id,$root);
  $ok or fail('invalid project record');
 }
+# The project's ACTIVE participants (left, right) from the canonical roster reader; empty when unreadable.
+sub roster_active {
+ my($ok,$raw)=command('perl',"$app/packaging/roster-ids.pl",$collab,'active');
+ return () unless $ok;my @ids=split ' ',$raw;return @ids==2?@ids:();
+}
+# roster_seats: {left=>{participant,incarnation},right=>{...}} from ONE canonical roster read; empty when unreadable.
+sub roster_seats {
+ my($ok,$raw)=command('perl',"$app/packaging/roster-ids.pl",$collab,'seats');return () unless $ok;
+ my %s;for(split /\n/,$raw){my($seat,$p,undef,$inc)=split ' ';$s{$seat}={participant=>$p,incarnation=>$inc} if defined($inc) && $inc =~ /\A\d+\z/ && $seat =~ /\A(?:left|right)\z/}
+ return keys(%s)==2?%s:();
+}
+sub roster_is_active {my($a)=@_;return 0 unless defined($a) && !ref($a);return scalar grep {$_ eq $a} roster_active()}
 # 2026-09-23 — protocol_version: 1: only the current lead owns the shutdown checkpoint.
 sub current_team {
  my($purpose)=@_;
@@ -74,14 +93,15 @@ sub current_team {
  my($ok,$raw)=command("$app/bin/mercury-team",'status');my $t=$ok?eval{$json->decode($raw)}:undef;
  ref($t) eq 'HASH' && ($t->{project_id}//'') eq $id && defined($t->{revision}) or fail('cannot verify the project lead');
  if(($t->{work_mode}//'dual') eq 'single') {
-  ($t->{active_agent}//'') =~ /^(codex|claude-code)$/ or fail('cannot verify the active single agent');
+  roster_is_active($t->{active_agent}) or fail('cannot verify the active single agent');
   return {%$t,lead=>$t->{active_agent}};
  }
  if(($t->{phase}//'') eq 'unassigned') {
   # This is an Operator-authorized save assignee, not a persistent team reassignment.
-  return {%$t,lead=>'claude-code'};
+  my($left)=roster_active();defined($left) or fail('cannot verify the project roster');
+  return {%$t,lead=>$left};
  }
- ($t->{phase}//'') eq 'formed' && ($t->{lead}//'') =~ /^(codex|claude-code)$/ or
+ ($t->{phase}//'') eq 'formed' && roster_is_active($t->{lead}) or
   fail('finish team selection before updating documents or exiting');
  return $t;
 }
@@ -97,8 +117,35 @@ sub lock_file {
  while(!flock($f,LOCK_EX|LOCK_NB)){time()<$end or fail('lifecycle operation already running');sleep .02}
  return $f;
 }
-sub load_state {my $raw=read_file($file);return {} unless defined $raw;my $s=eval{$json->decode($raw)};ref($s) eq 'HASH' && ($s->{project_id}//'') eq $id or fail('invalid shutdown state');return $s}
-sub save_state {write_file($file,$json->encode($_[0])."\n")}
+# 2026-12-09 — protocol_version: 1: agentchange S2d-2b. Requests are seat-keyed (schema 2):
+# seats.{left,right}.{participant,pane,pid,incarnation}, recorded at start from the team roster. A legacy request
+# (claude_pane/codex_pane/claude_pid/codex_pid, no schema) was always recorded for the default pair, so it is read
+# as left/right with the registry's default participants (never today's roster) and written canonically on the
+# next write; every other field (deadline, interrupts, acks, tokens) is kept verbatim. Both forms at once, or an
+# invalid seat record, are refused.
+my @SEATS=qw(left right);
+sub default_pair {
+ require "$app/packaging/agent-kinds.pl";
+ my($k)=MercuryAgentKinds::load_live("$app/bin/mercury-live");$k or fail('agent-kind registry unavailable');
+ return ($k->{claude}{participant},$k->{codex}{participant});
+}
+# validate_seats: explicit schema-2 invariants (the JSON number 2; exactly left/right; known fields; distinct
+# panes and participants). A seat may lack its participant only for the documented EXIT fallback (purpose
+# shutdown, both seats anonymous: an unreadable roster at start).
+require "$app/packaging/shutdown-model.pl";
+sub normalize_seats {
+ my($s)=@_;my $defaults;
+ $defaults=[default_pair()] if keys(%$s) && !exists($s->{seats}) && !exists($s->{schema});
+ return MercuryShutdownModel::normalize_seats($s,$defaults);
+}
+sub seat_of_agent {my($s,$a)=@_;for(@SEATS){return $_ if defined($a) && ($s->{seats}{$_}{participant}//'') eq $a}return undef}
+sub pane_of {my($s,$a)=@_;my $k=seat_of_agent($s,$a);return defined($k)?$s->{seats}{$k}{pane}:undef}
+sub pid_of {my($s,$a)=@_;my $k=seat_of_agent($s,$a);return defined($k)?$s->{seats}{$k}{pid}:undef}
+# Participants in the historical order (right seat first, as the former codex-first loops).
+sub seat_participants {my($s)=@_;return grep {defined} map {$s->{seats}{$_}{participant}} reverse @SEATS}
+sub seat_pids {my($s)=@_;return map {$s->{seats}{$_}{pid}} reverse @SEATS}
+sub load_state {my $raw=read_file($file);return {} unless defined $raw;my $s=eval{$json->decode($raw)};ref($s) eq 'HASH' && ($s->{project_id}//'') eq $id or fail('invalid shutdown state');return normalize_seats($s)}
+sub save_state {write_file($file,$json->encode(normalize_seats($_[0]))."\n")}
 sub process_table {
  my($ok,$raw)=command('ps','-eo','uid=,pid=,ppid=,lstart=,stat=,args=');$ok or fail('cannot inspect process identities');
  my %p;for(split /\n/,$raw){next unless /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d+)\s+(\S+)\s+(.*)$/;
@@ -122,12 +169,12 @@ sub inspect_session {
  }
  ($ok,$raw)=tm($s,'list-panes','-a','-F','#{session_id}|#{pane_id}|#{pane_pid}');$ok or fail('cannot inspect panes');
  my(%own,%foreign);for(split /\n/,$raw){my($sid,$pane,$pid)=split /\|/;($sid eq $s->{session_id}?$own{$pane}:$foreign{$pane})=$pid}
- $closing || ($own{$s->{codex_pane}} && $own{$s->{claude_pane}} && $s->{codex_pane} ne $s->{claude_pane}) or fail('agent pane binding changed');
+ $closing || ($own{$s->{seats}{left}{pane}} && $own{$s->{seats}{right}{pane}} && $s->{seats}{left}{pane} ne $s->{seats}{right}{pane}) or fail('agent pane binding changed');
  for(keys %own){$foreign{$_} and fail('session shares a window with another session')}
  if(!$closing) {
-  for my $pair ([codex_pid=>'codex_pane'],[claude_pid=>'claude_pane']) {
-   next unless $s->{$pair->[0]};
-   ($own{$s->{$pair->[1]}}//0)==$s->{$pair->[0]} or fail('agent process binding changed');
+  for my $seat(reverse @SEATS) {
+   my $e=$s->{seats}{$seat};next unless $e->{pid};
+   ($own{$e->{pane}}//0)==$e->{pid} or fail('agent process binding changed');
   }
  }
 
@@ -172,8 +219,8 @@ sub clock_now {clock_gettime(CLOCK_MONOTONIC)}
 sub budget {return defined($deadline) ? $deadline-clock_now() : 3600}
 sub bind_runtime {
  my($s)=@_;
- @ENV{qw(MERCURY_HOME MERCURY_COLLAB MERCURY_PROJECT_ID MERCURY_SESSION MERCURY_LAUNCH_ID MERCURY_LIVE_DIR MERCURY_CLAUDE_PANE MERCURY_CODEX_PANE TMUX)}=
- ($root,$collab,$id,$s->{session},$s->{launch_id},$live,$s->{claude_pane},$s->{codex_pane},"$s->{socket},0,0");
+ @ENV{qw(MERCURY_HOME MERCURY_COLLAB MERCURY_PROJECT_ID MERCURY_SESSION MERCURY_LAUNCH_ID MERCURY_LIVE_DIR MERCURY_LEFT_PANE MERCURY_RIGHT_PANE MERCURY_CLAUDE_PANE MERCURY_CODEX_PANE TMUX)}=
+ ($root,$collab,$id,$s->{session},$s->{launch_id},$live,$s->{seats}{left}{pane},$s->{seats}{right}{pane},$s->{seats}{left}{pane},$s->{seats}{right}{pane},"$s->{socket},0,0");
 }
 sub tree {
  my($p,$roots)=@_;my %set=map {$_=>1} @$roots;my $change=1;
@@ -225,8 +272,8 @@ sub recovery {
  # Capture the visible screen, including any unsent draft, without submitting or clearing it.
  # This is the user's explicit recovery save, not an audit replay or scrollback collection.
  if(!$s->{screens_saved}) {
-  for my $a(qw(codex claude-code)) {
-   my $pane=$a eq 'codex'?$s->{codex_pane}:$s->{claude_pane};my($ok,$raw)=tm($s,'capture-pane','-p','-t',$pane);
+  for my $seat(reverse @SEATS) {
+   my $a=$s->{seats}{$seat}{participant}//"$seat-seat";my($ok,$raw)=tm($s,'capture-pane','-p','-t',$s->{seats}{$seat}{pane});
    if($ok){write_file("$dir/$a-screen.txt",$raw)}
    else {push @items,"- $a visible screen: unavailable"}
   }
@@ -263,7 +310,7 @@ sub bounded_stop {
    if($name eq 'launch.claim/claim' && exists $p->{$f->{pid}//''}){fail('a launch still owns this runtime')}}
   $records{$name}=$raw;
  }
- my $agents=tree($p,[$s->{claude_pid},$s->{codex_pid}]);
+ my $agents=tree($p,[reverse seat_pids($s)]);
  $s->{control_processes}={map {$_=>$p->{$_}{token}} grep {exists($p->{$_}) && !$agents->{$_}} keys %$set};
  pause_trees($s,$roots);
  recovery($s,1); # Final bytes are saved only after all project work is quiescent.
@@ -292,7 +339,7 @@ sub bounded_stop {
 sub interrupt_updater {
  my($s)=@_;return unless $s->{lead};bind_runtime($s);inspect_session($s);
  my($ok,$probe)=command("$app/bin/mercury-live",'shutdown-probe',$s->{lead},'--leave-copy-mode');
- if($ok && $probe =~ /^busy\s*$/){tm($s,'send-keys','-t',$s->{lead} eq 'codex'?$s->{codex_pane}:$s->{claude_pane},'Escape')}
+ if($ok && $probe =~ /^busy\s*$/){my $pane=pane_of($s,$s->{lead});tm($s,'send-keys','-t',$pane,'Escape') if defined $pane}
 }
 sub finish_documents {
  my($s)=@_;inspect_session($s);
@@ -300,7 +347,7 @@ sub finish_documents {
  # A changed role cannot validate a stale agent's acknowledgement, but cannot strand paused work.
  if(!eval{inspect_team($s);1}){$s->{invalid_ack}=1;$s->{save_error}='Document updater assignment changed'}
  interrupt_updater($s) unless $s->{acks}{$s->{lead}//''} && !$s->{invalid_ack};
- pause_trees($s,[$s->{codex_pid},$s->{claude_pid}]);recovery($s,1);
+ pause_trees($s,[seat_pids($s)]);recovery($s,1);
  resume_paused($s);
  $s->{phase}=$s->{documentation} eq 'agent-reported'?'complete':'incomplete';
  $s->{message}=$s->{phase} eq 'complete'?'Agent reported project documents updated':'Recovery saved; document refresh pending';
@@ -319,25 +366,25 @@ sub bounded_worker {
   # The lifecycle lock is never held while waiting for a model.
   {my $lock=lock_file("$live/shutdown.lock");$s=current_request($request);$s->{phase} =~ /^(starting|saving)$/ or fail('exit cancelled');recovery($s,0)}
   if(!$s->{interrupted}) {
-   for my $agent(qw(codex claude-code)) {
+   for my $agent(seat_participants($s)) {
     my $lock=lock_file("$live/shutdown.lock");$s=current_request($request);$s->{phase} =~ /^(starting|saving)$/ or fail('exit cancelled');inspect_session($s);
     my($ok,$probe)=command("$app/bin/mercury-live",'shutdown-probe',$agent,'--leave-copy-mode');
-    if($ok && $probe =~ /^busy\s*$/){my $pane=$agent eq 'codex'?$s->{codex_pane}:$s->{claude_pane};tm($s,'send-keys','-t',$pane,'Escape');$s->{interrupts}{$agent}=time();save_state($s)}
+    if($ok && $probe =~ /^busy\s*$/){my $pane=pane_of($s,$agent);tm($s,'send-keys','-t',$pane,'Escape');$s->{interrupts}{$agent}=time();save_state($s)}
    }
    sleep .15 if budget()>.15;
    my $lock=lock_file("$live/shutdown.lock");$s=current_request($request);$s->{phase} =~ /^(starting|saving)$/ or fail('exit cancelled');
    # Reviewer never needs to respond. Freeze it and its tools immediately after interruption.
-   my @roots;for my $agent(qw(codex claude-code)){push @roots,$s->{$agent eq 'codex'?'codex_pid':'claude_pid'} if $agent ne ($s->{lead}//'')}
+   my @roots;for my $agent(seat_participants($s)){push @roots,pid_of($s,$agent) if $agent ne ($s->{lead}//'')}
    pause_trees($s,\@roots);
    my $p=process_table();
-   for my $pid($s->{codex_pid},$s->{claude_pid}){if(exists($p->{$pid}) && $p->{$pid}{args} !~ m{(?:^|/)(?:ba|z|da|k)?sh -c }){$s->{skip_agent}=1;$s->{save_error}='Agent has no pausable launcher wrapper; using recovery'}}
+   for my $pid(seat_pids($s)){if(exists($p->{$pid}) && $p->{$pid}{args} !~ m{(?:^|/)(?:ba|z|da|k)?sh -c }){$s->{skip_agent}=1;$s->{save_error}='Agent has no pausable launcher wrapper; using recovery'}}
    if($s->{lead}) {
     my $until=clock_now()+2;$until=$s->{save_until_mono} if $until>$s->{save_until_mono};
     my($ok,$probe);
     do {($ok,$probe)=limited_command($until,"$app/bin/mercury-live",'shutdown-probe',$s->{lead},'--leave-copy-mode');sleep .05 if $ok && $probe =~ /^busy\s*$/ && clock_now()<$until}
      while(!documents($s) && $ok && $probe =~ /^busy\s*$/ && clock_now()<$until);
     if(!$ok || ($probe !~ /^ready\s*$/ && !(documents($s) && $probe =~ /^busy\s*$/))) {
-     pause_trees($s,[$s->{$s->{lead} eq 'codex'?'codex_pid':'claude_pid'}]);
+     pause_trees($s,[pid_of($s,$s->{lead})]);
      $s->{save_error}='Updater could not become idle after interruption';$s->{skip_agent}=1;
     }
    }
@@ -412,14 +459,24 @@ if($action eq 'start' || $action eq 'start-documents') {
  my($session,$cp,$dp,$given_live,$launch)=@args;
  $given_live eq $live && $cp =~ /^%\d+$/ && $dp =~ /^%\d+$/ && $launch =~ /^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/ or fail('invalid runtime binding');
  my($socket)=($ENV{TMUX}//'') =~ /\A(.+),\d+,\d+\z/;defined($socket)&&$socket =~ m{\A/} or fail('missing tmux server binding');
- my $s={protocol_version=>1,purpose=>$purpose,project_id=>$id,collab=>$collab,app=>$app,session=>$session,claude_pane=>$cp,codex_pane=>$dp,launch_id=>$launch,socket=>$socket};
+ # Seats are the project roster's ACTIVE participants (left, right); the two pane arguments are the left and
+ # right panes. The request keeps these participants for its whole life (never re-read from the roster).
+ # An unreadable roster never blocks a safe EXIT: its seats are recorded without participants (no per-agent
+ # probes or prompts; recovery, pausing and teardown still bind the panes). A document save needs the roster.
+ # Participant and incarnation of each seat come from one canonical roster read (the launch occupant).
+ my %ro=roster_seats();
+ %ro || $purpose eq 'shutdown' or fail('cannot verify the project roster');
+ my %seat=(left=>{pane=>$cp},right=>{pane=>$dp});
+ if(%ro){for my $k(@SEATS){$seat{$k}{participant}=$ro{$k}{participant};$seat{$k}{incarnation}=0+$ro{$k}{incarnation}}}
+ my $s={protocol_version=>1,schema=>2,purpose=>$purpose,project_id=>$id,collab=>$collab,app=>$app,session=>$session,launch_id=>$launch,socket=>$socket,
+  seats=>\%seat};
  my $team=eval{current_team($purpose)};if(!$team){fail($@) if $purpose eq 'documents';$s->{save_error}='Team unavailable; documentation refresh pending'}
  @{$s}{qw(lead team_revision team_phase work_mode)}=@{$team}{qw(lead revision phase work_mode)} if $team;
  my($ok,$raw)=tm($s,'list-sessions','-F','#{session_id}|#{session_created}|#{session_name}');
  my($found)=grep {/\A\$\d+\|\d+\|\Q$session\E\z/} split /\n/,$raw;
  $ok && defined($found) or fail('session unavailable');@{$s}{qw(session_id session_created)}=split /\|/,$found;
  my $roots=inspect_session($s);$s->{pane_roots}=$roots;
- for my $pair ([claude_pid=>$cp],[codex_pid=>$dp]){my($ok,$pid)=tm($s,'display-message','-p','-t',$pair->[1],'#{pane_pid}');$pid =~ s/\s+$//;$ok && $pid =~ /^\d+$/ or fail('cannot bind agent process');$s->{$pair->[0]}=$pid}
+ for my $seat(@SEATS){my $e=$s->{seats}{$seat};my($ok,$pid)=tm($s,'display-message','-p','-t',$e->{pane},'#{pane_pid}');$pid =~ s/\s+$//;$ok && $pid =~ /^\d+$/ or fail('cannot bind agent process');$e->{pid}=$pid}
  my $lock=lock_file("$live/shutdown.lock");my $old=load_state();
  if(is_active($old)){
   if($purpose eq 'shutdown' && documents($old)){eval{interrupt_updater($old)};resume_paused($old);$old->{phase}='cancelled';save_state($old);eval{archive_outcome($old)}}
@@ -432,18 +489,41 @@ if($action eq 'start' || $action eq 'start-documents') {
 @args>=1 or fail('request id required');my $request=shift @args;
 if($action eq 'status'){my $s=current_request($request);print $json->encode($s)."\n";exit 0}
 if($action eq 'prompt'){
- my($agent)=@args;$agent && $agent =~ /^(codex|claude-code)$/ or fail('invalid agent');
+ my($agent)=@args;defined(seat_of_agent(current_request($request),$agent)) or fail('invalid agent');
  my $s=current_request($request);$deadline=$s->{save_until_mono} if bounded($s);$s->{phase} =~ /^(starting|saving)$/&&!$s->{interrupt_pending}&&save_active($s) or fail('request is not active');inspect_session($s);inspect_team($s);save_active($s) or fail('save window expired');print prompt($s,$agent)."\n";exit 0;
+}
+my $team_lock;
+if($action =~ /^(begin|acknowledge)$/ && ($ENV{MERCURY_AGENT}//'') ne '') {
+ require "$app/packaging/roster.pl";
+ safe_path("$collab/state/team.lock");
+ sysopen($team_lock,"$collab/state/team.lock",O_CREAT|O_RDWR|O_NOFOLLOW,0600) or fail('cannot open team lock');
+ my @tst=stat($team_lock);S_ISREG($tst[2])&&$tst[4]==$< or fail('unsafe team lock');
+ # Bounded like the lifecycle lock (never beyond the request's remaining save budget): a holder that never
+ # releases yields a refusal, not a hang. The request and its deadline are re-read under the final locks.
+ my $pre=eval{current_request($request)};$deadline=$pre->{save_until_mono} if $pre && bounded($pre);
+ my $tend=time()+(budget()<5?budget():5);
+ while(!flock($team_lock,LOCK_SH|LOCK_NB)){time()<$tend or fail('team state is busy; retry the lifecycle step');sleep .02}
+ my ($kinds,$kerr)=MercuryRoster::kinds($app);$kinds or fail("agent-kind registry: $kerr");
+ my ($roster,$wl);
+ if(defined(my $raw=read_file("$collab/state/team.json"))){
+  my $ts=eval{$json->decode($raw)};ref($ts) eq 'HASH' or fail('invalid team state');
+  if(exists $ts->{roster}){my $e=MercuryRoster::validate($ts->{roster},$kinds);!defined($e) or fail("invalid team roster: $e");$roster=$ts->{roster}}
+ }
+ $roster//=MercuryRoster::default_roster($kinds);
+ if(defined(my $raw=read_file("$collab/state/workflow.json"))){my $w=eval{$json->decode($raw)};ref($w) eq 'HASH' or fail('invalid workflow state');$wl=$w->{launch}}
+ my($ok,$why)=MercuryRoster::assert_bound($roster,{actor=>$ENV{MERCURY_AGENT},seat=>$ENV{MERCURY_SEAT},incarnation=>$ENV{MERCURY_INCARNATION},
+  launch=>$ENV{MERCURY_LAUNCH_ID},workflow_launch=>$wl});
+ $ok or fail("binding refused ($why); this agent is not the current occupant of its seat");
 }
 my $lock=lock_file("$live/shutdown.lock");my $s=current_request($request);
 $deadline=$s->{save_until_mono} if bounded($s) && $action =~ /^(begin|acknowledge|deliver)$/;
 # Serialize terminal submission with cancel/force so an old in-flight wake cannot follow the Esc.
 if($action eq 'deliver') {
- my($agent)=@args;defined($agent) && $agent =~ /^(codex|claude-code)$/ or fail('invalid agent');
+ my($agent)=@args;defined(seat_of_agent($s,$agent)) or fail('invalid agent');
  $s->{phase} =~ /^(starting|saving)$/ && !$s->{interrupt_pending} && save_active($s) or fail('request is not active');
  inspect_session($s);save_active($s) or fail('save window expired');fcntl($lock,F_SETFD,0) or fail('cannot retain delivery lock');
- @ENV{qw(MERCURY_HOME MERCURY_COLLAB MERCURY_PROJECT_ID MERCURY_SESSION MERCURY_LAUNCH_ID MERCURY_LIVE_DIR MERCURY_CLAUDE_PANE MERCURY_CODEX_PANE TMUX)}=
-  ($root,$collab,$id,$s->{session},$s->{launch_id},$live,$s->{claude_pane},$s->{codex_pane},"$s->{socket},0,0");
+ @ENV{qw(MERCURY_HOME MERCURY_COLLAB MERCURY_PROJECT_ID MERCURY_SESSION MERCURY_LAUNCH_ID MERCURY_LIVE_DIR MERCURY_LEFT_PANE MERCURY_RIGHT_PANE MERCURY_CLAUDE_PANE MERCURY_CODEX_PANE TMUX)}=
+  ($root,$collab,$id,$s->{session},$s->{launch_id},$live,$s->{seats}{left}{pane},$s->{seats}{right}{pane},$s->{seats}{left}{pane},$s->{seats}{right}{pane},"$s->{socket},0,0");
  exec "$app/bin/mercury-live",'shutdown-notify',$request,$agent or fail('cannot deliver save request');
 }
 if($action eq 'resume') {
@@ -472,7 +552,7 @@ if($action eq 'begin') {
  print "lead received request; saving documentation\n";exit 0;
 }
 if($action eq 'acknowledge'){
- my($agent,$path)=@args;defined($path)&&$agent =~ /^(codex|claude-code)$/ && ($ENV{MERCURY_AGENT}//'') eq $agent && ($ENV{MERCURY_LAUNCH_ID}//'') eq $s->{launch_id} or fail('agent acknowledgement binding mismatch');
+ my($agent,$path)=@args;defined($path)&&defined(seat_of_agent($s,$agent)) && ($ENV{MERCURY_AGENT}//'') eq $agent && ($ENV{MERCURY_LAUNCH_ID}//'') eq $s->{launch_id} or fail('agent acknowledgement binding mismatch');
  $s->{phase} eq 'saving'&&save_active($s) or fail('request is not saving');inspect_session($s);inspect_team($s);
  $agent eq $s->{lead} or fail('only the current lead may acknowledge saved documentation');
  my $raw=checkpoint_bytes($s,$agent,$path);save_active($s) or fail('save window expired');$s->{acks}{$agent}={path=>$path,sha256=>sha256_hex($raw),saved_at=>time()};save_state($s);print "checkpoint saved\n";exit 0;

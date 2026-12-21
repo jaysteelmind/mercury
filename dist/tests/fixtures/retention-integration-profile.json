@@ -1,0 +1,275 @@
+{
+  "status": "disconnected joined fixture only; no production authority",
+  "normal_entry_unchanged": true,
+  "normal_qualified_set": [],
+  "source_count": 473,
+  "startup_record_bytes": 256,
+  "startup_packet_bytes": 320,
+  "job_envelope_bytes": 384,
+  "job_packet_bytes": 448,
+  "control_buffer_bytes": 449,
+  "ancillary_buffer_bytes": 80,
+  "max_installed_rights": 16,
+  "calls_per_phase": 32,
+  "startup_cap_ns": 1000000000,
+  "experiment_cleanup_cap_ns": 10000000000,
+  "harness_watchdog_ns": 12000000000,
+  "jobs": 2,
+  "max_active_jobs": 1,
+  "overlapping_jobs": false,
+  "owner_fork_attempts": 1,
+  "owner_entry": [
+    3,
+    4
+  ],
+  "startup_fork_roles": [
+    "B_EXEC",
+    "B_IMAGE",
+    "O_CTL",
+    "B_CTL"
+  ],
+  "startup_preexec": [
+    0,
+    3,
+    4
+  ],
+  "broker_entry": [
+    3,
+    4
+  ],
+  "broker_steady": [
+    "B_CTL",
+    "B_IMAGE"
+  ],
+  "job_fork_roles": [
+    "B_CTL",
+    "B_IMAGE",
+    "O_j",
+    "C_j"
+  ],
+  "job_preexec": [
+    0,
+    3,
+    4,
+    5,
+    6
+  ],
+  "client_entry": [
+    3,
+    4,
+    5,
+    6
+  ],
+  "directory_acquired_after": "matching READY and parent copy barrier",
+  "directory_bootstrap": "single owned open of disposable cwd; fixture origin oracle",
+  "subsequent_leaf_lookup": "openat owned directory fd, fixed leaf, no AT_FDCWD",
+  "job_start_before": "any per-job keeper/worker/channel/pipe/input/SPAWN allocation",
+  "job_end": "min(enclosing_end, requested_end, saturating(original_start+1000000000))",
+  "enclosing_end_max": "original startup cleanup_end",
+  "cleanup_renews_action": false,
+  "owner_worker_pid_lookup": false,
+  "owner_worker_wait": false,
+  "owner_worker_signal_nonzero": false,
+  "worker_exit_observer": "received pidfd poll, no Python liveness decision",
+  "child_reaper": "broker only; outer fixture recovery separate",
+  "sigchld_precondition": "native query refuses nondefault handler or SA_NOCLDWAIT; single thread/no other reaper",
+  "normal_collect_after": "pidfd exit readiness",
+  "failed_collect": "exact original envelope under unchanged cleanup horizon",
+  "observations_durable": false,
+  "production_authority": false,
+  "families": [
+    {
+      "name": "startup",
+      "magic": "MRSB0001",
+      "bytes": 320,
+      "kinds": [
+        1,
+        2,
+        3
+      ],
+      "rights": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "job",
+      "magic": "MRTL0001",
+      "bytes": 448,
+      "kinds": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "legacy_kinds_unchanged": true
+    }
+  ],
+  "child_handle": {
+    "value": 11,
+    "name": "CHILD_HANDLE",
+    "direction": "broker->owner",
+    "rights": 1,
+    "handle": "pidfd for own unreaped child",
+    "outcome": 0,
+    "child_pid": "positive and equals OFFER",
+    "wait_status": 0,
+    "exact_effects": 31,
+    "observed": "original job interval",
+    "reserved_zero": true,
+    "legacy_receiver_accepts": false,
+    "bootstrap_receiver_accepts": false
+  },
+  "broker_order": [
+    "fork",
+    "pidfd_open_own_unreaped_child",
+    "close_C_j",
+    "OFFER",
+    "CHILD_HANDLE",
+    "close_O_j_and_pidfd_independently",
+    "exact_two_inventory",
+    "CLOSED"
+  ],
+  "attachment_barriers": [
+    "OFFER",
+    "CHILD_HANDLE",
+    "CLOSED",
+    "SCRUBBED"
+  ],
+  "owner_retained": [
+    "directory",
+    "private_keeper",
+    "validation_server",
+    "lifetime_reader",
+    "received_pidfd"
+  ],
+  "attachments": [
+    "input",
+    "validation_client",
+    "worker_SH",
+    "lifetime_writer"
+  ],
+  "receive_phases": [
+    {
+      "receiver": "owner",
+      "phase": "startup",
+      "allowed": [
+        "READY",
+        "failure_REPORT"
+      ],
+      "rights": [
+        0,
+        0
+      ]
+    },
+    {
+      "receiver": "broker",
+      "phase": "idle",
+      "allowed": [
+        "next_SPAWN",
+        "STOP"
+      ],
+      "rights": [
+        0,
+        0
+      ]
+    },
+    {
+      "receiver": "broker",
+      "phase": "occupied",
+      "allowed": [
+        "exact_COLLECT"
+      ],
+      "rights": [
+        0
+      ]
+    },
+    {
+      "receiver": "owner",
+      "phase": "receipts",
+      "allowed": [
+        "OFFER",
+        "CHILD_HANDLE",
+        "CLOSED",
+        "exact_REFUSED"
+      ],
+      "rights": [
+        1,
+        1,
+        0,
+        0
+      ]
+    },
+    {
+      "receiver": "owner",
+      "phase": "collecting",
+      "allowed": [
+        "exact_TERMINAL",
+        "account_prior_exact_receipts"
+      ],
+      "rights": [
+        0,
+        "original typed counts"
+      ]
+    },
+    {
+      "receiver": "owner",
+      "phase": "stopping",
+      "allowed": [
+        "REPORT"
+      ],
+      "rights": [
+        0
+      ]
+    }
+  ],
+  "validation_peer": {
+    "request_bytes": 256,
+    "require_request_eof": true,
+    "require_exact_retained_request": true,
+    "require_fixture_registration": true,
+    "ancillary_rights": 0,
+    "reply_bytes": 256,
+    "reply_eof": true,
+    "decision_durable": false
+  },
+  "stop_order": [
+    "no_occupied_job",
+    "STOP",
+    "check_duplicate_command",
+    "REPORT",
+    "broker_exit",
+    "owner_actual_collection",
+    "terminal_tail_EOF",
+    "final_original_cleanup_clock"
+  ],
+  "remaining_oracles": [
+    "pristine origin",
+    "selected approved images",
+    "public identities",
+    "correct proc view",
+    "exclusive descriptor table",
+    "startup funding",
+    "fixture registration",
+    "disposable directory origin"
+  ],
+  "pidfd_shape_check": "PIDFS fstatfs plus signal-zero at receipt before COLLECT; not identity",
+  "pidfd_foreign_handle": "capability-origin negative control, not guaranteed parser refusal",
+  "private_keepers_retained": "both through experiment final reconciliation",
+  "job_start_min": "startup READY observation; then preceding successful TERMINAL observation",
+  "next_job_requires": "previous TERMINAL and owner final observation successful before original job end",
+  "broker_death_active_job": "unresolved; outer orphan recovery never native success",
+  "baseline_source_count": 465,
+  "joined_observation_bytes": 576,
+  "job_observation_bytes": 256,
+  "observations_lifetime_eof": "actual nonblocking read after TERMINAL; separately traced, never replaces collection",
+  "kernel_requirement": "PIDFS for received pidfd; unsupported facilities refuse without fallback"
+}

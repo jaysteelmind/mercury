@@ -18,15 +18,16 @@ with tempfile.TemporaryDirectory(prefix='mercury-inject-') as temp:
  def script(name,body):
   p=tools/name;p.write_text(body);p.chmod(0o755);return str(p)
  tmux=shutil.which('tmux');assert tmux
- script('tmux','#!/bin/sh\nif [ "$1" = respawn-pane ] && [ "${TEST_FAIL_RESPAWN:-0}" = 1 ]; then exit 1; fi\nexec '+shlex.quote(tmux)+' -S '+shlex.quote(str(sock))+' -f '+shlex.quote(str(config))+' "$@"\n')
+ script('tmux','#!/bin/sh\nif [ "$1" = respawn-pane ] && [ "${TEST_FAIL_RESPAWN:-0}" = 1 ]; then exit 1; fi\nif [ "$1" = set-option ] && [ "${5:-}" = remain-on-exit ] && [ "${TEST_FAIL_RETAIN:-0}" = 1 ]; then exit 1; fi\nexec '+shlex.quote(tmux)+' -S '+shlex.quote(str(sock))+' -f '+shlex.quote(str(config))+' "$@"\n')
  agent=script('agent','''#!/usr/bin/env python3
 import json,os,signal,subprocess,sys,time
 from pathlib import Path
 signal.signal(signal.SIGINT,signal.SIG_DFL)
 p=Path(os.environ['HOME'])/(os.environ['MERCURY_AGENT']+'.json')
-p.write_text(json.dumps(dict(argv=sys.argv[1:],cwd=os.getcwd(),collab=os.environ['MERCURY_COLLAB'],path=os.environ['PATH'],dependency=subprocess.check_output(['launch-only-dep'],text=True).strip())))
+p.write_text(json.dumps(dict(pid=os.getpid(),argv=sys.argv[1:],cwd=os.getcwd(),collab=os.environ['MERCURY_COLLAB'],path=os.environ['PATH'],dependency=subprocess.check_output(['launch-only-dep'],text=True).strip())))
 print('AGENT STARTED '+os.environ['MERCURY_AGENT'],flush=True)
-time.sleep(600)
+while not (Path(os.environ['HOME'])/(os.environ['MERCURY_AGENT']+'.exit')).exists():time.sleep(.02)
+sys.exit(17)
 ''')
  script('launch-only-dep','#!/bin/sh\necho client-path-found\n')
  live=script('live','#!/bin/sh\necho COORDINATOR_STARTED\nexec sleep 600\n')
@@ -108,18 +109,67 @@ time.sleep(600)
     check('launcher PATH reaches agent '+role+'/'+name,data['dependency']=='client-path-found',data)
    check('unrelated tmux session and server PATH preserved '+role,run(str(tools/'tmux'),'has-session','-t','=unrelated').returncode==0 and tx('show-environment','-g','PATH').strip()=='PATH=/usr/bin:/bin')
    pane=next(line.split()[0] for line in panes.splitlines() if line.endswith(' codex'))
-   tx('send-keys','-t',pane,'C-c')
-   end=time.monotonic()+8
-   while time.monotonic()<end:
-    current=tx('display-message','-p','-t',pane,'#{pane_current_command}')
-    if current.strip()==Path(shell).name:break
+   provider_pid=json.loads((h/'codex.json').read_text())['pid']
+   pane_pid=int(tx('display-message','-p','-t',pane,'#{pane_pid}').strip())
+   check('pane process is the provider lifetime '+role,pane_pid==provider_pid,dict(pane=pane_pid,provider=provider_pid))
+   # Exercise commands queued on the real server across provider exit. The
+   # after-admission variant deliberately installs a disqualifying hook as a
+   # fault injection; ordinary transport must never qualify this configuration.
+   fields=tx('display-message','-p','-t',pane,'#{pid}|#{session_id}|#{session_created}|#{window_id}').strip().split('|')
+   start=lambda pid:Path('/proc',str(pid),'stat').read_text().rsplit(')',1)[1].split()[19]
+   scope=dict(project_id='fixture',launch_id='l-private',seat='right',socket=dict(path=str(sock),device=sock.stat().st_dev,inode=sock.stat().st_ino),server=dict(pid=int(fields[0]),start=start(int(fields[0]))),session=fields[1],created=int(fields[2]),window=fields[3],pane=pane,process=dict(pid=pane_pid,start=start(pane_pid)))
+   marker=h/('late-shell-'+role)
+   intent=dict(epoch=0,nonce='a'*32,action='text',values=['touch '+shlex.quote(str(marker))])
+   driver='use JSON::PP;my $j=JSON::PP->new->utf8;my $a=$j->decode(do{local $/;<STDIN>});require "$ARGV[0]/packaging/input-transport.pl";print $j->encode({option=>MercuryInput::option_name($a->{scope}),prepare=>MercuryInput::prepare($a->{scope},$a->{intent}),consume=>MercuryInput::consume($a->{scope},$a->{intent},"b"x32)});'
+   compiled=subprocess.run(['perl','-e',driver,str(src)],input=json.dumps(dict(scope=scope,intent=intent)),env=env,capture_output=True,text=True,timeout=5)
+   assert compiled.returncode==0,compiled.stderr
+   transport=json.loads(compiled.stdout);option=transport['option'];channel='provider-exit'
+   tx('set-option','-t',fields[1],option,'0:idle:-');tx(*transport['prepare']['argv'])
+   if role=='claude-code':
+    hook=shlex.join(['if-shell','-F','-t',pane,'#{==:#{'+option+'},0:admitted:'+'a'*32+'}',shlex.join(['wait-for',channel]),''])
+    tx('set-hook','-g','after-set-option',hook)
+    queued=transport['consume']['argv']
+   else:queued=['display-message','-p','READY',';','wait-for',channel,';',*transport['consume']['argv']]
+   pending=subprocess.Popen([str(tools/'tmux'),*queued,';','send-keys','-t',pane,'C-m'],env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+   pending.stdin.write(transport['consume']['stdin_bytes']);pending.stdin.close();pending.stdin=None
+   try:
+    if role=='claude-code':
+     end=time.monotonic()+3
+     while time.monotonic()<end and tx('show-options','-qv','-t',fields[1],option).strip()!='0:admitted:'+'a'*32:time.sleep(.01)
+     check('transport held after admission',tx('show-options','-qv','-t',fields[1],option).strip()=='0:admitted:'+'a'*32)
+    else:assert select.select([pending.stdout],[],[],3)[0] and pending.stdout.readline().strip()=='READY'
+    if role=='competition':(h/'codex.exit').touch()
+    else:tx('send-keys','-t',pane,'C-c')
+    end=time.monotonic()+8
+    while time.monotonic()<end:
+     state=tx('display-message','-p','-t',pane,'#{pane_dead}|#{pane_current_command}').strip()
+     if state.startswith('1|') or state.split('|')[-1]==Path(shell).name:break
+     time.sleep(.05)
+    if role=='claude-code':tx('set-hook','-gu','after-set-option')
+    tx('wait-for','-S',channel);out,err=pending.communicate(timeout=5)
     time.sleep(.1)
-   check('signal-terminated agent returns to an interactive shell '+role,current.strip()==Path(shell).name,current)
+    check('exited provider retains a dead pane '+role,state.startswith('1|'),state)
+    check('queued input cannot reach a fallback shell '+role,not marker.exists(),out+err)
+    if role!='claude-code':check('queued input refuses before admission '+role,'REFUSED' in out,out+err)
+   finally:
+    if pending.poll() is None:pending.kill();pending.communicate()
+   # Dead panes preserve the existing layout and output for diagnosis.
+   retained=tx('capture-pane','-p','-S','-','-t',pane)
+   check('provider exit preserves pane output '+role,'AGENT STARTED codex' in retained,retained)
+   if role=='competition':check('provider nonzero exit is retained',tx('display-message','-p','-t',pane,'#{pane_dead_status}').strip()=='17')
+   live_pane=next(line.split()[0] for line in panes.splitlines() if line.endswith(' mercury-live'))
+   tx('send-keys','-t',live_pane,'C-c');end=time.monotonic()+8
+   while time.monotonic()<end:
+    current=tx('display-message','-p','-t',live_pane,'#{pane_current_command}').strip()
+    if current==Path(shell).name:break
+    time.sleep(.05)
+   check('management pane keeps its interactive shell '+role,current==Path(shell).name,current)
    stop_server()
   tx('new-session','-d','-s','unrelated','sleep 600')
-  p=subprocess.run([str(src/'bin/mercury'),'--select','2','--session','inject-failed'],env={**env,'TEST_FAIL_RESPAWN':'1'},capture_output=True,text=True,timeout=20)
-  check('failed process start reports failure',p.returncode!=0,p.stdout+p.stderr)
-  check('failed process start removes only owned partial session',run(str(tools/'tmux'),'has-session','-t','=inject-failed').returncode!=0 and run(str(tools/'tmux'),'has-session','-t','=unrelated').returncode==0,p.stdout+p.stderr)
-  check('failed process start releases runtime session record',not (h/'.mercury/projects/mercury/state/live/session').exists())
+  for failure in ['TEST_FAIL_RESPAWN','TEST_FAIL_RETAIN']:
+   p=subprocess.run([str(src/'bin/mercury'),'--select','2','--session','inject-failed'],env={**env,failure:'1'},capture_output=True,text=True,timeout=20)
+   check('failed process start reports failure '+failure,p.returncode!=0,p.stdout+p.stderr)
+   check('failed process start removes only owned partial session '+failure,run(str(tools/'tmux'),'has-session','-t','=inject-failed').returncode!=0 and run(str(tools/'tmux'),'has-session','-t','=unrelated').returncode==0,p.stdout+p.stderr)
+   check('failed process start releases runtime session record '+failure,not (h/'.mercury/projects/mercury/state/live/session').exists())
  finally:run(tmux,'-S',str(sock),'kill-server')
 print(f'{passed} passed, 0 failed')

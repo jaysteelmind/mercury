@@ -97,7 +97,15 @@ with tempfile.TemporaryDirectory(prefix='mercury-workflow-launch-') as td:
         old={a:len(inputs(a)) for a in agent_env}
         rev=json.loads(must(str(src/'bin/mercury-team'),'status',extra=binding))['revision']
         must(str(src/'bin/mercury-team'),'set','claude-code','--expect-revision',str(rev),'--operator-request','Claude leads now.',extra=binding)
-        check('missed role acknowledgement retries beyond the old dispatch cap',wait(lambda:len(inputs('codex'))>=old['codex']+4,18))
+        # Require four deliveries to exceed the old cap. A real coordinator poll
+        # includes command/terminal work; four polls can exceed 18 seconds even
+        # with a one-second retry setting. This is a bounded test wait, not a
+        # production latency assertion or a change to the retry/admission limits.
+        retry_started=time.monotonic()
+        retried=wait(lambda:len(inputs('codex'))>=old['codex']+4,30)
+        retry_detail=dict(deliveries=len(inputs('codex'))-old['codex'],elapsed=round(time.monotonic()-retry_started,3))
+        print('role-retry observation: '+json.dumps(retry_detail),flush=True)
+        check('missed role acknowledgement retries beyond the old dispatch cap',retried,retry_detail)
         (h/'codex/accept-role').touch()
         check('acknowledging changed roles restores active workflow',wait(lambda:json.loads(wf('codex','status'))['phase']=='active'))
         # Re-acknowledgement must bind to the new assignment epoch.

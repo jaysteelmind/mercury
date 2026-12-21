@@ -103,6 +103,7 @@ class UpdaterIntegration(unittest.TestCase):
         UpdateProgress.setUp(self)
         self.candidate=self.w/'candidate';(self.candidate/'bin').mkdir(parents=True)
         (self.candidate/'packaging').mkdir();(self.candidate/'packaging/manifest.tsv').write_text('fixture\n')
+        shutil.copy2(SOURCE/'packaging/project-record.pl',self.candidate/'packaging/project-record.pl')
         for tool in ['mercury-update','mercury-update-session','mercury-resolve.sh','mercury-install-state.sh']:
             shutil.copy2(SOURCE/'bin'/tool,self.candidate/'bin'/tool)
         self.old=self.root/'versions/old';self.old.mkdir(parents=True);(self.root/'current').symlink_to(self.old)

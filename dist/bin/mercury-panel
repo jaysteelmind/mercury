@@ -183,7 +183,7 @@ sub render {
  }
  $edge->($unicode?'╭':'+',$unicode?'╮':'+',\@head,'documents');
  # Merge semantic fields only when both fit; narrow panes get separate rows.
- my $joined=sub{return [@{$_[0]},piece('   '),@{$_[1]}]};
+ my $joined=sub{return [@{$_[0]||[]},piece('   '),@{$_[1]||[]}]};
  my $paired=sub{my $p=$joined->(@_);return cellwidth(plain($p))<=$limit?($p):@_};
  my @repo_parts=(piece('REPO ','muted'),piece($repo));
  my $git_suffix=($git->{branch}?'   '.$git->{branch}:'').'   '.$dot.' '.$git->{label};
@@ -193,20 +193,27 @@ sub render {
  my $stage_parts=[piece("$dot $label",$tone->('cyan')),piece('  NEXT ','muted'),piece($next)];
  my $d=$s->{delivery}||{label=>'NOT RECORDED',tone=>'muted'};
  my @workflow=$paired->($stage_parts,[piece('HANDOFF ','muted'),piece("$arrow ".$d->{label},$tone->($d->{tone}))]);
- my (@agent_parts,@unmarked_agent_parts);
- for my $a (qw(codex claude-code)) {
+ my (@agent_parts,@capability_agent_parts,@unmarked_agent_parts);
+ # agentchange S2d-2b: one row per roster seat (right first, as before), named by panel-state.
+ for my $seat (@{$s->{seats}||[]}) {
+  my $a=$seat->{participant} ne '' ? $seat->{participant} : $seat->{seat};
   my $health=$agents->{$a}||{label=>'NOT OBSERVED',tone=>'muted'};
-  push @agent_parts,[piece("$dot ",$tone->($health->{tone})),piece($a eq 'codex'?'CODEX ':'CLAUDE '),piece(($roles->{$a}//'UNASSIGNED').' ','muted'),piece($health->{label},$tone->($health->{tone}))];
-  push @unmarked_agent_parts,[@{$agent_parts[-1]}];
+  my @base=(piece("$dot ",$tone->($health->{tone})),piece(uc($seat->{name}//$a).' '),piece(($roles->{$a}//'UNASSIGNED').' ','muted'),piece($health->{label},$tone->($health->{tone})));
+  push @unmarked_agent_parts,[@base];
+  # agentchange S3c-2: no transcript reader for this seat's kind (e.g. antigravity) - say so instead of nothing.
+  # r2 (codex.s3c2-r1 F1): a capability, shown alongside a coordinator Handoff marker, never replaced by it.
+  my @cap=(($seat->{indicator}//'') eq 'unsupported') ? (piece(' INDICATOR UNSUPPORTED','muted')) : ();
+  push @capability_agent_parts,[@base,@cap];
   my $input=$s->{last_input}||{};
-  push @{$agent_parts[-1]},piece(' '.$input->{kind},$tone->('cyan'))
-    if ($input->{agent}//'') eq $a && ($input->{kind}//'') =~ /\A(?:Prompt|Handoff)\z/;
+  my @in=(($input->{agent}//'') eq $a && ($input->{kind}//'') =~ /\A(?:Prompt|Handoff)\z/) ? (piece(' '.$input->{kind},$tone->('cyan'))) : ();
+  push @agent_parts,[@base,@in,@cap];
  }
- my @team=$paired->(@agent_parts);
- # The optional input suffix must not add a row and evict agent health from
- # the eight-line layout. Keep the original paired row when space is tight.
+ # Optional suffixes must not add a row and evict agent health from the eight-line layout. The fullest layout that
+ # keeps the original row count wins: input marker + capability, then the capability alone (it outranks the input
+ # marker), then the original paired row.
  my @unmarked_team=$paired->(@unmarked_agent_parts);
- @team=@unmarked_team if @team>@unmarked_team;
+ my @team=$paired->(@agent_parts);
+ if (@team>@unmarked_team) { @team=$paired->(@capability_agent_parts); @team=@unmarked_team if @team>@unmarked_team }
  if(($ui->{sel}//'') =~ /^team:(\d+)$/ && defined $ui->{pending} && defined $team[$1]) {
   my $index=$1;my($l,$r)=$unicode?('◀ ',' ▶'):('< ',' >');
   $team[$index]=[piece($limit>=36?'ROLES ':'','muted'),piece($l,'cyan'),piece($ui->{pending},'white'),piece($r,'cyan')];
@@ -228,6 +235,7 @@ sub render {
  if($detail && ($att->{short} || cellwidth(plain($inline))<=$limit)){$attention=$inline;$detail=''}
  # Free-text check evidence is still labelled REPORTED; keep it when room remains.
  my $extra_attention=$detail && @body<$height-3?1:0;
+ if($s->{plan_history} && @body+$extra_attention<$height-3){push @body,[piece('HISTORY ','muted'),piece($s->{plan_history}{detail}//'',$s->{plan_history}{tone}//'muted')];push @ids,'history'}
  if($checks->{label} eq 'REPORTED' && $checks->{detail} && @body+$extra_attention<$height-3){push @body,[piece('REPORTED ','muted'),piece($checks->{detail})];push @ids,'reported'}
  $row->($body[$_],undef,$ids[$_]) for 0..$#body;
  $row->($attention,$bg,'attention');
@@ -281,16 +289,29 @@ sub run_control {
 sub run_team {return run_control('mercury-team',@_)}
 sub first_line {my $t=clean((grep {/\S/} split /\n/,$_[0]//'')[0]//'unavailable');$t =~ s/^mercury team:\s*//;return $t}
 sub say_notice {my($label,$tone,$detail,$secs)=@_;$notice={label=>$label,tone=>$tone,detail=>$detail//'',until=>time()+($secs//8)}}
-my %role_text=(codex=>'Codex leads, Claude reviews','claude-code'=>'Claude leads, Codex reviews',unassigned=>'No lead or reviewer (unassigned)',
- 'single-codex'=>'Single: Codex','single-claude-code'=>'Single: Claude',dual=>'Dual agents');
+# agentchange S2d-2b: role choices name the roster pair (left, right) with panel-state's display names.
+my %role_text=(unassigned=>'No lead or reviewer (unassigned)',dual=>'Dual agents');
+sub roster_pair {
+ my $out=`perl "$RealBin/../packaging/roster-ids.pl" "$binding[0]" seats 2>/dev/null`;
+ my %row;for(split /\n/,$out//''){my($seat,$p,$k)=split ' ';$row{$seat}=[$p,$k] if defined $k}
+ return () unless $row{left} && $row{right};
+ # Display name from the kind; the participant id is added when it is not that kind's default participant.
+ my $kinds=eval {require "$RealBin/../packaging/agent-kinds.pl";(MercuryAgentKinds::load_live("$RealBin/mercury-live"))[0]};
+ return map {my($p,$k)=@{$row{$_}};my $def=$kinds && $kinds->{$k} ? $kinds->{$k}{participant} : '';
+  {id=>$p,name=>ucfirst($k).($p eq $def?'':" ($p)")}} qw(left right);
+}
 my %controls=(team=>{
- options=>[qw(codex claude-code unassigned)], text=>\%role_text, done=>'ROLES UPDATED',
+ options=>[qw(unassigned)], text=>\%role_text, done=>'ROLES UPDATED',
  begin=>sub{my ($rc,$out)=run_team('status');my $t=$rc==0?eval{$json->decode($out)}:undef;
   return (undef,first_line($out)) unless ref($t) eq 'HASH' && ($t->{project_id}//'') eq $binding[1] && defined($t->{revision});
+  my @pair=roster_pair();@pair==2 or return (undef,'team roster unavailable');
+  my %name=map {$_->{id}=>$_->{name}} @pair;my($l,$r)=map {$_->{id}} @pair;
+  $role_text{$l}="$name{$l} leads, $name{$r} reviews";$role_text{$r}="$name{$r} leads, $name{$l} reviews";
+  $role_text{"single-$_"}="Single: $name{$_}" for ($l,$r);
   my $now=($t->{phase}//'') eq 'formed'?$t->{lead}:($t->{phase}//'') eq 'unassigned'?'unassigned':'';
-  my $lead=($t->{lead}//'') =~ /^(codex|claude-code)$/?$t->{lead}:'claude-code';my $peer=$lead eq 'codex'?'claude-code':'codex';
+  my $lead=exists($name{$t->{lead}//''})?$t->{lead}:$l;my $peer=$lead eq $l?$r:$l;
   $now='single-'.$t->{active_agent} if ($t->{work_mode}//'dual') eq 'single';
-  return ({current=>$now,revision=>$t->{revision},options=>['codex','claude-code','single-'.$lead,'single-'.$peer,'dual','unassigned']},'')},
+  return ({current=>$now,revision=>$t->{revision},options=>[$r,$l,'single-'.$lead,'single-'.$peer,'dual','unassigned']},'')},
  apply=>sub{my ($c,$v)=@_;my $value=$v;my $verb=$value =~ s/^single-// || $value eq 'dual'?'mode':'set';
   my ($rc,$out)=run_team($verb,$value,'--expect-revision',$c->{revision},'--operator-request',"Operator changed assignment from the Mercury dashboard: $role_text{$v}.");
   return $rc==0?(1,"$role_text{$v}; Mercury will prompt both agents"):(0,first_line($out))},

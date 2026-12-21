@@ -1,0 +1,58 @@
+import sys
+sys.dont_write_bytecode = True
+from restart_fixture import *
+before=(A/'state/team.json').read_bytes()
+for tag,args,reason in [
+    ('mixed', ['--replace','left','antigravity','--replace-seat','right','antigravity'], 'once'),
+    ('invalid', ['--replace','left','codex'], 'unsupported seat or kind'),
+    ('incomplete', ['--replace','left'], 'SEAT KIND')]:
+    p=start(tag,*args)
+    check(tag,p.returncode==2 and reason in p.stderr.splitlines()[0] and not p.sk and (A/'state/team.json').read_bytes()==before,p.stderr)
+p=start('running','--replace-seat','left','antigravity')
+check('requires completed shutdown',p.returncode!=0 and not p.sk and (A/'state/team.json').read_bytes()==before,p.stderr)
+stop()
+def refused(tag,**env):
+    state=[A/'state/team.json',A/'state/workflow.json']
+    previous=[f.read_bytes() for f in state]
+    p=start(tag,'--replace-seat','left','antigravity',**env)
+    check(tag,p.returncode!=0 and not p.sk and previous==[f.read_bytes() for f in state],p.stderr)
+bad=SHIM/'bad'
+bad.write_text('#!/bin/sh\necho 1.5.28\n')
+bad.chmod(0o755)
+refused('wrong-version',MERCURY_ANTIGRAVITY_BIN=str(bad))
+refused('bound-agent',MERCURY_AGENT='codex')
+refused('duplicate-permission-flag',MERCURY_ANTIGRAVITY_FLAGS='--dangerously-skip-permissions')
+refused('custom-permission-override',MERCURY_ANTIGRAVITY_FLAGS='--dangerously-skip-permissions=false')
+path=A/'state/live/shutdown.json'
+d=jread(path)
+del d['terminated_processes']
+path.write_text(json.dumps(d))
+refused('missing-stop-evidence')
+stop()
+for side,default in [('left','claude'),('right','codex')]:
+    inactive={'MERCURY_'+default.upper()+'_BIN':str(T/'absent')}
+    ledger=A/'state/conversations.tsv'
+    previous=ledger.read_bytes()
+    p=start('replace'+side,'--replace',side,'antigravity',**inactive)
+    if side=='left':
+        check('no phantom Claude conversation',previous==ledger.read_bytes())
+    assert_launch(p,side)
+    check('replacement probes agy',(T/'probed').exists())
+    if p.returncode: break
+    r=jread(A/'state/team.json')['roster']
+    check('launch consistent',r['launch_id']==jread(A/'state/workflow.json')['launch']==penv(p,0)['MERCURY_LAUNCH_ID'])
+    check('exact incarnation',str(r['seats'][side]['incarnation'])==penv(p,int(side=='right'))['MERCURY_INCARNATION'])
+    p=start('relaunch'+side,**inactive)
+    assert_launch(p,side)
+    stop()
+    p=start('restore'+side,'--replace',side,default)
+    check('restore',p.returncode==0 and penv(p,0).get('MERCURY_AGENT')=='claude-code' and penv(p,1).get('MERCURY_AGENT')=='codex',p.stderr)
+    stop()
+p=start('nosession','--replace-seat','left','antigravity',MTEST_NS_FAIL='1')
+r=jread(A/'state/team.json')['roster']
+check('failed tmux creation retains selected roster',p.returncode!=0 and not p.sk and r['seats']['left']['kind']=='antigravity',p.stderr)
+p=start('retry')
+assert_launch(p,'left')
+check('retry uses new incarnation',int(penv(p,0)['MERCURY_INCARNATION'])>r['seats']['left']['incarnation'])
+print(fixture.passed,fixture.failed)
+sys.exit(int(bool(fixture.failed)))

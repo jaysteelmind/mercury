@@ -5,6 +5,7 @@
 # SHIPPED generic hermetic test of the phase walker (slice 3). Self-pinning temp workspace; resolves
 # mercury-live relative to itself so it runs from the frozen/exported tree with no real-state assumptions.
 set -uo pipefail
+unset MERCURY_AGENT MERCURY_SEAT MERCURY_INCARNATION MERCURY_LAUNCH_ID MERCURY_TEAM_LOCK_FD MERCURY_WORKFLOW MERCURY_PROJECT_ID
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
 LIVE_SRC="${MERCURY_LIVE_SRC:-$SELF_DIR/../bin/mercury-live}"
 PLAN_BIN="${MERCURY_PLAN_BIN:-$SELF_DIR/../bin/mercury-plan}"
@@ -33,6 +34,7 @@ FUNCS="$TMPL/funcs.sh"
 awk '/^case /{exit} {print}' "$LIVE_SRC" | sed 's/^set -euo pipefail/# neutralized/' > "$FUNCS"
 # shellcheck disable=SC1090
 source "$FUNCS"
+LIVE_SELF_DIR="$(cd "$(dirname "$LIVE_SRC")" && pwd)"
 
 writeplan() {  # id, max
   cat > "$MERCURY_COLLAB/plans/$1.md" <<EOF
@@ -315,15 +317,19 @@ grep -Fq "/etc/evil.md" "$MERCURY_COLLAB/HANDOFF.md" && bad "B1d-nextphase-unsaf
 # and testing the COMPOSED path (`"$COLLAB"/*`) — would leak `/etc/evil.md` into the baton as
 # `$COLLAB//etc/evil.md`. Built on a scratch copy of the sourced region and run in a subshell; the suite's B1c
 # assertion is load-bearing only if that implementation is observed to leak here.
-WRONG="$TMPL/wrong-funcs.sh"
+WRONG_ROOT="$TMPL/wrong-source"
+mkdir -p "$WRONG_ROOT"
+cp -R "$(dirname "$LIVE_SRC")" "$WRONG_ROOT/bin"
+cp -R "$(dirname "$LIVE_SRC")/../packaging" "$WRONG_ROOT/packaging"
+WRONG="$WRONG_ROOT/bin/mercury-live"
 awk '
   index($0, "case \"$artifact\" in") { print "    artifact=\"$COLLAB/$artifact\""; print; next }
   index($0, "'"'"''"'"'|/*|*..*) : ;;") { print "      \"$COLLAB\"/*) printf \x27  Required validation artifact (must exist before `done` is honored): %s\\n\x27 \"$artifact\" ;;"; next }
   index($0, "*) printf \x27  Required validation artifact") { print "      *) : ;;"; next }
-  { print }' "$FUNCS" > "$WRONG"
+  { print }' "$LIVE_SRC" > "$WRONG"
 if grep -q 'artifact="\$COLLAB/\$artifact"' "$WRONG" && grep -q '"\$COLLAB"/\*) printf' "$WRONG"; then
   b1e="$( (
-    source "$WRONG" >/dev/null 2>&1
+    LIVE_SELF_DIR="$WRONG_ROOT/bin"
     cat > "$MERCURY_COLLAB/plans/evilplan.md" <<EOF
 plan_id: evilplan
 title: Evil Plan

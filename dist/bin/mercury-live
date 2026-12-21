@@ -42,6 +42,7 @@ type audit_enabled >/dev/null 2>&1 || audit_enabled() { return 1; }
 m_dispatch_outcome() {
   case "${1:-}" in
     edge-failed*) printf fell_back ;;
+    capture-failed*|walker-refused*|stale-recipient*) printf blocked ;;
     edge-parked*|edge-suppressed*|gate-blocked*) printf blocked ;;
     cap-suppressed*) printf suppressed ;;
     queue-drop*) printf degraded ;;
@@ -202,14 +203,19 @@ memory_recall_on_task_enabled() {
 }
 
 write_task_recall_packet() {
-  local summary="$1"
+  local summary="$1" pipeline_status
   if ! memory_recall_on_task_enabled; then
     return 0
   fi
   if [ "$summary" = "summary pending" ] || [ ! -x "$MEMORY_BIN" ]; then
     return 0
   fi
-  MERCURY_HOME="$MERCURY_HOME_RESOLVED" MERCURY_COLLAB="$COLLAB" "$MEMORY_BIN" recall --packet --limit 8 "$summary" 2>/dev/null | tail -n 1 || true
+  MERCURY_HOME="$MERCURY_HOME_RESOLVED" MERCURY_COLLAB="$COLLAB" "$MEMORY_BIN" recall --packet --limit 8 "$summary" 2>/dev/null | tail -n 1
+  # Preserve both failures even when a sourcing caller disables pipefail. The
+  # caller decides whether optional recall failure permits its own work.
+  pipeline_status=("${PIPESTATUS[@]}")
+  [ "${pipeline_status[0]}" -eq 0 ] || return "${pipeline_status[0]}"
+  return "${pipeline_status[1]}"
 }
 
 file_hash() {
@@ -227,11 +233,377 @@ live_temp_file() {
 }
 
 other_agent() {
-  case "$1" in
-    claude-code) printf 'codex\n' ;;
-    codex) printf 'claude-code\n' ;;
-    *) return 1 ;;
+  # agentchange S2b: the other ACTIVE participant in the team roster (see roster_load).
+  local _oa_seat='' _oa_peer=''
+  roster_seat_of_into _oa_seat "${1:-}" || return 1
+  if [ "$_oa_seat" = left ]; then roster_seat_participant_into _oa_peer right; else roster_seat_participant_into _oa_peer left; fi || return 1
+  printf '%s\n' "$_oa_peer"
+}
+
+# 2026-12-09 — protocol_version: 1: agent-kind registry (agentchange S1).
+# A kind is the CLI program in a pane; a participant is its coordination identity.
+# Program behaviour is selected by kind (data from the registry block below, plus the
+# named per-kind branches below); identity, routing and shards stay keyed by participant.
+# The registry is read once, validated as a whole, and refused as a whole when invalid:
+# an unknown or invalid kind never receives automatic input. Same rules as packaging/agent-kinds.pl,
+# which reads this same block from this file (the block is the single source of the data).
+# Rows: kind<TAB>field<TAB>value. Fields: participant (default participant id, unique), glyph (the
+# input-prompt glyph), process (executable basename; a NAME- or NAME<space> prefix also matches).
+# Behaviour data cannot express stays in per-kind branches below. Glyphs are unique across kinds (D1).
+# agentchange S3b: a kind receives automatic input only when its readiness is implemented and qualified
+# (kind_auto_input_supported); antigravity is registered for identity and process matching only.
+# Validation is defined on bytes and is locale-independent (the shell validates under LC_ALL=C).
+# A glyph is well-formed UTF-8 (no overlongs, surrogates or code points above U+10FFFF); its ASCII
+# bytes are printable (0x21-0x7E) and not regex metacharacters ][\.^$*+?(){}|/; it contains none of
+# U+0080-U+00A0 (C1 controls, NBSP), U+1680, U+180E, U+2000-U+200F, U+2028-U+202F, U+205F-U+206F,
+# U+3000, U+FEFF (Unicode whitespace and invisible format characters).
+# BEGIN agent-kind registry
+AGENT_KINDS_REGISTRY='
+claude	participant	claude-code
+claude	glyph	❯
+claude	process	claude
+codex	participant	codex
+codex	glyph	›
+codex	process	codex
+antigravity	participant	antigravity
+antigravity	glyph	>
+antigravity	process	agy
+'
+# END agent-kind registry
+AGENT_KINDS_STATE=unloaded
+AGENT_KINDS_LIST=""
+# Raw-byte boundary: bash silently drops NUL bytes while parsing this file, so the registry text above
+# cannot show one. A coordinator source containing any NUL byte is malformed and its registry is
+# refused (packaging/agent-kinds.pl refuses the same file). Checked here, while the file being read
+# certainly exists: read -d '' succeeds only when it finds a NUL delimiter.
+AGENT_KINDS_SOURCE_OK=0
+if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ] && [ -r "${BASH_SOURCE[0]}" ]; then
+  if ! IFS= read -r -d '' _AGENT_KINDS_RAW < "${BASH_SOURCE[0]}"; then AGENT_KINDS_SOURCE_OK=1; fi
+  unset _AGENT_KINDS_RAW
+fi
+
+# _agent_kinds_check — validate AGENT_KINDS_REGISTRY as a whole; run only under LC_ALL=C (byte rules).
+_agent_kinds_check() {
+  local _ak_line _ak_kind _ak_field _ak_value _ak_rest _ak_name _ak_list="" _ak_parts=" " _ak_k _ak_f _ak_seen=" " _ak_glyphs=$'\n'
+  local _ak_kind_re='^[a-z][a-z0-9]{0,23}$' _ak_part_re='^[a-z][a-z0-9-]{0,39}$'
+  local _ak_c=$'[\x80-\xbf]' _ak_utf8 _ak_bad
+  _ak_utf8="^([!-~]|"$'[\xc2-\xdf]'"$_ak_c|"$'\xe0[\xa0-\xbf]'"$_ak_c|"$'[\xe1-\xec\xee\xef]'"$_ak_c$_ak_c|"$'\xed[\x80-\x9f]'"$_ak_c|"$'\xf0[\x90-\xbf]'"$_ak_c$_ak_c|"$'[\xf1-\xf3]'"$_ak_c$_ak_c$_ak_c|"$'\xf4[\x80-\x8f]'"$_ak_c$_ak_c)+\$"
+  _ak_bad=$'(\xc2[\x80-\xa0]|\xe1\x9a\x80|\xe1\xa0\x8e|\xe2\x80[\x80-\x8f]|\xe2\x80[\xa8-\xaf]|\xe2\x81[\x9f-\xaf]|\xe3\x80\x80|\xef\xbb\xbf)'
+  [ -n "${AGENT_KINDS_REGISTRY:-}" ] || { printf 'mercury-live: agent-kind registry unavailable\n' >&2; return 1; }
+  while IFS= read -r _ak_line || [ -n "$_ak_line" ]; do
+    _ak_line="${_ak_line%$'\r'}"
+    case "$_ak_line" in ''|'#'*) continue ;; esac
+    _ak_kind="${_ak_line%%$'\t'*}"; _ak_rest="${_ak_line#*$'\t'}"
+    [ "$_ak_rest" != "$_ak_line" ] || { printf 'mercury-live: malformed agent-kind registry row\n' >&2; return 1; }
+    _ak_field="${_ak_rest%%$'\t'*}"; _ak_value="${_ak_rest#*$'\t'}"
+    [ "$_ak_value" != "$_ak_rest" ] || { printf 'mercury-live: malformed agent-kind registry row\n' >&2; return 1; }
+    case "$_ak_value" in *$'\t'*) printf 'mercury-live: malformed agent-kind registry row\n' >&2; return 1 ;; esac
+    [[ "$_ak_kind" =~ $_ak_kind_re ]] || { printf 'mercury-live: invalid agent kind name\n' >&2; return 1; }
+    [ -n "$_ak_value" ] || { printf 'mercury-live: empty agent-kind registry value\n' >&2; return 1; }
+    case "$_ak_field" in
+      participant)
+        [[ "$_ak_value" =~ $_ak_part_re ]] || { printf 'mercury-live: invalid participant id in agent-kind registry\n' >&2; return 1; }
+        case "$_ak_parts" in *" $_ak_value "*) printf 'mercury-live: duplicate participant id in agent-kind registry\n' >&2; return 1 ;; esac
+        _ak_parts="$_ak_parts$_ak_value " ;;
+      glyph)
+        { [[ "$_ak_value" =~ $_ak_utf8 ]] && ! [[ "$_ak_value" =~ $_ak_bad ]]; } \
+          || { printf 'mercury-live: invalid glyph in agent-kind registry\n' >&2; return 1; }
+        case "$_ak_value" in *[][\\.^\$*+?\(\)\{\}\|/]*) printf 'mercury-live: invalid glyph in agent-kind registry\n' >&2; return 1 ;; esac
+        case "$_ak_glyphs" in *$'\n'"$_ak_value"$'\n'*) printf 'mercury-live: duplicate glyph in agent-kind registry\n' >&2; return 1 ;; esac
+        _ak_glyphs="$_ak_glyphs$_ak_value"$'\n' ;;
+      process)
+        case "$_ak_value" in *[!A-Za-z0-9_.-]*) printf 'mercury-live: invalid process name in agent-kind registry\n' >&2; return 1 ;; esac ;;
+      *) printf 'mercury-live: unknown agent-kind registry field\n' >&2; return 1 ;;
+    esac
+    # Duplicates are tracked locally: values left by an earlier load of this region (re-sourced in the same
+    # shell) must not read as duplicates of this registry.
+    case "$_ak_seen" in *" $_ak_kind:$_ak_field "*) printf 'mercury-live: duplicate agent-kind registry field\n' >&2; return 1 ;; esac
+    _ak_seen="$_ak_seen$_ak_kind:$_ak_field "
+    case " $_ak_list " in *" $_ak_kind "*) ;; *) _ak_list="${_ak_list:+$_ak_list }$_ak_kind" ;; esac
+  done <<< "$AGENT_KINDS_REGISTRY"
+  [ -n "$_ak_list" ] || { printf 'mercury-live: empty agent-kind registry\n' >&2; return 1; }
+  for _ak_k in $_ak_list; do
+    for _ak_f in participant glyph process; do
+      case "$_ak_seen" in *" $_ak_k:$_ak_f "*) ;; *) printf 'mercury-live: incomplete agent-kind registry entry\n' >&2; return 1 ;; esac
+    done
+  done
+}
+
+agent_kinds_load() {
+  case "$AGENT_KINDS_STATE" in loaded) return 0 ;; invalid) return 1 ;; esac
+  AGENT_KINDS_STATE=invalid
+  [ "${AGENT_KINDS_SOURCE_OK:-0}" = 1 ] || { printf 'mercury-live: agent-kind registry source unreadable or contains a NUL byte\n' >&2; return 1; }
+  # Validate once in a C-locale subshell (byte rules, independent of the host locale), then store.
+  ( LC_ALL=C; export LC_ALL; _agent_kinds_check ) || return 1
+  local _ak_line _ak_kind _ak_field _ak_value _ak_rest _ak_list=""
+  while IFS= read -r _ak_line || [ -n "$_ak_line" ]; do
+    _ak_line="${_ak_line%$'\r'}"
+    case "$_ak_line" in ''|'#'*) continue ;; esac
+    _ak_kind="${_ak_line%%$'\t'*}"; _ak_rest="${_ak_line#*$'\t'}"
+    _ak_field="${_ak_rest%%$'\t'*}"; _ak_value="${_ak_rest#*$'\t'}"
+    printf -v "AGENT_KIND__${_ak_kind}__${_ak_field}" '%s' "$_ak_value"
+    case " $_ak_list " in *" $_ak_kind "*) ;; *) _ak_list="${_ak_list:+$_ak_list }$_ak_kind" ;; esac
+  done <<< "$AGENT_KINDS_REGISTRY"
+  AGENT_KINDS_LIST="$_ak_list"; AGENT_KINDS_STATE=loaded
+}
+
+# kind_auto_input_supported KIND — true only for kinds whose readiness, draft and busy recognition is implemented
+# and qualified. A registered kind outside this list is never ready for automatic input and never "interruptible"
+# (agentchange S3b; antigravity has no qualified configuration: S3a part 2). Antigravity readiness goes through
+# its own qualification gate (antigravity_pane_ready, S3c-1); its shutdown interruption stays unsupported.
+kind_auto_input_supported() { case "${1:-}" in claude|codex) return 0 ;; *) return 1 ;; esac; }
+
+# 2026-12-12 — protocol_version: 1: Antigravity qualification gate (agentchange S3c-1; amendment §3a).
+# Rows: OBSERVED-MODE<TAB>LAUNCH-POLICY. Automatic input is admitted only for an idle, empty screen whose observed
+# footer mode and the launch's recorded permission policy form a listed tuple. The set is EMPTY: S3a part 2 (codex
+# s3a-part2 review) qualified no tuple, so no antigravity pane is ever ready. A tuple is added only with real
+# fixtures covering every screen that configuration can show, through review. Plan mode is never admitted.
+# BEGIN antigravity qualified tuples
+ANTIGRAVITY_QUALIFIED_TUPLES='
+'   # closes the tuple block; kept distinct from the agent-kind registry's closing line
+# END antigravity qualified tuples
+
+# antigravity_launch_policy_into VAR PARTICIPANT — the recorded permission policy (bypass|prompts) from the launch
+# provenance the controller writes to $LIVE_DIR/antigravity-provenance.<participant> (one line
+# "mode=<m> policy=<p>", as packaging/antigravity-flags.pl provenance prints it). Missing, linked or malformed → fail.
+antigravity_launch_policy_into() {
+  local _ap_f="$LIVE_DIR/antigravity-provenance.${2:-}" _ap_p=''
+  [ -f "$_ap_f" ] && [ ! -L "$_ap_f" ] && [ -r "$_ap_f" ] || return 1
+  # The WHOLE file, read as raw bytes (bash read would drop NUL), must be exactly one record and one newline
+  # (r2, codex.s3c1-r1 F1): extra records, trailing text or any NUL refuse.
+  _ap_p="$(perl -e 'open(my $f, "<:raw", $ARGV[0]) or exit 1; local $/; my $b = <$f> // ""; close $f;
+    $b =~ /\Amode=(?:auto|accept-edits|unspecified) policy=(bypass|prompts)\n\z/ or exit 1; print $1' "$_ap_f" 2>/dev/null)" || return 1
+  case "$_ap_p" in bypass|prompts) printf -v "$1" '%s' "$_ap_p" ;; *) return 1 ;; esac
+}
+
+# antigravity_pane_ready PANE PARTICIPANT — the antigravity branch of pane_ready_for_auto_input. Classifies the
+# visible screen (packaging/antigravity-screen.pl) and admits only a qualified tuple. Reasons:
+# waiting-for-folder-trust, antigravity-signin, busy, draft-present, unknown-screen, unqualified-screen-set, idle.
+antigravity_pane_ready() {
+  local _ar_pane="$1" _ar_agent="${2:-}" _ar_cls='' _ar_state='' _ar_mode='' _ar_policy='' _ar_pl="$LIVE_SELF_DIR/../packaging/antigravity-screen.pl"
+  PANE_READY_REASON=unknown-screen
+  [ -f "$_ar_pl" ] || return 1
+  _ar_cls="$(tmux capture-pane -p -t "$_ar_pane" 2>/dev/null | strip_ansi | perl "$_ar_pl" 2>/dev/null)" || return 1
+  _ar_state="${_ar_cls%% *}"; _ar_mode="${_ar_cls#* }"
+  case "$_ar_state" in
+    trust) PANE_READY_REASON=waiting-for-folder-trust; return 1 ;;
+    signin) PANE_READY_REASON=antigravity-signin; return 1 ;;
+    busy) PANE_READY_REASON=busy; return 1 ;;
+    draft) PANE_READY_REASON=draft-present; return 1 ;;
+    idle) ;;
+    *) PANE_READY_REASON=unknown-screen; return 1 ;;
   esac
+  PANE_READY_REASON=unqualified-screen-set
+  case "$_ar_mode" in auto|accept-edits|unlabeled) ;; *) return 1 ;; esac
+  antigravity_launch_policy_into _ar_policy "$_ar_agent" || return 1
+  case "$ANTIGRAVITY_QUALIFIED_TUPLES" in *$'\n'"$_ar_mode"$'\t'"$_ar_policy"$'\n'*) ;; *) return 1 ;; esac
+  PANE_READY_REASON=idle
+  return 0
+}
+
+# kind_get VAR KIND FIELD — set VAR to the registry value (no subshell); fails for unknown kinds.
+kind_get() {
+  agent_kinds_load || return 1
+  case " $AGENT_KINDS_LIST " in *" ${2:-} "*) ;; *) return 1 ;; esac
+  local _ak_name="AGENT_KIND__${2}__${3:-}"
+  [ -n "${!_ak_name:-}" ] || return 1
+  printf -v "$1" '%s' "${!_ak_name}"
+}
+
+# 2026-12-09 — protocol_version: 1: team roster (agentchange S2b). WHO sits WHERE comes from the roster
+# (packaging/roster.pl via `mercury-team roster`), never from the fixed pair. The team watcher refreshes a
+# snapshot ($LIVE_DIR/roster.snapshot); every lookup re-reads it (builtin read, no fork), so all coordinator
+# processes follow one roster and none caches across a change. Only a project with NO team state at all
+# (new/first-contact/provisional: state/team.json absent, not even a link) has the implicit default roster:
+# left = claude's registry participant, right = codex's. Team state that exists but cannot be read by the
+# real reader (missing helper, link, directory, malformed or rejected state) is a read FAILURE: the snapshot
+# becomes `invalid`, no participant resolves and no pane is ready for automatic input until a later read
+# succeeds. A retained last-good copy (roster.last-good) is diagnostic only and never authorizes anything.
+roster_source_text() {
+  local _rs_l='' _rs_r='' _rs_team="$COLLAB/state/team.json"
+  if [ -e "$_rs_team" ] || [ -L "$_rs_team" ]; then
+    [ -f "$_rs_team" ] && [ ! -L "$_rs_team" ] && [ -x "${LIVE_SELF_DIR:-}/mercury-team" ] || return 1
+    "$LIVE_SELF_DIR/mercury-team" roster 2>/dev/null | perl -MJSON::PP -0777 -ne '
+      my $r=eval{decode_json($_)}; exit 1 unless ref($r) eq "HASH" && ref($r->{seats}) eq "HASH";
+      my $rev=$r->{roster_revision}; exit 1 unless defined($rev) && !ref($rev) && $rev=~/\A\d+\z/;
+      my $out="roster $rev\n";
+      for my $s (qw(left right)) {
+        my $x=$r->{seats}{$s}; exit 1 unless ref($x) eq "HASH";
+        my($p,$k,$i)=@{$x}{qw(participant kind incarnation)};
+        exit 1 unless defined($p) && !ref($p) && $p=~/\A[a-z][a-z0-9-]{0,39}\z/ && defined($k) && !ref($k) &&
+          $k=~/\A[a-z][a-z0-9]{0,23}\z/ && defined($i) && !ref($i) && $i=~/\A\d+\z/;
+        $out.="$s $p $k $i\n";
+      }
+      print $out;'
+    return
+  fi
+  kind_get _rs_l claude participant && kind_get _rs_r codex participant || return 1
+  printf 'roster 0\nleft %s claude 0\nright %s codex 0\n' "$_rs_l" "$_rs_r"
+}
+
+roster_refresh() {
+  local _rs_text='' _rs_file="$LIVE_DIR/roster.snapshot" _rs_tmp _rs_old=''
+  [ -d "$LIVE_DIR" ] || return 0
+  [ ! -f "$_rs_file" ] || _rs_old="$(cat "$_rs_file" 2>/dev/null || true)"
+  if _rs_text="$(roster_source_text)" && [ -n "$_rs_text" ]; then
+    [ "$_rs_old" != "$_rs_text" ] || return 0
+  else
+    # The authoritative roster cannot be read: withdraw routing (fail closed). The previous good snapshot
+    # is kept only as a diagnostic copy.
+    case "$_rs_old" in roster*) cp -f "$_rs_file" "$LIVE_DIR/roster.last-good" 2>/dev/null || true ;; esac
+    [ "$_rs_old" != invalid ] || return 1
+    roster_revoke || return 2   # 2: the old snapshot could not be revoked (see roster_input_failure)
+    return 1
+  fi
+  _rs_tmp="$(mktemp "$LIVE_DIR/.roster.XXXXXX")" || return 1
+  printf '%s\n' "$_rs_text" > "$_rs_tmp" && mv -f "$_rs_tmp" "$_rs_file" || { rm -f "$_rs_tmp"; return 1; }
+}
+
+# roster_revoke — make the current snapshot unusable even when a new file cannot be published. In order:
+# atomic replacement with `invalid`; in-place overwrite (needs no directory write); making the file
+# unreadable (owner chmod, needs no directory write); removal. Readers treat an empty, unreadable or
+# `invalid` snapshot as no roster, and only a fresh valid authoritative read (roster_refresh) restores it.
+roster_revoke() {
+  local _rv_file="$LIVE_DIR/roster.snapshot" _rv_tmp
+  if _rv_tmp="$(mktemp "$LIVE_DIR/.roster.XXXXXX" 2>/dev/null)"; then
+    if printf 'invalid\n' > "$_rv_tmp" && mv -f "$_rv_tmp" "$_rv_file" 2>/dev/null; then return 0; fi
+    rm -f "$_rv_tmp" 2>/dev/null
+  fi
+  [ -e "$_rv_file" ] || [ -L "$_rv_file" ] || return 0
+  if [ ! -L "$_rv_file" ] && { printf 'invalid\n' > "$_rv_file"; } 2>/dev/null && [ "$(cat "$_rv_file" 2>/dev/null)" = invalid ]; then return 0; fi
+  chmod 000 "$_rv_file" 2>/dev/null && [ ! -r "$_rv_file" ] && return 0
+  rm -f "$_rv_file" 2>/dev/null && [ ! -e "$_rv_file" ] && return 0
+  printf '%s [mercury-live] roster revocation failed\n' "$(date '+%H:%M:%S')" >&2
+  return 1
+}
+
+# roster_refresh_oneshot — a one-shot command reads the authoritative roster now. An unreadable roster leaves
+# the snapshot `invalid` (lookups fail closed); a stale snapshot that cannot be revoked refuses the command.
+roster_refresh_oneshot() {
+  # This process decides from the roster it reads NOW, held in memory (ROSTER_ONESHOT_TEXT), never from the
+  # on-disk cache: a cache that cannot be replaced must not authorize from an older roster. A failed read is
+  # `invalid` (every participant check fails closed). The cache is still refreshed best-effort.
+  local _ro_rc=0 _ro_text=''
+  if _ro_text="$(roster_source_text)" && [ -n "$_ro_text" ]; then ROSTER_ONESHOT_TEXT="$_ro_text"; else ROSTER_ONESHOT_TEXT=invalid; fi
+  roster_refresh 2>/dev/null || _ro_rc=$?
+  [ "$_ro_rc" -ne 2 ] || { printf 'mercury-live: the team roster cannot be read and a stale snapshot cannot be revoked; refusing\n' >&2; exit 2; }
+}
+
+# roster_start_fresh — a new coordinator never trusts a snapshot from an earlier run: remove it, then read
+# the roster. Fails (the caller must not start input workers) when an old snapshot can be neither removed
+# nor revoked. An unreadable roster alone is not fatal here: it leaves the snapshot `invalid`.
+roster_start_fresh() {
+  local _sf_rc=0
+  rm -f "$LIVE_DIR/roster.snapshot" 2>/dev/null || roster_revoke || _sf_rc=2
+  [ "$_sf_rc" -eq 2 ] || { roster_refresh || _sf_rc=$?; }
+  if [ "$_sf_rc" -eq 2 ]; then
+    printf '%s [mercury-live] a stale roster snapshot cannot be revoked; not starting input workers\n' "$(date '+%H:%M:%S')" >&2
+    return 1
+  fi
+}
+
+# roster_input_failure — the authoritative roster is unreadable AND its old snapshot cannot be revoked, so
+# no coordinator process may keep acting on it. Called by the team watcher (a child of the coordinator):
+# stop every sibling worker now, then the coordinator itself (its TERM handler kills the rest and never
+# restarts them). Input resumes only with a new launch, whose start performs a fresh authoritative read.
+roster_input_failure() {
+  local _rf_coord="$$" _rf_pid
+  # This watcher ignores TERM, so it can signal every coordinator child (itself included: no self-PID
+  # calculation, which is not portable to bash 3.2) while they are still the coordinator's children, then
+  # the coordinator (whose handler stops whatever remains and never restarts it), and then exit.
+  trap '' TERM
+  printf '%s [mercury-live] roster unreadable and its snapshot cannot be revoked; stopping the coordinator and all input workers\n' \
+    "$(date '+%H:%M:%S')" >&2
+  for _rf_pid in $(ps -A -o pid= -o ppid= 2>/dev/null | awk -v c="$_rf_coord" '$2==c {print $1}'); do
+    kill -TERM "$_rf_pid" 2>/dev/null || true
+  done
+  kill -TERM "$_rf_coord" 2>/dev/null || true
+  exit 1
+}
+
+# roster_load — sets ROSTER_REVISION and ROSTER_left_participant/kind/incarnation, ROSTER_right_* (no subshell).
+roster_load() {
+  local _rl_file="$LIVE_DIR/roster.snapshot" _rl_text='' _rl_a _rl_b _rl_c _rl_d _rl_seen='' _rl_g=''
+  if [ -n "${ROSTER_ONESHOT_TEXT:-}" ]; then
+    _rl_text="$ROSTER_ONESHOT_TEXT"   # a one-shot command's fresh read (roster_refresh_oneshot)
+  else
+  [ -e "$_rl_file" ] || [ -L "$_rl_file" ] || roster_refresh || true
+  if [ -e "$_rl_file" ] || [ -L "$_rl_file" ]; then
+    # A revoked (unreadable/empty/invalid) or non-regular snapshot authorizes nothing.
+    [ -f "$_rl_file" ] && [ ! -L "$_rl_file" ] && [ -r "$_rl_file" ] || return 1
+    _rl_text="$(<"$_rl_file")"
+  else _rl_text="$(roster_source_text)" || return 1; fi
+  fi
+  ROSTER_REVISION=''
+  while read -r _rl_a _rl_b _rl_c _rl_d; do
+    case "$_rl_a" in
+      roster) [[ "$_rl_b" =~ ^[0-9]+$ ]] || return 1; ROSTER_REVISION="$_rl_b" ;;
+      left|right)
+        case " $_rl_seen " in *" $_rl_a "*) return 1 ;; esac
+        kind_get _rl_g "$_rl_c" glyph || return 1
+        printf -v "ROSTER_${_rl_a}_participant" '%s' "$_rl_b"
+        printf -v "ROSTER_${_rl_a}_kind" '%s' "$_rl_c"
+        printf -v "ROSTER_${_rl_a}_incarnation" '%s' "$_rl_d"
+        _rl_seen="$_rl_seen $_rl_a" ;;
+      *) return 1 ;;
+    esac
+  done <<< "$_rl_text"
+  [ -n "$ROSTER_REVISION" ] && [ "$_rl_seen" = ' left right' ] || return 1
+  [ "$ROSTER_left_participant" != "$ROSTER_right_participant" ] && [ "$ROSTER_left_kind" != "$ROSTER_right_kind" ]
+}
+
+roster_seat_participant_into() { # VAR SEAT
+  roster_load || return 1
+  case "${2:-}" in left) printf -v "$1" '%s' "$ROSTER_left_participant" ;; right) printf -v "$1" '%s' "$ROSTER_right_participant" ;; *) return 1 ;; esac
+}
+roster_seat_of_into() { # VAR PARTICIPANT
+  roster_load || return 1
+  if [ "${2:-}" = "$ROSTER_left_participant" ]; then printf -v "$1" left
+  elif [ "${2:-}" = "$ROSTER_right_participant" ]; then printf -v "$1" right
+  else return 1; fi
+}
+roster_is_active() { local _ri_s=''; roster_seat_of_into _ri_s "${1:-}"; }
+# Active participants, right seat first (the historical codex-first delivery order is kept).
+roster_active_ids_into() { roster_load || return 1; printf -v "$1" '%s %s' "$ROSTER_right_participant" "$ROSTER_left_participant"; }
+# roster_line_source_into VAR LINE — the active participant whose [id] pane tag the line carries.
+roster_line_source_into() {
+  local _rls_ids='' _rls_id
+  roster_active_ids_into _rls_ids || return 1
+  for _rls_id in $_rls_ids; do
+    case "${2:-}" in *"[$_rls_id]"*) printf -v "$1" '%s' "$_rls_id"; return 0 ;; esac
+  done
+  return 1
+}
+
+# participant_kind_into VAR PARTICIPANT — the kind running as PARTICIPANT (its seat's kind).
+participant_kind_into() {
+  local _pk_seat=''
+  roster_seat_of_into _pk_seat "${2:-}" || return 1
+  if [ "$_pk_seat" = left ]; then printf -v "$1" '%s' "$ROSTER_left_kind"; else printf -v "$1" '%s' "$ROSTER_right_kind"; fi
+}
+
+# kind_participant_into VAR KIND — the active participant running KIND (v1 refuses duplicate kinds).
+kind_participant_into() {
+  roster_load || return 1
+  if [ "${2:-}" = "$ROSTER_left_kind" ]; then printf -v "$1" '%s' "$ROSTER_left_participant"
+  elif [ "${2:-}" = "$ROSTER_right_kind" ]; then printf -v "$1" '%s' "$ROSTER_right_participant"
+  else return 1; fi
+}
+
+# team_status_summary < STATUS_JSON — "revision phase lead reviewer mode active mode_revision"; roles that are
+# not two distinct ACTIVE roster participants are reported as "- -".
+team_status_summary() {
+  local _ts_ids=''
+  roster_active_ids_into _ts_ids || return 1
+  MERCURY_ROSTER_IDS="$_ts_ids" perl -MJSON::PP -0777 -ne '
+    my $s=eval{decode_json($_)}; exit 1 unless ref($s) eq "HASH";
+    my($r,$p,$l,$v)=@{$s}{qw(revision phase lead reviewer)};
+    exit 1 unless defined($r) && $r =~ /\A\d+\z/ && defined($p) && $p =~ /\A(?:submissions|scoring|awaiting-operator|formed|unassigned)\z/;
+    exit 1 if $r == 0 && ($p eq "formed" || $p eq "unassigned");
+    my %ok=map {$_=>1} split / /,$ENV{MERCURY_ROSTER_IDS};
+    ($l,$v)=("-","-") unless $p eq "formed" && defined($l) && defined($v) && $ok{$l} && $ok{$v} && $l ne $v;
+    print "$r $p $l $v ".($s->{work_mode}//"dual")." ".($s->{active_agent}//"unassigned")." ".($s->{mode_revision}//0);
+  ' 2>/dev/null
 }
 
 queue_file() {
@@ -717,19 +1089,19 @@ codex_footer_hint_pattern() {
 
 pane_ready_for_auto_input() {
   local pane="$1" agent="${2:-}" glyph raw_recent recent prompt_record prompt_no prompt_line raw_prompt_line rest active_before_prompt goal_blocked trailing
-  local expected="${4:-}" join='' boundary
+  local expected="${4:-}" join='' boundary kind=''
   PANE_READY_REASON=input-unavailable
   pane_accepts_input "$pane" || return 1
   local capture_start=-60
   workflow_enabled && capture_start=0
   # Shutdown and explicit assignment notices need the current screen, not historical busy text.
   case "${3:-}" in shutdown|assignment) capture_start=0 ;; submission) capture_start=0; join=-J ;; esac
-  case "$agent" in
-    claude-code) glyph="❯" ;;
-    codex) glyph="›" ;;
-    *) glyph="" ;;
-  esac
-  [ -n "$glyph" ] || return 1
+  glyph=""
+  PANE_READY_REASON=unknown-agent-kind
+  participant_kind_into kind "$agent" && kind_get glyph "$kind" glyph || return 1
+  if [ "$kind" = antigravity ]; then antigravity_pane_ready "$pane" "$agent"; return $?; fi
+  PANE_READY_REASON=unqualified-agent-kind
+  kind_auto_input_supported "$kind" || return 1
   raw_recent="$(tmux capture-pane -p -e ${join:+$join} -t "$pane" -S "$capture_start" 2>/dev/null \
     | tail -n 40 \
     | perl -CS -pe 's/\x{00a0}/ /g; s/[\x00-\x08\x0B\x0C\x0E-\x1A\x1C-\x1F\x7F]//g' || true)"
@@ -738,13 +1110,13 @@ pane_ready_for_auto_input() {
     | perl -CS -pe 's/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]//g' || true)"
   PANE_READY_REASON=empty-capture
   [ -n "${recent//[[:space:]]/}" ] || return 1
-  if [ "$agent" = claude-code ] && printf '%s\n' "$recent" | grep -Eq '^[[:space:]]*1 to review · 2 to send · 0 to dismiss[[:space:]]*$'; then
+  if [ "$kind" = claude ] && printf '%s\n' "$recent" | grep -Eq '^[[:space:]]*1 to review · 2 to send · 0 to dismiss[[:space:]]*$'; then
     PANE_READY_REASON=claude-feedback-draft
     [ "${5:-}" = dismiss-feedback ] || return 1
     # Only the optional drafted bug-report footer, below the active input box.
     # Historical quotes, another dialog or an unknown footer are not authority.
-    recent="$(printf '%s\n' "$recent" | awk '
-      { lines[NR]=$0; s=$0; sub(/^[[:space:]]*/,"",s); if (index(s,"❯")==1) prompt=NR }
+    recent="$(printf '%s\n' "$recent" | awk -v glyph="$glyph" '
+      { lines[NR]=$0; s=$0; sub(/^[[:space:]]*/,"",s); if (index(s,glyph)==1) prompt=NR }
       END {
         for(i=prompt+1;i<=NR;i++) {
           s=lines[i]; sub(/^[[:space:]]*/,"",s); sub(/[[:space:]]*$/,"",s)
@@ -791,7 +1163,7 @@ pane_ready_for_auto_input() {
     # Reconstruct input through its bottom separator: Ink can hard-wrap a long
     # line as well as the terminal soft wraps joined by -J. Extra input must not
     # be mistaken for a familiar footer (for example "? for shortcuts").
-    if [ "$agent" != claude-code ] || [ "${3:-}" != submission ] || [ -z "$expected" ]; then
+    if [ "$kind" != claude ] || [ "${3:-}" != submission ] || [ -z "$expected" ]; then
       PANE_READY_REASON=operator-draft
       return 1
     fi
@@ -811,7 +1183,7 @@ pane_ready_for_auto_input() {
     rest="$expected"
     prompt_no=$((boundary - 1))
   fi
-  if [ "$agent" = "codex" ]; then
+  if [ "$kind" = codex ]; then
     active_before_prompt="$(printf '%s\n' "$recent" | awk -v start="$prompt_no" '
       NR >= start { exit }
       NR < start - 8 { next }
@@ -853,7 +1225,7 @@ pane_ready_for_auto_input() {
       return 1
     fi
   fi
-  trailing="$(printf '%s\n' "$recent" | awk -v start="$prompt_no" -v agent="$agent" -v codex_hint="$(codex_footer_hint_pattern)" '
+  trailing="$(printf '%s\n' "$recent" | awk -v start="$prompt_no" -v kind="$kind" -v codex_hint="$(codex_footer_hint_pattern)" '
     NR <= start { next }
     {
       line = $0
@@ -861,8 +1233,8 @@ pane_ready_for_auto_input() {
       sub(/[[:space:]]*$/, "", line)
       if (line == "") { next }
       if (line ~ /^gpt-[^[:space:]]+[[:space:]]/ ||
-          (agent == "codex" && line ~ /^([A-Za-z0-9_-]+\.)*[gG][pP][tT]-[^[:space:]]+[[:space:]]/)) {
-        codex_footer=(agent == "codex"); next
+          (kind == "codex" && line ~ /^([A-Za-z0-9_-]+\.)*[gG][pP][tT]-[^[:space:]]+[[:space:]]/)) {
+        codex_footer=(kind == "codex"); next
       }
       if (line ~ /esc to interrupt|still thinking|tab to queue message|queue message|Working|Thinking|Whisking|Tinkering|Transfiguring|Ruminating|Manifesting|Enchanting|Osmosing|Crunching|Wandering/) {
         print line
@@ -890,13 +1262,8 @@ pane_ready_for_auto_input() {
 }
 
 pane_has_generated_prompt_draft() {
-  local pane="$1" agent="${2:-}" glyph recent prompt_record prompt_line rest
-  case "$agent" in
-    claude-code) glyph="❯" ;;
-    codex) glyph="›" ;;
-    *) glyph="" ;;
-  esac
-  [ -n "$glyph" ] || return 1
+  local pane="$1" agent="${2:-}" glyph="" recent prompt_record prompt_line rest kind=''
+  participant_kind_into kind "$agent" && kind_get glyph "$kind" glyph || return 1
   # Submitted prompts in scrollback are not input drafts.
   recent="$(tmux capture-pane -p -e -t "$pane" -S 0 2>/dev/null \
     | tail -n 40 \
@@ -926,8 +1293,8 @@ pane_has_generated_prompt_draft() {
 }
 
 pane_has_codex_goal_resume_draft() {
-  local pane="$1" glyph recent prompt_line rest
-  glyph="›"
+  local pane="$1" glyph="" recent prompt_line rest
+  kind_get glyph codex glyph || return 1
   recent="$(tmux capture-pane -p -e -t "$pane" -S -20 2>/dev/null \
     | tail -n 12 \
     | strip_ansi \
@@ -951,7 +1318,7 @@ pane_has_codex_goal_resume_draft() {
 pane_codex_goal_blocked_resume_ready() {
   local pane="$1" glyph raw_recent recent prompt_record prompt_no prompt_line raw_prompt_line rest active_before_prompt goal_blocked trailing
   pane_accepts_input "$pane" || return 1
-  glyph="›"
+  glyph=""; kind_get glyph codex glyph || return 1
   raw_recent="$(tmux capture-pane -p -e -t "$pane" -S -60 2>/dev/null \
     | tail -n 40 \
     | perl -CS -pe 's/\x{00a0}/ /g; s/[\x00-\x08\x0B\x0C\x0E-\x1A\x1C-\x1F\x7F]//g' || true)"
@@ -1056,13 +1423,14 @@ reserve_codex_goal_resume() {
   printf '%s\n' "$now" > "$state_file"
 }
 
-maybe_resume_codex_goal() {
-  local pane="$1"
+maybe_resume_codex_goal() { # PARTICIPANT PANE TUPLE
+  local agent="$1" pane="$2" tuple="${3:-}"
+  live_delivery_check "$tuple" || return $?
   codex_resume_blocked_goal_enabled || return 1
   pane_codex_goal_blocked_resume_ready "$pane" || return 1
   reserve_codex_goal_resume || return 1
-  submit_text_to_agent codex "$pane" '/goal resume'
-  if ! ensure_codex_goal_resume_submitted "$pane"; then
+  submit_text_to_agent "$agent" "$pane" '/goal resume' "$tuple" || return $?
+  if ! ensure_codex_goal_resume_submitted "$agent" "$pane" "$tuple"; then
     return 1
   fi
   printf '%s [mercury-live] requested codex goal resume; queued prompt will retry after readiness gate\n' \
@@ -1132,32 +1500,89 @@ record_submission_time() {
   LAST_SUBMISSION_AT="$(perl -MTime::HiRes=time -e 'printf "%.6f",time' 2>/dev/null || true)"
 }
 
-submit_text_to_agent() {
-  local agent="$1" pane="$2" text="$3"
+# Ordinary input always uses the delivery's original recipient tuple. Each leaf
+# owns team serialization for one bounded key RPC; all UI waits stay outside it.
+project_refusal_notice() {
+  case "${1:-}" in *'mercury project identity:'*|*'mercury project format:'*) ;; *) return 1 ;; esac
+  # An inner writer propagates its error to the watcher. Do not perform even
+  # advisory filesystem writes while an outer team description is inherited.
+  [ -z "${MERCURY_TEAM_LOCK_FD:-}" ] || return 0
+  # The child has refused and released its locks. Advisory status is outside
+  # project authority; a failed diagnostic never permits input or a retry.
+  perl "$LIVE_SELF_DIR/../packaging/project-notice.pl" "$COLLAB" record "$1" >/dev/null 2>&1 || true
+  return 0
+}
+
+live_input_key() { # PARTICIPANT PANE TUPLE ACTION VALUES...
+  local agent="$1" pane="$2" tuple="$3" result output
+  shift 3
+  [ -n "$tuple" ] || return 2
+  if output="$(perl "$LIVE_SELF_DIR/../packaging/live-input.pl" "$COLLAB" "" \
+    "$tuple" "$agent" "$pane" "$@" 2>&1)"; then return 0; else result=$?; fi
+  project_refusal_notice "$output" || true
+  [ -z "$output" ] || printf '%s\n' "$output" >&2
+  # Shell delivery already uses five for assignment/transport suppression.
+  # Keep the helper's public contract, but carry stale recipient separately here.
+  [ "$result" -ne 5 ] || return 6
+  return "$result"
+}
+
+submit_text_to_agent() { # PARTICIPANT PANE TEXT TUPLE
+  local agent="$1" pane="$2" text="$3" tuple="${4:-}"
   pane_accepts_input "$pane" || return 2
-  tmux send-keys -t "$pane" -l "$text" || return 1
-  if [ "$agent" = "codex" ]; then
+  live_input_key "$agent" "$pane" "$tuple" text "$text" || return $?
+  local kind=''
+  participant_kind_into kind "$agent" || true
+  if [ "$kind" = codex ]; then
     sleep "$(codex_submit_settle_seconds)"
   fi
   pane_accepts_input "$pane" || return 2
-  tmux send-keys -t "$pane" C-m || return $?
+  live_input_key "$agent" "$pane" "$tuple" keys C-m || return $?
   record_submission_time
 }
 
-ensure_codex_generated_prompt_submitted() {
-  local pane="$1" tries max
+# Temporary lifecycle-only route. Its caller already validates the bounded save
+# request. It must gain exact lifecycle admission before agent change is enabled.
+submit_shutdown_text_to_agent() {
+  local agent="$1" pane="$2" text="$3" kind='' tries=0 max
+  participant_kind_into kind "$agent" || true
+  pane_accepts_input "$pane" || return 2
+  tmux send-keys -t "$pane" C-u || return 1
+  tmux send-keys -t "$pane" -l -- "$text" || return 1
+  if [ "$kind" = codex ]; then sleep "$(codex_submit_settle_seconds)"; fi
+  pane_accepts_input "$pane" || return 2
+  tmux send-keys -t "$pane" C-m || return 1
+  record_submission_time
+  [ "$kind" = codex ] || return 0
+  sleep "$CODEX_SUBMIT_VERIFY_SECONDS"
+  max="$(codex_submit_retry_count)"
+  while pane_has_generated_prompt_draft "$pane" "$agent"; do
+    pane_accepts_input "$pane" || return 2
+    if [ "$tries" -ge "$max" ]; then tmux send-keys -t "$pane" C-u; return 2; fi
+    sleep "$(codex_submit_retry_seconds)"
+    pane_accepts_input "$pane" || return 2
+    pane_has_generated_prompt_draft "$pane" "$agent" || return 0
+    tmux send-keys -t "$pane" C-m || return 1
+    record_submission_time
+    sleep "$CODEX_SUBMIT_VERIFY_SECONDS"
+    tries=$((tries + 1))
+  done
+}
+
+ensure_codex_generated_prompt_submitted() { # PARTICIPANT PANE TUPLE
+  local agent="$1" pane="$2" tuple="${3:-}" tries max
   max="$(codex_submit_retry_count)"
   tries=0
-  while pane_has_generated_prompt_draft "$pane" codex; do
+  while pane_has_generated_prompt_draft "$pane" "$agent"; do
     pane_accepts_input "$pane" || return 1
     if [ "$tries" -ge "$max" ]; then
-      tmux send-keys -t "$pane" C-u
+      live_input_key "$agent" "$pane" "$tuple" keys C-u || return $?
       return 1
     fi
     sleep "$(codex_submit_retry_seconds)"
     pane_accepts_input "$pane" || return 1
-    pane_has_generated_prompt_draft "$pane" codex || return 0
-    tmux send-keys -t "$pane" C-m || return 1
+    pane_has_generated_prompt_draft "$pane" "$agent" || return 0
+    live_input_key "$agent" "$pane" "$tuple" keys C-m || return $?
     record_submission_time
     sleep "$CODEX_SUBMIT_VERIFY_SECONDS"
     tries=$((tries + 1))
@@ -1168,33 +1593,34 @@ ensure_codex_generated_prompt_submitted() {
 # then retry a missed Enter at most twice. Never clear a draft or answer a modal.
 # Leaving the input box is transport evidence only; the workflow still requires
 # its durable receipt before considering a handoff accepted.
-submit_claude_wake() {
-  local pane="$1" text="$2" cap_key="$3" transport="$4" expected_fp="${5:--}" tries=0
-  pane_ready_for_auto_input "$pane" claude-code "$transport" || return 2
-  remember_claude_wake "$pane" "$text" || return 2
-  tmux send-keys -t "$pane" -l "$text" || return 1
+submit_claude_wake() { # PARTICIPANT PANE TEXT CAP_KEY TRANSPORT EXPECTED_FP TUPLE
+  local agent="$1" pane="$2" text="$3" cap_key="$4" transport="$5" expected_fp="${6:--}" tuple="${7:-}" tries=0
+  live_delivery_check "$tuple" || return $?
+  pane_ready_for_auto_input "$pane" "$agent" "$transport" || return 2
+  remember_claude_wake "$pane" "$text" "$tuple" || return 2
+  live_input_key "$agent" "$pane" "$tuple" text "$text" || return $?
   sleep 0.35
   while :; do
-    if pane_ready_for_auto_input "$pane" claude-code submission "$text"; then
+    if pane_ready_for_auto_input "$pane" "$agent" submission "$text"; then
       if [ "$PANE_READY_REASON" != exact-wake-draft ]; then
-        if [ "$tries" -gt 0 ]; then forget_claude_wake; return 0; fi
+        if [ "$tries" -gt 0 ]; then forget_claude_wake "$tuple"; return 0; fi
         return 2
       fi
     else
       # A submitted prompt normally disappears while Claude is working. Any
       # remaining draft, ambiguous footer, feedback dialog or input mode blocks.
-      if [ "$tries" -gt 0 ] && [ "$PANE_READY_REASON" = no-prompt-glyph ]; then forget_claude_wake; return 0; fi
+      if [ "$tries" -gt 0 ] && [ "$PANE_READY_REASON" = no-prompt-glyph ]; then forget_claude_wake "$tuple"; return 0; fi
       return 2
     fi
     [ "$tries" -lt 3 ] || return 2
     team_delivery_gate "$cap_key" "$transport" || return $?
-    workflow_delivery_gate "$transport" "$cap_key" claude-code "$expected_fp" || return $?
+    workflow_delivery_gate "$transport" "$cap_key" "$agent" "$expected_fp" || return $?
     if [ "$transport" != shutdown ] && shutdown_active; then return 2; fi
     # Authorization checks may run subprocesses; inspect again before the key.
-    pane_ready_for_auto_input "$pane" claude-code submission "$text" || return 2
+    pane_ready_for_auto_input "$pane" "$agent" submission "$text" || return 2
     [ "$PANE_READY_REASON" = exact-wake-draft ] || return 2
     pane_accepts_input "$pane" || return 2
-    tmux send-keys -t "$pane" C-m || return 1
+    live_input_key "$agent" "$pane" "$tuple" keys C-m || return $?
     record_submission_time
     tries=$((tries + 1))
     sleep 0.6
@@ -1204,56 +1630,67 @@ submit_claude_wake() {
 # This record is written before typing under the input mutex. A prefix, inbox
 # file or old transcript alone never grants permission to erase an input box.
 remember_claude_wake() {
-  local pane="$1" prompt="$2" file="$LIVE_DIR/claude-wake-draft.json" tmp
+  local pane="$1" prompt="$2" tuple="${3:-}" file="$LIVE_DIR/claude-wake-draft.json" tmp
+  [ -n "$tuple" ] || return 1
   [ -n "${MERCURY_LAUNCH_ID:-}" ] && [ ! -L "$file" ] || return 1
   { [ ! -e "$file" ] || [ -f "$file" ]; } || return 1
   tmp="$(mktemp "$LIVE_DIR/.claude-wake.XXXXXX")" || return 1
-  if perl -MJSON::PP -e 'print encode_json({version=>1,launch=>$ARGV[0],pane=>$ARGV[1],prompt=>$ARGV[2]})' \
-       "$MERCURY_LAUNCH_ID" "$pane" "$prompt" > "$tmp" && mv -f "$tmp" "$file"; then return 0; fi
+  if perl -MJSON::PP -e 'print encode_json({version=>2,launch=>$ARGV[0],pane=>$ARGV[1],prompt=>$ARGV[2],tuple=>$ARGV[3]})' \
+       "$MERCURY_LAUNCH_ID" "$pane" "$prompt" "$tuple" > "$tmp" && mv -f "$tmp" "$file"; then return 0; fi
   rm -f "$tmp"
   return 1
 }
 
 owned_claude_wake() {
-  local pane="$1" file="$LIVE_DIR/claude-wake-draft.json"
+  local pane="$1" tuple="${2:-}" file="$LIVE_DIR/claude-wake-draft.json"
+  [ -n "$tuple" ] || return 1
   [ -f "$file" ] && [ ! -L "$file" ] || return 1
   perl -MJSON::PP -MFcntl=:DEFAULT -e '
-    my($file,$launch,$pane)=@ARGV;
+    my($file,$launch,$pane,$tuple)=@ARGV;
     sysopen(my $f,$file,O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or exit 1;
     my @s=stat($f); exit 1 unless -f $f && $s[4]==$< && !($s[2]&0077) && $s[7]<16384;
     local $/; my $v=eval{decode_json(<$f>)}; exit 1 unless ref($v) eq "HASH";
-    exit 1 unless ($v->{version}//0)==1 && ($v->{launch}//"") eq $launch && ($v->{pane}//"") eq $pane;
+    exit 1 unless ($v->{version}//0)==2 && ($v->{launch}//"") eq $launch && ($v->{pane}//"") eq $pane && ($v->{tuple}//"") eq $tuple;
     my $p=$v->{prompt}; exit 1 unless defined($p) && !ref($p) && $p=~/\AMercury wake: read / && $p!~/[\r\n\x00]/;
     print $p;
-  ' "$file" "${MERCURY_LAUNCH_ID:-}" "$pane" 2>/dev/null
+  ' "$file" "${MERCURY_LAUNCH_ID:-}" "$pane" "$tuple" 2>/dev/null
 }
 
-forget_claude_wake() {
-  [ -L "$LIVE_DIR/claude-wake-draft.json" ] || rm -f "$LIVE_DIR/claude-wake-draft.json"
+forget_claude_wake() { # TUPLE; caller holds the participant input mutex
+  local tuple="${1:-}" file="$LIVE_DIR/claude-wake-draft.json"
+  [ -n "$tuple" ] && [ -f "$file" ] && [ ! -L "$file" ] || return 0
+  perl -MJSON::PP -MFcntl=:DEFAULT -e '
+    my($file,$tuple)=@ARGV;
+    sysopen(my $f,$file,O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or exit 0;
+    my @s=stat($f); exit 0 unless -f $f && $s[4]==$< && !($s[2]&0077) && $s[7]<16384;
+    local $/; my $v=eval{decode_json(<$f>)}; exit 0 unless ref($v) eq "HASH";
+    exit 0 unless ($v->{version}//0)==2 && ($v->{tuple}//"") eq $tuple;
+    my @now=lstat($file); unlink $file if @now && $now[0]==$s[0] && $now[1]==$s[1];
+  ' "$file" "$tuple" 2>/dev/null || true
   return 0
 }
 
-cleanup_claude_wake_locked() {
-  local pane="$1" expected
-  expected="$(owned_claude_wake "$pane")" || return 0
-  if pane_ready_for_auto_input "$pane" claude-code submission "$expected"; then
+cleanup_claude_wake_locked() { # PARTICIPANT PANE TUPLE
+  local agent="$1" pane="$2" tuple="${3:-}" expected
+  expected="$(owned_claude_wake "$pane" "$tuple")" || return 0
+  if pane_ready_for_auto_input "$pane" "$agent" submission "$expected"; then
     if [ "$PANE_READY_REASON" = exact-wake-draft ]; then
       # Recheck immediately before the destructive key; never submit the text.
-      pane_ready_for_auto_input "$pane" claude-code submission "$expected" || return 0
+      pane_ready_for_auto_input "$pane" "$agent" submission "$expected" || return 0
       [ "$PANE_READY_REASON" = exact-wake-draft ] || return 0
-      tmux send-keys -t "$pane" C-e C-u || return 0
+      live_input_key "$agent" "$pane" "$tuple" keys C-e C-u || return 0
       sleep 0.15
-      if pane_ready_for_auto_input "$pane" claude-code submission; then
-        forget_claude_wake
-        dispatch_log 'wake-draft-cleared agent=claude-code reason=owned-unsent-input'
+      if pane_ready_for_auto_input "$pane" "$agent" submission; then
+        forget_claude_wake "$tuple"
+        dispatch_log "wake-draft-cleared agent=$agent reason=owned-unsent-input"
       fi
     else
-      forget_claude_wake
+      forget_claude_wake "$tuple"
     fi
   else
     # A user edit permanently retires our authority over this text. Dialogs and
     # copy mode may conceal unchanged input, so retain the record for later.
-    case "$PANE_READY_REASON" in operator-draft|no-prompt-glyph) forget_claude_wake ;; esac
+    case "$PANE_READY_REASON" in operator-draft|no-prompt-glyph) forget_claude_wake "$tuple" ;; esac
   fi
   return 0
 }
@@ -1261,44 +1698,47 @@ cleanup_claude_wake_locked() {
 cleanup_claude_wake() {
   [ -f "$LIVE_DIR/claude-wake-draft.json" ] || return 0
   shutdown_active && return 0
-  QUEUE_LOCK_WAIT_SECONDS=0 acquire_queue_lock input-claude-code || return 0
-  local pane
-  pane="$(resolve_agent_pane claude-code)"
-  [ -z "$pane" ] || cleanup_claude_wake_locked "$pane"
-  release_queue_lock input-claude-code
+  local pane tuple claude_agent=''
+  kind_participant_into claude_agent claude || return 0
+  tuple="$(live_delivery_capture "$claude_agent")" || return 0
+  live_delivery_check "$tuple" || return 0
+  QUEUE_LOCK_WAIT_SECONDS=0 acquire_queue_lock "input-$claude_agent" || return 0
+  pane="$(resolve_agent_pane "$claude_agent")"
+  [ -z "$pane" ] || cleanup_claude_wake_locked "$claude_agent" "$pane" "$tuple"
+  release_queue_lock "input-$claude_agent"
   return 0
 }
 
-dismiss_claude_feedback() {
-  local pane="$1" expected="${2:-}" stamp="$LIVE_DIR/claude-feedback-dismissed" last now
+dismiss_claude_feedback() { # PARTICIPANT PANE EXPECTED TUPLE
+  local agent="$1" pane="$2" expected="${3:-}" tuple="${4:-}" stamp="$LIVE_DIR/claude-feedback-dismissed" last now
   now="$(date +%s)"; last="$(cat "$stamp" 2>/dev/null || true)"
   case "$last" in ''|*[!0-9]*) last=0 ;; esac
   [ $((now-last)) -ge 5 ] || return 1
-  pane_ready_for_auto_input "$pane" claude-code submission "$expected" dismiss-feedback || return 1
+  pane_ready_for_auto_input "$pane" "$agent" submission "$expected" dismiss-feedback || return 1
   sleep 0.05
-  pane_ready_for_auto_input "$pane" claude-code submission "$expected" dismiss-feedback || return 1
+  pane_ready_for_auto_input "$pane" "$agent" submission "$expected" dismiss-feedback || return 1
   # No Enter, review or send choice. This is the known optional feedback menu.
-  tmux send-keys -t "$pane" -l 0 || return 1
+  live_input_key "$agent" "$pane" "$tuple" text 0 || return $?
   printf '%s\n' "$now" > "$stamp"
   sleep 0.15
-  pane_ready_for_auto_input "$pane" claude-code submission "$expected" || return 1
-  dispatch_log 'feedback-dismissed agent=claude-code reason=authorized-delivery'
+  pane_ready_for_auto_input "$pane" "$agent" submission "$expected" || return 1
+  dispatch_log "feedback-dismissed agent=$agent reason=authorized-delivery"
 }
 
-ensure_codex_goal_resume_submitted() {
-  local pane="$1" tries max
+ensure_codex_goal_resume_submitted() { # PARTICIPANT PANE TUPLE
+  local agent="$1" pane="$2" tuple="${3:-}" tries max
   max="$(codex_submit_retry_count)"
   sleep "$CODEX_SUBMIT_VERIFY_SECONDS"
   tries=0
   while pane_has_codex_goal_resume_draft "$pane"; do
     pane_accepts_input "$pane" || return 1
     if [ "$tries" -ge "$max" ]; then
-      tmux send-keys -t "$pane" C-u
+      live_input_key "$agent" "$pane" "$tuple" keys C-u || return $?
       return 1
     fi
     sleep "$(codex_submit_retry_seconds)"
     pane_accepts_input "$pane" || return 1
-    tmux send-keys -t "$pane" C-m
+    live_input_key "$agent" "$pane" "$tuple" keys C-m || return $?
     sleep "$CODEX_SUBMIT_VERIFY_SECONDS"
     tries=$((tries + 1))
   done
@@ -1372,11 +1812,12 @@ shutdown_active() {
 # 2026-09-23 — protocol_version: 1: distinguish active work from drafts/dialogs/shells.
 # Look only at the visible bottom of the pane, never at a historical interrupt hint in scrollback.
 pane_shutdown_interruptible() {
-  local pane="$1" agent="$2" glyph
+  local pane="$1" agent="$2" glyph='' kind=''
   pane_accepts_input "$pane" || return 1
-  case "$agent" in claude-code) glyph='❯' ;; codex) glyph='›' ;; *) return 1 ;; esac
+  participant_kind_into kind "$agent" && kind_get glyph "$kind" glyph || return 1
+  kind_auto_input_supported "$kind" || return 1
   tmux capture-pane -p -e -t "$pane" 2>/dev/null | perl -CS -Mutf8 -MEncode=decode -e '
-    my $glyph=decode("UTF-8",shift); my $codex_hint=decode("UTF-8",shift);
+    my $glyph=decode("UTF-8",shift); my $codex_hint=decode("UTF-8",shift); my $kind=shift;
     my @raw=<STDIN>; my @lines=@raw;
     for (@lines) { s/\e\[[0-9;?]*[ -\/]*[@-~]//g; s/\s+$//; s/^\s+//; }
     pop @lines while @lines && $lines[-1] eq "";
@@ -1400,23 +1841,23 @@ pane_shutdown_interruptible() {
     for my $i ($active+1..$#lines) {
       my $line=$lines[$i];
       next if $line eq "" || (defined($prompt) && $i==$prompt);
-      if ($glyph eq "›" && $line =~ /^(?:[A-Za-z0-9_-]+\.)*[gG][pP][tT]-\S+\s/) {
+      if ($kind eq "codex" && $line =~ /^(?:[A-Za-z0-9_-]+\.)*[gG][pP][tT]-\S+\s/) {
         $codex_footer=1 if defined($prompt) && $i>$prompt;
         next;
       }
       next if $line =~ /^(?:gpt-\S+\s|⏵|[─━═\-]+$)/;
       next if $line eq "? for shortcuts";
-      next if $glyph eq "❯" && $line =~ /^\? for shortcuts/;
+      next if $kind eq "claude" && $line =~ /^\? for shortcuts/;
       next if $codex_footer && $line =~ /$codex_hint/;
       exit 1;
     }
     exit 0;
-  ' "$glyph" "$(codex_footer_hint_pattern)"
+  ' "$glyph" "$(codex_footer_hint_pattern)" "$kind"
 }
 
 shutdown_probe() {
   local agent="${1:-}" target
-  case "$agent" in codex|claude-code) ;; *) return 2 ;; esac
+  roster_is_active "$agent" || return 2
   target="$(resolve_agent_pane "$agent")"
   if [ "${2:-}" = --leave-copy-mode ]; then
     pane_leave_copy_mode "$target" || { printf 'blocked\n'; return 0; }
@@ -1428,7 +1869,7 @@ shutdown_probe() {
 
 shutdown_notify() {
   local request="${1:-}" agent="${2:-}" prompt rc target
-  case "$agent" in codex|claude-code) ;; *) return 2 ;; esac
+  roster_is_active "$agent" || return 2
   prompt="$("$LIVE_SELF_DIR/mercury-shutdown" prompt "$COLLAB" "${MERCURY_PROJECT_ID:-}" "$request" "$agent")" || return 1
   target="$(resolve_agent_pane "$agent")"
   # An explicit save/exit action returns the owned pane to its current agent screen.
@@ -1446,11 +1887,13 @@ shutdown_notify() {
 
 # 2026-09-23 — protocol_version: 1: gate every delivery, including queued work.
 team_live_status() {
+  local output result
   if [ ! -e "$COLLAB/state/team.json" ] && [ ! -L "$COLLAB/state/team.json" ] &&
      [ ! -e "$COLLAB/state/registration.json" ] && [ ! -L "$COLLAB/state/registration.json" ] && [ ! -L "$COLLAB/state" ]; then
     printf '{"revision":0,"phase":"unassigned","work_mode":"dual","mode_revision":0}\n'
   else
-    "$LIVE_SELF_DIR/mercury-team" status 2>/dev/null
+    if output="$("$LIVE_SELF_DIR/mercury-team" status 2>&1)"; then printf '%s\n' "$output"
+    else result=$?; project_refusal_notice "$output" || true; printf '%s\n' "$output" >&2; return "$result"; fi
   fi
 }
 
@@ -1568,21 +2011,33 @@ team_delivery_gate() {
 
 send_prompt_to_agent() {
   prompt_transport_allowed "${6:-default}" "${4:-}" || return $?
-  if [ "$1" = claude-code ] && [ "${6:-default}" != shutdown ]; then
+  local kind='' tuple="${7:-}"
+  if [ "${6:-default}" != shutdown ]; then
+    if [ "$#" -lt 7 ]; then tuple="$(live_delivery_capture "$1")" || return $?; fi
+    live_delivery_check "$tuple" || return $?
+  fi
+  set -- "$1" "$2" "${3:-auto prompt}" "${4:-}" "${5:--}" "${6:-default}" "$tuple"
+  participant_kind_into kind "$1" || true
+  if [ "$kind" = claude ] && [ "${6:-default}" != shutdown ]; then
     mkdir -p "$LIVE_DIR" || return 2
-    acquire_queue_lock input-claude-code || return 2
+    acquire_queue_lock "input-$1" || return 2
     local result
     if send_prompt_to_agent_locked "$@"; then result=0; else result=$?; fi
-    release_queue_lock input-claude-code
+    release_queue_lock "input-$1"
     return "$result"
   fi
   send_prompt_to_agent_locked "$@"
 }
 
 send_prompt_to_agent_locked() {
-  local agent="$1" prompt="$2" label="${3:-auto prompt}" cap_key="${4:-}" expected_fp="${5:--}" transport="${6:-default}"
-  local target delivery_prompt inbox_file='' active_input
+  local agent="$1" prompt="$2" label="${3:-auto prompt}" cap_key="${4:-}" expected_fp="${5:--}" transport="${6:-default}" tuple="${7:-}"
+  if [ "$transport" != shutdown ]; then
+    if [ "$#" -lt 7 ]; then tuple="$(live_delivery_capture "$agent")" || return $?; fi
+    live_delivery_check "$tuple" || return $?
+  fi
+  local target delivery_prompt inbox_file='' active_input kind=''
   local LAST_SUBMISSION_AT=''
+  participant_kind_into kind "$agent" || true
   LAST_DELIVERY_KIND=""
   LAST_INBOX_FILE=""
   workflow_delivery_gate "$transport" "$cap_key" "$agent" "$expected_fp" || return $?
@@ -1608,18 +2063,18 @@ send_prompt_to_agent_locked() {
 	  if [ "$active_input" -eq 1 ]; then
 	    target="$(resolve_agent_pane "$agent")"
 	    [ -n "$target" ] || return 1
-      if [ "$agent" = claude-code ] && [ "$transport" != shutdown ]; then
+      if [ "$kind" = claude ] && [ "$transport" != shutdown ]; then
         case "$transport:$cap_key" in
           handoff:*|assignment:*|workflow:*:ownership|workflow:*:continue)
             local owned
-            owned="$(owned_claude_wake "$target" || true)"
-            dismiss_claude_feedback "$target" "$owned" || true ;;
+            owned="$(owned_claude_wake "$target" "$tuple" || true)"
+            dismiss_claude_feedback "$agent" "$target" "$owned" "$tuple" || true ;;
         esac
-        cleanup_claude_wake_locked "$target"
+        cleanup_claude_wake_locked "$agent" "$target" "$tuple"
       fi
 	    if pane_looks_busy "$target" "$agent" "$transport"; then
-	      if [ "$agent" = "codex" ] && [ "$transport" != shutdown ] && [[ "$cap_key" != team:* ]]; then
-	        maybe_resume_codex_goal "$target" || true
+	      if [ "$kind" = codex ] && [ "$transport" != shutdown ] && [[ "$cap_key" != team:* ]]; then
+	        maybe_resume_codex_goal "$agent" "$target" "$tuple" || true
 	      fi
 	      return 2
 	    fi
@@ -1642,15 +2097,23 @@ send_prompt_to_agent_locked() {
   team_delivery_gate "$cap_key" "$transport" || return $?
   workflow_delivery_gate "$transport" "$cap_key" "$agent" "$expected_fp" || return $?
   pane_accepts_input "$target" || return 2
-  if [ "$agent" = claude-code ] && [ -n "$inbox_file" ] && [ "$transport" != shutdown ]; then
-    submit_claude_wake "$target" "$delivery_prompt" "$cap_key" "$transport" "$expected_fp" || return $?
+  if [ "$transport" = shutdown ]; then
+    # Existing bounded lifecycle delivery stays separate from ordinary admission.
+    # The agent-change constructor remains disconnected until lifecycle authority
+    # and runtime preemption are integrated.
+    submit_shutdown_text_to_agent "$agent" "$target" "$delivery_prompt" || return $?
+  elif [ "$kind" = claude ] && [ -n "$inbox_file" ]; then
+    submit_claude_wake "$agent" "$target" "$delivery_prompt" "$cap_key" "$transport" "$expected_fp" "$tuple" || return $?
   else
-    tmux send-keys -t "$target" C-u || return 1
-    submit_text_to_agent "$agent" "$target" "$delivery_prompt" || return $?
+    live_input_key "$agent" "$target" "$tuple" keys C-u || return $?
+    submit_text_to_agent "$agent" "$target" "$delivery_prompt" "$tuple" || return $?
   fi
-  if [ "$agent" = "codex" ]; then
+  if [ "$kind" = codex ] && [ "$transport" != shutdown ]; then
     sleep "$CODEX_SUBMIT_VERIFY_SECONDS"
-    if ! ensure_codex_generated_prompt_submitted "$target"; then
+    local verify_status
+    if ensure_codex_generated_prompt_submitted "$agent" "$target" "$tuple"; then :; else
+      verify_status=$?
+      [ "$verify_status" -ne 6 ] || return 6
       return 2
     fi
   fi
@@ -1672,10 +2135,34 @@ watch_input_indicator() {
   exec perl "$LIVE_SELF_DIR/../packaging/prompt-indicator.pl" --watch
 }
 
+live_delivery_capture() {
+  local captured reason status
+  if captured="$(perl "$LIVE_SELF_DIR/../packaging/live-admission.pl" "$COLLAB" "" capture "$1" 2>&1)"; then
+    printf '%s\n' "$captured"
+    return 0
+  else status=$?; fi
+  reason="$(printf '%s' "$captured" | LC_ALL=C tr '\000-\037\177' ' ' | cut -c 1-240)"
+  project_refusal_notice "$captured" || dispatch_log "capture-failed agent=$1 reason=${reason:-helper-exit-$status}"
+  printf '%s\n' "$captured" >&2
+  return "$status"
+}
+
+live_delivery_check() {
+  # The outer helper also supplies a real lock for untouched legacy state. This
+  # is an early observation; final input must repeat it under its own boundary.
+  local result output
+  if output="$(perl "$LIVE_SELF_DIR/../packaging/bound-exec.pl" --try "$COLLAB" -- \
+    perl "$LIVE_SELF_DIR/../packaging/live-admission.pl" "$COLLAB" "" check "$1" 2>&1)"; then return 0; else result=$?; fi
+  project_refusal_notice "$output" || true
+  [ -z "$output" ] || printf '%s\n' "$output" >&2
+  [ "$result" -ne 5 ] || return 6
+  return "$result"
+}
+
 # Write into a private staging file while holding the queue lock. Every I/O result
 # is explicit: callers commonly run in an if-condition, which disables shell errexit.
 queue_prompt_stage() {
-  local queue="$1" staged="$2" removed="$3" prompt="$4" expected_fp="$5" cap_key="$6" transport="$7" condition=''
+  local queue="$1" staged="$2" removed="$3" prompt="$4" expected_fp="$5" cap_key="$6" transport="$7" tuple="$8" condition=''
   [ ! -L "$queue" ] && { [ ! -e "$queue" ] || [ -f "$queue" ]; } || return 1
   if [[ "$cap_key" == workflow:* ]]; then condition='$2 ~ /^workflow:/'
   elif [[ "$cap_key" == team:* ]]; then condition='$2 ~ /^team:/'
@@ -1686,20 +2173,23 @@ queue_prompt_stage() {
   fi
   case "$cap_key" in
     workflow:*|team:*)
-      printf '%s\t%s\t%s\t%s\n' "$expected_fp" "$cap_key" "$transport" "$prompt" > "$staged" || return 1
+      printf '%s\t%s\t%s\t%s\t%s\n' "$expected_fp" "$cap_key" "$transport" "$tuple" "$prompt" > "$staged" || return 1
       if [ -f "$queue" ]; then awk -F '\t' -v fp="$expected_fp" "!($condition)" "$queue" >> "$staged" || return 1; fi ;;
     *)
       if [ -f "$queue" ]; then
         if [ -n "$condition" ]; then awk -F '\t' -v fp="$expected_fp" "!($condition)" "$queue" > "$staged" || return 1
         else cat "$queue" > "$staged" || return 1; fi
       fi
-      printf '%s\t%s\t%s\t%s\n' "$expected_fp" "$cap_key" "$transport" "$prompt" >> "$staged" || return 1 ;;
+      printf '%s\t%s\t%s\t%s\t%s\n' "$expected_fp" "$cap_key" "$transport" "$tuple" "$prompt" >> "$staged" || return 1 ;;
   esac
   mv "$staged" "$queue" || return 1
 }
 
 queue_prompt() {
-  local agent="$1" prompt="$2" expected_fp="${3:--}" cap_key="${4:-}" transport="${5:-default}"
+  local agent="$1" prompt="$2" expected_fp="${3:--}" cap_key="${4:-}" transport="${5:-default}" tuple="${6:-}"
+  [ -n "$tuple" ] || tuple="$(live_delivery_capture "$agent")" || return 1
+  case "$tuple" in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac
+  [ "${#tuple}" -le 4096 ] || return 1
   mkdir -p "$LIVE_DIR" || return 1
   if ! acquire_queue_lock "$agent"; then
     dispatch_log "queue-append-skipped agent=$agent transport=$transport (lock unavailable)"
@@ -1708,7 +2198,7 @@ queue_prompt() {
   local queue staged='' removed='' result=1 entry
   queue="$(queue_file "$agent")"
   if staged="$(live_temp_file queue-stage)" && removed="$(live_temp_file queue-removed)" &&
-     queue_prompt_stage "$queue" "$staged" "$removed" "$prompt" "$expected_fp" "$cap_key" "$transport"; then
+     queue_prompt_stage "$queue" "$staged" "$removed" "$prompt" "$expected_fp" "$cap_key" "$transport" "$tuple"; then
     # Report removals only after the replacement has actually committed.
     while IFS= read -r entry; do
       [ -z "$entry" ] || queue_journal_entry "$queue" "$entry" dropped replaced
@@ -1727,8 +2217,9 @@ deliver_or_queue_prompt() {
   local expected_fp="${4:--}"
   local cap_key="${5:-}"
   local transport="${6:-default}"
-  local send_status
-  if send_prompt_to_agent "$agent" "$prompt" "$label" "$cap_key" "$expected_fp" "$transport"; then
+  local send_status tuple
+  tuple="$(live_delivery_capture "$agent")" || return 1
+  if send_prompt_to_agent "$agent" "$prompt" "$label" "$cap_key" "$expected_fp" "$transport" "$tuple"; then
     if [ -n "$LAST_INBOX_FILE" ]; then
       printf '%s [mercury-live] delivered %s to %s via pane wake %s\n' \
         "$(date '+%H:%M:%S')" "$label" "$agent" "$LAST_INBOX_FILE"
@@ -1738,6 +2229,10 @@ deliver_or_queue_prompt() {
     return 0
   else
     send_status=$?
+  fi
+  if [ "$send_status" -eq 6 ]; then
+    dispatch_log "stale-recipient agent=$agent label=$label transport=$transport"
+    return 0
   fi
   if [ "$send_status" -eq 5 ]; then
     dispatch_log "assignment-suppressed agent=$agent label=$label transport=$transport"
@@ -1754,7 +2249,7 @@ deliver_or_queue_prompt() {
     dispatch_log "cap-suppressed agent=$agent label=$label transport=$transport"
     return 0
   fi
-  queue_prompt "$agent" "$prompt" "$expected_fp" "$cap_key" "$transport" || return 1
+  queue_prompt "$agent" "$prompt" "$expected_fp" "$cap_key" "$transport" "$tuple" || return 1
   printf '%s [mercury-live] queued %s for %s (pane busy/unavailable)\n' \
     "$(date '+%H:%M:%S')" "$label" "$agent"
   dispatch_log "queued agent=$agent label=$label transport=$transport"
@@ -1774,124 +2269,112 @@ queued_handoff_changed() {
   [ "$check_fp" != "$expected_fp" ]
 }
 
+# Retire the first exact observed row wherever it is now. A priority enqueue can
+# prepend another row during delivery; replacements and all other rows survive.
+retire_queue_entry() {
+  local agent="$1" expected="$2" action="$3" reason="$4" file staged='' result=0 status
+  acquire_queue_lock "$agent" || return 1
+  file="$(queue_file "$agent")"
+  if [ -f "$file" ] && [ ! -L "$file" ]; then
+    if staged="$(live_temp_file queue-retire)"; then
+      if perl -e '
+        my $wanted=shift; my $removed=0;
+        while (defined(my $row=<STDIN>)) {
+          my $line=$row; $line =~ s/\n\z//;
+          if (!$removed && $line eq $wanted) {$removed=1; next}
+          print $row or exit 2;
+        }
+        eof(STDIN) && close(STDOUT) or exit 2;
+        exit($removed ? 0 : 3);
+      ' -- "$expected" < "$file" > "$staged"; then
+        if mv "$staged" "$file"; then
+          [ -z "$expected" ] || queue_journal_entry "$file" "$expected" "$action" "$reason"
+        else result=1; fi
+      else status=$?; [ "$status" -eq 3 ] || result=1; fi
+    else result=1; fi
+  fi
+  [ -z "$staged" ] || rm -f "$staged"
+  release_queue_lock "$agent"
+  return "$result"
+}
+
 flush_agent_queue() {
   shutdown_active && return 0
-  local agent="$1" file entry expected_fp cap_key transport prompt sep remainder handoff_status send_status
+  local agent="$1" file result=0
+  file="$(queue_file "$agent")"; [ -s "$file" ] || return 0
+  # Serialize drainers, without retaining the queue's state lock during reads of
+  # team/workflow or prompt waits. No team-locked writer acquires this mutex.
+  QUEUE_LOCK_WAIT_SECONDS=0 acquire_queue_lock "drain-$agent" || return 0
+  flush_agent_queue_once "$agent" || result=$?
+  release_queue_lock "drain-$agent"
+  return "$result"
+}
+
+flush_agent_queue_once() {
+  local agent="$1" file entry='' expected_fp cap_key transport tuple prompt sep remainder handoff_status send_status field
   file="$(queue_file "$agent")"
-  [ -s "$file" ] || return 0
-  if ! acquire_queue_lock "$agent"; then
-    dispatch_log "queue-flush-skipped agent=$agent (lock unavailable this tick)"
-    return 0
-  fi
-  if [ ! -s "$file" ]; then
-    release_queue_lock "$agent"
-    return 0
-  fi
-  IFS= read -r entry < "$file" || true
-  if [ -z "${entry:-}" ]; then
-    drop_first_queue_entry "$file"
-    release_queue_lock "$agent"
-    return 0
-  fi
-  sep=$'\t'
-  if [[ "$entry" == *"$sep"* ]]; then
-    expected_fp="${entry%%$sep*}"
-    remainder="${entry#*$sep}"
-    if [[ "$remainder" == *"$sep"* ]]; then
-      cap_key="${remainder%%$sep*}"
-      remainder="${remainder#*$sep}"
-      if [[ "$remainder" == *"$sep"* ]]; then
-        transport="${remainder%%$sep*}"
-        prompt="${remainder#*$sep}"
-      else
-        transport="default"
-        prompt="$remainder"
-      fi
-    else
-      cap_key=""
-      transport="default"
-      prompt="$remainder"
+  acquire_queue_lock "$agent" || return 0
+  if [ -f "$file" ] && [ ! -L "$file" ]; then IFS= read -r entry < "$file" || true; fi
+  release_queue_lock "$agent"
+  if [ -z "$entry" ]; then retire_queue_entry "$agent" "$entry" dropped empty || true; return 0; fi
+  sep=$'\t';remainder="$entry"
+  # Versioned tuple provenance is the fourth column; prompt is the entire tail.
+  # Old rows have no trustworthy recipient and are retired, never guessed current.
+  for field in expected_fp cap_key transport tuple; do
+    if [[ "$remainder" != *"$sep"* ]]; then
+      retire_queue_entry "$agent" "$entry" dropped missing-provenance || true; return 0
     fi
-  else
-    expected_fp="-"
-    cap_key=""
-    transport="default"
-    prompt="$entry"
-  fi
+    printf -v "$field" '%s' "${remainder%%$sep*}"
+    remainder="${remainder#*$sep}"
+  done
+  prompt="$remainder"
   if [[ "$cap_key" == presence:* ]] && current_actionable_handoff_targets "$agent"; then
-    drop_first_queue_entry "$file" dropped superseded-by-handoff
-    release_queue_lock "$agent"
-    printf '%s [mercury-live] suppressed queued presence update for %s: actionable handoff will dispatch\n' \
-      "$(date '+%H:%M:%S')" "$agent"
-    return 0
+    retire_queue_entry "$agent" "$entry" dropped superseded-by-handoff || true; return 0
   fi
   if ! prompt_transport_allowed "$transport" "$cap_key"; then
-    drop_first_queue_entry "$file" dropped routine-wake-suppressed
-    release_queue_lock "$agent"
+    retire_queue_entry "$agent" "$entry" dropped routine-wake-suppressed || true; return 0
+  fi
+  if live_delivery_check "$tuple" >/dev/null 2>&1; then :; else
+    send_status=$?
+    if [ "$send_status" -eq 6 ]; then
+      retire_queue_entry "$agent" "$entry" dropped stale-recipient || true
+      dispatch_log "stale-recipient agent=$agent transport=$transport queued=1"
+    fi
     return 0
   fi
-  if queued_handoff_changed "$expected_fp"; then
-    handoff_status=0
-  else
-    handoff_status=$?
-  fi
+  if queued_handoff_changed "$expected_fp"; then handoff_status=0; else handoff_status=$?; fi
   case "$handoff_status" in
-    0)
-      drop_first_queue_entry "$file" dropped stale-handoff
-      release_queue_lock "$agent"
-      printf '%s [mercury-live] suppressed stale queued handoff for %s\n' "$(date '+%H:%M:%S')" "$agent"
-      return 0
-      ;;
-    2)
-      release_queue_lock "$agent"
-      return 0
-      ;;
+    0) retire_queue_entry "$agent" "$entry" dropped stale-handoff || true; return 0 ;;
+    2) return 0 ;;
   esac
-  if send_prompt_to_agent "$agent" "$prompt" "queued prompt" "$cap_key" "$expected_fp" "$transport"; then
-    drop_first_queue_entry "$file" drained delivered
-    release_queue_lock "$agent"
+  if send_prompt_to_agent "$agent" "$prompt" "queued prompt" "$cap_key" "$expected_fp" "$transport" "$tuple"; then
+    retire_queue_entry "$agent" "$entry" drained delivered || true
     if [ -n "$LAST_INBOX_FILE" ]; then
-      printf '%s [mercury-live] delivered queued prompt to %s via pane wake %s\n' \
-        "$(date '+%H:%M:%S')" "$agent" "$LAST_INBOX_FILE"
+      printf '%s [mercury-live] delivered queued prompt to %s via pane wake %s\n' "$(date '+%H:%M:%S')" "$agent" "$LAST_INBOX_FILE"
     else
       printf '%s [mercury-live] delivered queued prompt to %s\n' "$(date '+%H:%M:%S')" "$agent"
     fi
     return 0
-  else
-    send_status=$?
-  fi
-  if [ "$send_status" -eq 5 ]; then
-    drop_first_queue_entry "$file" dropped assignment-suppressed
-    release_queue_lock "$agent"
-    dispatch_log "assignment-suppressed agent=$agent transport=$transport queued=1"
-    return 0
-  fi
-  if [ "$send_status" -eq 4 ]; then
-    drop_first_queue_entry "$file" drained recorded-in-inbox
-    release_queue_lock "$agent"
-    printf '%s [mercury-live] recorded queued prompt for %s in %s (auto input disabled)\n' \
-      "$(date '+%H:%M:%S')" "$agent" "$LAST_INBOX_FILE"
-    return 0
-  fi
-  if [ "$send_status" -eq 3 ]; then
-    drop_first_queue_entry "$file" dropped at-cap
-    release_queue_lock "$agent"
-    printf '%s [mercury-live] dropped queued prompt for %s after auto-dispatch cap\n' "$(date '+%H:%M:%S')" "$agent"
-    if [ "$transport" = "handoff" ]; then
-      dispatch_log "queue-drop agent=$agent transport=handoff at-cap (reconciler owns re-dispatch with backoff)"
-    else
-      dispatch_log "queue-drop agent=$agent transport=$transport at-cap"
-    fi
-    return 0
-  fi
-  release_queue_lock "$agent"
+  else send_status=$?; fi
+  case "$send_status" in
+    6) retire_queue_entry "$agent" "$entry" dropped stale-recipient || true
+       dispatch_log "stale-recipient agent=$agent transport=$transport queued=1" ;;
+    5) retire_queue_entry "$agent" "$entry" dropped assignment-suppressed || true
+       dispatch_log "assignment-suppressed agent=$agent transport=$transport queued=1" ;;
+    4) retire_queue_entry "$agent" "$entry" drained recorded-in-inbox || true
+       printf '%s [mercury-live] recorded queued prompt for %s in %s (auto input disabled)\n' "$(date '+%H:%M:%S')" "$agent" "$LAST_INBOX_FILE" ;;
+    3) retire_queue_entry "$agent" "$entry" dropped at-cap || true
+       dispatch_log "queue-drop agent=$agent transport=$transport at-cap (reconciler owns re-dispatch with backoff)" ;;
+  esac
+  return 0
 }
 
 watch_agent_queue() {
-  local agent="$1" blocked_since=0 now target reason
+  local agent="$1" blocked_since=0 now target reason kind
   while true; do
     sleep "$POLL_SECONDS"
-    if [ "$agent" = claude-code ]; then cleanup_claude_wake; fi
+    kind=''; participant_kind_into kind "$agent" || true
+    if [ "$kind" = claude ]; then cleanup_claude_wake; fi
     flush_agent_queue "$agent"
     # Gate-block telemetry: a NON-EMPTY queue whose target pane reads busy for a long stretch is either a
     # genuinely long turn or (the historic failure mode) readiness-gate chrome drift reading an IDLE pane
@@ -1933,25 +2416,26 @@ pane_by_position() {
 }
 
 resolve_agent_pane() {
-  local agent="$1"
-  local from_env=""
-  case "$agent" in
-    claude-code) from_env="${MERCURY_CLAUDE_PANE:-}" ;;
-    codex) from_env="${MERCURY_CODEX_PANE:-}" ;;
+  # agentchange S2b: by SEAT. Seat env (MERCURY_LEFT_PANE/RIGHT_PANE; the launcher's MERCURY_CLAUDE_PANE/
+  # CODEX_PANE name the left/right panes), then the pane titled with the participant id, then position.
+  local agent="$1" seat='' from_env='' by_title
+  roster_seat_of_into seat "$agent" || return 1
+  case "$seat" in
+    left) from_env="${MERCURY_LEFT_PANE:-${MERCURY_CLAUDE_PANE:-}}" ;;
+    right) from_env="${MERCURY_RIGHT_PANE:-${MERCURY_CODEX_PANE:-}}" ;;
   esac
   if [ -n "$from_env" ]; then
     printf '%s\n' "$from_env"
     return
   fi
-  local by_title
   by_title="$(pane_by_title "$agent")"
   if [ -n "$by_title" ]; then
     printf '%s\n' "$by_title"
     return
   fi
-  case "$agent" in
-    claude-code) pane_by_position 1 ;;
-    codex) pane_by_position 2 ;;
+  case "$seat" in
+    left) pane_by_position 1 ;;
+    right) pane_by_position 2 ;;
   esac
 }
 
@@ -2098,13 +2582,33 @@ write_presence_brief() {
 
 write_task_brief() {
   local source="$1" target="$2" summary="$3" origin="$4" offset="$5" fingerprint="$6"
-  local state_dir current archive id tmp task_id status to updated handoff_fp recall_packet
+  local state_dir current archive id tmp task_id status to updated handoff_fp recall_packet='' recall_status recall_exit_status=''
   state_dir="$(dirname "$(current_task_file)")"
   mkdir -p "$state_dir" "$TASK_DIR"
   id="$(date '+%Y%m%dT%H%M%S')-$(printf '%s' "$fingerprint" | tr ':' '-')"
   current="$(current_task_file)"
   archive="$TASK_DIR/$id.md"
-  recall_packet="$(write_task_recall_packet "$summary")"
+  if ! memory_recall_on_task_enabled; then
+    recall_status=disabled
+  elif [ "$summary" = "summary pending" ]; then
+    recall_status=summary-pending
+  elif [ ! -x "$MEMORY_BIN" ]; then
+    recall_status=unavailable
+  elif recall_packet="$(write_task_recall_packet "$summary")"; then
+    recall_exit_status=0
+    if [ -n "$recall_packet" ] && [ -f "$recall_packet" ] && [ -r "$recall_packet" ]; then
+      recall_status=ready
+    else
+      recall_status=unavailable
+      recall_packet=''
+    fi
+  else
+    recall_exit_status=$?
+    recall_status=failed
+    # A failed helper may already have written a packet. Preserve those effects,
+    # but do not advertise its stdout as successfully prepared task context.
+    recall_packet=''
+  fi
   task_id="$(field_value "$(handoff_file)" task_id 2>/dev/null || true)"
   status="$(field_value "$(handoff_file)" status 2>/dev/null || true)"
   to="$(field_value "$(handoff_file)" to 2>/dev/null || true)"
@@ -2131,11 +2635,17 @@ write_task_brief() {
     printf 'summary: %s\n' "$summary"
     printf 'archive: %s\n' "$archive"
     printf 'recall_packet: %s\n' "${recall_packet:-}"
+    printf 'recall_status: %s\n' "$recall_status"
+    printf 'recall_exit_status: %s\n' "$recall_exit_status"
     [ -z "${MERCURY_IDENTITY_LINE:-}" ] || printf 'identity: %s\n' "$MERCURY_IDENTITY_LINE"
     printf 'ownership: context only; HANDOFF.md controls baton ownership and file claims.\n'
     printf '\n'
     printf '## Shared Objective\n'
     printf '%s\n' "$summary"
+    case "$recall_status" in
+      failed) printf '\nOptional memory recall failed (exit %s); this task was saved without a recall packet.\n' "$recall_exit_status" ;;
+      unavailable) printf '\nOptional memory recall is unavailable; this task was saved without a recall packet.\n' ;;
+    esac
     printf '\n'
     printf '## Collaboration Module\n'
     printf '1. Classify the work as trivial fast path or full collaboration; record the reason.\n'
@@ -2270,17 +2780,11 @@ is_presence_trigger_line() {
       return 1
       ;;
   esac
-  case "$source" in
-    codex)
-      [[ "$line" =~ ^[0-9:]+[[:space:]]\[codex\][[:space:]]+›[[:space:]]*[^[:space:]] ]]
-      ;;
-    claude-code)
-      [[ "$line" =~ ^[0-9:]+[[:space:]]\[claude-code\][[:space:]]+❯[[:space:]]*[^[:space:]] ]]
-      ;;
-    *)
-      return 1
-      ;;
-  esac
+  # The source's registry glyph (validated free of regex metacharacters) after its log tag.
+  local kind='' glyph='' trigger_re
+  participant_kind_into kind "$source" && kind_get glyph "$kind" glyph || return 1
+  trigger_re="^[0-9:]+[[:space:]]\\[${source}\\][[:space:]]+${glyph}[[:space:]]*[^[:space:]]"
+  [[ "$line" =~ $trigger_re ]]
 }
 
 presence_trigger_content_file() {
@@ -2350,8 +2854,9 @@ flush_presence_pending_trigger() {
 }
 
 flush_presence_pending_triggers() {
-  flush_presence_pending_trigger claude-code
-  flush_presence_pending_trigger codex
+  local ids='' id
+  roster_active_ids_into ids || return 0
+  for id in $ids; do flush_presence_pending_trigger "$id"; done
 }
 
 # panes.log is cumulative across sessions while the saved offset dies with the previous watcher, so a
@@ -2401,10 +2906,7 @@ watch_presence_triggers() {
       raw="$(sed -n "${line_no}p" "$pane_log")"
       line="$(printf '%s\n' "$raw" | strip_ansi)"
       source=""
-      case "$line" in
-        *"[codex]"*) source="codex" ;;
-        *"[claude-code]"*) source="claude-code" ;;
-      esac
+      roster_line_source_into source "$line" || source=""
       if [ -n "$source" ] && is_presence_trigger_line "$source" "$line" "$raw"; then
         # Content key drops the varying HH:MM:SS mirror prefix so a redraw of the same prompt dedups.
         record_presence_trigger "$source" "$line_no" "${line#*"[$source] "}"
@@ -2444,20 +2946,23 @@ setup_pipes() {
   local pane_log="$LIVE_DIR/panes.log"
   touch "$pane_log"
 
-  local claude_pane codex_pane
-  claude_pane="$(resolve_agent_pane claude-code)"
-  codex_pane="$(resolve_agent_pane codex)"
-  if [ -z "$claude_pane" ] || [ -z "$codex_pane" ]; then
-    echo "mercury-live: could not resolve claude/codex panes in $SESSION:$WINDOW" >&2
+  # Each seat's pane is tagged with its roster participant id.
+  local left_id='' right_id='' left_pane right_pane
+  roster_seat_participant_into left_id left && roster_seat_participant_into right_id right || {
+    echo "mercury-live: the team roster is unavailable; cannot tag agent panes in $SESSION:$WINDOW" >&2; return 1; }
+  left_pane="$(resolve_agent_pane "$left_id")"
+  right_pane="$(resolve_agent_pane "$right_id")"
+  if [ -z "$left_pane" ] || [ -z "$right_pane" ]; then
+    echo "mercury-live: could not resolve $left_id/$right_id panes in $SESSION:$WINDOW" >&2
     return 1
   fi
 
   local pipe_log
   pipe_log="$(quote "$pane_log")"
-  tmux pipe-pane -t "$claude_pane" 2>/dev/null || true
-  tmux pipe-pane -t "$codex_pane" 2>/dev/null || true
-  tmux pipe-pane -t "$claude_pane" "while IFS= read -r line; do ts=\$(date +%%H:%%M:%%S); echo \"\$ts [claude-code] \$line\"; done >> $pipe_log"
-  tmux pipe-pane -t "$codex_pane" "while IFS= read -r line; do ts=\$(date +%%H:%%M:%%S); echo \"\$ts [codex] \$line\"; done >> $pipe_log"
+  tmux pipe-pane -t "$left_pane" 2>/dev/null || true
+  tmux pipe-pane -t "$right_pane" 2>/dev/null || true
+  tmux pipe-pane -t "$left_pane" "while IFS= read -r line; do ts=\$(date +%%H:%%M:%%S); echo \"\$ts [$left_id] \$line\"; done >> $pipe_log"
+  tmux pipe-pane -t "$right_pane" "while IFS= read -r line; do ts=\$(date +%%H:%%M:%%S); echo \"\$ts [$right_id] \$line\"; done >> $pipe_log"
 }
 
 dispatch_baton() {
@@ -2470,10 +2975,7 @@ $expected_fp
 EOF
   [ "$AUTO_HANDOFF" = "1" ] || return 0
   is_actionable_status "$status" || return 0
-  case "$to" in
-    claude-code|codex) ;;
-    *) return 0 ;;
-  esac
+  roster_is_active "$to" || return 0
   # S1/D4: a still-actionable baton for the ACTIVE plan while that plan is non-advancing
   # (paused/operator-review/aborted/complete) is PARKED — do not (re-)dispatch it. This is what makes
   # `mercury plan pause` actually quiet the transport, without the CLI ever writing a baton.
@@ -2601,17 +3103,11 @@ poll_team_state() {
   [ -f "$COLLAB/state/team.json" ] || [ -f "$COLLAB/state/registration.json" ] || return 0
   [ -x "$LIVE_SELF_DIR/mercury-team" ] || return 0
   local summary revision phase last agent stamp prompt
-  summary="$("$LIVE_SELF_DIR/mercury-team" status 2>/dev/null | perl -MJSON::PP -0777 -ne '
-    my $s=eval{decode_json($_)}; exit 1 unless ref($s) eq "HASH";
-    my($r,$p,$l,$v)=@{$s}{qw(revision phase lead reviewer)};
-    exit 1 unless defined($r) && $r =~ /\A\d+\z/ && defined($p) && $p =~ /\A(?:submissions|scoring|awaiting-operator|formed|unassigned)\z/;
-    exit 1 if $r == 0 && ($p eq "formed" || $p eq "unassigned");
-    my %ok=map {$_=>1} qw(codex claude-code);
-    ($l,$v)=("-","-") unless $p eq "formed" && defined($l) && defined($v) && $ok{$l} && $ok{$v} && $l ne $v;
-    print "$r $p $l $v ".($s->{work_mode}//"dual")." ".($s->{active_agent}//"unassigned")." ".($s->{mode_revision}//0);
-  ')" || return 0
+  local roster_ids=''
+  roster_active_ids_into roster_ids || return 0
+  summary="$("$LIVE_SELF_DIR/mercury-team" status 2>/dev/null | team_status_summary)" || return 0
   [ -n "$summary" ] || return 0
-  local lead reviewer role mode active mode_revision transport assignment_id='' codex_assignment='' claude_assignment=''
+  local lead reviewer role mode active mode_revision transport assignment_id='' ready_list=''
   read -r revision phase lead reviewer mode active mode_revision <<< "$summary"
   transport=handoff
   [ "$mode_revision" -eq 0 ] || transport=assignment
@@ -2626,14 +3122,14 @@ poll_team_state() {
       orientation="$(workflow_command status 2>/dev/null | perl -MJSON::PP -0777 -e '
         my $s=eval{decode_json(<STDIN>)}; exit 1 unless $s && ($s->{launch}//"") eq $ARGV[0] &&
           ($s->{assignment_id}//"") =~ /\A[a-f0-9]{64}\z/ && ref($s->{ready}) eq "HASH";
-        print join(" ",$s->{assignment_id},$s->{ready}{codex}//"-",$s->{ready}{"claude-code"}//"-");
-      ' "$MERCURY_LAUNCH_ID")" || return 0
-      read -r assignment_id codex_assignment claude_assignment <<< "$orientation"
+        print join(" ",$s->{assignment_id},map {"$_=".($s->{ready}{$_}//"-")} @ARGV[1..$#ARGV]);
+      ' "$MERCURY_LAUNCH_ID" $roster_ids)" || return 0
+      read -r assignment_id ready_list <<< "$orientation"
     fi
     # Bootstrap loads saved roles. Prior readiness from this launch also proves a
     # later assignment change, even if the watcher first sees it after the change.
     if [ "$(cat "$LIVE_DIR/team-watch-launch" 2>/dev/null || true)" != "$MERCURY_LAUNCH_ID" ]; then
-      for agent in codex claude-code; do
+      for agent in $roster_ids; do
         printf '%s\n' "$summary" > "$LIVE_DIR/last-team-$agent"
         rm -f "$LIVE_DIR/last-team-time-$agent"
       done
@@ -2651,15 +3147,15 @@ poll_team_state() {
         summary="$summary $grant" ;;
     esac
   fi
-  for agent in codex claude-code; do
+  for agent in $roster_ids; do
     stamp="$LIVE_DIR/last-team-$agent"
     last="$(cat "$stamp" 2>/dev/null || true)"
     if [ "$last" = "$summary" ]; then
       if workflow_enabled && [ "$transport" = assignment ]; then
         # Retry an observed change or an earlier acknowledged assignment. A cache
         # stamp alone is not an agent acknowledgement; initial loading stays quiet.
-        local prior_assignment="$codex_assignment"
-        [ "$agent" != claude-code ] || prior_assignment="$claude_assignment"
+        local prior_assignment=- pair
+        for pair in $ready_list; do [ "${pair%%=*}" != "$agent" ] || prior_assignment="${pair#*=}"; done
         [ "$prior_assignment" != "$assignment_id" ] || continue
         [ -f "$LIVE_DIR/last-team-time-$agent" ] || [ "$prior_assignment" != - ] || continue
         local retry last_time now
@@ -2683,7 +3179,8 @@ poll_team_state() {
       prompt="Mercury assignment change: expected revision=$revision; Single-agent mode, active=$active. Run mercury team status first; if changed, follow current state and ignore this stale notice. $role Saved lead=$lead reviewer=$reviewer will resume when the Operator selects Dual agents. Acknowledge briefly; never restart completed work."
     else
     case "$phase:$lead" in
-      formed:codex|formed:claude-code)
+      # Roles are reported only when two distinct ACTIVE participants hold them (see team_status_summary).
+      formed:[a-z]*)
         if [ "$agent" = "$lead" ]; then role=LEAD; else role=REVIEWER; fi
         prompt="Mercury role change: team revision=$revision sets lead=$lead reviewer=$reviewer; you ($agent) are now the $role. Run mercury team status to confirm; if the revision differs, use the current state. Apply the new roles from your next action: finish or hand off in-progress work through HANDOFF under the new roles, agree any file-lock transfer through your own log, and never restart completed work. Keep this acknowledgement brief." ;;
       unassigned:*)
@@ -2704,7 +3201,10 @@ poll_team_state() {
 }
 
 watch_team_state() {
+  local roster_rc
   while true; do
+    roster_rc=0; roster_refresh || roster_rc=$?
+    [ "$roster_rc" -ne 2 ] || roster_input_failure
     poll_team_state || true
     workflow_tick || true
     sleep "$POLL_SECONDS"
@@ -2782,10 +3282,7 @@ RECON_EOF
     clear_baton_ledger
     return 0
   fi
-  case "$to" in
-    claude-code|codex) ;;
-    *) clear_baton_ledger; return 0 ;;
-  esac
+  roster_is_active "$to" || { clear_baton_ledger; return 0; }
   # S1/D4: a baton for the active plan while that plan is non-advancing is PARKED — clear the ledger (so
   # backoff/aging stops and doctor sees no in-flight delivery) and stop reconciling until the plan resumes.
   if active_plan_baton_parked "$snapshot"; then
@@ -2908,6 +3405,9 @@ plan_lock_dir() { printf '%s/%s.lock\n' "$(plan_state_dir)" "$1"; }
 acquire_plan_lock() {
   local id="$1" lock rlock waited now age mt0
   lock="$(plan_lock_dir "$id")"; rlock="$lock.reclaim"; mkdir -p "$(plan_state_dir)"
+  # A coordinator tick already holds team SH. Never wait or reclaim here: a
+  # later tick retries, and admission must not wait behind a component timeout.
+  if [ "${2:-}" = try ]; then mkdir "$lock" 2>/dev/null; return $?; fi
   waited=0
   while ! mkdir "$lock" 2>/dev/null; do
     now="$(date +%s)"; mt0="$(lock_mtime "$lock")"; age=$(( now - mt0 ))
@@ -2966,11 +3466,12 @@ plan_event() {
 # Read a phase row into P_* (empty/defaults if absent). Fields per schema above.
 read_phase_state() {
   local id="$1" phase="$2" line
-  P_STATE="pending"; P_GEN=0; P_ROLE=""; P_ROUNDS=0; P_ACTOR=""; P_ACCEPTED=""; P_BASELINE=0
+  P_STATE="pending"; P_GEN=0; P_ROLE=""; P_ROUNDS=0; P_ACTOR=""; P_ACCEPTED=""; P_BASELINE=0; P_ROW_PRESENT=0
   local f; f="$(plan_state_file_live "$id")"
   [ -f "$f" ] || return 0
   line="$(awk -F'\t' -v p="$phase" '$1==p {print; exit}' "$f")"
   [ -n "$line" ] || return 0
+  P_ROW_PRESENT=1
   IFS=$'\t' read -r _pid P_STATE P_GEN P_ROLE P_ROUNDS P_ACTOR P_ACCEPTED P_BASELINE _upd <<PHASE_EOF
 $line
 PHASE_EOF
@@ -3047,6 +3548,36 @@ phase_baton_picked_up() {
 }
 
 # The phase's implementer/validator/acceptance/max-rounds from the plan spec (US-delimited plan_phases).
+# agentchange S2d-2a: a phase's implementer and validator must each be exactly one ACTIVE roster participant
+# (and distinct) before any new publication — start, resume, advance and every walker dispatch. Finished-plan
+# inspection is not a publication and is not gated here.
+phase_actors_active() {
+  [ -n "$PS_IMPL" ] && [ -n "$PS_VAL" ] && [ "$PS_IMPL" != "$PS_VAL" ] && roster_is_active "$PS_IMPL" && roster_is_active "$PS_VAL"
+}
+# saved_actor_consistent ROLE ACTOR — a saved row's actor is ACTIVE and is the spec's actor for its role
+# (read_phase_state sets P_ROW_PRESENT); otherwise the saved work is orphaned and is never republished or
+# reassigned.
+saved_actor_consistent() {
+  local role="$1" actor="$2"
+  # The recovery state needs no saved actor: a MISSING row, or a `pending` row (what pause/resume write for
+  # it), is seeded by the walker from the current spec actors (already checked by phase_actors_active). Its
+  # other fields are not trusted (the tab reader collapses empty fields). Any other saved state must name a
+  # valid actor; an actorless dispatch-pending/dispatched row is malformed work, never dispatched or resumed.
+  if [ "${P_ROW_PRESENT:-0}" = 0 ] || [ "${P_STATE:-}" = pending ]; then return 0; fi
+  [ -n "$actor" ] || return 1
+  roster_is_active "$actor" || return 1
+  case "$role" in
+    implementation) [ "$actor" = "$PS_IMPL" ] ;;
+    validation) [ "$actor" = "$PS_VAL" ] ;;
+    *) return 1 ;;
+  esac
+}
+# plan_actor_hold ID PHASE GEN — park the plan for the Operator instead of publishing an inactive actor.
+plan_actor_hold() {
+  upsert_state "$1" operator-review "$2" "$2" operator-review "${3:-1}" implementation 0 "$PS_IMPL" "" 0
+  plan_event "$1" operator-review phase="$2" reason=inactive-participant implementer="$PS_IMPL" validator="$PS_VAL"
+}
+
 phase_spec() {
   local id="$1" phase="$2"
   PS_TITLE=""; PS_IMPL=""; PS_VAL=""; PS_ACCEPT=""; PS_MAX=3; PS_ARTIFACT=""; PS_ARTIFACT_UNSAFE=0
@@ -3168,6 +3699,20 @@ upsert_state() {
   write_plan_state "$id"
 }
 
+# Refusal diagnostics belong to the long-lived watcher, after the child releases
+# team/plan locks. Repeat an unchanged observation at most once a minute; changed
+# state/reason is reported immediately. No diagnostic state authorizes a retry.
+phase_walker_refusal_log() {
+  local id="$1" status="$2" reason="$3" key now=$SECONDS
+  project_refusal_notice "$reason" && return 0
+  reason="$(printf '%s' "$reason" | LC_ALL=C tr '\000-\037\177' ' ' | cut -c 1-240)"
+  key="$id|${O_PLAN:-}|${O_PHASE:-}|${O_GEN:-}|${O_ROLE:-}|${O_ACTOR:-}|${O_FROM:-}|${O_TO:-}|${O_STATUS:-}|$status|$reason"
+  if [ "${PHASE_WALKER_REFUSAL_KEY:-}" = "$key" ] && [ $((now - ${PHASE_WALKER_REFUSAL_AT:-0})) -ge 0 ] &&
+     [ $((now - ${PHASE_WALKER_REFUSAL_AT:-0})) -lt 60 ]; then return 0; fi
+  PHASE_WALKER_REFUSAL_KEY="$key"; PHASE_WALKER_REFUSAL_AT=$now
+  dispatch_log "walker-refused plan=$id status=$status reason=${reason:-child-exit-$status}"
+}
+
 # ONE reconcile-style tick of the phase walker. Idempotent, atomic, always returns 0 under set -e.
 # Idle on: AUTO_HANDOFF off | no active plan | autonomy off | plan terminal. Never touches a plain baton.
 phase_walker_tick() {
@@ -3193,13 +3738,47 @@ phase_walker_tick() {
     rm -f "$snap"
   fi
 
-  acquire_plan_lock "$id" || return 0
-  if ! team_delivery_gate "" default; then release_plan_lock "$id"; return 0; fi
+  # Run only the short mutation section under team SH. The child owns the lock
+  # through every plan write; the stable observation above never holds it.
+  local errors result reason
+  errors="$(live_temp_file walker-error)" || { phase_walker_refusal_log "$id" 2 diagnostic-file-unavailable; return 0; }
+  if perl "$LIVE_SELF_DIR/../packaging/bound-exec.pl" --try "$COLLAB" -- "$BASH" \
+    "$LIVE_SELF_DIR/mercury-live" plan-tick "$id" "$O_PLAN" "$O_PHASE" "$O_GEN" \
+    "$O_ROLE" "$O_ACTOR" "$O_FROM" "$O_TO" "$O_STATUS" >/dev/null 2>"$errors"; then
+    PHASE_WALKER_REFUSAL_KEY=''
+  else
+    result=$?
+    reason="$(head -c 240 "$errors" 2>/dev/null | LC_ALL=C tr '\000-\037\177' ' ')"
+    phase_walker_refusal_log "$id" "$result" "$reason"
+  fi
+  rm -f "$errors"
+  return 0
+}
+
+phase_walker_tick_held() {
+  [ "$#" -eq 9 ] || return 2
+  local id="$1" O_PLAN="$2" O_PHASE="$3" O_GEN="$4" O_ROLE="$5" O_ACTOR="$6" O_FROM="$7" O_TO="$8" O_STATUS="$9"
+  plan_id_is_safe "$id" || return 2
+  # These checks may read team/workflow, so all precede the inner plan lock.
+  local gate_result
+  if team_delivery_gate "" default; then :
+  else gate_result=$?; [ "$gate_result" -ne 2 ] || return 2; return 0; fi
+  shutdown_active && return 0
+  [ "$AUTO_HANDOFF" = 1 ] && [ "$(active_plan_id)" = "$id" ] || return 0
+  workflow_work_allowed "$id" && plan_autonomy_on "$id" || return 0
+  roster_refresh_oneshot
+  acquire_plan_lock "$id" try || { printf '%s\n' 'plan state busy' >&2; return 75; }
 
   read_plan_meta "$id"
   # BOOTSTRAP: first sight of an active autonomy-on plan -> start at phase 1 (dispatch-pending).
   if [ -z "$PM_STATUS" ]; then
+    # A stale pointer cannot turn archived or ambiguous history into fresh work.
+    local history_error
+    if ! history_error="$(perl "$LIVE_SELF_DIR/../packaging/plan-history.pl" "$COLLAB" "" assert-start "$id" 2>&1)"; then
+      release_plan_lock "$id"; printf '%s\n' "$history_error" >&2; return 2
+    fi
     if ! phase_spec "$id" 1; then release_plan_lock "$id"; return 0; fi
+    if ! phase_actors_active; then plan_actor_hold "$id" 1 1; release_plan_lock "$id"; return 0; fi
     upsert_state "$id" started 1 1 dispatch-pending 1 implementation 0 "$PS_IMPL" "" 0
     plan_event "$id" plan-started active_phase=1
     read_plan_meta "$id"
@@ -3211,6 +3790,7 @@ phase_walker_tick() {
   local phase="$PM_ACTIVE"
   read_phase_state "$id" "$phase"
   if ! phase_spec "$id" "$phase"; then release_plan_lock "$id"; return 0; fi
+  if ! phase_actors_active || ! saved_actor_consistent "$P_ROLE" "$P_ACTOR"; then plan_actor_hold "$id" "$phase" "$P_GEN"; release_plan_lock "$id"; return 0; fi
 
   local gen="$P_GEN" role="$P_ROLE" actor="$P_ACTOR" newgen baseline identity next total
   case "$P_STATE" in
@@ -3291,7 +3871,11 @@ phase_walker_tick() {
               plan_event "$id" phase-transition-accepted phase="$phase" gen="$gen" from="$PS_VAL" status=done
               plan_event "$id" phase-done phase="$phase"
               next=$((phase + 1)); total="$(phase_count "$id")"
-              if [ "$next" -le "$total" ] && phase_spec "$id" "$next"; then
+              if [ "$next" -le "$total" ] && phase_spec "$id" "$next" && ! phase_actors_active; then
+                # The next phase names an inactive participant: park for the Operator (never complete early).
+                upsert_state "$id" operator-review "$phase" "$phase" operator-review "$gen" validation "$P_ROUNDS" "$PS_VAL" "$identity" "$P_BASELINE"
+                plan_event "$id" operator-review phase="$phase" next="$next" reason=inactive-participant implementer="$PS_IMPL" validator="$PS_VAL"
+              elif [ "$next" -le "$total" ] && phase_spec "$id" "$next"; then
                 # mark this phase done, seed next phase dispatch-pending, then step B for next impl baton.
                 upsert_state "$id" started "$next" "$phase" done "$gen" validation "$P_ROUNDS" "$PS_VAL" "$identity" "$P_BASELINE"
                 upsert_state "$id" started "$next" "$next" dispatch-pending 1 implementation 0 "$PS_IMPL" "" 0
@@ -3359,7 +3943,7 @@ plan_control_cmd() {
   case "${PLAN_LOCK_WAIT_SECONDS:-}" in ''|*[!0-9.]*) PLAN_LOCK_WAIT_SECONDS="$wmin" ;; esac
   if awk "BEGIN{exit !($PLAN_LOCK_WAIT_SECONDS < $wmin)}"; then PLAN_LOCK_WAIT_SECONDS="$wmin"; fi
   case "$verb" in
-    start)   plan_ctl_start   "${1:-}" ;;
+    start)   plan_ctl_start   "$@" ;;
     pause)   plan_ctl_pause ;;
     resume)  plan_ctl_resume ;;
     abort)   plan_ctl_abort   "${1:-}" ;;
@@ -3372,6 +3956,7 @@ plan_control_cmd() {
 # sole author of the first phase/meta rows (its bootstrap emits plan-started). Refuses a second active plan.
 plan_ctl_start() {
   local id="$1" cur
+  [ "$#" -le 2 ] || { printf 'plan-ctl: unexpected start arguments\n' >&2; return 1; }
   [ -n "$id" ] || { printf 'plan-ctl: start requires a plan id\n' >&2; return 1; }
   plan_id_is_safe "$id" || { printf 'plan-ctl: invalid plan id: %s\n' "$id" >&2; return 1; }
   [ -f "$(plan_spec_file "$id")" ] || { printf 'plan-ctl: no such plan: %s\n' "$(plan_spec_file "$id")" >&2; return 1; }
@@ -3383,11 +3968,15 @@ plan_ctl_start() {
     esac
   fi
   acquire_plan_lock "$id" || { printf 'plan-ctl: could not acquire plan lock for %s\n' "$id" >&2; return 1; }
+  if ! perl "$LIVE_SELF_DIR/../packaging/plan-history.pl" "$COLLAB" "" assert-start "$id" "${2:-}"; then
+    release_plan_lock "$id"; return 1
+  fi
   read_plan_meta "$id"   # re-verify under lock (TOCTOU): a non-terminal state for THIS id => already running
   case "$PM_STATUS" in
     started|paused|operator-review) release_plan_lock "$id"; printf 'plan-ctl: plan %s already running (status=%s)\n' "$id" "$PM_STATUS" >&2; return 1 ;;
   esac
   if ! phase_spec "$id" 1; then release_plan_lock "$id"; printf 'plan-ctl: plan %s has no readable phase 1\n' "$id" >&2; return 1; fi
+  if ! phase_actors_active; then release_plan_lock "$id"; printf 'plan-ctl: plan %s phase 1 names %s/%s, not an active participant pair\n' "$id" "$PS_IMPL" "$PS_VAL" >&2; return 1; fi
   # FRESH SLATE + SEED: drop any leftover terminal state.tsv (a prior complete/aborted meta would make the
   # walker's `[ -z "$PM_STATUS" ]` bootstrap idle forever), keeping events.log for audit; then SEED the
   # phase-1 dispatch-pending row so the plan is controllable IMMEDIATELY — no activated-but-unwalked window
@@ -3430,11 +4019,14 @@ plan_ctl_resume() {
   read_plan_meta "$id"; read_phase_state "$id" "$PM_ACTIVE"
   case "$PM_STATUS" in
     paused)
+      if ! phase_spec "$id" "$PM_ACTIVE" || ! phase_actors_active; then release_plan_lock "$id"; printf 'plan-ctl: plan %s phase %s does not name an active participant pair\n' "$id" "$PM_ACTIVE" >&2; return 1; fi
+      if ! saved_actor_consistent "$P_ROLE" "$P_ACTOR"; then release_plan_lock "$id"; printf 'plan-ctl: plan %s phase %s saved work belongs to %s, not an active participant of its role; abort or advance it instead\n' "$id" "$PM_ACTIVE" "$P_ACTOR" >&2; return 1; fi
       upsert_state "$id" started "$PM_ACTIVE" "$PM_ACTIVE" "$P_STATE" "$P_GEN" "$P_ROLE" "$P_ROUNDS" "$P_ACTOR" "$P_ACCEPTED" "$P_BASELINE"
       plan_event "$id" resumed from=paused phase="$PM_ACTIVE"
       release_plan_lock "$id"; printf 'PLAN_RESUMED plan=%s phase=%s\n' "$id" "$PM_ACTIVE" ;;
     operator-review)
       if ! phase_spec "$id" "$PM_ACTIVE"; then release_plan_lock "$id"; printf 'plan-ctl: cannot read phase spec for %s\n' "$id" >&2; return 1; fi
+      if ! phase_actors_active; then release_plan_lock "$id"; printf 'plan-ctl: plan %s phase %s names %s/%s, not an active participant pair\n' "$id" "$PM_ACTIVE" "$PS_IMPL" "$PS_VAL" >&2; return 1; fi
       upsert_state "$id" started "$PM_ACTIVE" "$PM_ACTIVE" dispatch-pending "$((P_GEN + 1))" implementation 0 "$PS_IMPL" "" 0
       plan_event "$id" resumed from=operator-review phase="$PM_ACTIVE" gen="$((P_GEN + 1))" rounds-reset=1
       release_plan_lock "$id"; printf 'PLAN_RESUMED plan=%s phase=%s (fresh revision budget)\n' "$id" "$PM_ACTIVE" ;;
@@ -3481,6 +4073,10 @@ plan_ctl_advance() {
     if ! phase_spec "$id" "$next"; then
       plan_event "$id" manual-advance-blocked phase="$phase" next="$next" reason=malformed-spec
       release_plan_lock "$id"; printf 'plan-ctl: next phase %s of plan %s is malformed; fix the spec and retry\n' "$next" "$id" >&2; return 1
+    fi
+    if ! phase_actors_active; then
+      plan_event "$id" manual-advance-blocked phase="$phase" next="$next" reason=inactive-participant
+      release_plan_lock "$id"; printf 'plan-ctl: next phase %s of plan %s names %s/%s, not an active participant pair\n' "$next" "$id" "$PS_IMPL" "$PS_VAL" >&2; return 1
     fi
     # SEED next (meta.active STILL = current) then flip active -> next in a second atomic upsert. A crash
     # between leaves a clean current phase + a dormant next dispatch-pending row (never a skipped phase).
@@ -3667,8 +4263,7 @@ audit_off_mark() {   # start|stop while audit is off: a boundary snapshot of thi
 # Invoked after owned workers stop, never detached. Off-period boundaries remain in force.
 shutdown_drain() {
   local coordinator_pid="${1:-}"
-  audit_journal "$COLLAB" resume outcome=stop agent_name=claude-code pane="${MERCURY_CLAUDE_PANE:-}"
-  audit_journal "$COLLAB" resume outcome=stop agent_name=codex pane="${MERCURY_CODEX_PANE:-}"
+  audit_seat_resumes stop
   audit_journal "$COLLAB" launch outcome=stop project_id="${MERCURY_PROJECT_ID:-}" session="$SESSION" coordinator_pid="$coordinator_pid"
   audit_off_mark stop
   if [ "${MERCURY_AUDIT:-1}" != 0 ] && [ -x "$AUDIT_BIN" ] && [[ "$coordinator_pid" =~ ^[0-9]+$ ]]; then
@@ -3677,16 +4272,34 @@ shutdown_drain() {
   audit_final_pass
 }
 
+# Audit resume entries name each seat's roster participant and its pane (left first, as before).
+audit_seat_resumes() { # start|stop
+  local left_id='' right_id=''
+  roster_seat_participant_into left_id left && roster_seat_participant_into right_id right || return 0
+  audit_journal "$COLLAB" resume outcome="$1" agent_name="$left_id" pane="${MERCURY_LEFT_PANE:-${MERCURY_CLAUDE_PANE:-}}"
+  audit_journal "$COLLAB" resume outcome="$1" agent_name="$right_id" pane="${MERCURY_RIGHT_PANE:-${MERCURY_CODEX_PANE:-}}"
+}
+
+# Per-participant loops for the roster's active participants (log shard, input queue).
+register_participant_watchers() {
+  local ids='' id
+  roster_active_ids_into ids || return 1
+  for id in $ids; do
+    sup_register "log-$id"   "watch_log_shard $id"   ""
+    sup_register "queue-$id" "watch_agent_queue $id" ""
+  done
+}
+
 run_feed() {
   claim_single_instance
+  if ! roster_start_fresh; then release_single_instance; exit 1; fi
   # Forensic session id (slice 3): mint once, export so supervised loops + inline emits share it.
   MERCURY_SESSION_ID="${MERCURY_SESSION_ID:-s-$(date -u '+%Y%m%dT%H%M%SZ' 2>/dev/null || printf 'now')-$$}"
   export MERCURY_SESSION_ID
   m_emit live session-start "live.session-started" success session="$MERCURY_SESSION_ID"
   audit_journal "$COLLAB" launch outcome=start project_id="${MERCURY_PROJECT_ID:-}" session="$SESSION" coordinator_pid="$$" \
     claude_pane="${MERCURY_CLAUDE_PANE:-}" codex_pane="${MERCURY_CODEX_PANE:-}" workflow="${MERCURY_WORKFLOW:-}"
-  audit_journal "$COLLAB" resume outcome=start agent_name=claude-code pane="${MERCURY_CLAUDE_PANE:-}"
-  audit_journal "$COLLAB" resume outcome=start agent_name=codex pane="${MERCURY_CODEX_PANE:-}"
+  audit_seat_resumes start
   audit_register register
   audit_off_mark start
   trap 'release_single_instance' EXIT
@@ -3731,10 +4344,7 @@ run_feed() {
   # purpose and must not be respawn-stormed).
   sup_register handoff           "watch_handoff"                 ""
   sup_register team              "watch_team_state"              ""
-  sup_register log-claude-code   "watch_log_shard claude-code"   ""
-  sup_register log-codex         "watch_log_shard codex"         ""
-  sup_register queue-claude-code "watch_agent_queue claude-code" ""
-  sup_register queue-codex       "watch_agent_queue codex"       ""
+  register_participant_watchers
   sup_register baton-reconcile   "watch_baton_reconcile"         ""
   sup_register phase-walker      "watch_phase_walker"            ""
   sup_register input-indicator   "watch_input_indicator"         '[ -n "${MERCURY_LAUNCH_ID:-}" ]'
@@ -3751,8 +4361,7 @@ run_feed() {
   cleanup_run_feed() {
     if [ -z "${AUDIT_LAUNCH_STOPPED:-}" ]; then   # the EXIT trap may run this a second time after INT/TERM
       AUDIT_LAUNCH_STOPPED=1
-      audit_journal "$COLLAB" resume outcome=stop agent_name=claude-code pane="${MERCURY_CLAUDE_PANE:-}"
-      audit_journal "$COLLAB" resume outcome=stop agent_name=codex pane="${MERCURY_CODEX_PANE:-}"
+      audit_seat_resumes stop
       audit_journal "$COLLAB" launch outcome=stop project_id="${MERCURY_PROJECT_ID:-}" session="$SESSION" coordinator_pid="$$"
       audit_off_mark stop
       audit_register unregister
@@ -3780,8 +4389,12 @@ run_feed() {
 
 status() {
   printf 'collab=%s\nsession=%s\nwindow=%s\nlive_dir=%s\n' "$COLLAB" "$SESSION" "$WINDOW" "$LIVE_DIR"
-  printf 'claude_pane=%s\n' "$(resolve_agent_pane claude-code)"
-  printf 'codex_pane=%s\n' "$(resolve_agent_pane codex)"
+  # agentchange S2d-2a: seat-keyed, naming the roster participant in each seat.
+  local status_left='' status_right=''
+  roster_seat_participant_into status_left left || status_left=''
+  roster_seat_participant_into status_right right || status_right=''
+  printf 'left_participant=%s\nleft_pane=%s\n' "$status_left" "$( [ -z "$status_left" ] || resolve_agent_pane "$status_left")"
+  printf 'right_participant=%s\nright_pane=%s\n' "$status_right" "$( [ -z "$status_right" ] || resolve_agent_pane "$status_right")"
   print_handoff_summary
   printf 'peer_listener=%s\n' "$PEER_LISTENER"
   printf 'presence_listener=%s\n' "$PRESENCE_LISTENER"
@@ -3818,30 +4431,23 @@ status() {
   fi
   printf 'auto_dispatch_cap=%s\n' "$(auto_dispatch_cap)"
   printf 'presence_dispatch_cap=%s\n' "$(presence_dispatch_cap)"
-  printf 'claude_log_lines=%s\n' "$(line_count "$(log_shard claude-code)")"
-  printf 'codex_log_lines=%s\n' "$(line_count "$(log_shard codex)")"
-  printf 'claude_queue=%s\n' "$(queue_count "$(queue_file claude-code)")"
-  printf 'codex_queue=%s\n' "$(queue_count "$(queue_file codex)")"
-  printf 'claude_presence_queue=%s\n' "$(presence_queue_count "$(queue_file claude-code)")"
-  printf 'codex_presence_queue=%s\n' "$(presence_queue_count "$(queue_file codex)")"
-  printf 'claude_inbox=%s\n' "$(inbox_count claude-code)"
-  printf 'codex_inbox=%s\n' "$(inbox_count codex)"
-  printf 'presence_claude_pending_trigger=%s\n' "$(pending_presence_trigger claude-code)"
-  printf 'presence_codex_pending_trigger=%s\n' "$(pending_presence_trigger codex)"
-  if [ -f "$(presence_file claude-code)" ]; then
-    printf 'presence_claude_updated=%s\n' "$(field_value "$(presence_file claude-code)" updated)"
-    printf 'presence_claude_notification=%s\n' "$(field_value "$(presence_file claude-code)" notification)"
-  else
-    printf 'presence_claude_updated=\n'
-    printf 'presence_claude_notification=\n'
-  fi
-  if [ -f "$(presence_file codex)" ]; then
-    printf 'presence_codex_updated=%s\n' "$(field_value "$(presence_file codex)" updated)"
-    printf 'presence_codex_notification=%s\n' "$(field_value "$(presence_file codex)" notification)"
-  else
-    printf 'presence_codex_updated=\n'
-    printf 'presence_codex_notification=\n'
-  fi
+  # Per seat (left, right), naming the roster participant (agentchange S2d-2a).
+  local status_seat status_id status_pfile
+  for status_seat in left right; do
+    status_id=''; roster_seat_participant_into status_id "$status_seat" || continue
+    status_pfile="$(presence_file "$status_id")"
+    printf '%s_log_lines=%s\n' "$status_seat" "$(line_count "$(log_shard "$status_id")")"
+    printf '%s_queue=%s\n' "$status_seat" "$(queue_count "$(queue_file "$status_id")")"
+    printf '%s_presence_queue=%s\n' "$status_seat" "$(presence_queue_count "$(queue_file "$status_id")")"
+    printf '%s_inbox=%s\n' "$status_seat" "$(inbox_count "$status_id")"
+    printf 'presence_%s_pending_trigger=%s\n' "$status_seat" "$(pending_presence_trigger "$status_id")"
+    if [ -f "$status_pfile" ]; then
+      printf 'presence_%s_updated=%s\n' "$status_seat" "$(field_value "$status_pfile" updated)"
+      printf 'presence_%s_notification=%s\n' "$status_seat" "$(field_value "$status_pfile" notification)"
+    else
+      printf 'presence_%s_updated=\npresence_%s_notification=\n' "$status_seat" "$status_seat"
+    fi
+  done
 }
 
 case "${1:-run}" in
@@ -3849,9 +4455,42 @@ case "${1:-run}" in
   setup) setup_pipes ;;
   status) status ;;
   shutdown-drain) shift; shutdown_drain "$@" ;;
-  shutdown-notify) shift; shutdown_notify "$@" ;;
-  shutdown-probe) shift; shutdown_probe "$@" ;;
-  plan-ctl) shift; plan_control_cmd "$@" ;;
+  # One-shot entries read the authoritative roster now, never a snapshot left by an earlier process.
+  shutdown-notify) shift; roster_refresh_oneshot; shutdown_notify "$@" ;;
+  shutdown-probe) shift; roster_refresh_oneshot; shutdown_probe "$@" ;;
+  plan-ctl)
+    case "${2:-}" in pause|resume|advance|abort)
+      if [ ! -e "$COLLAB/state" ] && [ ! -L "$COLLAB/state" ]; then
+        printf 'plan-ctl: no active plan\n' >&2; exit 1
+      fi ;;
+    esac
+    # All plan-control writers hold team.lock and check the change gate. Bound
+    # agents additionally prove their current tuple; inherited locks are verified.
+      plan_bound_rc=1
+      # Re-entry locks the inherited descriptor and re-checks the binding under it (never trusted as proof).
+      if [ -n "${MERCURY_TEAM_LOCK_FD:-}" ]; then perl "$LIVE_SELF_DIR/../packaging/bound-exec.pl" --enter "$COLLAB" "$MERCURY_TEAM_LOCK_FD" && plan_bound_rc=0 || plan_bound_rc=$?; fi
+      case "$plan_bound_rc" in
+        0) ;;
+        1) exec perl "$LIVE_SELF_DIR/../packaging/bound-exec.pl" "$COLLAB" -- "$BASH" "$LIVE_SELF_DIR/mercury-live" "$@" ;;
+        *) exit 2 ;;
+      esac
+    shift; roster_refresh_oneshot; plan_control_cmd "$@" ;;
+  plan-tick)
+    # Internal reconcile entry. A direct invocation must obtain the same gate;
+    # an environment fd alone is never evidence that admission already happened.
+    tick_rc=1
+    if [ -n "${MERCURY_TEAM_LOCK_FD:-}" ]; then
+      perl "$LIVE_SELF_DIR/../packaging/bound-exec.pl" --enter "$COLLAB" "$MERCURY_TEAM_LOCK_FD" && tick_rc=0 || tick_rc=$?
+    fi
+    case "$tick_rc" in
+      0) ;;
+      1) exec perl "$LIVE_SELF_DIR/../packaging/bound-exec.pl" --try "$COLLAB" -- "$BASH" "$LIVE_SELF_DIR/mercury-live" "$@" ;;
+      *) exit 2 ;;
+    esac
+    # The daemon calls each tick in a guarded context. Preserve that contract in
+    # this child too, so a missing optional log cannot trigger errexit before
+    # the tick's explicit plan-lock release.
+    shift; phase_walker_tick_held "$@" || exit $? ;;
   help|--help|-h) usage ;;
   *) usage >&2; exit 2 ;;
 esac

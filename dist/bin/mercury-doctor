@@ -424,7 +424,13 @@ check_queue_file() {
 
 check_queues() {
   local agent file lock age
-  for agent in claude-code codex; do
+  # Legacy queue files may belong to any participant the project has known (agentchange S2d-2a).
+  local roster_known
+  if ! roster_known="$(perl "$SCRIPT_DIR/../packaging/roster-ids.pl" "$COLLAB" known 2>/dev/null)"; then
+    emit WARN queues.roster "team roster unavailable; participant queue files were not checked"
+    return
+  fi
+  for agent in $roster_known; do
     file="$LIVE_DIR/queued-$agent.prompts"
     if [ -e "$file" ]; then
       check_queue_file "$agent" "$file"
@@ -480,8 +486,16 @@ BATON_EOF
       return
       ;;
   esac
-  case "$to" in
-    claude-code|codex) ;;
+  # agentchange S2d-2a: an agent delivery is one addressed to exactly one ACTIVE roster participant. An
+  # unreadable roster is reported as such, never replaced by an assumed pair.
+  local roster_active roster_one is_agent=0
+  if ! roster_active="$(perl "$SCRIPT_DIR/../packaging/roster-ids.pl" "$COLLAB" active 2>/dev/null)"; then
+    emit FAIL baton.delivery "team roster unavailable; cannot classify the baton recipient to=$to"
+    return
+  fi
+  for roster_one in $roster_active; do [ "$roster_one" = "$to" ] && is_agent=1; done
+  case "$is_agent" in
+    1) ;;
     *)
       emit PASS baton.delivery "baton addressed to=$to (not an agent)"
       return
@@ -541,6 +555,19 @@ BATON_EOF
 # Slice 2 (read-only): surface plan state. On a fresh install (no plans, no active plan) this is a clean
 # PASS — a plan-less Mercury must stay green. A malformed active-plan pointer or a missing spec is a WARN,
 # never a hard fail, because the plan surface is advisory until the phase walker lands.
+plan_history_status() {
+  local info
+  info="$(perl "$SCRIPT_DIR/../packaging/plan-history.pl" "$COLLAB" "" describe "${1:-}" 2>&1)" || { emit WARN plans.history "$info"; return; }
+  [ -n "$info" ] || return 0
+  case "$info" in *damaged*|*prepared*) emit WARN plans.history "$info" ;; *) emit PASS plans.history "$info" ;; esac
+}
+
+check_project_notice() {
+  local info
+  info="$(perl "$SCRIPT_DIR/../packaging/project-notice.pl" "$COLLAB" show 2>/dev/null)" || return 0
+  [ -z "$info" ] || emit WARN project.binding "$info"
+}
+
 check_plans() {
   local active_file="$COLLAB/state/active-plan" plans_dir="$COLLAB/plans" active spec
   local count=0 f
@@ -548,6 +575,7 @@ check_plans() {
     for f in "$plans_dir"/*.md; do [ -e "$f" ] && count=$((count + 1)); done
   fi
   if [ ! -f "$active_file" ]; then
+    plan_history_status
     emit PASS plans.active "no active plan (plans=$count dir=$plans_dir)"
     return
   fi
@@ -566,6 +594,7 @@ check_plans() {
       return
       ;;
   esac
+  plan_history_status "$active"
   spec="$plans_dir/$active.md"
   if [ ! -f "$spec" ]; then
     emit WARN plans.active "active-plan '$active' has no spec file=$spec"
@@ -761,7 +790,10 @@ check_project_records() {
   for d in "$home"/projects/*/; do
     d="${d%/}"; [ -d "$d" ] && [ -f "$d/project.md" ] || continue
     n=$((n + 1)); id="$(basename "$d")"
-    state="$(mercury_record_raw_field "$d/project.md" state)"; repo="$(mercury_project_field "$d/project.md" repo_dir)"
+    # A malformed record has no usable fields. Keep diagnostics running under
+    # set -e; the validator below supplies the complete reason for this record.
+    state="$(mercury_record_raw_field "$d/project.md" state 2>/dev/null)" || state=unavailable
+    repo="$(mercury_project_field "$d/project.md" repo_dir 2>/dev/null)" || repo=''
     resolution=missing; [ ! -d "$repo" ] || resolution=present
     if reason="$(mercury_project_validate "$d" 2>&1)"; then
       case "$state" in
@@ -1021,6 +1053,7 @@ check_project_records
 check_coordinator
 check_panes_log
 check_queues
+check_project_notice
 check_workflow
 check_baton_delivery
 check_plans

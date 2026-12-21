@@ -6,6 +6,7 @@
 # guard; resolves bins relative to itself so it runs from the frozen export tree. Sources mercury-live's
 # function region for simulated ticks AND exercises the real `mercury plan <verb>` delegation path.
 set -uo pipefail
+unset MERCURY_AGENT MERCURY_SEAT MERCURY_INCARNATION MERCURY_LAUNCH_ID MERCURY_TEAM_LOCK_FD MERCURY_WORKFLOW MERCURY_PROJECT_ID
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
 LIVE_SRC="${MERCURY_LIVE_SRC:-$SELF_DIR/../bin/mercury-live}"
 LIVE_BIN="${MERCURY_LIVE_BIN:-$SELF_DIR/../bin/mercury-live}"
@@ -40,6 +41,7 @@ FUNCS="$TMPL/funcs.sh"
 awk '/^case /{exit} {print}' "$LIVE_SRC" | sed 's/^set -euo pipefail/# neutralized/' > "$FUNCS"
 # shellcheck disable=SC1090
 source "$FUNCS"
+LIVE_SELF_DIR="$(cd "$(dirname "$LIVE_SRC")" && pwd)"
 
 PLAN=demo
 writeplan() {  # id maxrounds [validation_artifact-for-p1]

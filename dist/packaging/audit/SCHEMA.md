@@ -83,12 +83,33 @@ Rules:
 `registry.tsv` lists every allowed `actor`, `kind`, label key (with its value type and the kinds that may
 use it), link name and flag pattern. A record using anything unregistered is invalid. Values:
 - `actor`: `operator`, `mercury`, `claude-code`, `codex`, `tool`, `unknown`.
+- `actor-class` `participant`: any id matching `[a-z][a-z0-9-]{0,39}` is also a valid actor — the actual Mercury
+  roster participant id (agentchange). Exact actor rows keep their meaning and take precedence; the roster refuses
+  the ids `operator`, `mercury`, `tool`, `unknown`, `unassigned` and `competition`. Events from a native source
+  after the store's `vocabulary` boundary carry `participant`/`incarnation`/`participant_evidence` labels and,
+  when attributed, a `roster_proof` link to the committed `roster` event that proved the participant known.
+  - `participant_evidence`: `binding` (the Codex `MERCURY binding:` line), `ledger` (the Claude conversation
+    ledger), `shard` (a handoff log shard named for a known participant), `path` (a review file whose name begins
+    with a known participant id), `legacy-default` (a source without
+    participant evidence, owned by its kind's historic participant), `unestablished` (no owner; terminal for the
+    source). A source's owner within one (home, project) is fixed by its first committed post-boundary event
+    there (`store.pl source-owners`); later events reuse that ownership and its original proof.
+  - After the boundary every other event of the project's own sources (journal, inbox, snapshots, streams) links
+    `roster_proof` to the roster observation committed before it; v2 interpretations accept a participant id
+    named in such a record (fingerprint role, review author) only when that linked roster lists it.
+  - The boundary is created only by `store.pl ensure-vocabulary-boundary` (synchronous, serialized, idempotent);
+    `store.pl vocabulary-boundary` reports it. Before it collection is unchanged; a source whose own evidence
+    names a non-default participant is deferred, never attributed under the default rules.
+  - Older tools: their verifier and readers refuse a store holding the new vocabulary (unregistered actor/kind).
+    An older collector can still append; its post-boundary native events lack ownership labels and every v2 view
+    (`task-attribution-v2`, `check-review-v2`, timeline/query/show) presents them as unestablished, never as the
+    recorded agent's attribution. Stored bytes are never rewritten.
 - `kind`: see the registry; it includes the operational kinds `gap`, `health`, `correction` and
   `unclassified` (raw bytes that no parser understood — kept, never dropped).
 
 ## 3. Identities
 - **Source identity** (`source.identity`): `<home-or-store provenance>|<native identity>` — e.g.
-  `home=/home/ice/.mercury|claude-session=<uuid>`, `home=…|codex-rollout=<id>`,
+  `home=/home/example/.mercury|claude-session=<uuid>`, `home=…|codex-rollout=<id>`,
   `home=…|stream=state/live/dispatch.log`. Never a bare reusable path.
 - **Source generation** (`source.generation`): `<dev>:<inode>:<epoch>`; `epoch` increments when a
   truncation or replacement is detected on the same identity.

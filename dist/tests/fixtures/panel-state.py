@@ -54,7 +54,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-panel-state-') as temp:
  check('single assignment suspends review and automatic handoff',s['review']['label']=='NOT REQUIRED' and s['delivery']['label']=='PAUSED FOR SOLO' and s['next']=='Claude',s)
  team.update(work_mode='dual',active_agent='unassigned');(st/'team.json').write_text(json.dumps(team));s=state()
  check('dual assignment restores role and review display',s['roles']=={'codex':'LEAD','claude-code':'REVIEWER'} and s['review']['label']=='PENDING',s)
- (st/'team.json').write_text('{');s=state();check('invalid team status fails visibly',s['team_detail']=='Team state unavailable' and s['roles']['codex']=='UNKNOWN',s)
+ (st/'team.json').write_text('{');s=state();check('invalid team status fails visibly',s['team_detail']=='Team state unavailable' and s['roles']=={'right':'UNKNOWN','left':'UNKNOWN'},s)  # agentchange S2d-2b: an unreadable roster names seats, never an assumed pair
  (st/'team.json').unlink();(st/'registration.json').unlink()
  live=st/'live';live.mkdir(exist_ok=True)
  # Build real coordinator fingerprint using POSIX cksum, then introduce stale receipt.

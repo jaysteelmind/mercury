@@ -84,7 +84,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-menu-') as tmp:
   if frames: res=[ansi.sub('',f) for f in text.split('\x1b[H')[1:]]
   else: res=ansi.sub('',text)
   return (res,out) if with_out else res
- long=('Replaced mounted-history with Example App from ice@alice-host. Enter opens it. Note: the previous Mercury history could not be fully deleted '
+ long=('Replaced mounted-history with Example App from dev@alice-host. Enter opens it. Note: the previous Mercury history could not be fully deleted '
        '(deletion incomplete); what remains is at /tmp/mercury-example/bob/.mercury/.replace-mounted-history.AbCdEf and the repository folder is kept at /tmp/mercury-example/bob/work/.mercury-replaced-mounted-history-1234.')
  screen=menu_screen(long); flat=re.sub(r'\s+','',screen)
  check('a long result notice is visible in full at 80x24 (wrapped, nothing clipped)',re.sub(r'\s+','',long) in flat,screen[-1200:])

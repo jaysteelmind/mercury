@@ -1045,8 +1045,259 @@ status; exact-fingerprint baton receipt; matching active-plan parking state; loc
 explicitly bound runtime observations. Runtime health requires the tmux session's project/launch
 binding. Coordinator health also checks PID, start time and command. Linux agent observations match
 bound process environment within the exact pane process tree; other systems use exact executable
-names where observable, otherwise UNKNOWN. An interactive shell remaining after an agent exits does
-not count as a running agent. Labelled lights distinguish observation from productive progress.
+names where observable, otherwise UNKNOWN. Agent panes retain their output after the provider exits
+and are shown as EXITED; automatic typing is disabled and no interactive shell is started. Until seat
+replacement is available, use Exit MERCURY and relaunch to recover an exited agent. Labelled lights
+distinguish observation from productive progress.
+
+Ordinary-input runtime diagnostics (activation prerequisite): the durable input runtime is not yet
+connected to live senders. Before enabling it, status and doctor must surface its refusal details.
+In particular, `input-session-grouped` means a grouped view of the Mercury session pauses automatic
+input. A grouped session can share windows without being reported as a linked window. Remove the
+grouped viewer session when safe, then view the existing Mercury session with plain
+`tmux attach-session -t =SESSION` instead of creating a group with `new-session -t`.
+Detaching a viewer client alone does not remove its grouped session. After the additional sessions
+are removed, tmux may retain a one-member group; this has no alternate viewing session and does not
+trigger this refusal. Mercury must never remove a viewer or restart the shared server automatically.
+Qualification queries explicitly name their
+session, window and pane so a viewer's session hooks are not used to inspect Mercury's runtime.
+
+`input-pane-in-mode` is a benign waiting state: Mercury waits while an agent pane mode is active.
+Leave copy, scroll or the other pane mode to resume input. Before activation, status and the panel
+must distinguish this state from busy, unknown and stuck. The new transport refuses text, keys and
+Escape while any pane mode is active; it never cancels the Operator's mode. Its caller must preserve
+and reconcile issued work before retrying. Recovery can fence and retire retained operations while
+a mode stays active. Legacy helpers that cancel copy-mode must not precede the new transport.
+Lifecycle integration must report a modal Escape wait within the existing Exit/save deadline,
+without claiming an interrupt occurred or silently extending that deadline. These consumers remain
+disconnected until their activation checks and independent review are complete.
+
+Retained input recovery is an internal, disconnected helper (`packaging/input-recovery.pl`).
+One invocation owns a single deadline: the earlier of the requested deadline, three seconds from
+entry, and any inherited timer. It opens existing state only, proves current worker ownership or
+the prior owner's same-domain absence, and durably reserves the seat revision. It closes team and
+input locks before querying the pinned server image, then reacquires them and compares the exact
+reserved seat before publishing. Changes to the other seat are preserved. It performs one fencing
+or retirement phase, sends no text or keys, and neither creates missing state nor changes queues.
+An expired original delivery budget permits this recovery but never permits new input.
+
+Before connecting live callers, status and doctor must name a retained `input-outcome-unknown`
+and its resolution: Exit MERCURY and relaunch, or seat replacement once that route is available.
+A revoked admitted operation can remain unknown indefinitely; elapsed time and repeated checks
+cannot establish no effect. Runtime retirement must preserve `prior-effect-unknown`. Recovery ticks
+must run at the normal drain cadence or slower, including when queues are empty, without an immediate
+retry loop, repeated warning messages or automatic escalation. Each tick briefly takes team EX twice;
+an unknown seat must not continuously contend for that lock. These caller and status checks remain
+activation prerequisites. After an exited recovery helper, the next worker must prove its absence
+and adopt before continuing. Completed text permits only Enter within the original remaining budget;
+after expiry it is partial. Recovery itself grants no input authority or provider readiness.
+
+Ordinary input has a pure typed-request format and renderer in
+`packaging/input-request-model.pl`. Dispatch v2 is exactly `schema:2`, `route`,
+`assignment` and route-specific `identity`; only handoff, workflow ask/continue/
+ownership, assignment and competition are represented. Counters are JSON integers.
+The ledger and queue use the same grammar. New typed origins require a delivery
+inbox. The exact legacy fingerprint/cap/transport shape remains readable unchanged
+for retained reconciliation; it is never inferred to be v2 or rewritten.
+
+The renderer produces deterministic instruction text and a version2 inbox envelope
+whose SHA256 request binding includes the complete descriptor and strict delivery
+provenance (physical collaboration, project, launch, seat and recipient tuple).
+`inbox_bytes` supplies UTF-8 bytes; `wake_payload` supplies the existing small wake
+wrapper for an exact recipient-relative inbox path. These pure functions perform
+no IO and grant no authority. They do not prove that the supplied provenance or
+request is current. The internal reader compares canonical records and inbox
+bytes, and the executor invokes it at its own issue/native boundaries. The
+producer and whole worker remain pending.
+
+Typed queue coalescing requires the same descriptor, launch, token, tuple and
+instruction. Distinct revisions or assignments are retained until an actual
+obsolescence check permits exact unclaimed-drop. Workflow, assignment and
+competition routes have queue priority; handoff coalescing remains optional.
+Protected rows are unchanged, legacy rules are preserved within legacy rows, and
+there is no cross-version coalescing. This format change activates no live sender.
+
+`packaging/input-request.pl` supplies read-only `candidate` and `active` inspection
+inside the registered existing ledger context. Candidate inspection may borrow
+its already-open selected queue; other calls briefly open that existing queue
+after the ledger. The caller owns the team/input locks. A copied, closed, forked,
+reordered or mismatched context cannot authorize inspection. The timer starts
+before context/path checks and is bounded by the inherited timer, registered
+absolute end, three seconds and the original episode budget. The reader creates
+no state, launches no helper, and closes its own handles. A fatal observation
+failure poisons the borrowed context; the enclosing storage boundary must unwind.
+
+Each call freshly reads the explicit strict roster, ready project, workflow,
+HANDOFF, current journal and its exact origin, lifecycle exclusion, active-plan
+pointer, selected queue row and canonical private inbox. It rechecks observed
+file identities and metadata before returning. Completed plan/history directories
+are never scanned. Shared models supply registry, provenance, workflow and
+lifecycle rules. Managed receipts are assignment-bound. Legacy descriptors and
+goal/plan routes return unsupported; no legacy token is upgraded by inference.
+Malformed or unavailable records refuse, and expired or superseded requests are
+distinguished from temporarily blocked ones. Results always carry `authority:none`.
+
+Returned observations contain identities and digests, not a reusable permission.
+Callers must compare fresh observations across execution boundaries; a same-byte
+file replacement changes the observations. Unrelated queue arrivals do not change
+the selected-row observation. The executor independently reads current state before
+issue, after qualification, and before prepare and consume. Final-read races with writers that
+bypass the team lock remain an activation blocker until those writers migrate.
+Repeated maximum-size reads can exhaust the three-second total budget; integrated
+cost and a usable large-state policy remain unresolved activation requirements.
+Existing request-record bounds remain 2 MiB, with 64 KiB for the canonical inbox
+and 4096 bytes for the active-plan pointer; queue storage remains 512 KiB/64 rows.
+An oversized request record reports its fixed component name, observed bytes and
+limit. A reader deadline identifies its stage/component when available. A repeated
+unchanged-state refusal is not resolved by retry. Preserve canonical history and
+protected input state; status/doctor integration and any further operating-size
+policy still require review before activation. No team-history archive or automatic
+truncation is supplied by these diagnostics.
+
+The future producer owns unique inbox publication and cleanup. A basename cannot
+refresh an episode. Cleanup requires an exact owned file and durable terminal or
+obsolete-drop acknowledgement, with no active episode or protected row reference,
+under the ordered team/input/queue context. Uncertain retained input keeps its
+inbox. The checker must refuse observed replacement or changed bytes and never
+repair, publish or delete an inbox. Producer cleanup remains an activation gate.
+
+Reserved ordinary input has an internal execution primitive (`packaging/input-execution.pl`),
+also disconnected from live callers. It accepts only the actual registered, existing-only ledger
+context, an exact seat handle and the original server-image pin. The caller retains team EX and
+input EX through execution's actual request checks, native clients and cleanup. The operation must be
+reserved and owned by the actual current process in the same clock domain, with original time
+remaining. Its text or Enter action comes from the retained episode graph; arbitrary payloads,
+clear/feedback/Escape commands, replacement pins and caller permission flags are not accepted.
+
+The executor performs four fresh active-request inspections: the last substantive
+check before durable issue, after runtime qualification, and immediately before
+each prepare and consume client. It compares later observations with its first
+actual read set while reevaluating eligibility every time. That set is never a
+reusable permission or caller input. Same-byte file replacement refuses; unrelated
+queue arrivals preserve the selected-row observation. Legacy v1 and goal requests
+cannot issue new input; their retained state remains readable for recovery.
+
+One execution may reuse grammar- and duplicate-checked JSON decoding in a private,
+PID-bound scope. It starts empty after the original timer is established and ends
+on every return or exception. Every file is still read and identity-checked, and
+all current semantic validation still runs. Digest lookup requires exact raw-byte
+equality; each hit returns a fresh value with the original JSON scalar types.
+The cache holds at most 16 entries/8 MiB of raw plus internally serialized bytes;
+overflow evicts or bypasses caching. Native Storable bytes remain inside this
+process and scope. No normalized model, request verdict, receipt, observations or
+permission is cached. After JSON grammar validation, the duplicate-key scanner
+locates closing quotes by index and backslash parity. It copies and decodes only
+object-key tokens, preserving escaped-key equality and nested duplicate rejection.
+Quoted values need no per-character regex backtracking storage or progressively
+copied suffix. Decoded objects, key sets and other working copies still allocate
+memory; this scanner improvement and the cache retention limit are not process
+memory ceilings. The isolated JSON-memory regression verifies a test-only child
+limit and retains escaped-string and seeded frozen-scanner comparisons.
+
+General delivery inspection retains `team.pl ... roster-peek --compact`, with full
+roster history and validation on its read-only path. Default output is unchanged;
+other commands reject `--compact`. The finite-client transport retains its 64 KiB
+default and typed 2 MiB inspection allowance; an output-limit request cannot carry
+stdin. Native clients retain the 64 KiB ceiling and original deadlines.
+
+Issued ordinary-input runtime qualification reads current canonical authority in
+process after durable issue, inside its original one-second runtime deadline. It
+requires an actual existing ledger context and a ready project with an explicit
+strict roster. Anchored readers check the complete registry, project, team and
+workflow records and refuse provisional adoption. The same team normalize/view,
+roster and workflow/provenance models run; the explicit parent-side roster_seat
+check still invokes MercuryRoster::validate, including all receipts, independently
+of normalization. Every observed identity is rechecked before native queries.
+The private reader accepts no supplied authority and closes its owned descriptors
+before restoring or re-delivering the outer alarm, preserving borrowed handles.
+It does not invoke the canonical helper or serialize the full roster across a
+process boundary. General delivery/bootstrap command behavior and retained-operation
+recovery remain separate. No normalized authority is cached. Dense registries and
+maximum aggregate state remain capacity-policy gates; timing improvements do not
+establish a supported size envelope.
+
+Canonical roster validation derives a temporary launch-membership lookup for its
+receipt checks after validating every allocated launch ID. Receipt membership
+uses linear total work in the launch and receipt counts. The lookup is private
+to one validation call and is never supplied by callers or retained across calls.
+Launch allocation still checks the complete history for ID reuse; all receipt
+continuity rules remain. This temporary memory is separate from the pure-decode
+cache bound above, and does not establish an aggregate operating-size guarantee.
+
+When an owned storage, runtime, image, execution or retained-operation timer has
+expired, its deadline name leads the diagnostic even if nested code caught and
+remapped the exception. The name identifies the owning timed operation, not the
+underlying cause. A caught error follows as secondary detail within the existing
+240-character limit. Ordinary errors without expiry keep their existing diagnosis;
+refusal versus uncertainty, retained state, cleanup and timer behavior are unchanged.
+
+A noncurrent request before issue refuses without publication or a helper. A
+failure after possible issue remains uncertain, poisons the borrowed context and
+requires unwind followed by separate actual recovery. It never refunds attempts,
+retries input or withdraws an issued operation. A lost enclosing return still
+requires rereading retained state. Neither fresh checks nor a successful native
+return close the final-read race with writers that bypass the ordered locks.
+
+Execution durably publishes and stabilizes issued before any helper, including roster inspection.
+It then uses actual runtime qualification and at most one prepare followed by one consume. Missing
+queues refuse without repair. The sole existing-context check allows qualification's temporary
+queue reads but requires them to have closed before preparing or consuming. A failed inner boundary
+poisons the borrowed context; the enclosing store must unwind it before any further publication.
+The caller's original absolute deadline starts before the first lock and cannot be renewed through
+this primitive. Actual clients retain the checked team/input descriptions through finite cleanup.
+
+Every issued operation needs separate recovery after those locks close, even when the client
+reports ADMITTED, REFUSED or exit status zero. Those observations never finish a queue, advance to
+Enter, authorize retry or declare completion. Reentry with a fresh issued handle cannot resend.
+After an uncertain result, re-read the ledger: a lost return can coexist with a committed write.
+A pre-issue refusal leaves a reservation for its owner to withdraw and then expire or retain with
+a visible reason. A replacement helper first proves absence and adopts; age is not ownership.
+
+Activation still requires the whole worker to inspect candidates before claim/start and reserve,
+under the same ordered locks, and to honor current request, receipt, assignment and lifecycle
+results. The tuple token alone is insufficient.
+The worker must own the episode lease across supported draft/readiness observation outside locks,
+then acquire the locks immediately and reject a sample older than one drain tick. Operator/provider
+input may change the draft in this gap; Mercury locks do not make draft state atomic, and transport
+cannot detect a nonempty draft. Before reserving, suitable bounded observations should detect benign
+mode/group waits to avoid consuming an epoch and two recovery ticks on every drain. Final checks
+remain mandatory, and the worker must not query unqualified hooks as a preflight shortcut. Launch
+the owned helper without inherited ordered descriptors, competing reapers or background clients;
+MERCURY_AGENT checks are defence in depth. No caller, initialization or status activation is supplied
+by this internal execution primitive.
+
+Retained bookkeeping has a separate internal entry, `MercuryInputMaintenance::maintain_once`
+in `packaging/input-maintenance.pl`. It accepts the physical project binding, seat, exact current
+handle, original server pin and absolute end. It derives one action from existing state; no
+caller supplies a worker, absence proof, action, payload or permission. Maintenance and recovery
+share `input-boundary.pl` for existing team/input locks, physical anchors, cleanup and one total
+three-second deadline. Native recovery runs only after all ordered locks close, before any queue
+inspection, even when the queue is empty or missing.
+
+An unused reservation is withdrawn; an interrupted association is repaired; a settled expired
+episode is expired; terminal work is completed through its original queue receipt or direct/goal
+record. These are separate ticks. Another process can continue only after actual same-domain
+absence proof and durable adoption. Live, zombie, foreign or unavailable owners cannot be stolen.
+A live-budget episode without an operation returns `needs-worker` without adoption or writes;
+the future status should say “waiting for the previous input attempt to time out.” No result grants
+new input. Original budgets, attempts, issued counts, nonces and goal cooldowns are retained.
+
+With no active episode, maintenance can release exactly one proved unstarted claim or remove a
+proved associated replay. The existing queue model controls the exact-predecessor and narrow
+consumed-sequence cases; age or high-water alone cannot discard a claim. Unclaimed arrivals are
+preserved. Retired scopes require launcher reconciliation, not ordinary maintenance or a new lease.
+Bridge operations, enqueue and runtime queue inspection now use typed existing-only storage;
+missing initialized directories, records and locks refuse as unavailable without recreation.
+Only explicit bootstrap retains creating access. Missing queue inspection returns a refused
+uninitialized diagnostic rather than reconstructing a queue or lock.
+
+A future helper iteration must maintain old state first, then freshly qualify/reserve/execute
+new input and unwind. Do not insert maintenance between a fresh reservation and its execution.
+After an executor refusal or uncertainty, close its poisoned context before maintenance, and
+choose from the fresh ledger rather than its saved return classification. Use normal drain cadence
+or slower, including empty-queue ticks. This component connects no live caller, initializer, status
+hook or fallback. Launcher initialization and the complete reviewed caller migration remain hard
+activation prerequisites; legacy senders remain unchanged until that migration. Swaps remain disabled.
 
 The UI reserves green for facts it observes; handoff verification prose is REPORTED (amber), absent
 checks are NOT RECORDED, and DONE never automatically means independent review ACCEPTED. New requests
@@ -1255,6 +1506,25 @@ includes this flag. `bin/mercury-workflow` resolves a supported v2 project and g
 `packaging/workflow.pl` publishes private atomic, locked `state/workflow.json`. Status is read-only;
 malformed or linked state refuses. Boot in the same launch is idempotent; a new launch clears readiness,
 question/continuation claims and receipts, preserving task scope and its recorded resume policy.
+
+Canonical coordination derivations live in `packaging/team-model.pl` and
+`packaging/workflow-model.pl`. The team normalizer validates a private copy, retaining legacy
+defaults, roster membership rules, competition evidence and assignment epochs. Its public status
+contains only the existing fields and submitted/scored participant IDs, never blind paper or ballot
+contents. Workflow decisions consume validated workflow state, the canonical team projection,
+roster, launch, exact observed HANDOFF bytes (or a captured read error), observed mtime and explicit
+wall time. Parsing remains lazy: a path that does not require HANDOFF keeps its previous behavior.
+`gate`, `received` and the diagnostic `blocker` retain their distinct contracts.
+
+The CLIs retain file reads, initialization, locks, binding checks, mutations and publication. They
+rebuild decision context after changes, including HANDOFF projection synchronization. Unlocked
+status remains diagnostic. Model results grant no input, readiness, lock ownership or durable
+receipt. Team locking excludes command-mediated workflow writers; direct HANDOFF edits can still
+occur outside that lock. A future input checker must independently read and recheck actual current
+request bytes at its boundary. No worker, provider input or swap constructor is enabled by this
+extraction. `tests/mercury-coordination-view.test.sh` covers model/CLI decisions, explicit clock
+boundaries and post-mutation freshness; an optional caller-supplied source freeze enables command
+and live-gate differential checks.
 
 Readiness is tied to operational roles/mode, not every competition submission revision. Both agents
 must be ready in dual mode, only the active agent in single mode. One named agent atomically claims
@@ -2414,3 +2684,874 @@ behavior with synthetic native logs and review files: execution vs claims, confl
 native polling and isolation, recorded counts, review references, malformed/quoted inputs, audit-off,
 cache tampering and unchanged originals. Secret flags, export/doctor integration and later roadmap work
 are separate slices.
+
+
+### Pure history index proof primitive (not activated)
+
+`packaging/history-index.pl` verifies one supplied immutable-index proof. It has
+no file reader, callbacks, timers, durable state or action authority. No canonical
+team schema, migration/archive command or worker uses it yet. `verify` accepts
+exact fields `binding`, `root`, `key` and `proof`; the binding contains numeric
+`schema: 1`, `project_id`, `domain` and `collaboration_sha256`. The digest identifies
+the canonical serialization of the collaboration's physical path/device/inode
+identity. Its future caller must obtain both binding and root from fresh canonical
+state under the required locks; a proof cannot supply its own authority. Copying
+objects does not establish another collaboration's binding.
+
+Pages have exact `binding`, `height`, `items` fields; descriptors have `hash`,
+`height`, `count`, `first`, `last`. Leaf items have `key`, `value` (SHA-256) and
+`bytes`. Keys are1–151 printable ASCII characters. There are at most32 items per
+page and at least16 in a non-root page; internal roots have at least2 children.
+Height is0–8; empty roots are real empty leaves with null bounds. Each supplied
+page/value is at most16384 octets. Internal ranges must be ordered/disjoint with
+exact heights/counts/bounds. Format fields have strict JSON scalar types.
+
+`proof.pages` contains the root-to-leaf/gap raw octets; `proof.values` contains
+exactly one raw value for membership and none for absence. For each visited page
+the order is byte bound, hash of the original bytes, shared JSON grammar/depth/
+duplicate-key validation, then structure and binding. Whitespace or key-order
+changes require a different committed hash. A missing, short, malformed, extra,
+wrong-bound or corrupt proof is an error, never absence. Values are opaque bytes
+and may be empty; verified absence alone returns `found: false`. The result
+contains `found`, `value` (undef for absence), and successful-proof consumption
+`stats: {pages, page_bytes, value_bytes}`. At most9 pages/147456 page bytes and
+one16384-byte value are checked. Exceptions from the shared decoder, including
+objects from an owning deadline, are not caught/relabelled by this module.
+
+These are per-proof format bounds, not an episode budget or a process memory
+ceiling. Before storage integration, choose tail bounds and a per-operation
+page/byte budget together, count repeated validation, and check their combined
+cost against the existing1s runtime/3s boundary. Reducing the exact query demand
+precedes optional shared-page or batched verification. The pure
+module retains no proof or semantic verdict across calls. A root must be fully
+audited against source coverage before publication: one verified path does not
+audit all siblings or guarantee cold-object availability. Full frontier-model
+equivalence, writer fences, quiescence, durable archival/recovery and the aggregate
+capacity policy remain activation requirements.
+
+### Pure roster frontier read model (not activated)
+
+`packaging/roster-frontier.pl` supplies pure `summarize` and `verify` functions.
+No live reader/writer, team schema, archive command or worker uses this model.
+Existing schema1 validation and transitions remain unchanged. The functions
+perform no filesystem access, publication, timer management or action admission.
+An owning deadline exception propagates unchanged.
+
+`summarize({roster,kinds,launch_cut,receipt_cut})` fully validates a private copy
+of a strict legacy roster and derives an eligible prefix. It returns `summary`,
+sorted exact `launch_keys` and `change_keys`. Cuts are strict integers within the
+source arrays. Prefix receipts must refer to prefix allocations; remaining
+receipts may refer only to the fixed last prefix launch or a tail allocation.
+An incompatible cut is refused without dropping rows. The derived projection
+is neither a durable archive nor a source-coverage audit receipt.
+
+The summary has exact fields `schema`, `launch_count`, `receipt_count`,
+`change_count`, `binding`, `since_in_prefix`, `boundary_launch`, `active`, `burned`,
+`previous`, `last_change`, `first_last_change`, `last_receipt`, `obligations`.
+Its canonical UTF-8 JSON encoding is at most65536 bytes, inclusively. Schema is
+the integer1; counts, burns and previous revision are strict nonnegative integers
+at most9999999999999999. `since_in_prefix` is a JSON boolean. `active` and `burned`
+have exactly left/right entries. Empty prefix cases have explicit null boundary/
+receipt/tuple fields and zero counts. The strict source binding and retained
+receipt/tuple scalar types are copied without rewriting legacy digit strings or
+numeric launch identity. Original source whitespace/raw snapshots remain a
+separate preservation obligation.
+
+The summary retains the last receipt-derived active tuple for each seat on the
+fixed boundary launch, per-seat maximum receipt burn, previous receipt result,
+last change ID, that run's original first reservation, and the exact final receipt.
+When the final receipt belongs to the boundary launch, its seat's retained active
+tuple must match the reservation's base tuple or the publication's target tuple.
+Retained tuples and receipts are validated on private copies so numeric coercion
+cannot change their scalar types before comparison. This local consistency check
+does not replace source-derived summary audit.
+An obligation is exactly `{participant,kind,candidate}` with a JSON boolean;
+stronger known-membership requirements dominate reservation-only compatibility
+requirements. Duplicate obligations are refused. Current registry/known/counter
+constraints still apply to the prefix facts. Summary size is a format bound,
+not a worker memory ceiling or a selected operating profile.
+
+`verify` accepts exact fields `head`, `summary`, `tail`, `roots`, `binding`,
+`proofs`, `limits`, `kinds`. Head has exactly `roster_revision`, `seats`, `known`,
+`next_incarnation`, `launch_id`, `binding`; it retains the legacy head grammar.
+Tail has `launches` and `receipts` arrays. The common proof binding has integer
+schema1, project_id and collaboration_sha256. Roots/proofs have exactly `launches`
+and `changes`; their page domains are `launches` and `first-changes`, respectively.
+Root counts must match the summary. Future callers must read the expected roots,
+summary and physical binding from fresh canonical authority, after complete
+source/summary/index audit at publication. Supplied model arguments are not proof
+that such publication or audit occurred.
+
+Every tail launch ID must prove absence from prefix launches. Each distinct tail
+reservation change ID, except the retained last prefix change, must prove absence
+from prefix first-changes. This is exactly L+C queries. `proofs` maps each demanded
+key to an accepted single-index `proof` object; extra/missing keys are refused.
+Every read re-verifies its proofs. A verified present key is nonreuse failure;
+missing/corrupt proof is never absence. No proof or verdict survives a call.
+
+The seeded fold retains exact reservation/publication, original recovery target,
+closed-run, revision, incarnation burn and launch/seat continuity rules, followed
+by the current-seat check. Receipt and tuple comparisons apply legacy numeric
+and identifier reads to private comparison copies, preserving each JSON mode's scalar
+equality semantics across copied records. Stored summary/source scalar types
+remain intact. Only the final prefix reservation can publish across
+a cut. All other reservations/publications in the tail are resolved locally.
+The stronger launch grammar is an explicit subset of legacy accepted history;
+schema1 continues to use the full legacy model. Arbitrary cold attempt lookup
+and transition emitters are not part of this first read-model component.
+
+Limits have exact keys `queries`, `pages`, `bytes`, `launches`, `receipts`,
+`tail_bytes`, each a strict integer0..2147483647. The owner supplies its remaining
+allowance; this representation ceiling is not an acceptable operating policy.
+Supplied proof count/bytes, tail counts/canonical bytes and summary size are
+checked before deep copying the request or decoding proof pages. Caller I/O and
+raw decode bounds must operate before supplying these objects. Success returns
+`demand`, `stats` (queries, pages, page_bytes, value_bytes, launches, receipts,
+tail_bytes) and the resulting scalar `frontier` (burned, previous, last_change).
+Counts charge repeated single-proof paths; they do not claim to measure I/O.
+Failure returns no partial result.
+
+An eventual operation account spans all nested request/runtime rechecks and must
+never reset or refund a failed/uncertain attempt. An L+C capacity refusal needs
+the supported quiescent full-cut remedy, distinct from a large current-document
+or registry remedy. No such command is enabled by this module. Complete transition
+and cold-lookup integration, source coverage, version/writer fences, quiescence,
+durable restoration, whole-worker memory and measured aggregate capacity remain
+required before live activation.
+
+### Canonical roster projection and strict read entry (not activated)
+
+`project_legacy({roster,kinds,launch_cut,receipt_cut})` and
+`verify_canonical({head,summary,tail,roots,binding,proofs,limits,kinds})` add pure
+canonical entry points to `packaging/roster-frontier.pl`. They share the existing
+fold and constraints; callers cannot select a comparison or supply a validation
+flag. Existing `summarize`/`verify` retain schema1 and legacy comparison behavior.
+Neither entry activates a live team/roster format or writes an archive.
+
+The projector first fully validates a private copy with the legacy model and
+requires strict binding. It converts only validated fields, using local scalar
+copies: integer fields become JSON numbers; IDs/enums/participant/kind fields
+become strings. Conversion must preserve the exact integer value. IDs retain the
+legacy logical string identity: numeric1.0 becomes `"1"`, while text`"1.0"` stays
+distinct. Invalid source, including zero-padded integer strings and duplicate
+logical IDs, is refused before conversion. Nonfinite numeric IDs are refused;
+literal text`"Inf"` is still an ordinary grammar-valid ID. Source objects remain
+unchanged. Original raw bytes and runtime/dependency evidence are separate caller
+preservation obligations, not something a decoded object can recover.
+
+The result has exactly `head`, `summary`, `tail`, `launch_keys`, `change_keys`.
+Head and tail use the existing field sets; summary has integer schema2. All
+incarnations/revisions/counters/counts/burns are JSON integer numbers in the
+existing ranges, IDs and enums are strings, flags are JSON booleans, and absent
+optional fields are null. The eligible cut, both-seat continuity, pending/first-run
+receipt, obligations, known/registry checks, exact demand and source coverage
+requirements remain. Integer counters and logical revisions do not advance.
+No normalized full schema1 roster is emitted as a live record.
+
+The65536-byte inclusive canonical summary bound is applied after projection;
+the old schema1 summary encoding is not a required intermediate. A source whose
+old summary exceeds that bound can have a canonical projection which fits, and
+conversion can also grow a previously fitting summary beyond the target bound.
+No rows or obligations are discarded to meet the bound. Offline projection still
+requires full source validation/materialization; this format bound is not a
+worker, streaming-builder, disk or operation resource allowance.
+
+The strict reader refuses schema1 and every noncanonical retained/head/tail type.
+It checks supplied work before copying or proof decoding, then checks types on
+the private copy before using the common fold with strict comparisons. It never runs the legacy scalar
+comparison helpers or normalizes new rows. The legacy reader refuses schema2.
+Proofs are freshly verified per call; missing/corrupt evidence is never absence.
+The same result/stats shape and unchanged deadline exception propagation apply.
+
+Both canonical public APIs require Perl5.36 or newer and refuse an older runtime
+as `canonical-runtime: Perl 5.36 or newer required` before inspecting arguments,
+encoding caller data, copying or decoding proof pages. No public caller flag can
+override this check. This profile floor covers numeric-flag semantics used during
+preflight encoding; it does not qualify every newer Perl/JSON::PP combination.
+Preserve the actual interpreter/library versions with validation evidence. The
+schema1 public entries and ordinary live paths do not acquire this new guard.
+
+A successful pure projection is not migration eligibility. Initial migration must
+require source acceptance in both isolated JSON modes and byte-identical canonical
+projections; a disagreement is profile-dependent and must be refused. Keep decoder,
+validator, registry and runtime hash/version pins as evidence. It must also refuse
+any current unpublished legacy reservation, independently of a terminal plan label,
+and establish all writer quiescence/no-open-change/no-unresolved-input conditions.
+In JSON mode1, a legacy-valid current reservation with digit-string receipt
+revisions can fail publication with `change publication differs from reservation`.
+Normal writers emit numeric revisions. Diagnostics/recovery must identify this
+legacy condition and use the authorized controller recovery path, not retry or
+fabricated publication/launch/revision changes. No migration eligibility command
+or new status/doctor path is supplied by these pure functions.
+
+The future builder must re-derive canonical head/summary/tail and all five index
+domains from validated original source, audit complete coverage, preserve raw
+snapshots and verify exact canonical bytes before publication. Versioned canonical
+receipt exports preserve logical contents/classification, not legacy JSON spelling.
+The schema fences, durable publication/restore, whole-operation accounting and
+memory/capacity prerequisites above remain mandatory; swaps remain unactivated.
+
+### Pure team source evidence and roster archive indexes
+
+`packaging/roster-archive.pl` provides `MercuryRosterArchive::profile`, `build` and
+`audit`. These are pure functions with the canonical Perl 5.36 floor checked before
+input access. They perform no filesystem I/O, locks, helpers, timers, publication,
+migration eligibility decision or restoration of current authority. No command or
+live consumer uses this representation yet.
+
+`build({binding,raw,kinds,cut,limits})` accepts the exact original `team.json` octets,
+an independently supplied expected project/collaboration binding, registry and
+launch/receipt prefix cut. Its source ceiling is the existing 2 MiB team input
+ceiling. The shared decoder rejects malformed/deep/duplicate-key JSON. An explicit
+strict roster is required. The existing team normalizer and view validate the
+whole legacy source, including assignment history; the accepted canonical projector
+validates and projects the embedded original roster. No broader team/history scalar
+grammar is rewritten. Raw unknown/human fields and whitespace remain byte-exact.
+
+The result has `manifest`, `snapshot`, `objects`, `stats`, `team_view` and `latest`.
+The view/classification are diagnostics derived from that source, not current
+authority. The manifest has exact fields `schema` (1), `binding`, `source`, `cut`,
+`projection`, `canonical_source_sha256` and `roots`. The source descriptor contains
+`kind: team-json-v1`, raw SHA256 and byte length. The snapshot is the original raw
+team byte string, never a re-encoded roster extraction. The projection contains
+canonical roster head/summary/tail. The canonical digest covers complete cut-zero
+`{head,tail}`; the compact selected projection alone omits earlier receipt details.
+The digest is not a canonical projection of the whole team document.
+
+All five domains use the accepted immutable index format and source-order fold:
+
+| Domain | Key | Canonical value |
+| --- | --- | --- |
+| launches | Logical launch ID | `{ordinal: N}`, one-based allocation position |
+| reservations | Attempt ID | Complete reservation receipt |
+| publications | Attempt ID | Complete publication receipt |
+| first-changes | Change ID | First reservation, retaining cross-launch retry identity |
+| active-tuples | `launch_id/seat` | Last receipt-derived base (reservation) or target (publication) tuple |
+
+Each source key/value is preserved, with no invented tuple for a launch lacking
+receipts. Values are canonical UTF-8 bytes. Equal value blobs can be shared across
+domains. Pages are domain-bound, at most 16 KiB, fanout at most 32, height at most
+8, and obey the existing occupancy rules. At each construction level N items are
+partitioned into ceil(N/32) balanced groups, earlier groups receiving the remainder.
+An empty domain has an empty leaf root. A bottom-up merge sort produces stable
+lexical key order; its checked `N*ceil(log2 N)+N` allowance is charged before key
+and scratch arrays are allocated. The N term also charges initialization.
+
+`audit({binding,raw,kinds,manifest,snapshot,objects,limits})` independently validates
+and re-derives the source and selected projection. It compares exact expected
+binding, raw hash/length/snapshot bytes, full canonical digest and selected canonical
+bytes. It visits every page/value, validates global parent/range/count/height/order
+relationships and exact source key/value coverage in all domains, and rejects any
+unreferenced supplied object. A valid path, locally valid frontier or structurally
+valid omitted/substituted tree is insufficient. A different legal tree partition
+may pass audit if its complete contents and format agree. Its result has `counts`,
+`stats`, `canonical_source_sha256`, `team_view` and `latest`.
+
+The `objects` map is a detached generation witness, not the entire retained store.
+Rejecting extra witness objects grants no GC or deletion of previous generations.
+Successful audit does not change logical team/roster/assignment revisions, counters,
+current/superseded classification or assignment epoch, and grants no action authority.
+
+The exact limit record has `schema: 1` and twelve nonnegative integer fields,
+each at most 2,147,483,647: `source_bytes`, `source_rows`, `entries`, `key_bytes`,
+`value_bytes`, `comparisons`, `pages`, `objects`, `store_bytes`, `emit_bytes`,
+`value_reads`, `read_bytes`. Unsupported/missing/extra fields refuse. Source bytes,
+distinct objects and retained blob bytes are capacity ceilings/high-water values;
+the other fields are cumulative work allowances. `stats` has the same twelve
+fields without `schema`. Audit preflights raw/snapshot and supplied object count/
+bytes before decoding or cloning. Construction checks retained capacity before
+adding a blob. No partial candidate is returned on any failure.
+
+`profile({source_bytes,source_rows})` is the one documented component allowance
+helper. Its source-row argument bounds launches + receipts + known identities +
+team history rows. It derives all fields with checked arithmetic; oversized bounds
+refuse `profile-range`, with no suggestion that retrying identical input will help.
+It supplies a conservative component work envelope, not a qualified runtime,
+memory or disk operating profile. The caller may reduce fields to the enclosing
+operation's remaining allowance. It must not refresh allowances after failure or
+at a domain/phase/nested reread; a failed call terminates that enclosing attempt.
+The implementation also refuses nested archive operations within a metered call.
+
+Accounting includes a source-model traversal envelope, including history-by-known
+membership work, and metered cloning/encoding/decoding inside the accepted model.
+Before encoding or cloning, a bounded recursive walk charges nodes and hash sorts
+and reserves a conservative byte envelope (up to 24 bytes per character plus JSON
+structure). `emit_bytes` is this reserved upper bound, not an observed output size;
+`read_bytes` includes clone envelopes as well as each actual parse/hash/value
+comparison input. These reservations are never refunded. The registry is also
+measured before validators traverse it. Source-derived map entries and every leaf
+entry are charged, including replacements/deduplicated values. Page totals span
+all five domains; audit value reads count every reference. Decoder/deadline exception
+identity propagates and dynamically scoped meters are restored even on failure.
+Inputs remain unchanged; no cache or candidate validity survives between calls.
+
+Archive decoding explicitly uses `MercuryChange::decode_uncached(RAW)`, which
+requires exactly one argument and calls the same shared grammar/duplicate/depth
+parser without consulting or modifying an ambient decode cache. Both the source
+and every index page are freshly parsed even inside an existing or nested
+`decode_scope`. Archive calls cannot trigger hidden cache hashing, freeze/thaw or
+retention outside their accounting. Ordinary `decode`, `decode_scope` and
+`fresh_decode_scope` retain their existing behavior. The caller's cache remains
+intact after archive success or failure; original decoder exceptions propagate.
+
+The archive test wrapper also runs `roster-archive-meter.py`. Its reviewed surface
+catalog covers the seven source modules loaded at the pure boundary: archive,
+frontier, roster, index, team model, shared decoder and input transport. It checks
+imports, requires, constructors, captured function references, qualified calls,
+the explicit uncached route and five exact existing eval exceptions. Alternate
+JSON function APIs/dynamic encoder capture, new dependencies or calls, and new or
+changed eval blocks require renewed review. Token counting precedes whitespace
+normalization, so `return eval` and string eval cannot disappear from the check.
+The existing registry loader and non-archive transport evals remain explicit
+exceptions; their presence does not authorize calling them inside archive work.
+
+This is a conservative maintenance barrier, not a full Perl parser or a proof of
+every possible dynamic call path. Update the catalog only after reviewing the new
+path's metering/exception behavior, with a failing control; do not regenerate it
+blindly to clear a test. Fourteen source fault controls exercise the guard, while
+executable tests check fresh parsing, zero hidden serialization, unchanged results
+and accounting, and preservation of prewarmed caller caches across ordinary/nested
+scopes and budget failure. Explicit shared meter hooks remain a possible future
+refactor; no broader backend compatibility is implied by the catalog.
+
+This materializing component bounds its admitted work/allocation envelopes; it is
+not a streaming builder or whole-process memory enforcer. The owner still needs
+qualified aggregate time/memory limits for itself and helpers, finite storage and
+temporary-file bounds, and executable lossless recovery. Initial migration still
+requires both-mode source acceptance and complete interpretation agreement,
+no current unpublished legacy reservation, and every quiescence/fence/publication
+gate. Whole-team history projection/compaction, bounded transitions and arbitrary
+cold lookup differentials remain separate prerequisites before storage activation.
+All earlier S4/S5 and aggregate admission-budget carries remain; swaps stay disabled.
+# Project format preparation guards
+
+The shared `MercuryProjectFormat::assert_legacy` guard refuses legacy authority
+access when `state/authority-format.json`, `state/authority/`, or the project
+record header `authority_format:` is present. Any declaration reserves the format;
+unknown, empty, linked or incomplete markers do not permit legacy fallback. No
+root format, migration or swap activation is implemented by this guard.
+
+The central bound-exec, team-lock-exec, team and workflow helpers check before
+default creation or early return and recheck under the authority lock before
+effects, including inherited descriptors and newly created state directories.
+`bound-exec --try` remains a nonblocking refusal when the lock is busy. A refusal
+does not authorize a fallback that skips the guard. Legacy projects without
+format declarations retain their existing authority representation.
+
+Each helper and the shell collaboration resolver bind the selected directory to
+its physical path once at entry. Linked homes, home roots and collaboration
+aliases remain usable; an ordinary missing suffix is resolved without creation.
+Dangling links, loops and inspection errors refuse. The shared directory resolver
+also binds the record CLI's parent directory, never the record file itself.
+The guard receives that physical context unchanged for the locked recheck, so
+retargeting the original alias cannot redirect authority and a link substituted
+into the physical path refuses. Links inside the project (state, project.md or
+format anchors) remain refusals. All four helpers report format refusals as exit
+2; inherited-lock exit 1 still means only that the descriptor cannot be reused.
+Exec helpers do not rewrite arbitrary child arguments or explicit environment
+bindings; cooperating shell writers use the resolved COLLAB and reentry checks.
+
+Selected project identity is an explicit check, separate from neutral directory
+resolution. `assert_project` shares a fresh bounded header between format and
+identity checks. The physical leaf supplies the ID; any explicit argument,
+nonempty MERCURY_PROJECT_ID or declared record project_id must agree. A modern
+project/mercury-project record must declare its ID. Legacy headers without an ID
+and missing new-project records add no assertion; other semantic, layout, actor
+and bootstrap checks still apply. Conflicts return exit 2 without relabelling
+bindings or stored records. The finite live-input leaf uses its existing
+not-delivered exit 5 for identity/format refusal; mercury-live maps that to 6.
+These refusals do not send a key or imply publication/uncertain delivery.
+Stale environment refusals name the disagreeing IDs
+and direct the session to restart Mercury to rebind.
+
+The four central helpers use this check before defaults and again under their
+authority lock. Each such check reads the header once; the precheck is not cached
+across lock acquisition. The selected shell bridge and public team/workflow/agent
+wrappers use the same rule. Neutral resolver use and legacy whoami retain their
+existing behavior. A fresh launch selects its context independently: activation
+calls clear inherited project/actor bindings, and team calls pass the selected ID
+explicitly. Bound commands never clear a conflicting ID.
+
+The eight live/input/plan/history shell adapters pass the empty optional expected
+ID to their existing helper. Each helper derives and checks the physical ID with
+the same predicate, including the original environment before canonical-child
+sanitization. These direct CLIs require physical COLLAB; shell resolution binds
+aliases once, and no helper resolves a substituted path beneath an inherited
+lock. Delivery and key entry check before store/default creation and freshly under
+their team lock. Delivery preserves a verified inherited EX description rather
+than reopening SH against it. Key input and archive still refuse inherited locks.
+History checks before reading and never acquires a team lock beneath a plan lock;
+its unlocked diagnostic result is not admission. Archive checks even an empty
+bulk enumeration, and each plan checks before opening a store and again under EX
+inside the existing admission deadline, before component work.
+
+Automatic callers report identity/format refusal after the child releases its
+team lock. A caller with an inherited team descriptor leaves reporting to the
+outer watcher. Advisory status lives outside project authority under
+`$HOME/.cache/mercury/project-notices/`, keyed by the physical collaboration path.
+One bounded JSON notice replaces the prior notice: identical reason/launch is
+deduplicated, and changed reasons in the same launch are recorded at most once
+per minute. The record is at most 4096 bytes; the message is at most 500 ASCII
+characters. No append-only notice history grows. The panel and doctor read it
+without creating state, label it as the last automatic refusal, and show the
+restart remedy. A different explicit launch hides the old launch's notice.
+Missing/unsafe/unwritable diagnostic storage never changes a refusal into success.
+Diagnostic content is not project authority, a retry grant, or input publication.
+
+Other direct leaves and the remaining input storage/runtime paths still require
+explicit qualification. The additional store/reader checks below do not certify the complete
+aggregate work profile. In particular, the legacy lock wait, canonical inspection
+and finite key-client limits are not one end-to-end input deadline. No fresh timer,
+production timeout increase or historical ID migration is introduced.
+
+Identity resolution and the guard share `packaging/project-record.pl` for lexical
+header interpretation: first C-whitespace-only line ends the header, keys are
+unique lowercase letters/digits/underscores, control bytes in header lines are
+refused, and the header is limited to 65,536 bytes. CRLF and BOM are not normalized.
+The human brief is not parsed or subject to that header bound. A missing record
+may be a new project; a malformed existing header is an error, never an absent
+declaration. Semantic identity and action admission remain separate checks.
+Malformed records retain a validation reason on standard output for diagnostic
+callers. Doctor reports the invalid record and continues inspecting other records
+and registry warnings; it does not use partial fields from a malformed header.
+
+This is a minimum-generation guard for cooperative callers. Root activation still
+requires complete reader/writer qualification and exclusion of incompatible older
+executables; an older executable cannot be made aware by adding a marker. These
+central integrations do not qualify every lifecycle, input, archive or launcher
+path. No installed update or project conversion happens automatically.
+
+### Filesystem stores and observational readers
+
+Change-store constructors validate the physical selected project and original
+`MERCURY_PROJECT_ID` before default creation and after their existing team-lock
+acquisition. Borrowed contexts must retain the real team SH/EX lock, which excludes
+a conforming converter taking team EX. A component-only descriptor is not such a
+context. The check never reacquires or upgrades a lock and starts no new deadline.
+Pure model validation, decoding and provenance construction remain filesystem-free.
+
+Agent status/list use the validated store identity. History inspection reports
+project identity/format refusal as unavailable, never as empty history or start
+permission. Panel snapshots discard all partially collected state on a late
+refusal. Input observation performs its project checks inside its existing
+one-second/inherited deadline and returns unavailable, observation-only and
+nondurable on refusal. These unlocked diagnostics are not authority snapshots.
+The roster-ID wrapper delegates optional ID selection to the canonical team
+reader; an alias basename is not an expected project identity.
+
+### Input storage team ownership
+
+The internal file-store boundary checks project identity/format before component
+effects. A standalone queue with no declared team context opens existing
+state/team.lock, takes SH before queue EX, and checks the project again under SH.
+It never creates or repairs state/team.lock. SH stays private through publication,
+durability and component cleanup. Creating entry may create its persistent queue
+lock only after admission; existing-only entry never initializes missing state.
+
+Owned queue entry requires that the trusted caller hold no workflow, plan or
+component lock. The storage registry detects its own opening/active frames, not
+arbitrary process-wide flock ownership. There is no shipped owned-mode producer;
+the source tripwire prevents new literal imports/callers without review. A future
+caller must prove that entry precedes every inner lock. Holding workflow and then
+requesting team can cycle with a team-EX finalizer waiting for workflow; a deadline
+limits this misuse but does not make the order valid.
+
+A caller already holding team EX must offer that verified borrowed context. An
+undisclosed EX on another description in the same process makes an owned queue's
+SH wait on its own caller. This misuse expires with the generic storage-deadline
+reason and no component effects; the boundary cannot distinguish it from external
+contention without known-lock provenance. Correct the caller instead of retrying
+the same self-exclusion. No global lock detector is supplied.
+
+Ledger and explicitly borrowed queue contexts require verified team EX. A nested
+queue reuses its registered ledger's exact retained handle, physical binding and
+minimum deadline. No lock upgrade, downgrade or separate SH acquisition occurs.
+Each borrowed common boundary performs one fresh locked project check: a nested
+queue retains its parent's check and adds only its own borrowed-EX check, without
+the standalone owned precheck. Existing outer checks are retained. No header read
+is added to low-level context/path validation.
+
+Raw borrowed SH and missing/invalid declared descriptors refuse without falling
+back to owned mode. A nonempty MERCURY_TEAM_LOCK_FD must name the exact offered EX
+descriptor; a bare owned entry refuses it. Retained maintenance/recovery/execution
+own team acquisition and reject inherited team descriptors before waiting. Their
+precheck runs within the current retained deadline, followed by existing locked
+checks. Opening registration rejects raw open_locked calls, recursion, forked
+contexts, queue-to-ledger order and two simultaneous queues. Closed/escaped or
+changed contexts cannot be used as authority. These are trusted in-process helper
+contracts, not capabilities against arbitrary Perl descriptor manipulation.
+
+Callbacks and codecs must not fork a child that continues without exec while a
+storage context is live. PID checks reject use of inherited contexts; they do not
+close inherited file descriptions. A non-exec child can retain team and component
+locks after the parent's boundary returns and after its deadline expires. This
+boundary provides no atfork cleanup or descendant-lifetime budget. A future
+reviewed child integration must close every inherited storage/team description
+in the child before other work, without unlocking the shared descriptions still
+owned by the parent, and must own and reap descendants within the enclosing
+episode budget. Successful exec closes the current helper's close-on-exec
+descriptions, but does not bound time before exec or authorize child/helper work
+under these locks. The fork/exec fixture records this lifetime restriction; it
+does not claim automatic cleanup of unsupported children.
+
+The absolute storage deadline is the minimum of requested, entry plus three
+seconds, enclosing alarm and registered parent. Project/header reads and team
+waits consume that budget. Busy-team refusal occurs before component effects and
+is non-published; a later retry can succeed after the holder releases. No new
+retry loop or timeout is added to a caller. Publication uncertainty, ancestor
+poisoning, CAS/stage ownership and durability handling remain in the same boundary.
+Errors after a possible rename stay uncertain, including cleanup errors. A later
+failure of an admitted creating operation can leave its legitimate persistent
+lock; this is not the read-only agent-change admission's no-effects guarantee.
+
+Flock supplies no fairness guarantee. Continuous overlapping SH holders can delay
+team EX beyond its caller's deadline. Conversion rollout must provide and qualify
+a bounded admission/drain policy before enabling owned producers; the three-second
+operation cap alone does not prove bounded converter latency. No conversion intent
+format, root publication or live producer is introduced by this storage boundary.
+The queue writers remain disconnected. Root conversion, full caller/cost
+qualification and swap activation remain pending.
+
+### Daemon plan-check outcomes
+
+`phase_walker_tick` returns zero to keep the long-lived watcher running. That
+return value is not a receipt that reconciliation ran, changed state, or
+completed successfully. Disabled automation, absent or terminal plans and other
+preflight gates can return without invoking the mutation child. The actual
+`plan-tick` child propagates admission refusal as status 2; a busy plan lock
+returns 75. Neither is converted into successful reconciliation by the wrapper.
+
+For ordinary child failures the wrapper emits `walker-refused`, including the
+plan, child status and a bounded, sanitized reason, after its child exits and
+releases its team/plan locks. The tested daemon has no inherited team descriptor;
+a separately retained ancestor description is not qualified by this check.
+The dispatch outcome is `blocked`. Identical observed
+failures coalesce for up to a minute; changed observations report immediately,
+and a zero child exit clears the previous coalescing key. This reporting does
+not authorize a retry or attest to plan progress. Successful plan transitions
+have their own state and event records. Project identity/format refusals use the
+separate project notice path. Logging and notices are advisory and best effort;
+their absence is not evidence of successful work or permission to proceed.
+
+A refusal also is not a rollback receipt. Outer or inherited admission refusal
+occurs before the tested child's plan writes, but once admission succeeds,
+roster refresh precedes acquisition of the plan lock. A busy plan lock can
+therefore leave an updated roster cache. Earlier successful ticks retain their
+published state when a later tick is refused. Consumers must preserve those
+effects and distinguish admission refusal from a later failure; the wrapper's
+zero result cannot establish an untouched compound operation.
+
+`mercury-walker-outcome.test.sh` exercises the actual wrapper and watch loop with
+active plans, both admission entries, idle paths, plan contention and unavailable
+diagnostic storage, in both JSON modes. Disposable fault hooks run after real
+admission and SH acquisition; they qualify result handling, not a production
+denial writer. Suppressed-diagnostic and success-label mutations are rejected.
+The tests retain normal helper checks and inspect lock release before logging,
+coalescing, recovery and earlier plan effects. They establish no retained
+admission epoch, whole-command lifetime bound, whole-family quiescence or
+controller recovery authority. These remain activation prerequisites.
+
+### Optional recall in task briefs
+
+Task recording continues when optional memory recall fails. Both the current
+brief and its archived copy include `recall_status` and `recall_exit_status`:
+
+| Status | Meaning | Exit status |
+| --- | --- | --- |
+| `ready` | The helper completed and its final output line names a readable regular packet. | `0` |
+| `disabled` | Recall is disabled by configuration. | empty |
+| `summary-pending` | There is no substantive summary to query. | empty |
+| `unavailable` | The executable is absent, or the helper returned no readable regular packet. | empty when skipped, otherwise `0` |
+| `failed` | The recall helper or its output pipeline failed. | nonzero |
+
+Only `ready` supplies `recall_packet` and adds that path to Required Reads.
+Failure and unavailability also produce a plain-language note in the brief.
+Helper stderr is not copied into task context. Both pipeline statuses are
+preserved even if a sourcing caller disabled pipefail; the helper's failure
+takes precedence over an output-filter failure. This retains the streaming
+last-line interface and the explicit home and collaboration bindings.
+
+The status describes preparation of optional context, not admission to write
+the task or permission to retry. A helper may have created files before it
+failed; those files remain, but its output is not promoted to a required-read
+reference. Task directories created earlier and previously published briefs
+also remain. The caller must satisfy its own applicable admission rules; this
+degradation path supplies no exception to a future denial gate. A readable
+packet is not a credential, a durable publication proof or a guarantee that it
+will still exist when read. No cleanup, rollback or new retry loop is added.
+
+
+## Retained-lifetime shell boundary (inactive)
+
+A future retained-admission lifetime writer and its descriptor pair must never
+be owned or forwarded by shell orchestration. An external helper changing
+FD_CLOEXEC changes only its own descriptor flags; it cannot repair the flags in
+a Bash parent. The existing legacy `MERCURY_TEAM_LOCK_FD` alone is not a retained
+admission capability. Its current runtime behavior is unchanged.
+
+`MERCURY_TEAM_LIFETIME_FD` is reserved only as a source-review tripwire for a future
+writer marker. No runtime reader, writer, environment API or retention service is
+implemented by this reservation. `project-boundaries.py` rejects that literal
+marker in shell sources under `bin/`, `packaging/` and `templates/`, and root `.sh`
+files. It recognizes shell shebangs and `.sh` files, conservatively including
+literal mentions in comments. It does not interpret shell syntax, detect computed
+names, prove numeric descriptor custody, or qualify a caller that avoids the
+marker. Native source and documentation mentions do not enable a service.
+
+A retained native helper must keep lifetime custody in a reviewed native entry,
+set close-on-exec defaults before uncontrolled code or spawns, and transfer the
+validated pair only to an intended native receiver. That receiver must restore
+those defaults before further spawns. Perl normally marks new descriptors above
+`$^F` (default 2) close-on-exec; inherited descriptors and an intentional exec
+transfer still require explicit flag handling. Do not rely on a child helper to
+change a shell parent's flags or on a copied environment marker as live authority.
+
+Shell orchestration must use independently admitted native operation boundaries
+or stay outside supported retained admission. A whole-shell supervisor is not
+qualified by waiting only for the shell parent: descendants, descriptor custody,
+partial effects, uncertain outcomes and their original budgets need separate
+proof. A later helper refusal does not roll back an earlier completed step.
+Non-exec forks, pre-exec windows, unknown descendants and newly opened team locks
+remain outside any inference based solely on close-on-exec or lifetime EOF.
+Actual controller EX, live registration and exact authority checks remain required.
+
+`mercury-retention-shell-boundary.test.sh` checks the literal guard and runs actual
+bound-exec/Bash/Perl controls in disposable projects. It demonstrates inherited and
+shell-opened descriptors surviving an external child's fcntl changes, Perl's new
+pipe defaults, explicit close-on-exec before an unrelated shell, and intentional
+transfer to a native receiver. It does not implement production lifetime custody,
+whole-family drainage, singleton ownership, RPC/receipt reconciliation or a
+stuck-holder recovery endpoint. All retention, caller, root/C2 and resource gates
+remain prerequisites; swaps and persistent denial writers stay disabled.
+
+## Disconnected static retention client
+
+The native development sources under `packaging/native/` provide a freestanding
+Linux x86-64 executable and an in-memory validation-frame/deadline core. They
+introduce no launcher, live-service or swap-controller route. The normal native
+entry reads no input or environment and silently exits2 (unavailable); there is
+no argument or test flag that grants admission. Matching decoded replies remain
+data until actual live owner/channel/receiver custody is implemented and reviewed.
+
+`build-retention-client.py` is an explicit development tool. It uses an existing
+GNU toolchain, links no libc/startup/interpreter, rejects runtime ELF dependencies
+and undefined symbols, and requires two byte-identical builds from independent
+frozen source copies. Output is new and outside the source/installed tree, with
+source/toolchain/recipe/target/hash evidence. It never installs tools or runs from
+launch/update/status/swap paths. Native payload selection, inventory and consumer
+delivery require later integration; the current exporter still copies classified
+files. Source presence and a development build are not native capability claims.
+
+The fixed256-byte profile checks seven opaque context identifiers, exact reply
+echoes and min(original end, requested end, entry+1second), with saturating
+arithmetic and clock-regression/expiry refusal. It has no implicit admission,
+registration, lock, reserve/release, child, command, filesystem or publication
+operation. The1s/10s/3s runtime budgets and truthful uncertain-effect rules remain.
+
+`mercury-retention-native.test.sh` tests the compiled disconnected body, framing,
+memory primitives, artifact refusals, source copies/reproducibility and actual
+post-exec syscall behavior on its Linux x86-64 development profile. Other targets
+are reported unqualified, not validated through an emulator or dynamic fallback.
+This does not qualify service/preparer/keeper runtimes, descriptor custody,
+partial I/O, code approval/root/C2, funded resources or native installation.
+Swaps and persistent denial writers remain disabled.
+
+## Disconnected native clock and exchange
+
+The native helper now links a raw Linux x86-64 CLOCK_MONOTONIC read and a bounded
+one-shot byte exchange over a caller-owned nonblocking, close-on-exec AF_UNIX
+stream. Its normal entry still exits2 without calling either helper. No socket
+discovery/connect, live custody, authority or installed capability is introduced.
+Shape checks are not proof of exclusive ownership or grant provenance.
+
+The exchange copies the validated request, sends with DONTWAIT/NOSIGNAL, shuts
+down its write half, and requires exactly256 reply bytes followed by EOF before
+the existing min(original end, requested end, entry+1second). It checks direct
+kernel time at loops and completion and recomputes only the remaining ppoll wait.
+Truncation/ancillary data, extra/short replies, wrong echoes/status, clock failures
+and expiry refuse. The caller retains final close and uncertain-effect recovery.
+Attempted sends and actual byte counts remain recorded on all later failures;
+completion is a framed exchange, never admission. No channel reuse or new grant
+is inferred from a timeout. Kernel scheduling/stalls are not bounded by this loop.
+
+`packaging/native/README.md` specifies stable, nonoverlapping output storage and
+the asymmetric version fields: request offset12 is version1 for fixed validation;
+reply offset12 is status, with version in MRCR0001. These clarify unchanged bytes.
+The native I/O suite exercises real owned fixture channels, direct syscall clock
+tracing, denied clocks, backpressure, partial replies, EOF/deadline rules and
+ancillary rejection without descriptor leaks. It does not establish every partial
+send/interruption schedule or qualify a live receiver. Owner/service/resource,
+controller/root/C2, recovery, payload delivery and activation gates remain open;
+swaps and persistent denial writers stay disabled.
+
+## Native broker inheritance fixtures
+
+The broker-fork development suite compiles a separate syscall-only test body;
+the normal native client still has no broker, child or live channel route. The
+fixture compares queued descriptor cleanup with and without retaining another
+job's receiving endpoint across a fork. It observes actual pipe EOF, SH release,
+stopped-child descriptor inventories, control-rights disposal/truncation and
+exec-by-descriptor of the unavailable image with unchanged shared offset.
+
+Byte-only control is a sender contract, not a kernel ban on queued SCM_RIGHTS.
+Every received control descriptor must be closed before refusal. An unread queue
+can remain alive through a stopped inheritor even after the broker closes its
+copy. A shared immutable image must not become a flock/OFD-lock or offset carrier.
+The fixture uses one thread and close-once bookkeeping; CLOEXEC cannot prevent
+fork inheritance. Fixture command/schema inputs and bounded descriptor masks
+remain test oracles. Real startup/custody, resource/accounting, original launch
+deadline, wire/recovery adapters and full native trace qualification remain
+required. No installed payload, runtime route or swap activation is added.
+
+## Disconnected broker FD inventory
+
+A broker-only native primitive now enumerates the complete current-process FD
+set through fixed `/proc/self/fd`, with procfs-type and bounded record checks.
+It accepts exactly two or four expected descriptors, accounts its temporary
+scanner separately and refuses unexpected high FDs even when a lowered process
+limit leaves them open. No limit-based sweep, path override or fallback is used.
+The fork fixture calls it before startup/A/B forks, except its explicit weak B
+control. Low64 masks remain diagnostics, not acceptance. Independent observations
+now cover both stopped children before scrubbing.
+
+A trusted correct proc view and exclusive single-thread FD table remain caller
+prerequisites; filesystem magic and numeric equality cannot prove custody, role
+identity or authority. Explicit role slots may be0/1/2, so later code must not
+write diagnostics to assumed stdio. All checks retain the original operation's
+min(end,start+1second), use raw clocks and at most eight directory-read attempts,
+and check time after scanner cleanup before success. A close failure records
+uncertainty and refuses; unexpected descriptors are never repaired or closed.
+This work bound cannot bound kernel/scheduler stalls.
+
+The helper is excluded from the normal client build. The installed runtime is
+unchanged; no native payload, broker service or agent-swap route is activated.
+Tests use isolated native fixtures and owned-child fault/trace schedules. Real
+proc-view/startup/custody, fixed accounting, wire and recovery adapters, the whole
+original launch deadline and controller/root/C2 gates remain open. Swaps and
+persistent denial writers stay disabled.
+
+## Disconnected per-job launch timing
+
+The launch-timing development suite builds separate native broker/stub/client
+entries and a codec probe; the normal client recipe/image stays unavailable and
+unchanged. A fixture-only384-byte immutable job envelope and448-byte packet profile
+carry original clocks and bounded phase records. The accepted helper exchange
+receives the original job start after exec, so a new process or an older broker
+cannot reset that job's one-second cap.
+
+The fixture observes real fork, scrub/copy barriers, typed four-role transfer,
+cycle-safe descriptor normalization, exec, request/reply/EOF and final collection.
+It retains partial effects on expiry, forbids attachments before all barriers,
+and gives exact-job COLLECT a cleanup-only post-expiry path. Unresolved cleanup
+stops further receive/dispatch rather than consuming a queued next sequence.
+Known rights close once; uninterpretable control data and uncertain closes end
+that owned fixture process. No diagnostic stdout/stderr assumption is permitted.
+
+Independent trace schedules and untraced timings are distinct evidence. Synthetic
+short packet-send results and malformed kernel control buffers are fault injection;
+first execution is not a universal cold-cache guarantee, and clock/syscall pairs
+are not atomic. Python identity/registration/funding inputs remain test oracles.
+No installed command, native payload or live service/authority route is added.
+Production startup/custody/resource/wire/recovery/root/controller/entry audit,
+full live launch timing and activation remain gates; swaps and persistent denial
+writers stay disabled.
+
+The separate launch-timing test entry now audits its own exact four-descriptor
+set under the original job deadline before changing descriptor flags or sending
+a validation request. Direct-entry extra-descriptor and inspection-failure tests
+cover this check; its proc view/table prerequisites and lack of custody authority
+remain explicit. The normal native client/installed route is unchanged. Fixture
+exit codes do not identify a unique failure stage. COLLECT is forced kill/reap;
+self-exit evidence must precede it, and does not follow merely from collection.
+
+## Disconnected initial native startup
+
+The startup development suite adds separate test-only owner/broker entries with
+a fixed initial-stack ABI, bounded public argv context and a byte-only startup
+profile. A clean owner consumes one startup entitlement, audits two then four
+descriptors, forks once, closes its parent copies and retains one control role.
+The child normalizes three roles before exec; the broker audits the two survivors
+before READY. Post-keeper reentry and broker death never authorize replacement.
+Original startup/cleanup ends survive exec; faults retain actual partial effects,
+including an already-created child when exec is denied and unresolved collection.
+
+The harness provides clean origin, selected image identity and funding as explicit
+test oracles. The512-character context is public and forgeable, not an admission
+credential. Zero-rights control discipline does not prevent an erroneous sender
+from retaining resources in a stopped receiver's queue. Tests separately observe
+queued holds, installed-rights disposal, native exit and outer harness cleanup.
+No installed route, service connection, native job dispatch, grant settlement or
+production origin/custody guarantee follows from these results. The normal client
+image/recipe remain unavailable and unchanged. Live integration and activation
+gates remain open; swaps and persistent denial writers stay disabled.
+
+The startup fixture requires the terminal control tail to be EOF after collecting
+its sole peer, so duplicate REPORT packets cannot pass as clean completion. This
+is a closed-fixture invariant, not an EOF-based grant or quiescence rule.
+
+## Disconnected native startup-to-job composition
+
+The integration development suite shares the accepted native startup/job bodies
+and runs a fixed two-job owner/broker program. Post-READY directory acquisition,
+relative keeper/worker opens, immutable inputs, direct four-role attachments,
+native validation peer decisions and original per-job clocks are now exercised
+together. A separate joined CHILD_HANDLE receipt carries a pidfd for the
+broker's own unreaped child. Closing that local handle and the OFFER reference,
+then auditing the exact two-role broker table, precedes CLOSED. The owner polls
+the received handle for exit; only the broker performs child collection.
+
+Native SIGCHLD disposition checks, PIDFS shape and receipt-time signal-zero are
+prerequisite checks, not peer/job authority. Unknown control layout, missing
+barriers or unresolved cleanup stop dispatch. Lifetime EOF, matching replies,
+exit readability and actual wait collection remain distinct observations.
+Cleanup never renews action time; late status0 is preserved beside timeout.
+The harness separately records orphan recovery and uses a disposable directory,
+selected images and fixture registration as explicit oracles. The old entries
+and packet kinds retain their contracts.
+
+This adds no installed route or payload, live origin/service/registration/root
+adapter, durable capacity or activation. The normal native image and recipe
+remain unchanged and unavailable. The qualified set is empty; agent swaps and
+persistent denial writers stay disabled.
+
+
+The disconnected native concurrency test adds no installed command. Its fixed
+three attempt records and two child slots exercise overlapping jobs and slot
+reuse while retaining consumed history. Shared helpers preserve the older
+sequential launch/receipt contracts. Every job keeps its original deadline;
+capacity refusal creates no child or owner attachment resources. Registration
+is a fixture oracle. The scheduler removes observed level-triggered roles and
+records no-action turns separately, with measured descriptor ceilings.
+
+A post-TERMINAL lifetime read returning EAGAIN remains unresolved outcome4;
+collection, EOF and private keeper retention do not establish grant settlement.
+The finite test does not qualify production concurrency or durable authority,
+and does not provide a history-retention policy or runtime adapter. The normal
+native entry remains unchanged and unavailable; no installation, swap activation
+or persistent denial writer is added.
+
+### Registration fixture boundary
+
+The disconnected registration fixture under `tests/` is a development-only
+single-writer native registry experiment. Its one-use MRTC/MRTD closing listener,
+fixture grants, schedule gates and Python controller are not installed command
+entry points or authority adapters. The normal native client remains unavailable.
+The fixture demonstrates closing versus registration and existing validation while
+an owned controller waits for actual EX; it performs no root publication or swap.
+Retirement of known runtime handles is not durable settlement or an attempt refund.
+A first interloper can consume the one-use connection, yielding unavailable rather
+than a retry. No ready switch, direct invocation, matching public context or test
+success enables live admission, denial writers or the agent-change start command.
+
+### Native controller fixture boundary
+
+The separate controller development fixture adds a fixed native child and private
+descriptor transfer under its already selected broker image. It adds no command
+entry, listener, service discovery or installed payload. MRCB bootstrap records,
+native MRTC/MRTD closing exchange and exact-PID collection are test construction
+contracts. Public context, equal inodes and matching replies do not establish
+initial authority, an independently opened lock description or durable settlement.
+The fixture checks actual EX and records late effects and unknown cleanup without
+performing any root operation. Its original action and enclosing ends never renew.
+The normal native entry remains unavailable. Production custody, history retention,
+root/C2 qualification, installation and swap activation remain separate gates.

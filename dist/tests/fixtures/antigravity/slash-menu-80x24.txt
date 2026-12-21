@@ -1,0 +1,24 @@
+
+      ▄▀▀▄        Antigravity CLI 1.5.29
+     ▀▀▀▀▀▀       <redacted> <redacted>
+    ▀▀▀▀▀▀▀▀      Gemini 4 Neon (High)
+   ▄▀▀    ▀▀▄     /tmp/agy-capture-raw.0rNZ9x/work.yKpw7A
+  ▄▀▀      ▀▀▄
+
+────────────────────────────────────────────────────────────
+> First draft line, not to be sent.
+  Reply with only the word ok.
+
+  ok
+
+────────────────────────────────────────────────────────────────────────────────
+> /quit
+────────────────────────────────────────────────────────────────────────────────
+> /exit (quit)  Exit the CLI
+
+  ↑/↓ Navigate · enter Select · tab Complete
+esc to cancel                                        auto · Gemini 4 Neon · high
+
+
+
+

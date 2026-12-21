@@ -73,6 +73,9 @@ with tempfile.TemporaryDirectory(prefix='mercury-shutdown-') as td:
     def setup(with_foreign=True, mode='hold'):
         global generation
         generation+=1;session='exit'+str(generation);launch='l-exit-'+str(generation)
+        # 2026-12-09 — protocol_version: 1: agents act only for the running launch's workflow authority (agentchange S2c).
+        wfp=Path(bound['MERCURY_COLLAB'])/'state/workflow.json';wfs=json.loads(wfp.read_text()) if wfp.exists() else {'protocol_version':1,'project_id':bound['MERCURY_PROJECT_ID'],'revision':0,'ready':{},'receipts':{},'asked':0,'continued':0,'standing_lead':'unassigned','task':None}
+        wfs['launch']=launch;wfp.write_text(json.dumps(wfs))
         cp=tx('new-session','-d','-s',session,'-x','100','-y','38','-P','-F','#{pane_id}',sleeper).strip()
         dp=tx('split-window','-h','-t',cp,'-P','-F','#{pane_id}',sleeper).strip()
         panel=tx('split-window','-v','-t',cp,'-l','18','-P','-F','#{pane_id}',sleeper).strip()

@@ -378,8 +378,15 @@ with tempfile.TemporaryDirectory(prefix='mercury-ssh-') as temp:
         # A responder that starts after the first query is still found (queries repeat within the window).
         rb = responder('bob', pb)
         try:
-            proc = subprocess.Popen([bash, str(src / 'bin/mercury'), 'project', 'discover', '--json'], env=env('bob', MERCURY_DISCOVERY_ADDRS=addrs, MERCURY_DISCOVERY_SECONDS='3'), cwd=str(homes['bob']), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            time.sleep(0.8); ra = responder('alice', pa)
+            # Consume the first datagram on Alice's port before starting her
+            # responder. Only an actual retry can now discover her.
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as first_query:
+                first_query.bind(('127.0.0.1', pa))
+                first_query.settimeout(15)
+                proc = subprocess.Popen([bash, str(src / 'bin/mercury'), 'project', 'discover', '--json'], env=env('bob', MERCURY_DISCOVERY_ADDRS=addrs, MERCURY_DISCOVERY_SECONDS='3'), cwd=str(homes['bob']), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                query = first_query.recv(2048)
+                check('the first discovery query precedes responder startup', query.startswith(b'MERCURY-DISCOVER 1 '))
+            ra = responder('alice', pa)
             out, err = proc.communicate(timeout=30)
             check('a responder starting during discovery is found', any(r['host'] == 'alice-host' for r in json.loads(out)['computers']), out + err)
             # The responder ends with its session (parent) and honours the opt-out.

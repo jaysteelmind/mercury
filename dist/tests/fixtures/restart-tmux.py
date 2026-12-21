@@ -1,0 +1,70 @@
+import sys
+sys.dont_write_bytecode = True
+import activation_fixture as fixture
+from activation_fixture import *
+import atexit
+socket=T/'socket'
+atexit.register(shutil.rmtree,T)
+atexit.register(lambda:run('/usr/bin/tmux','-S',socket,'kill-server'))
+(SHIM/'tmux').write_text(f'#!/bin/sh\nexec /usr/bin/tmux -f /dev/null -S {socket} "$@"\n')
+for name in ['agy','claude','codex']:
+    f=SHIM/name
+    f.write_text('''#!/bin/sh
+if [ "$1" = --version ]; then echo 1.5.29; exit; fi
+case " $* " in *" debug prompt-input "*) exit 1 ;; esac
+out="$MERCURY_COLLAB/$MERCURY_LAUNCH_ID.$MERCURY_SEAT"
+echo "$0 $MERCURY_AGENT $MERCURY_INCARNATION" > "$out"
+if [ "$MERCURY_AGENT" = antigravity ]; then
+    if [ "$#" = 3 ] && [ "$1" = --dangerously-skip-permissions ] && [ "$2" = -i ] && [ -n "$3" ]; then
+        echo YOLO >> "$out"
+    fi
+fi
+"$MERCURY_APP/bin/mercury-workflow" ready >> "$out" 2>&1 && echo READY >> "$out"
+exec sleep 180
+''')
+    f.chmod(0o755)
+BASE.update(MERCURY_CLAUDE_BIN=str(SHIM/'claude'),MERCURY_CODEX_BIN=str(SHIM/'codex'),MERCURY_ANTIGRAVITY_BIN=str(SHIM/'agy'),
+            MERCURY_LIVE_BIN=str(src/'bin/mercury-live'),MERCURY_LAUNCH_CLAIM_WAIT_SECONDS='6',SHELL='/bin/bash',TERM='xterm')
+repo=T/'repos/alpha'
+repo.mkdir(parents=True)
+p=run('bash',MERC,'add-project','Alpha',repo)
+assert p.returncode==0,p.stderr
+A=P/'alpha'
+handoff=(A/'HANDOFF.md').read_bytes()
+assert b'from: add-project\n' in handoff
+sel=menu_index('alpha')
+live=A/'state/live'
+for step,opts in enumerate([[],['--replace','left','antigravity'],[],['--replace-seat','left','claude']]):
+    p=run('bash',MERC,'--select',sel,*opts)
+    print(step,p.returncode,p.stderr[-700:],flush=True)
+    assert p.returncode==0
+    t=jread(A/'state/team.json')['roster']
+    lid=t['launch_id']
+    for side in ['left','right']:
+        out=A/(lid+'.'+side)
+        for _ in range(60):
+            if out.exists() and 'READY' in out.read_text(): break
+            time.sleep(.1)
+        assert out.exists(),run('tmux','list-panes').stdout
+        s=out.read_text()
+        print(s[:170],flush=True)
+        seat=t['seats'][side]
+        assert 'READY' in s and f" {seat['participant']} {seat['incarnation']}" in s
+        assert seat['kind']==('codex' if side=='right' else 'antigravity' if step in (1,2) else 'claude')
+        assert str(SHIM/('agy' if seat['kind']=='antigravity' else seat['kind'])) in s
+        if seat['kind']=='antigravity':
+            assert 'YOLO' in s.splitlines(),'Antigravity did not receive YOLO on step '+str(step)
+    if step==3: break
+    assert (A/'HANDOFF.md').read_bytes()==handoff
+    session=(live/'session').read_text().strip()
+    panes=run('tmux','list-panes','-F','#{pane_id} #{pane_left} #{pane_top}').stdout.splitlines()
+    top=sorted((int(x),i) for i,x,y in map(str.split,panes) if y=='0')
+    p=run(src/'bin/mercury-shutdown','start',A,'alpha',session,top[0][1],top[1][1],live,lid,env=dict(TMUX=f'{socket},1,0',MERCURY_SHUTDOWN_TIMEOUT='12'))
+    assert p.returncode==0,p.stderr
+    for _ in range(160):
+        d=jread(live/'shutdown.json') or {}
+        if d.get('launch_id')==lid and d.get('phase') in ['complete','failed','incomplete']: break
+        time.sleep(.1)
+    print(d.get('phase'),d.get('detail'),flush=True)
+    assert d['phase']=='complete',d.get('message')
+print('PASS private tmux replacement and restoration')
