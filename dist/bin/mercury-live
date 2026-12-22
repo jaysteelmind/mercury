@@ -1029,38 +1029,71 @@ pane_looks_busy() {
   ! pane_ready_for_auto_input "$pane" "$agent" "${3:-}"
 }
 
+# Read the complete styled input. SGR 38/48/58 consume color arguments;
+# their selector (2 = RGB) and channels are never standalone attributes.
 prompt_remainder_is_dim_placeholder() {
-  local raw_line="$1" glyph="$2" visible_rest="${3:-}"
+  local raw_line="$1" glyph="$2" visible_rest="$3" mode="${4:-dim}"
   [ -n "${visible_rest//[[:space:]]/}" ] || return 1
-  perl -CS -Mutf8 -e '
-    my ($glyph, $line) = @ARGV;
-    my $idx = index($line, $glyph);
-    exit 1 if $idx < 0;
-    my $rest = substr($line, $idx + length($glyph));
-
-    my $dim = 0;
-    my $seen_dim_text = 0;
+  printf '%s' "$raw_line" | perl -CSDA -Mutf8 -0777 -e '
+    my ($glyph,$mode)=@ARGV;
+    my $line=<STDIN> // "";
+    my $idx=index($line,$glyph);
+    exit 1 if $idx<0;
+    my $rest=substr($line,$idx+length($glyph));
+    my ($dim,$gray,$reverse,$seen,$cursor)=(0,0,0,0,0);
     while (length $rest) {
-      if ($rest =~ /^(\e\[([0-9;?]*)[ -\/]*m)/) {
-        my ($seq, $params) = ($1, $2);
-        my @params = split /;/, ($params eq "" ? "0" : $params);
-        for my $param (@params) {
-          $dim = 0 if $param eq "0" || $param eq "22";
-          $dim = 1 if $param eq "2";
+      if ($rest =~ s/^\e\[([0-9;]*)m//) {
+        my @params=split /;/,length($1)?$1:"0",-1;
+        while (@params) {
+          my $p=shift(@params) || 0;
+          if ($p==38 || $p==48 || $p==58) {
+            my $format=shift(@params) // "";
+            my $n=$format eq "2"?3:$format eq "5"?1:0;
+            exit 1 if !$n || @params<$n;
+            my @color=splice(@params,0,$n);
+            exit 1 if grep { !length || $_>255 } @color;
+            $gray=($n==1 && $color[0]==246) if $p==38;
+          } elsif (!$p) { ($dim,$gray,$reverse)=(0,0,0) }
+          elsif ($p==2 || $p==22) { $dim=$p==2 }
+          elsif ($p==7 || $p==27) { $reverse=$p==7 }
+          elsif ($p==39 || ($p>=30 && $p<=37) || ($p>=90 && $p<=97)) { $gray=0 }
         }
-        substr($rest, 0, length($seq), "");
         next;
       }
-      if ($rest =~ s/^\e\[[0-9;?]*[ -\/]*[@-~]//) { next; }
-      if ($rest =~ s/^\e\][^\a]*(\a|\e\\)//) { next; }
-      my $ch = substr($rest, 0, 1, "");
+      my $ch=substr($rest,0,1,"");
+      exit 1 if $ch eq "\e";
       next if $ch =~ /\s/;
-      exit 1 unless $dim;
-      $seen_dim_text = 1;
+      if ($mode eq "claude" && !$seen && !$cursor && $reverse) { $cursor=1; next }
+      exit 1 if $reverse || !($dim || ($mode eq "claude" && $gray));
+      $seen=1;
     }
+    exit($seen?0:1);
+  ' "$glyph" "$mode"
+}
 
-    exit($seen_dim_text ? 0 : 1);
-  ' "$glyph" "$raw_line"
+# Only accept a suggestion inside an idle Claude input box. The cursor must
+# still be at the beginning of the first line, including after a second read.
+claude_suggestion_end() {
+  local pane="$1" row="$2" glyph="$3" raw="$4" plain="$5" pos height offset end box again
+  pos="$(tmux display-message -p -t "$pane" '#{cursor_x}:#{cursor_y}:#{pane_height}')" || return 1
+  [[ "$pos" =~ ^2:([0-9]+):([0-9]+)$ ]] || return 1
+  height="${BASH_REMATCH[2]}"
+  offset=$((height>40 ? height-40 : 0))
+  [ "${BASH_REMATCH[1]}" = "$((offset+row-1))" ] || return 1
+  end="$(printf '%s\n' "$plain" | awk -v r="$row" -v glyph="$glyph" '
+    NR==r-1 && /^[─━═-]+$/ { top=1 }
+    NR==r && index($0,glyph " ")!=1 { exit }
+    NR>r && top && /^[─━═-]+$/ { bottom=NR; next }
+    bottom && /^[[:space:]]*(⏵|[?] for shortcuts)/ {print bottom; exit}
+    NR>r && !bottom && (NR>r+3 || /^[[:space:]]*$/) {exit}
+  ')" || return 1
+  [ -n "$end" ] || return 1
+  box="$(printf '%s\n' "$raw" | sed -n "${row},$((end-1))p")"
+  prompt_remainder_is_dim_placeholder "$box" "$glyph" "$box" claude || return 1
+  again="$(tmux capture-pane -p -e -t "$pane" -S 0 | tail -n 40 | perl -CS -pe 's/\x{00a0}/ /g')" || return 1
+  [ "$again" = "$raw" ] || return 1
+  [ "$(tmux display-message -p -t "$pane" '#{cursor_x}:#{cursor_y}:#{pane_height}')" = "$pos" ] || return 1
+  printf '%s\n' "$end"
 }
 
 # 2026-09-23 — protocol_version: 1: copy views consume send-keys as tmux commands.
@@ -1158,7 +1191,18 @@ pane_ready_for_auto_input() {
     # An empty first line alone does not prove an empty multiline input box.
     printf '%s\n' "$recent" | sed -n "$((prompt_no+1))p" | grep -Eq '^[─━═-]+$' || return 1
   fi
-  if [ -n "$rest" ] && ! prompt_remainder_is_dim_placeholder "$raw_prompt_line" "$glyph" "$rest"; then
+  local framed=0
+  if [ "$kind" = claude ] && [ -n "$rest" ] && [ "$prompt_no" -gt 1 ] &&
+     printf '%s\n' "$recent" | sed -n "$((prompt_no-1))p" | grep -Eq '^[─━═-]+$'; then
+    framed=1
+  fi
+  if [ "$framed" = 1 ] && [[ "$raw_prompt_line" = *$'\033['* ]] &&
+     [ "${5:-}" != dismiss-feedback ] && [ -z "$expected" ] &&
+     boundary="$(claude_suggestion_end "$pane" "$prompt_no" "$glyph" "$raw_recent" "$recent")"; then
+    prompt_no=$((boundary - 1))
+    rest=""
+  fi
+  if [ -n "$rest" ] && { [ "$framed" = 1 ] || ! prompt_remainder_is_dim_placeholder "$raw_prompt_line" "$glyph" "$rest"; }; then
     # Only the synchronous Claude sender can permit its exact current wake.
     # Reconstruct input through its bottom separator: Ink can hard-wrap a long
     # line as well as the terminal soft wraps joined by -J. Extra input must not
@@ -1547,6 +1591,9 @@ submit_shutdown_text_to_agent() {
   local agent="$1" pane="$2" text="$3" kind='' tries=0 max
   participant_kind_into kind "$agent" || true
   pane_accepts_input "$pane" || return 2
+  if [ "$kind" = claude ]; then
+    pane_ready_for_auto_input "$pane" "$agent" shutdown || return 2
+  fi
   tmux send-keys -t "$pane" C-u || return 1
   tmux send-keys -t "$pane" -l -- "$text" || return 1
   if [ "$kind" = codex ]; then sleep "$(codex_submit_settle_seconds)"; fi
@@ -2009,6 +2056,38 @@ team_delivery_gate() {
   ' "$key"
 }
 
+# Delivery evidence is not pickup. Allow a submitted handoff one maximum backoff interval for
+# acknowledgement, then resume normal backoff if the receipt is still absent.
+# Never reuse the evidence across an assignment, request or recipient change.
+handoff_submission_id() {
+  workflow_enabled && [ -n "$2" ] && [ "$2" != - ] && [ -n "$3" ] || return 1
+  workflow_command status 2>/dev/null | perl -MJSON::PP -MDigest::SHA=sha256_hex -0777 -e '
+    my $s=decode_json(<STDIN>);
+    my @scope=@$s{qw(launch assignment_id request_id)};
+    exit 1 if grep { !defined || !length } @scope;
+    print sha256_hex(join("\0",@scope,@ARGV));
+  ' "$1" "$2" "$3"
+}
+
+handoff_awaiting_receipt() {
+  local file="$LIVE_DIR/submitted-handoff-$1" stamp digest now
+  [ -n "$2" ] && [ -f "$file" ] && [ ! -L "$file" ] || return 1
+  read -r stamp digest < "$file" || return 1
+  [[ "$stamp" =~ ^[1-9][0-9]{0,10}$ ]] && [ "$digest" = "$2" ] || return 1
+  now="$(date +%s)" || return 1
+  (( now >= stamp && now - stamp < BATON_BACKOFF_MAX_SECONDS ))
+}
+
+remember_handoff_submission() {
+  local file="$LIVE_DIR/submitted-handoff-$1" tmp now
+  now="$(date +%s)" || return 1
+  tmp="$(live_temp_file submitted-handoff)" || return 1
+  if [ ! -L "$file" ] && [ ! -d "$file" ] &&
+     printf '%s %s\n' "$now" "$2" > "$tmp" && mv -f "$tmp" "$file"; then return 0; fi
+  rm -f "$tmp"
+  return 1
+}
+
 send_prompt_to_agent() {
   prompt_transport_allowed "${6:-default}" "${4:-}" || return $?
   local kind='' tuple="${7:-}"
@@ -2018,7 +2097,8 @@ send_prompt_to_agent() {
   fi
   set -- "$1" "$2" "${3:-auto prompt}" "${4:-}" "${5:--}" "${6:-default}" "$tuple"
   participant_kind_into kind "$1" || true
-  if [ "$kind" = claude ] && [ "${6:-default}" != shutdown ]; then
+  if { [ "$kind" = claude ] && [ "$6" != shutdown ]; } ||
+     { [ "$6" = handoff ] && [ "$5" != - ] && workflow_enabled; }; then
     mkdir -p "$LIVE_DIR" || return 2
     acquire_queue_lock "input-$1" || return 2
     local result
@@ -2043,6 +2123,11 @@ send_prompt_to_agent_locked() {
   workflow_delivery_gate "$transport" "$cap_key" "$agent" "$expected_fp" || return $?
   team_delivery_gate "$cap_key" "$transport" || return $?
   if [ "$transport" != shutdown ] && shutdown_active; then return 2; fi
+  local submission_id=''
+  if [ "$transport" = handoff ] && [ "$expected_fp" != - ] && workflow_enabled; then
+    submission_id="$(handoff_submission_id "$agent" "$expected_fp" "$tuple")" || return 2
+    handoff_awaiting_receipt "$agent" "$submission_id" && return 7
+  fi
   active_input=0
   if [ "$transport" = assignment ] || [ "$transport" = workflow ]; then
     active_input=1
@@ -2116,6 +2201,10 @@ send_prompt_to_agent_locked() {
       [ "$verify_status" -ne 6 ] || return 6
       return 2
     fi
+  fi
+  if [ -n "$submission_id" ]; then
+    remember_handoff_submission "$agent" "$submission_id" ||
+      dispatch_log "handoff-submission-record-failed agent=$agent"
   fi
   LAST_DELIVERY_KIND="pane"
   case "$transport:$cap_key" in
@@ -2229,6 +2318,10 @@ deliver_or_queue_prompt() {
     return 0
   else
     send_status=$?
+  fi
+  if [ "$send_status" -eq 7 ]; then
+    dispatch_log "handoff-awaiting-receipt agent=$agent"
+    return 0
   fi
   if [ "$send_status" -eq 6 ]; then
     dispatch_log "stale-recipient agent=$agent label=$label transport=$transport"
@@ -2357,6 +2450,8 @@ flush_agent_queue_once() {
     return 0
   else send_status=$?; fi
   case "$send_status" in
+    7) retire_queue_entry "$agent" "$entry" dropped awaiting-receipt || true
+       dispatch_log "handoff-awaiting-receipt agent=$agent queued=1" ;;
     6) retire_queue_entry "$agent" "$entry" dropped stale-recipient || true
        dispatch_log "stale-recipient agent=$agent transport=$transport queued=1" ;;
     5) retire_queue_entry "$agent" "$entry" dropped assignment-suppressed || true
@@ -2743,7 +2838,7 @@ dispatch_presence_marker_if_any() {
 }
 
 strip_ansi() {
-  perl -pe 's/\e\[[0-9;?]*[ -\/]*[@-~]//g; s/\e\][^\a]*(\a|\e\\)//g'
+  perl -pe 's/\e\[[0-9;?]*[ -\/]*[@-~]//g; s/\e\][^\a]*?(\a|\e\\)//g'
 }
 
 is_mercury_generated_input() {
@@ -3312,6 +3407,14 @@ RECON_EOF
   backoff=$(( BATON_BACKOFF_BASE_SECONDS * (1 << shift_n) ))
   [ "$backoff" -gt "$BATON_BACKOFF_MAX_SECONDS" ] && backoff="$BATON_BACKOFF_MAX_SECONDS"
   [ $((now - L_LAST)) -ge "$backoff" ] || return 0
+  # Avoid charging a retry or creating another inbox file while waiting.
+  # The sender repeats this check under the input lock for concurrent drains.
+  if workflow_enabled && [ -f "$LIVE_DIR/submitted-handoff-$to" ]; then
+    local tuple submission_id
+    if tuple="$(live_delivery_capture "$to")" &&
+       submission_id="$(handoff_submission_id "$to" "$fp" "$tuple")" &&
+       handoff_awaiting_receipt "$to" "$submission_id"; then return 0; fi
+  fi
   attempts=$((L_ATTEMPTS + 1))
   write_baton_ledger "$fp" "$to" "$attempts" "$now" "$L_BASELINE" sent
   dispatch_log "reconcile-redispatch fp=$fp target=$to attempt=$attempts idle=$((now - L_LAST))s"
@@ -4334,7 +4437,7 @@ run_feed() {
   printf '  disable compact wake files with MERCURY_COMPACT_PROMPTS=0\n\n'
   local tail_pid=""
   if display_panes_enabled; then
-    tail -n 0 -F "$pane_log" | perl -pe 's/\e\[[0-9;?]*[ -\/]*[@-~]//g; s/\e\][^\a]*(\a|\e\\)//g; s/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]//g' &
+    tail -n 0 -F "$pane_log" | perl -pe 's/\e\[[0-9;?]*[ -\/]*[@-~]//g; s/\e\][^\a]*?(\a|\e\\)//g; s/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]//g' &
     tail_pid=$!
   else
     printf '  raw pane text display disabled; pane capture still feeds automation/logs\n\n'

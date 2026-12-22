@@ -56,6 +56,117 @@ class WorkflowHardening(unittest.TestCase):
                             'test',str(self.functions),str(SRC/'bin'),extra=extra)
     def request(self):
         return self.good('review','--expect-request',self.rid(),'--artifact','notes/codex/checkpoint.md',actor='codex')
+    def test_suggestion_styles_and_cursor(self):
+        gray='\033[38;5;246m'
+        for label,text,x,ok in [
+            ('gray suggestion',gray+'Try this',2,True),
+            ('wrapped gray',gray+'Try this\n  next',2,True),
+            ('wrapped dim','\033[2mTry this\n  next',2,True),
+            ('reverse cursor','\033[7mT\033[27;2mry this',2,True),
+            ('cursor after input',gray+'Try this',10,False),
+            ('unknown cursor',gray+'Try this',-1,False),
+            ('typed prefix','T'+gray+'ry this',2,False),
+            ('typed suffix',gray+'Try \033[0mthis',2,False),
+            ('edited continuation',gray+'Try\n\033[0mthis',2,False),
+            ('fake footer',gray+'Try\n\033[0m? for shortcuts',2,False),
+            ('rgb selector','\033[38;2;100;101;102mtyped',2,False),
+            ('background','\033[48;2;20;22;2mtyped',2,False),
+            ('palette index','\033[38;5;2mtyped',2,False),
+            ('true dim plus color','\033[2;38;2;22;2;0mTry this',2,True),
+            ('plain','Try this',2,False),
+        ]:
+            with self.subTest(label=label):
+                (self.h/'screen').write_text('───\n❯ '+text+'\033[0m\n───\n? for shortcuts\n')
+                p=self.shell('''pane_accepts_input() { return 0; }
+tmux() { case "$1" in capture-pane) cat "$HOME/screen";; display-message) echo "$CURSOR";; esac; }
+pane_ready_for_auto_input %fake claude-code handoff''',extra={'CURSOR':f'{x}:1:{4+text.count(chr(10))}'})
+                self.assertEqual(p.returncode==0,ok,p.stderr)
+    def test_handoff_submission_grace(self):
+        self.request()
+        p=self.shell(r'''
+HANDOFF_AUTO_INPUT=1
+team_delivery_gate() { return 0; }
+workflow_delivery_gate() { return 0; }
+shutdown_active() { return 1; }
+pane_looks_busy() { return 1; }
+resolve_agent_pane() { echo %fake; }
+pane_accepts_input() { return 0; }
+live_delivery_check() { return 0; }
+reserve_auto_send() { return 0; }
+live_input_key() { return 0; }
+record_handoff_indicator() { :; }
+audit_journal() { :; }
+CODEX_SUBMIT_VERIFY_SECONDS=0
+submit_text_to_agent() { echo sent; }
+ensure_codex_generated_prompt_submitted() { [ "$fail" = 0 ]; }
+send() {
+ if send_prompt_to_agent codex text test "reconcile:$1:$2" "$1" handoff "$3"; then echo delivered; else echo "rc=$?"; fi
+}
+fail=1
+send first 1 tuple
+fail=0
+send first 2 tuple
+send first 3 tuple
+send second 1 tuple
+send second 2 other
+send second 3 other
+date() { if [ "$1" = +%s ]; then echo $(( $(command date +%s) + 605 )); else command date "$@"; fi; }
+send second 4 other
+''')
+        self.assertEqual(p.stdout.splitlines(),['sent','rc=2','sent','delivered','rc=7','sent','delivered','sent','delivered','rc=7','sent','delivered'],p.stderr)
+
+    def test_pending_receipt_skips_reconcile_without_claiming_pickup(self):
+        self.request()
+        script=r'''
+AUTO_HANDOFF=1
+BATON_BACKOFF_BASE_SECONDS=0
+team_delivery_gate() { return 0; }
+shutdown_active() { return 1; }
+deliver_or_queue_prompt() { echo retry; }
+fp="$(current_fingerprint "$COLLAB/HANDOFF.md")"
+tuple="$(live_delivery_capture claude-code)"
+id="$(handoff_submission_id claude-code "$fp" "$tuple")"
+remember_handoff_submission claude-code "$id"
+write_baton_ledger "$fp" claude-code 1 1 0 sent
+baton_reconcile_tick
+read_baton_ledger
+echo "$L_STATE $L_ATTEMPTS"
+date() { if [ "$1" = +%s ]; then echo $(( $(command date +%s) + 605 )); else command date "$@"; fi; }
+baton_reconcile_tick
+read_baton_ledger
+echo "$L_STATE $L_ATTEMPTS"
+'''
+        p=self.shell(script)
+        self.assertEqual(p.stdout.splitlines(),['sent 1','retry','sent 2'],p.stderr)
+        self.assertNotEqual(self.wf('received','claude-code').returncode,0)
+
+    def test_suggestions_during_shutdown_and_ambiguous_inputs(self):
+        for label,text,transport,ok in [
+            ('shutdown dim','\033[2mTry this','shutdown',True),
+            ('shutdown gray','\033[38;5;246mTry this','shutdown',True),
+            ('shutdown draft','My text','shutdown',False),
+            ('hyperlink draft','\033]8;;https://example.org\033\\My text\033]8;;\033\\','handoff',False),
+            ('redraw','\033[38;5;246mTry this','handoff',False),
+            ('cursor moved','\033[38;5;246mTry this','handoff',False),
+            ('unknown footer','\033[38;5;246mTry this','handoff',False),
+            ('too tall','\033[2mTry\nthis\nand\nthis\ntoo','handoff',False),
+        ]:
+            with self.subTest(label=label):
+                footer='Unrecognized dialog' if label=='unknown footer' else '? for shortcuts'
+                (self.h/'screen').write_text('───\n❯ '+text+'\033[0m\n───\n'+footer+'\n')
+                for name in ['capture-pane','display-message']: (self.h/name).unlink(missing_ok=True)
+                p=self.shell('''pane_accepts_input() { return 0; }
+tmux() {
+ if [ -f "$HOME/$1" ]; then
+   if [ "$1:$CASE" = capture-pane:redraw ]; then echo "Changed"; return; fi
+   if [ "$1:$CASE" = "display-message:cursor moved" ]; then echo 3:1:4; return; fi
+ fi
+ touch "$HOME/$1"
+ case "$1" in capture-pane) cat "$HOME/screen";; display-message) echo 2:1:4;; esac
+}
+pane_ready_for_auto_input %fake claude-code "$TRANSPORT"''',extra={'CASE':label,'TRANSPORT':transport})
+                self.assertEqual(p.returncode==0,ok,p.stderr)
+
     def test_idle_banners_and_operator_drafts(self):
         screens=[('❯\u00a0\n? for shortcuts\n',True),
                  ('❯\u00a0\n───\n  ⏵⏵ bypass permissions on\n  ✔ Update installed · Restart to update\n  new task? /clear to save 254.1k tokens\n',True),
