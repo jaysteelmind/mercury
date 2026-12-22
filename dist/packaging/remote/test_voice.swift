@@ -5,6 +5,8 @@ enum VoiceTests {
     static func main() throws {
         let parse = VoiceCommand.parse
         let request = try parse("Codex message What changed?")
+        let punctuated = try parse("Codex, message What changed?")
+        precondition(request == punctuated)
         precondition(request == .init(command: .message("What changed?"), role: "codex"))
         let commands: [(String, VoiceCommand)] = [
             ("status", .status), ("Next Session", .next), ("previous", .previous), ("Pause agent", .pause),

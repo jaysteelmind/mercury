@@ -16,8 +16,9 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate {
 
     func templateApplicationScene(_ scene: CPTemplateApplicationScene, didConnect interfaceController: CPInterfaceController) {
         controller = interfaceController
+        audio.onInterruption = { [weak self] in self?.close() }
         attached = true
-        NotificationCenter.default.addObserver(self, selector: #selector(interrupted),
+        NotificationCenter.default.addObserver(self, selector: #selector(interrupted(_:)),
             name: AVAudioSession.interruptionNotification, object: nil)
         showSessions(loading: true)
         refresh()
@@ -33,7 +34,7 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate {
 
     func sceneWillResignActive(_ scene: UIScene) { close() }
     func sceneDidBecomeActive(_ scene: UIScene) { if attached { refresh() } }
-    @objc private func interrupted() { close() }
+    @objc private func interrupted(_ notification: Notification) { close() }
 
     private func refresh() {
         discovery?.cancel()

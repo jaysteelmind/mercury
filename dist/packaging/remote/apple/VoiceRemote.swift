@@ -169,7 +169,11 @@ struct MercuryTalkIntent: AppIntent {
         case let .speak(text):
             return .result(dialog: "\(text)")
         case let .confirm(plan):
-            try await requestConfirmation(result: .result(dialog: "\(plan.confirmation)"))
+            if #available(iOS 18, *) {
+                try await requestConfirmation(dialog: "\(plan.confirmation)")
+            } else {
+                try await requestConfirmation(result: .result(dialog: "\(plan.confirmation)"))
+            }
             let result = try await VoiceRemote.submit(plan)
             return .result(dialog: "\(result)")
         }

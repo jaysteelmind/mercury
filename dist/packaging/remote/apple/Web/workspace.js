@@ -246,6 +246,9 @@ function setConnection(label, status) {
   if (indicator.lastElementChild.textContent !== label) indicator.lastElementChild.textContent = label;
 }
 function selectSession(session) {
+  if (ios() && session && !session.offline && !reviewLocation && !detachedPanel) {
+    invoke("voiceSelection", {host: session.host, session: session.id, name: session.project || session.name}).catch(notice);
+  }
   if (selected?.key === session?.key) return;
   if (selected) {
     const model = pref();
@@ -254,9 +257,6 @@ function selectSession(session) {
     }
   }
   selected = session;
-  if (ios() && session && !session.offline && !reviewLocation && !detachedPanel) {
-    invoke("voiceSelection", {host: session.host, session: session.id, name: session.project || session.name}).catch(notice);
-  }
   liveSync = undefined;
   activePane = undefined;
   metadata = undefined;

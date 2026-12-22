@@ -16,6 +16,7 @@ final class CarVoiceAudio: NSObject, AVSpeechSynthesizerDelegate {
     private var timer: Timer?
     private var silence: Timer?
     private var recognition: ((Result<String, Error>) -> Void)?
+    private var listeningTurn: UUID?
     private var finished: (() -> Void)?
     private var utterance: AVSpeechUtterance?
 
@@ -35,13 +36,18 @@ final class CarVoiceAudio: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     private func activate() throws {
+        #if compiler(>=6.2)
+        try session.setCategory(.playAndRecord, mode: .default, options: [.duckOthers, .allowBluetoothHFP])
+        #else
         try session.setCategory(.playAndRecord, mode: .default, options: [.duckOthers, .allowBluetooth])
+        #endif
         try session.setActive(true)
         active = true
     }
 
     func stop() {
         recognition = nil
+        listeningTurn = nil
         currentRequest = nil
         finished = nil
         utterance = nil
@@ -88,9 +94,12 @@ final class CarVoiceAudio: NSObject, AVSpeechSynthesizerDelegate {
         tapInstalled = true
         do { try engine.start() } catch { stop(); throw error }
         recognition = callback
+        let turn = UUID()
+        listeningTurn = turn
+        currentRequest = request
         task = recognizer.recognitionTask(with: request) { [weak self] result, error in
             Task { @MainActor in
-                guard let self, self.currentRequest === request, self.recognition != nil else { return }
+                guard let self, self.listeningTurn == turn else { return }
                 if let result, result.isFinal {
                     self.finishRecognition(.success(result.bestTranscription.formattedString))
                 } else if error != nil {
@@ -99,20 +108,19 @@ final class CarVoiceAudio: NSObject, AVSpeechSynthesizerDelegate {
                     self.silence?.invalidate()
                     self.silence = Timer.scheduledTimer(withTimeInterval: 1.6, repeats: false) { _ in
                         Task { @MainActor [weak self] in
-                            guard let self, self.currentRequest === request, self.tapInstalled else { return }
+                            guard let self, self.listeningTurn == turn, self.tapInstalled else { return }
                             self.engine.stop()
                             self.engine.inputNode.removeTap(onBus: 0)
                             self.tapInstalled = false
-                            request.endAudio()
+                            self.currentRequest?.endAudio()
                         }
                     }
                 }
             }
         }
-        currentRequest = request
         timer = Timer.scheduledTimer(withTimeInterval: 18, repeats: false) { [weak self] _ in
             Task { @MainActor in
-                guard self?.currentRequest === request else { return }
+                guard self?.listeningTurn == turn else { return }
                 self?.finishRecognition(.failure(VoiceFailure("Listening timed out. Nothing sent.")))
             }
         }
@@ -129,6 +137,26 @@ final class CarVoiceAudio: NSObject, AVSpeechSynthesizerDelegate {
         utterance = phrase
         finished = completion
         synthesizer.speak(phrase)
+        // On interruption or synthesis failure, close the voice template without
+        // advancing to microphone capture or confirmation.
+        let identity = ObjectIdentifier(phrase)
+        timer = Timer.scheduledTimer(withTimeInterval: 75, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, let current = self.utterance, ObjectIdentifier(current) == identity else { return }
+                self.stop()
+                self.onInterruption?()
+            }
+        }
+    }
+
+    var onInterruption: (() -> Void)?
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel phrase: AVSpeechUtterance) {
+        Task { @MainActor [weak self] in
+            guard let self, self.utterance === phrase else { return }
+            self.stop()
+            self.onInterruption?()
+        }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish phrase: AVSpeechUtterance) {

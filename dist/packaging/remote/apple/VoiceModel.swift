@@ -81,7 +81,8 @@ enum VoiceCommand: Equatable {
             throw VoiceFailure("Use one short sentence.")
         }
         var role: String?
-        for (prefix, agent) in [("claude ", "claude-code"), ("codex ", "codex")] where text.lowercased().hasPrefix(prefix) {
+        for (prefix, agent) in [("claude ", "claude-code"), ("codex ", "codex"), ("claude, ", "claude-code"),
+                                ("codex, ", "codex")] where text.lowercased().hasPrefix(prefix) {
             role = agent
             text = String(text.dropFirst(prefix.count))
             break

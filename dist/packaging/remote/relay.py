@@ -651,6 +651,7 @@ class Mercury:
                          and pane["role"] in AGENTS and not pane["dead"]), None)
             if pane is None:
                 raise RelayError(404, "Agent pane is no longer available")
+            self.voice_offers.pop(pane_id, None)
             role = pane["role"]
             target = ("-t", pane["id"])
             if action == "freeze" and pane["inputOff"] and not pane["cutoffReason"]:
