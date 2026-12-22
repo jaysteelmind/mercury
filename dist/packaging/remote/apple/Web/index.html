@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="mercury-remote-interface" content="0.3.26">
+  <meta name="mercury-remote-interface" content="0.3.27">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
   <title>Mercury Remote</title>
   <link rel="stylesheet" href="workspace.css">
@@ -159,6 +159,13 @@
       <div><dt>Interface version</dt><dd id="help-web-version"></dd></div>
     </dl>
     <p id="help-version-message" class="field-hint" hidden></p>
+    <section id="voice-setup" hidden>
+      <strong>Siri and CarPlay</strong>
+      <p>Choose a session, then say “Siri, check Mercury Remote status” or “Siri, talk to Mercury Remote.” Try “Codex last reply” or “Claude message how are tests going?”</p>
+      <p>For an approved CarPlay build, enable on-device English (US) speech while parked.</p>
+      <button type="button" class="button" id="voice-access">Set up CarPlay voice</button>
+      <p id="voice-result" role="status" hidden></p>
+    </section>
     <p><strong>App version</strong> identifies the app installed on this device. To update from Xcode, select this device as the destination and choose <strong>Run (⌘R)</strong>. Build (⌘B) only compiles; it does not install the update.</p>
     <p>New sessions appear automatically under <strong>Sessions</strong> on connected hosts. Choose <strong>Refresh sessions</strong> to check immediately.</p>
     <p>Open <strong>Code Changes</strong> to find <strong>GitHub</strong> in the review toolbar. On Mac, <strong>GitHub Desktop</strong> opens the repository and requests the published branch. Choose <strong>VS Code</strong> for live edits on the remote host.</p>

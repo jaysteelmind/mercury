@@ -254,6 +254,9 @@ function selectSession(session) {
     }
   }
   selected = session;
+  if (ios() && session && !session.offline && !reviewLocation && !detachedPanel) {
+    invoke("voiceSelection", {host: session.host, session: session.id, name: session.project || session.name}).catch(notice);
+  }
   liveSync = undefined;
   activePane = undefined;
   metadata = undefined;
@@ -1950,6 +1953,14 @@ el("hosts-dialog").addEventListener("close", () => displayError("host-error", nu
 el("hosts-toggle").onclick = showHosts;
 el("empty-hosts").onclick = showHosts;
 el("assets-toggle").onclick = () => setAssets(!assetsOpen);
+el("voice-setup").hidden = !ios();
+el("voice-access").onclick = async event => {
+  const control = event.currentTarget;
+  control.disabled = true;
+  try { displayError("voice-result", await invoke("voicePermissions")); }
+  catch (error) { displayError("voice-result", error); }
+  finally { control.disabled = false; }
+};
 el("assets-close").onclick = () => setAssets(false);
 el("assets-refresh").onclick = () => loadAssets();
 const sizeSelect = el("font-size");

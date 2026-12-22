@@ -40,9 +40,11 @@ const { webkit } = require(process.argv[2] || "playwright");
                 pane: {host, session, name: "Example", pane: "%" + location.search.slice(6)}} : {}),
               ...(location.search === "?arc-review" ? {arcPanel: true, review: {host, session, name: "Example"},
                 display: {...display, reviewGlass: true}} : {}),
-              appInfo: {version: "0.3.26", build: "52"},
+              appInfo: {version: "0.3.27", build: "53"},
               immersiveWorkspace: platform === "vision", immersiveAutoLaunch: false};
             case "hosts": return [{address: host}];
+            case "voiceSelection": return true;
+            case "voicePermissions": return "Speech ready.";
             case "assets": {
               if (window.oldAssets || !request.scope) return {entries: request.path ? [] :
                 [{name: "artifacts", path: "root", directory: true}]};
@@ -123,8 +125,15 @@ const { webkit } = require(process.argv[2] || "playwright");
       await page.locator("#session-picker summary").click();
       await page.getByRole("button", {name: "Help & version", exact: true}).click();
       assert.ok(await page.locator("#help-dialog").isVisible());
-      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.26 (build 52)");
-      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.26");
+      assert.equal(await page.locator("#voice-setup").isVisible(), platform === "ios");
+      if (platform === "ios") {
+        assert.ok(await page.evaluate(() => calls.some(c => c.action === "voiceSelection" &&
+          c.session === "$1:42:launch" && c.host === "https://example.tailnet.ts.net:8444")));
+        await page.locator("#voice-access").click();
+        await page.getByText("Speech ready.").waitFor();
+      }
+      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.27 (build 53)");
+      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.27");
       assert.ok(await page.locator("#help-version-message").isHidden());
       await page.getByRole("button", {name: "Close Help", exact: true}).click();
       const lead = page.locator('[data-pane="%0"]');

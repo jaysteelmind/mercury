@@ -20,6 +20,12 @@ jobs:
           ref: @SOURCE@
           persist-credentials: false
 
+      - name: Check voice commands, numbered choices and confirmations
+        working-directory: dist/packaging/remote
+        run: |
+          swiftc apple/VoiceModel.swift test_voice.swift -o "$RUNNER_TEMP/test-voice"
+          "$RUNNER_TEMP/test-voice"
+
       - name: Check curved surfaces, drag bounds and frame coverage
         working-directory: dist/packaging/remote
         run: |
@@ -65,7 +71,7 @@ jobs:
 
   apple-platforms:
     name: Compile ${{ matrix.platform }}
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -82,8 +88,20 @@ jobs:
           PLATFORM: ${{ matrix.platform }}
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          xcodebuild -version
           ditto dist/packaging/remote/apple "$RUNNER_TEMP/mercury-project"
           xcodebuild -quiet -project "$RUNNER_TEMP/mercury-project/MercuryRemote.xcodeproj" \
             -scheme 'Mercury Remote' -configuration Release \
             -destination "generic/platform=$PLATFORM" \
             -derivedDataPath "$RUNNER_TEMP/mercury-platform-build" CODE_SIGNING_ALLOWED=NO build
+      - name: Verify Siri metadata and opt-in CarPlay scene
+        if: matrix.platform == 'iOS Simulator'
+        run: |
+          app="$RUNNER_TEMP/mercury-platform-build/Build/Products/Release-iphonesimulator/Mercury Remote.app"
+          test -s "$app/Metadata.appintents/extract.actionsdata"
+          plutil -extract NSMicrophoneUsageDescription raw "$app/Info.plist"
+          plutil -extract NSSpeechRecognitionUsageDescription raw "$app/Info.plist"
+          xcodebuild -quiet -project "$RUNNER_TEMP/mercury-project/MercuryRemote.xcodeproj" \
+            -scheme 'Mercury Remote' -configuration Release -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/mercury-platform-build" MERCURY_CARPLAY=YES CODE_SIGNING_ALLOWED=NO build
+          plutil -extract UIApplicationSceneManifest.UISceneConfigurations.CPTemplateApplicationSceneSessionRoleApplication.0.UISceneDelegateClassName raw "$app/Info.plist" | grep -F 'Mercury_Remote.CarPlayScene'

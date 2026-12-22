@@ -855,10 +855,9 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
     }
 
     private let entry = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "Web")
-    private let hostsKey = "mercury-remote.hosts"
     private var hosts: [String] {
-        get { UserDefaults.standard.stringArray(forKey: hostsKey) ?? [] }
-        set { UserDefaults.standard.set(newValue, forKey: hostsKey) }
+        get { UserDefaults.standard.stringArray(forKey: RelayClient.hostsKey) ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: RelayClient.hostsKey) }
     }
     #if os(macOS)
     private let sshAliasesKey = "mercury-remote.ssh-aliases"
@@ -867,14 +866,6 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         set { UserDefaults.standard.set(newValue, forKey: sshAliasesKey) }
     }
     #endif
-    private let network: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.httpShouldSetCookies = false
-        config.timeoutIntervalForRequest = 8
-        config.timeoutIntervalForResource = 20
-        return URLSession(configuration: config, delegate: RefuseRedirects(), delegateQueue: nil)
-    }()
-
     func makeView() -> WKWebView {
         let config = WKWebViewConfiguration()
         #if os(iOS) || os(visionOS)
@@ -940,6 +931,19 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
     }
 
     private func handle(_ action: String, _ payload: [String: Any]) async throws -> Any {
+        #if os(iOS)
+        if action == "voicePermissions" {
+            return try await CarVoiceAudio.authorize()
+        }
+        if action == "voiceSelection" {
+            guard let host = payload["host"] as? String, hosts.contains(host),
+                  let id = payload["session"] as? String, let name = payload["name"] as? String else {
+                throw RemoteError("Choose a connected session.")
+            }
+            VoiceRemote.select(VoiceSession(host: host, id: id, name: name))
+            return true
+        }
+        #endif
         if action == "workspaceSettings" {
             var settings: [String: Any] = ["display": displaySettings, "cutoffControls": true, "reviewWindow": true,
                                           "githubLinks": true, "appInfo": Self.appInfo]
@@ -1086,7 +1090,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         }
         if action == "save" {
             let host = try await normalize(payload["host"] as? String ?? "")
-            let data = try await request("sessions", host, [:])
+            let data = try await RelayClient.request("sessions", host, [:])
             guard let response = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   response["sessions"] is [[String: Any]] else {
                 throw RemoteError("This address did not return a Mercury session list.")
@@ -1208,7 +1212,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
                 throw RemoteError("This host does not have a valid SSH name.")
             }
             let alias = sshAliases[host] ?? String(device)
-            let data = try await request("review", host, payload)
+            let data = try await RelayClient.request("review", host, payload)
             let review = try JSONDecoder().decode(CodeReview.self, from: data)
             var response: [String: Any] = ["project": review.project, "parent": review.parent,
                                            "selected": review.selected, "files": review.files,
@@ -1236,7 +1240,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
             let saving = action == "download"
             var query = payload
             query["download"] = saving ? "1" : "0"
-            let data = try await request("file", host, query)
+            let data = try await RelayClient.request("file", host, query)
             guard data.count <= (saving ? 64 : 16) * 1024 * 1024 else {
                 throw RemoteError(saving ? "Downloads are limited to 64 MB." : "Preview limit is 16 MB. Use Download.")
             }
@@ -1263,7 +1267,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
             previewURL = file
             return true
         }
-        let data = try await request(action, host, payload)
+        let data = try await RelayClient.request(action, host, payload)
         return try JSONSerialization.jsonObject(with: data)
     }
 
@@ -1378,7 +1382,19 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         return endpoint.absoluteString
     }
 
-    private func request(_ name: String, _ host: String, _ payload: [String: Any]) async throws -> Data {
+}
+
+enum RelayClient {
+    static let hostsKey = "mercury-remote.hosts"
+    private static let network: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 20
+        return URLSession(configuration: config, delegate: RefuseRedirects(), delegateQueue: nil)
+    }()
+
+    static func request(_ name: String, _ host: String, _ payload: [String: Any]) async throws -> Data {
         guard let route = RelayRoute(rawValue: name) else {
             throw RemoteError("Unknown Mercury Remote request.")
         }

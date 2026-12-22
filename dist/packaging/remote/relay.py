@@ -202,6 +202,8 @@ class Mercury:
         self.prefix = ["tmux", "-u", "-S", socket] if socket else ["tmux", "-u"]
         self.exports = exports
         self.input_lock = threading.Lock()
+        # Single use, in memory only. All access under input_lock, at most one outstanding offer per pane.
+        self.voice_offers = {}
         self.transcripts = Transcript(audit_store)
         self.usage = Usage(audit_store)
         self.cutoff = Cutoff(cutoff_path)
@@ -529,6 +531,10 @@ class Mercury:
             repo = self.project_directory(session, collab)
             if repo:
                 result["projectPath"] = str(repo)
+        if reflow == "voice":
+            for pane in views:
+                if pane.get("screen") and pane["role"] in ("claude-code", "codex"):
+                    self.offer_voice(session, pane)
         for pane in views:
             pane.pop("pid")
             if pane["role"] in AGENTS:
@@ -927,9 +933,50 @@ class Mercury:
                 "original": str(folder / baseline_name),
                 "modified": str(folder / f"Deleted{suffix}" if deleted else review.root / selected)}
 
+    def voice_state(self, session, pane):
+        """Require the agent's empty input line at the live cursor. Reject drafts and terminal menus."""
+        report_wrapped_agents([pane])
+        role = pane["role"]
+        if (role not in ("claude-code", "codex") or pane["command"] not in AGENT_PROCESSES[role]
+                or pane["status"] != "Running" or pane["inputOff"] or pane["cutoffReason"] or pane["mode"]):
+            return None
+        screen = self.tmux("capture-pane", "-p", "-t", pane["id"])
+        rows = screen.splitlines()
+        prompt = "❯" if role == "claude-code" else "›"
+        y = pane["y"]
+        if y >= len(rows) or pane["x"] != 2:
+            return None
+        line = rows[y].strip()
+        if line != prompt and not (role == "codex" and line == "› Ask Codex to do anything"):
+            return None
+        if y + 1 < len(rows) and rows[y + 1].strip().strip("─━═-"):
+            return None
+        if any(marker in screen.lower() for marker in (
+                "esc to cancel", "esc to interrupt", "enter to confirm", "esc to stop", "ctrl+c to interrupt")):
+            return None
+        return (session["id"], pane["pid"], role, pane["command"], y, hashlib.sha256(screen.encode()).digest())
+
+    def offer_voice(self, session, pane):
+        with self.input_lock:
+            now = time.monotonic()
+            self.voice_offers = {key: item for key, item in self.voice_offers.items() if item[0] > now}
+            state = self.voice_state(session, pane)
+            if state is not None:
+                token = uuid.uuid4().hex
+                self.voice_offers[pane["id"]] = (now + 60, token, state)
+                pane["voiceOffer"] = token
+
     def send(self, session, pane_id, event):
         if not isinstance(event, dict):
             raise RelayError(400, "Expected a terminal input object")
+        voice = event.get("voice")
+        if "voice" in event:
+            message = event.get("message")
+            if (set(event) != {"voice", "message"} or not isinstance(voice, str) or not voice
+                    or not isinstance(message, str) or not 0 < len(message) <= 500
+                    or not message.isprintable() or not message.strip() or message.lstrip().startswith(("/", "!", "$"))):
+                raise RelayError(400, "Voice input requires a short, single-line chat message")
+            event = {"text": message, "paste": True, "enter": True}
         text, key, scroll = event.get("text"), event.get("key"), event.get("scroll")
         enter = event.get("enter", False)
         paste = event.get("paste", False)
@@ -953,6 +1000,10 @@ class Mercury:
             pane = next((pane for pane in self.panes(session) if pane["id"] == pane_id and not pane["dead"]), None)
             if pane is None:
                 raise RelayError(404, "Pane is no longer available")
+            offer = self.voice_offers.pop(pane_id, None)
+            if voice and (not offer or offer[1] != voice or offer[0] <= time.monotonic()
+                          or offer[2] != self.voice_state(session, pane)):
+                raise RelayError(409, "The agent or prompt changed. Ask for status before trying again.")
             if pane["cutoffReason"] and scroll is None:
                 if interrupt:
                     return

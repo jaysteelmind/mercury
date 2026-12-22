@@ -1420,7 +1420,10 @@ class RelayTest(unittest.TestCase):
             self.request("input", session=alpha, pane=self.first, input={"scroll": "up", "steps": 2})
         self.assertEqual(disabled.exception.code, 409)
         # Enable the same terminal modes used by the fullscreen Claude UI.
-        script = "printf '\\033[?1049h\\033[?1000h\\033[?1006h'; stty -echo -icanon; exec od -An -t x1 -N 22"
+        # Capture the actual bytes. The tmux pane-exit banner can overwrite od's first row.
+        output = self.root / "wheel"
+        script = ("stty -echo -icanon; printf '\\033[?1049h\\033[?1000h\\033[?1006h'; "
+                  f"exec head -c 22 > {shlex.quote(str(output))}")
         self.tmux("respawn-pane", "-k", "-t", self.first, script)
         for _ in range(15):
             pane = self.request("snapshot", session=alpha, pane=self.first)["panes"][0]
@@ -1431,11 +1434,10 @@ class RelayTest(unittest.TestCase):
         self.tmux("set-option", "-w", "-t", self.first, "remain-on-exit", "on")
         self.request("input", session=alpha, pane=self.first, input={"scroll": "up", "steps": 2})
         for _ in range(15):
-            capture = self.tmux("capture-pane", "-pJ", "-t", self.first)
-            if "1b 5b 3c 36 34 3b" in capture:
+            if output.exists() and output.stat().st_size == 22:
                 break
             time.sleep(.1)
-        self.assertIn("1b 5b 3c 36 34 3b", capture)
+        self.assertEqual(output.read_bytes(), b"\x1b[<64;25;7M" * 2)
 
     def test_asset_document_dates_filters_downloads_and_boundaries(self):
         sessions = {record["name"]: record["id"] for record in self.request("sessions")["sessions"]}
@@ -1552,6 +1554,49 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(list(relay.project_documents(review, roots, names, None)), [])
         changed, = relay.project_documents(review, roots, names, ("task-1", set()))
         self.assertEqual(changed["name"], "summary.md")
+
+    def test_voice_offer_only_submits_once_to_same_agent_and_empty_prompt(self):
+        mercury = relay.Mercury(str(self.root / "tmux"), {}, self.audit, self.root / "limits.json")
+        session = next(s for s in mercury.inventory().values() if s["name"] == "mercury-alpha")
+        pane = dict(id=self.first, role="claude-code", command="claude", pid="123", mode="",
+                    inputOff=False, cutoffReason=None, status="Running", dead=False, x=2, y=1)
+        screen = "1. First     2. Second\n❯ \n─────\n"
+        with mock.patch.object(mercury, "panes", return_value=[pane]), mock.patch.object(
+                mercury, "tmux", return_value=screen) as tmux:
+            def offer():
+                view = dict(pane)
+                mercury.offer_voice(session, view)
+                return {"voice": view["voiceOffer"], "message": "Option 2"}
+
+            def reject(event):
+                tmux.reset_mock()
+                with self.assertRaises(relay.RelayError):
+                    mercury.send(session, self.first, event)
+                self.assertTrue(all(call.args[0] == "capture-pane" for call in tmux.call_args_list))
+
+            event = offer()
+            mercury.send(session, self.first, event)
+            self.assertEqual([call.args[0] for call in tmux.call_args_list].count("paste-buffer"), 1)
+            tmux.assert_called_with("send-keys", "-t", self.first, "Enter")
+            reject(event)
+            for bad in ("", "/exit", " !ls", "one\ntwo", "x" * 501, None, 1):
+                reject(dict(offer(), message=bad))
+            reject(dict(offer(), key="Enter"))
+            reject(dict(offer(), voice=None))
+            event = offer()
+            with mock.patch("relay.time.monotonic", return_value=time.monotonic() + 61):
+                reject(event)
+            for change in (dict(pid="124"), dict(command="cat"), dict(status="Exited"), dict(inputOff=True),
+                           dict(mode="copy-mode"), dict(cutoffReason="manual"), dict(x=4), dict(y=10)):
+                event = offer()
+                with mock.patch.dict(pane, change):
+                    reject(event)
+            for replacement in ("Different question\n❯ \n─────\n", "Ask\n❯ 1. Yes\n", "Draft\n❯ \ncontinued",
+                                "Press enter to confirm\n❯ \n─────\n"):
+                event = offer()
+                tmux.return_value = replacement
+                reject(event)
+                tmux.return_value = screen
 
     def test_asset_scope(self):
         sessions = {record["name"]: record["id"] for record in self.request("sessions")["sessions"]}

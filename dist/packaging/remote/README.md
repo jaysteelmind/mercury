@@ -14,7 +14,7 @@ For shared-server Codex, suspending the terminal does **not** suspend the shared
 
 ## Install on a Mac
 
-1. Download the `.pkg` and `SHA256SUMS.txt` from the [Mercury Remote GitHub release](https://github.com/jaysteelmind/mercury/releases/tag/mercury-remote-v0.3.26-build52). Sign in to GitHub with an account that can access this private repository.
+1. Download the `.pkg` and `SHA256SUMS.txt` from the [Mercury Remote GitHub release](https://github.com/jaysteelmind/mercury/releases/tag/mercury-remote-v0.3.27-build53). Sign in to GitHub with an account that can access this private repository.
 2. Put both files in the same folder and run `shasum -a 256 -c SHA256SUMS.txt` there to verify the download.
 3. Open the package to install **Mercury Remote** in **Applications**. The universal package supports Apple silicon and Intel Macs running macOS 13 or later. Xcode is only needed to build it from source.
 4. Connect Tailscale, launch Mercury Remote, and choose **Hosts** to add the relay's Tailscale device name or its full HTTPS Serve address. Use the Tailscale account allowed by the relay. [Install the relay below](#install-the-linux-relay).
@@ -105,6 +105,23 @@ git -C ~/mercury-remote pull --ff-only
 systemctl --user restart mercury-remote.service
 systemctl --user status mercury-remote.service
 ```
+
+### Siri and CarPlay
+
+On iPhone, update the app, connect Tailscale and select a Mercury session. Siri Shortcuts use the saved hosts and most recently selected voice or phone session. Try **“Siri, check Mercury Remote status”**, **“Next session in Mercury Remote”**, **“Read the last reply in Mercury Remote”** or **“Talk to Mercury Remote”**. Siri may require authentication. A session change from Siri affects the voice target. Select a phone tab again to set the target from the phone.
+
+After **Talk**, say **Status**, **Next session**, **Previous session**, **Last reply**, **Options**, **Option two**, **Message how are tests going?**, or **Pause agent**. Prefix a command with **Claude** or **Codex** to override the active agent. Status reports the relay’s process state. Running can include an idle agent. A reply reads up to 420 characters. Choices refer to a simple consecutive numbered list in the latest chat reply, never an interactive terminal menu. Pause uses the manual freeze control. Resume from the full app.
+
+Messages require this release’s updated Linux relay and an empty recognized Claude or Codex composer. Review the spoken host, session, agent, and message before confirming. Only say **Confirm** to send in CarPlay. Confirmations expire at the relay after 60 seconds. Reject a stale choice or unclear instruction. Keep deployments, permission prompts, sensitive replies and complex decisions for when parked. Messages are real agent instructions and can result in changes. No new login or Tailscale service is needed.
+
+#### Optional CarPlay display
+
+1. Request the [Apple CarPlay entitlement](https://developer.apple.com/carplay/) for voice-based conversation on your bundle ID. Private installation also requires Apple's permission and a matching provisioning profile. Leave the build setting off for regular iPhone development and Siri.
+2. With the approved team and profile selected, create `LocalCarPlay.xcconfig` beside `App.xcconfig` in your Xcode copy with the single line `MERCURY_CARPLAY = YES`. Use Xcode 26.4 or later and run on an iPhone with iOS 26.4 or later. Remove that local file to return to the standard build.
+3. While parked, open **Sessions → Help & version → Set up CarPlay voice** and allow microphone and speech access. CarPlay dictation requires on-device English (US) recognition. Siri uses its own system settings.
+4. Connect CarPlay, open Mercury Remote and choose a session. **Talk** starts one command. CarPlay speaks the response and checks for a new reply for about 30 seconds after a send. Use **Last reply** for longer tasks. The display lists sessions and controls. Transcript text, code, and approval prompts stay off the dashboard.
+
+The phone uses its existing relay URLs and Tailscale connection. A session list refresh does one request per saved host and keeps reachable hosts usable during a partial outage. Status and playback use snapshots without generating chat turns. The voice input guard retains one expiring offer per pane, consumes it under the relay input lock, and checks the current process, cursor and visible screen again. A separate terminal client can still race tmux input. No automatic message retries. Review the new voice input surface and test microphone routing, cancellation and interruptions on a parked vehicle before use.
 
 ### Find and save documents
 
