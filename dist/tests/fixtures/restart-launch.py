@@ -8,6 +8,12 @@ index=menu_index('fresh')
 missing=dict(MERCURY_CLAUDE_BIN='', PATH=f'{SHIM}:/usr/bin:/bin')
 assert not shutil.which('claude',path=missing['PATH'])
 agy.write_text('#!/bin/sh\necho 1.6.1\n')
+for tag,pair,wrong in [('no-claude','claude,codex',missing),('no-codex','antigravity,codex',dict(MERCURY_CODEX_BIN='/missing/codex')),('no-agy','claude,antigravity',dict(MERCURY_ANTIGRAVITY_BIN='/missing/agy'))]:
+    p=launch(tag,'--agents',pair,'--select',index,env=wrong)
+    check(tag,p.returncode and not p.sk and not (fresh/'state/team.json').exists() and 'launcher' in p.stderr and tag[3:] in p.stderr,p.stderr)
+for tag,args in [('duplicate',['--agents','codex,codex']), ('conflict',['--agents','claude,codex','--replace','left','antigravity'])]:
+    p=start(tag,*args)
+    check(tag,p.returncode and not p.sk and (A/'state/team.json').read_bytes()==before,p.stderr)
 p=start('existing-default',**missing)
 check('existing Claude team never switches automatically',p.returncode and not p.sk and (A/'state/team.json').read_bytes()==before,p.stderr)
 p=launch('fresh-invalid','--select',index,env=dict(missing,MERCURY_ANTIGRAVITY_BIN='/bin/false'))
@@ -18,6 +24,12 @@ if not p.returncode:
     r=jread(fresh/'state/team.json')
     check('first pair persisted',r['protocol_version']==2 and r['roster']['seats']['left']['participant']=='antigravity')
     assert_launch(launch('fresh-retry','--select',index),'left')
+other=mkrecord('other','Other',T/'repos/other')
+other_index=menu_index('other')
+p=launch('right-first','--agents','claude,antigravity','--select',other_index,env={'MERCURY_CODEX_BIN':'/missing/codex'})
+assert_launch(p,'right')
+if not p.returncode:
+    assert_launch(launch('right-saved','--select',other_index),'right')
 p=launch('fresh-contact','--select','0',env=missing)
 assert_launch(p,'left')
 if not p.returncode:
@@ -69,6 +81,13 @@ for side,default in [('left','claude'),('right','codex')]:
     stop()
     p=start('restore'+side,'--replace',side,default)
     check('restore',p.returncode==0 and penv(p,0).get('MERCURY_AGENT')=='claude-code' and penv(p,1).get('MERCURY_AGENT')=='codex',p.stderr)
+    stop()
+for i,(pair,side) in enumerate([('antigravity,codex','left'),('claude,antigravity','right'),('antigravity,codex','left'),('claude,codex','none')]):
+    p=start('pair'+str(i),'--agents',pair)
+    check('saved pair '+pair,p.returncode==0,p.stderr)
+    if p.returncode: break
+    if side!='none': assert_launch(p,side)
+    else: check('defaults restored',penv(p,0)['MERCURY_AGENT']=='claude-code' and penv(p,1)['MERCURY_AGENT']=='codex')
     stop()
 p=start('nosession','--replace-seat','left','antigravity',MTEST_NS_FAIL='1')
 r=jread(A/'state/team.json')['roster']

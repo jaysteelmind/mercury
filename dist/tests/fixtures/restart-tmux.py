@@ -41,6 +41,8 @@ if '--without-claude' in sys.argv:
     BASE['PATH']=f'{SHIM}:/usr/bin:/bin'
     assert not shutil.which('claude',path=BASE['PATH'])
     steps[1]=[]
+if '--pairs' in sys.argv:
+    steps=[['--agents',pair] for pair in ('claude,antigravity','antigravity,codex','claude,antigravity','claude,codex')]
 for step,opts in enumerate(steps):
     if step==1 and (SHIM/'inactive').exists():
         (SHIM/'inactive').rename(SHIM/'claude')
@@ -59,7 +61,10 @@ for step,opts in enumerate(steps):
         print(s[:170],flush=True)
         seat=t['seats'][side]
         assert 'READY' in s and f" {seat['participant']} {seat['incarnation']}" in s
-        assert seat['kind']==('codex' if side=='right' else 'antigravity' if step in (1,2) or (step==0 and '--without-claude' in sys.argv) else 'claude')
+        if '--pairs' in sys.argv:
+            assert seat['kind']==opts[1].split(',')[int(side=='right')]
+        else:
+            assert seat['kind']==('codex' if side=='right' else 'antigravity' if step in (1,2) or (step==0 and '--without-claude' in sys.argv) else 'claude')
         assert str(SHIM/('agy' if seat['kind']=='antigravity' else seat['kind'])) in s
         if seat['kind']=='antigravity':
             assert 'YOLO' in s.splitlines(),'Antigravity did not receive YOLO on step '+str(step)

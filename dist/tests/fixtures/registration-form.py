@@ -54,15 +54,17 @@ with tempfile.TemporaryDirectory(prefix='mercury-form-') as tmp:
         return call('perl', str(helper), 'validate', data=json.dumps(value))
 
     left = 'antigravity' if '--without-claude' in sys.argv else 'claude-code'
+    right = 'antigravity' if '--choose-right' in sys.argv else 'codex'
+    select_new = b'0a3\r' if right=='antigravity' else b'0\r'
     def bootstrap(c, panes):
         # agentchange S2d-4: the activated launcher created this launch's provisional bootstrap roster and gave each pane
         # its seat and incarnation; verify both (the fixture no longer performs begin-launch itself).
-        launch = panes['codex'][0]['MERCURY_LAUNCH_ID']
+        launch = panes[right][0]['MERCURY_LAUNCH_ID']
         try: pr = json.loads((c/'state/roster.provisional.json').read_text())
         except Exception: pr = {}
         check('bootstrap roster allocated by the launcher for this launch', pr.get('phase') == 'bootstrap' and pr.get('launch_id') == launch, pr)
         check('panes carry their seat and incarnation', all((panes[a][0].get('MERCURY_SEAT'), panes[a][0].get('MERCURY_INCARNATION')) == (seat, str(pr.get('seats', {}).get(seat, {}).get('incarnation')))
-                                                            for a, seat in ((left, 'left'), ('codex', 'right'))), {a: panes[a][0].get('MERCURY_SEAT') for a in panes})
+                                                            for a, seat in ((left, 'left'), (right, 'right'))), {a: panes[a][0].get('MERCURY_SEAT') for a in panes})
 
     p = validate(request)
     check('valid context round trips literally', p.returncode == 0 and json.loads(p.stdout) == request, p.stderr)
@@ -217,6 +219,11 @@ if sys.argv[1] == '-V': print('tmux 3.4')
         (shim/'agy').write_text('#!/bin/sh\necho 1.6.1\n')
         (shim/'agy').chmod(0o755)
         request.update(initial_left=left, reviewer=left)
+    if right == 'antigravity':
+        env['MERCURY_CODEX_BIN']='/missing/codex'
+        (shim/'agy').write_text('#!/bin/sh\necho 1.6.1\n')
+        (shim/'agy').chmod(0o755)
+        request.update(initial_right=right, lead=right)
     env['CAPTURE'] = str(h/'tmux.jsonl')
     p = call('bash', str(src/'bin/mercury-init'), '--layout', 'v2', str(h/'.mercury'))
     check('isolated home initialized', p.returncode == 0, p.stderr)
@@ -224,12 +231,12 @@ if sys.argv[1] == '-V': print('tmux 3.4')
     baseline = sorted(x.name for x in projects.iterdir())
     proc, fd, slave, before = terminal(['bash', str(src/'bin/mercury')])
     read_until(proc, fd, b'Number [')
-    os.write(fd, b'0\r')
+    os.write(fd, select_new)
     read_until(proc, fd, b'INJECT')
     os.write(fd, b'\x1b')
     read_until(proc, fd, b'Number [')
     check('cancel returns to menu without allocation or tmux', baseline == sorted(x.name for x in projects.iterdir()) and not (h/'tmux.jsonl').exists())
-    os.write(fd, b'0\r')
+    os.write(fd, select_new)
     read_until(proc, fd, b'INJECT')
     # Empty INJECT validates instead of launching; Shift-Tab returns to name.
     os.write(fd, b'\t'*8 + b'\r')
@@ -263,16 +270,16 @@ if sys.argv[1] == '-V': print('tmux 3.4')
         if not any(x.startswith('MERCURY_AGENT=') for x in argv): continue
         bindings = dict(x.split('=',1) for x in argv if x.startswith('MERCURY_') and '=' in x)
         panes[bindings['MERCURY_AGENT']] = (bindings, argv[-1])
-    check('lead and reviewer have matched prompts', 'registration lead' in panes['codex'][1] and
+    check('lead and reviewer have matched prompts', 'registration lead' in panes[right][1] and
           'reviewer' in panes[left][1] and 'Do not register' in panes[left][1])
-    check('lead instructed to interpret all context without blocking registration', 'Interpret all fields' in panes['codex'][1] and 'Do not delay registration' in panes['codex'][1])
+    check('lead instructed to interpret all context without blocking registration', 'Interpret all fields' in panes[right][1] and 'Do not delay registration' in panes[right][1])
     check('both agents receive explicit non-cybersecurity context', all('not cybersecurity-related' in pane[1] for pane in panes.values()))
     check('raw form text never becomes shell commands', not (h/'SHOULD_NOT_EXIST').exists() and
           all(request['special_instructions'] not in cmd for cmd in cmds))
     # agentchange S2d-3 (B1) / S2d-4: a pane without a seat and incarnation (a session from an older launcher) is a legacy
     # session: bound registration is refused with restart-required and nothing is written.
     legacy_record = (collab/'project.md').read_bytes()
-    legacy_env = {k: v for k, v in panes['codex'][0].items() if k not in ('MERCURY_SEAT', 'MERCURY_INCARNATION')}
+    legacy_env = {k: v for k, v in panes[right][0].items() if k not in ('MERCURY_SEAT', 'MERCURY_INCARNATION')}
     p = call('bash', str(src/'bin/mercury'), 'add-project', 'Café test', str(repo), extra=legacy_env)
     check('legacy session bound registration restart-required', p.returncode != 0 and 'restart-required' in p.stderr and (collab/'project.md').read_bytes() == legacy_record, p.stderr)
     bootstrap(collab, panes)
@@ -281,28 +288,29 @@ if sys.argv[1] == '-V': print('tmux 3.4')
     old_record = (collab/'project.md').read_bytes()
     p = finalize(left)
     check('reviewer cannot race lead registration', p.returncode != 0 and (collab/'project.md').read_bytes() == old_record, p.stderr)
-    p = finalize('codex', path=str(document))
+    p = finalize(right, path=str(document))
     check('resolved repository must still be a directory', p.returncode != 0 and (collab/'project.md').read_bytes() == old_record, p.stderr)
-    p = finalize('codex')
+    p = finalize(right)
     brief = (collab/'project.md').read_text()
     check('lead finalizes same record with all durable context', p.returncode == 0 and 'state: ready' in brief and
           all(request[k] in brief for k in ['project_name','repo_dir','first_job','investigation_dir','reference_url','special_instructions']) and
-          'Lead: codex' in brief and f'Reviewer: {left}' in brief and 'hard rules' in brief, p.stderr+brief)
+          f'Lead: {right}' in brief and f'Reviewer: {left}' in brief and 'hard rules' in brief, p.stderr+brief)
     check('No declaration persists in durable brief', '## Project Purpose' in brief and 'not cybersecurity-related' in brief)
     check('request survives finalization for evidence', json.loads(saved.read_text()) == request)
-    p = finalize('codex')
+    p = finalize(right)
     check('second finalization refuses', p.returncode != 0)
     # Exercise the opposite real launch routing with a minimal form and Claude as lead.
     minimal = dict(project_name='Second project', repo_dir=str(h/'new repository'), first_job='Write a plan.',
-                   investigation_dir='~/sparkqwen38.md', reference_url='', special_instructions='', lead=left, reviewer='codex',
+                   investigation_dir='~/sparkqwen38.md', reference_url='', special_instructions='', lead=left, reviewer=right,
                    cybersecurity='yes', cybersecurity_name="Example company ' $(touch SHOULD_NOT_EXIST)",
                    cybersecurity_intent='Review and patch our own application.')
     if left == 'antigravity': minimal.update(initial_left=left)
+    if right == 'antigravity': minimal.update(initial_right=right)
     (h/'tmux.jsonl').unlink()
     baseline = sorted(x.name for x in projects.iterdir())
     proc, fd, slave, before = terminal(['bash', str(src/'bin/mercury')])
     read_until(proc, fd, b'Number [')
-    os.write(fd, b'0\r')
+    os.write(fd, select_new)
     read_until(proc, fd, b'INJECT')
     for key in ['project_name','repo_dir','first_job','investigation_dir','reference_url','special_instructions']:
         paste('create a new folder ~/new repository' if key == 'repo_dir' else
@@ -326,7 +334,7 @@ if sys.argv[1] == '-V': print('tmux 3.4')
         bindings = dict(x.split('=',1) for x in argv if x.startswith('MERCURY_') and '=' in x)
         if 'MERCURY_AGENT' in bindings: panes[bindings['MERCURY_AGENT']] = (bindings, argv[-1])
     bootstrap(second, panes)
-    check('Left lead and Codex reviewer prompts swapped', 'registration lead' in panes[left][1] and 'Do not register' in panes['codex'][1])
+    check('Left lead and Codex reviewer prompts swapped', 'registration lead' in panes[left][1] and 'Do not register' in panes[right][1])
     check('both agents receive cybersecurity purpose literally', all(minimal['cybersecurity_intent'] in pane[1] and 'Example company' in pane[1] and 'not authorization' in pane[1] for pane in panes.values()))
     check('purpose text is never executed', not (h/'SHOULD_NOT_EXIST').exists())
     p = call('bash', str(src/'bin/mercury'), 'add-project', minimal['project_name'], minimal['repo_dir'], extra=panes[left][0])
@@ -334,7 +342,7 @@ if sys.argv[1] == '-V': print('tmux 3.4')
     Path(minimal['repo_dir']).mkdir()
     p = call('bash', str(src/'bin/mercury'), 'add-project', minimal['project_name'], minimal['repo_dir'], extra=panes[left][0])
     brief2 = (second/'project.md').read_text()
-    check('Left agent finalizes minimal form without invented rules', p.returncode == 0 and f'Lead: {left}' in brief2 and 'Reviewer: codex' in brief2 and 'Write a plan.' in brief2 and '## Special Instructions' not in brief2, p.stderr)
+    check('Left agent finalizes minimal form without invented rules', p.returncode == 0 and f'Lead: {left}' in brief2 and f'Reviewer: {right}' in brief2 and 'Write a plan.' in brief2 and '## Special Instructions' not in brief2, p.stderr)
     check('Yes details persist in durable brief', '## Project Purpose' in brief2 and json.dumps(minimal['cybersecurity_name']) in brief2 and minimal['cybersecurity_intent'] in brief2)
     check('investigation document text persisted verbatim and file preserved', '~/sparkqwen38.md' in brief2 and 'Investigation Material' in brief2 and document.read_text() == '# Spark investigation\nPreserve this document.\n')
     # Competition is a third selection, with registration clerical work separate from team roles.
@@ -345,7 +353,7 @@ if sys.argv[1] == '-V': print('tmux 3.4')
                    'lead':'competition', 'reviewer':'unassigned', 'cybersecurity':'no',
                    'cybersecurity_name':'', 'cybersecurity_intent':''}
     proc, fd, slave, before = terminal(['bash', str(src/'bin/mercury')])
-    read_until(proc, fd, b'Number ['); os.write(fd,b'0\r'); read_until(proc,fd,b'INJECT')
+    read_until(proc, fd, b'Number ['); os.write(fd,select_new); read_until(proc,fd,b'INJECT')
     for key in ['project_name','repo_dir','first_job','investigation_dir','reference_url','special_instructions']:
         paste(competition[key]); os.write(fd,b'\t')
     os.write(fd,b'\t  ')
@@ -364,9 +372,9 @@ if sys.argv[1] == '-V': print('tmux 3.4')
     bootstrap(third, panes)
     check('both prompts require competition without assigning lead',all('Neither agent is lead or reviewer' in p[1] and 'mercury team guide' in p[1] for p in panes.values()))
     check('Competition passes purpose to both agents', all('not cybersecurity-related' in p[1] for p in panes.values()))
-    check('only bootstrap registrar creates repository', 'bootstrap registrar' in panes[left][1] and 'Do not register' in panes['codex'][1])
+    check('only bootstrap registrar creates repository', 'bootstrap registrar' in panes[left][1] and 'Do not register' in panes[right][1])
     competition_repo.mkdir()
-    p=call('bash',str(src/'bin/mercury'),'add-project',competition['project_name'],str(competition_repo),extra=panes['codex'][0])
+    p=call('bash',str(src/'bin/mercury'),'add-project',competition['project_name'],str(competition_repo),extra=panes[right][0])
     check('competitor cannot race bootstrap registration',p.returncode!=0)
     p=call('bash',str(src/'bin/mercury'),'add-project',competition['project_name'],str(competition_repo),extra=panes[left][0])
     check('bootstrap finalizes interpreted request without team assignment',p.returncode==0 and 'Initial roles: unassigned (Competition)' in (third/'project.md').read_text() and competition['repo_dir'] in (third/'project.md').read_text(),p.stderr)

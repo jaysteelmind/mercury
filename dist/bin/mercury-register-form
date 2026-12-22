@@ -4,7 +4,7 @@
 # 2026-09-21 — protocol_version: 1: free-form optional context, interpreted by agents.
 # Core Perl only. JSON is data, never shell source. The launcher owns allocation.
 use strict;
-# A first launch may select Antigravity on the left. Use registry IDs for both roles.
+# A first launch may select Antigravity on either side. Use registry IDs for both roles.
 use FindBin ();
 require "$FindBin::RealBin/../packaging/agent-kinds.pl";
 my ($REG_KINDS) = MercuryAgentKinds::load_live("$FindBin::RealBin/mercury-live");
@@ -39,8 +39,12 @@ sub fail { die "mercury registration: $_[0]\n" }
 sub validate {
     my ($r) = @_;
     ref($r) eq 'HASH' or fail('request must be an object');
-    my %known = map { $_ => 1 } (@fields, qw(lead reviewer cybersecurity initial_left));
+    my %known = map { $_ => 1 } (@fields, qw(lead reviewer cybersecurity initial_left initial_right));
     for (keys %$r) { $known{$_} or fail('unknown request field') }
+    if (exists $r->{initial_right}) {
+        !exists($r->{initial_left}) && ($r->{initial_right}//'') eq 'antigravity' or fail('invalid initial pair');
+        $REG_RIGHT=$REG_KINDS->{antigravity}{participant};
+    }
     if (exists $r->{initial_left}) {
         ($r->{initial_left}//'') eq 'antigravity' or fail('invalid initial left participant');
         $REG_LEFT=$REG_KINDS->{antigravity}{participant};
@@ -170,6 +174,9 @@ $r{cybersecurity} = 'no';
 if (@ARGV && $ARGV[0] eq '--initial-antigravity') {
     $REG_LEFT=$REG_KINDS->{antigravity}{participant};
     $r{initial_left}='antigravity';
+} elsif (@ARGV && $ARGV[0] eq '--initial-antigravity-right') {
+    $REG_RIGHT=$REG_KINDS->{antigravity}{participant};
+    $r{initial_right}='antigravity';
 }
 $r{lead} = $REG_LEFT; $r{reviewer} = $REG_RIGHT;
 my ($focus, $cursor, $message, $width, $height) = (0, 0, '', 80, 24);
@@ -273,7 +280,7 @@ sub render {
                                   : '  Tab move / Enter / Esc cancel', $muted);
     push @footer, row('  ' . ($message ne '' ? $message : $multiline{$visible[$focus]} ? $hints{$visible[$focus]}
                                 : $visible[$focus] eq 'cybersecurity' ? 'Space/arrows: No / Yes. Yes asks who and what the work is for.'
-                                : $visible[$focus] eq 'roles' ? ($r{initial_left} ? 'Space/arrows: Antigravity lead / Codex lead / Competition.' : 'Space/arrows: Claude lead / Codex lead / Competition.')
+                                : $visible[$focus] eq 'roles' ? ($r{initial_left} ? 'Space/arrows: Antigravity lead / Codex lead / Competition.' : $r{initial_right} ? 'Space/arrows: Claude lead / Antigravity lead / Competition.' : 'Space/arrows: Claude lead / Codex lead / Competition.')
                                 : 'INJECT starts the selected team workflow.'), $message ne '' ? $orange : $muted);
     my $available = $height - @header - @footer;
     $available = 2 if $available < 2;

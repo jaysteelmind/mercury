@@ -68,6 +68,7 @@ audit_observe_project() {
 }
 # The launch id this process INHERITED (empty in a plain shell); `whoami` reports this, never the id
 # minted below for the launcher's own forensic events.
+PAIR_ARG=""; PAIR_TARGET=""; PAIR_MOVE=""; PAIR_FROM=""
 INITIAL_PAIR=""; PLANNED_AGY_SEAT=none; REPLACE_SEAT=""; REPLACE_KIND=""; INBOUND_ACTOR="${MERCURY_AGENT:-}"
 INBOUND_LAUNCH_ID="${MERCURY_LAUNCH_ID:-}"
 MERCURY_LAUNCH_ID="${MERCURY_LAUNCH_ID:-l-$(date -u '+%Y%m%dT%H%M%SZ' 2>/dev/null || printf 'now')-$$}"
@@ -445,7 +446,36 @@ mercury_menu_import() {
   return 3
 }
 
+launcher_available() {
+  local path
+  path="$(type -P -- "$1" 2>/dev/null)" && [ -f "$path" ] && [ -x "$path" ]
+}
+
+menu_missing_agents() {
+  local claude="$GENERIC_CLAUDE_BIN" codex="$GENERIC_CODEX_BIN" agy="$GENERIC_ANTIGRAVITY_BIN"
+  if [ "$LAUNCH_PROFILE_RAW" = trusted ]; then
+    claude="$TRUSTED_CLAUDE_BIN"; codex="$TRUSTED_CODEX_BIN"; agy="$TRUSTED_ANTIGRAVITY_BIN"
+  fi
+  launcher_available "$claude" || printf 'claude '
+  launcher_available "$codex" || printf 'codex '
+  launcher_available "$agy" || printf 'antigravity '
+}
+
+choose_pair() {
+  [ -z "$REPLACE_SEAT" ] && [ -z "$PAIR_TARGET" ] || die_usage "choose one agent pair or one replacement"
+  [ -z "$INBOUND_ACTOR" ] || die_usage "only the Operator can choose agents"
+  case "$1" in
+    claude,codex) PAIR_TARGET=none ;;
+    antigravity,codex) PAIR_TARGET=left ;;
+    claude,antigravity) PAIR_TARGET=right ;;
+    *) die_usage "choose claude,codex or antigravity,codex or claude,antigravity" ;;
+  esac
+}
+
 mercury_select_project() {
+  local pair_value pair_id=""
+  PAIR_TARGET=""
+  if [ -n "$PAIR_ARG" ]; then choose_pair "$PAIR_ARG"; fi
   PICKED_NAME=""; PICKED_SESSION=""; PICKED_BRIEF=""; FIRST_CONTACT=0; IMPORT_MODE=0; MERCURY_SELF_SELECTED=0
   # S1: inherited paths never select a launch (a pane's or profile's MERCURY_HOME/PROJECT would otherwise
   # silently bind the next launch). Say so once; the selectors are --select / MERCURY_PROJECT_SELECT.
@@ -513,7 +543,7 @@ mercury_select_project() {
         hash="$(perl -MDigest::SHA -e 'open my $f,"<",$ARGV[0] or die $!;binmode $f;print Digest::SHA->new(256)->addfile($f)->hexdigest' "${briefs[$row]}")" || return 2
         menu_rows+=("${names[$row]}" "${rowids[$row]}" "${repos[$row]}" "$hash")
       done
-      if sel="$(MERCURY_MENU_NOTICE="$MENU_NOTICE" perl "$SOURCE_ROOT/bin/mercury-menu" manage "$default_sel" "$count" ${menu_rows[@]+"${menu_rows[@]}"} ${unselectable[@]+"${unselectable[@]}"})"; then
+      if sel="$(MERCURY_MENU_MISSING="$(menu_missing_agents)" MERCURY_MENU_NOTICE="$MENU_NOTICE" perl "$SOURCE_ROOT/bin/mercury-menu" manage "$default_sel" "$count" ${menu_rows[@]+"${menu_rows[@]}"} ${unselectable[@]+"${unselectable[@]}"})"; then
         interactive=1
       else
         form_rc=$?; return "$form_rc"
@@ -529,6 +559,12 @@ mercury_select_project() {
   fi
   # Actions use the immutable id and record checksum from the displayed menu, never a re-numbered row.
   case "$sel" in
+    agents$'\t'*)
+      [ "$menu_nav" = 1 ] && [ "$interactive" = 1 ] || die_usage "invalid menu selection"
+      IFS=$'\t' read -r action sel pair_value <<< "$sel"
+      choose_pair "$pair_value"
+      if [ "$sel" -ge 3 ]; then pair_id="${rowids[$((sel-3))]}"; fi
+      ;;
     rename$'\t'*|delete$'\t'*)
       [ "$menu_nav" = 1 ] && [ "$interactive" = 1 ] || { echo 'mercury: project actions require the interactive menu or mercury project command' >&2; return 2; }
       IFS=$'\t' read -r action action_id action_hash action_value <<< "$sel"
@@ -542,6 +578,10 @@ mercury_select_project() {
   esac
   if [ "$sel" = 0 ] && [ "$interactive" = 1 ]; then
     plan_initial_pair
+    if [ -n "$PAIR_TARGET" ]; then
+      resolve_launch_profile
+      check_pair_launchers "$PAIR_TARGET"
+    fi
     if REGISTRATION_JSON="$(perl "$SOURCE_ROOT/bin/mercury-register-form" form ${INITIAL_PAIR:+"$INITIAL_PAIR"})"; then
       : # The form validated input; allocation happens only after INJECT.
     else
@@ -556,7 +596,8 @@ mercury_select_project() {
       mercury_select_project; return $?
     fi
   fi
-  mercury_apply_selection "$sel" "$count" ${names[@]+"${names[@]}"}
+  mercury_apply_selection "$sel" "$count" ${names[@]+"${names[@]}"} || return $?
+  [ -z "$pair_id" ] || [ "$PROJECT_ID" = "$pair_id" ] || die_usage "project list changed, select the project again"
 }
 
 # Re-derive the launch-relevant dirs from a menu selection (the top-level resolution ran before the pick).
@@ -886,6 +927,9 @@ uses the current directory and never prompts for project details in the shell.
                        PROVENANCE; never pushes (prints the push command)
 
 Launches a tmux session with claude-code and codex above management and live logs by default.
+Press A on a project or Register to choose agents. Enter alone uses the saved pair or the default.
+Use --agents claude,codex or --agents antigravity,codex or --agents claude,antigravity.
+Changing a saved pair requires a completed shutdown. Selected agents run without permission prompts.
 New generic projects use Antigravity on the left when Claude is absent and agy is available.
 After a completed shutdown, run mercury --replace left antigravity or mercury --replace right antigravity.
 Restore the original agent with --replace left claude or --replace right codex.
@@ -1399,10 +1443,10 @@ require_command_or_executable() {
   local name="$1" value="$2"
   case "$value" in
     */*)
-      [ -x "$value" ] || { echo "mercury: $name launcher missing: $value" >&2; exit 1; }
+      launcher_available "$value" || { echo "mercury: $name launcher missing: $value" >&2; exit 1; }
       ;;
     *)
-      command -v "$value" >/dev/null 2>&1 || { echo "mercury: $name launcher unavailable on PATH: $value" >&2; exit 1; }
+      launcher_available "$value" || { echo "mercury: $name launcher unavailable on PATH: $value" >&2; exit 1; }
       ;;
   esac
 }
@@ -1949,12 +1993,33 @@ mercury_record_conversation() {
 # explicit Claude launcher and trusted profiles keep their original contract.
 plan_initial_pair() {
   INITIAL_PAIR=""
+  case "$PAIR_TARGET" in
+    none) return 0 ;;
+    left) INITIAL_PAIR=--initial-antigravity; return 0 ;;
+    right) INITIAL_PAIR=--initial-antigravity-right; return 0 ;;
+  esac
   [ "${LAUNCH_PROFILE_RAW:-generic}" = generic ] && [ -z "$INBOUND_ACTOR" ] &&
     [ -z "${MERCURY_CLAUDE_BIN:-}" ] && ! command -v claude >/dev/null 2>&1 &&
     command -v "$GENERIC_ANTIGRAVITY_BIN" >/dev/null 2>&1 &&
     INITIAL_PAIR=--initial-antigravity
   return 0
 }
+plan_saved_pair() {
+  PLANNED_AGY_SEAT="$1"
+  [ -n "$PAIR_TARGET" ] && [ "$1" != "$PAIR_TARGET" ] || return 0
+  [ "$2" = ready ] && [ "$FIRST_CONTACT" = 0 ] && [ "$IMPORT_MODE" = 0 ] &&
+    [ "$LIVE_DIR" = "$COLLAB/state/live" ] || die_usage "finish registration before changing agents"
+  PAIR_FROM="$1"
+  if [ "$1" = none ]; then
+    REPLACE_SEAT="$PAIR_TARGET"; REPLACE_KIND=antigravity
+  else
+    REPLACE_SEAT="$1"
+    if [ "$1" = left ]; then REPLACE_KIND=claude; else REPLACE_KIND=codex; fi
+    if [ "$PAIR_TARGET" != none ]; then PAIR_MOVE="$PAIR_TARGET"; fi
+  fi
+  PLANNED_AGY_SEAT="$PAIR_TARGET"
+}
+
 plan_project_pair() {
   local planned file
   INITIAL_PAIR=""
@@ -1963,13 +2028,17 @@ plan_project_pair() {
       # A regular roster read can recover a pending adoption. Only inspect the
       # provisional record here. Activation revalidates it under the claim.
       if planned="$(perl "$SOURCE_ROOT/packaging/activation.pl" restart-scope "$SOURCE_ROOT" --pre < "$COLLAB/state/roster.provisional.json" 2>/dev/null)"; then
-        PLANNED_AGY_SEAT="$planned"
+        plan_saved_pair "$planned" provisional
+      elif [ -n "$PAIR_TARGET" ]; then
+        die_usage "cannot read saved agents, retry after the project is idle"
       fi
       return 0
     fi
     if [ -f "$COLLAB/state/team.json" ]; then
       if planned="$(perl "$SOURCE_ROOT/packaging/team.pl" "$COLLAB" "$PROJECT_ID" roster-peek 2>/dev/null | perl "$SOURCE_ROOT/packaging/activation.pl" restart-scope "$SOURCE_ROOT" --pre 2>/dev/null)"; then
-        PLANNED_AGY_SEAT="$planned"
+        plan_saved_pair "$planned" ready
+      elif [ -n "$PAIR_TARGET" ]; then
+        die_usage "cannot read saved agents, retry after the project is idle"
       fi
       return 0
     fi
@@ -1979,13 +2048,25 @@ plan_project_pair() {
     done
   fi
   plan_initial_pair
-  if [ -n "$INITIAL_PAIR" ]; then PLANNED_AGY_SEAT=left; fi
+  case "$INITIAL_PAIR" in
+    --initial-antigravity) PLANNED_AGY_SEAT=left ;;
+    --initial-antigravity-right) PLANNED_AGY_SEAT=right ;;
+  esac
+}
+
+check_pair_launchers() {
+  local side="$1" agy_bin
+  if [ "$side" != none ]; then
+    mercury_antigravity_bin_into agy_bin "$LAUNCH_PROFILE" || exit 1
+    require_command_or_executable "antigravity" "$agy_bin"
+  fi
+  [ "$side" = left ] || require_command_or_executable "claude" "$CLAUDE_BIN"
+  [ "$side" = right ] || require_command_or_executable "codex" "$CODEX_BIN"
 }
 
 check_prereqs() {
   command -v tmux >/dev/null 2>&1 || { echo "mercury: tmux not found on PATH." >&2; exit 1; }
-  [ "${PLANNED_AGY_SEAT:-none}" = left ] || require_command_or_executable "claude" "$CLAUDE_BIN"
-  [ "${PLANNED_AGY_SEAT:-none}" = right ] || require_command_or_executable "codex" "$CODEX_BIN"
+  check_pair_launchers "$PLANNED_AGY_SEAT"
   [ -x "$LIVE_BIN" ] || { echo "mercury: live coordinator missing: $LIVE_BIN" >&2; exit 1; }
   # S4: a planned provisional collab does not exist yet (it is allocated after every side-effect-free refusal); its
   # directory checks run again once it has been published
@@ -2018,6 +2099,9 @@ while [ $# -gt 0 ]; do
       LAUNCH_PROFILE_SOURCE=flag
       shift
       ;;
+    --agents)
+      [ "$#" -ge 2 ] && [ -n "$2" ] && [ -z "$PAIR_ARG" ] || die_usage "supply --agents LEFT,RIGHT once"
+      PAIR_ARG="$2"; shift 2 ;;
     --replace|--replace-seat)
       [ "$#" -ge 3 ] && [ -z "$REPLACE_SEAT" ] || die_usage "supply --replace SEAT KIND once"
       case "$2:$3" in left:antigravity|right:antigravity|left:claude|right:codex) ;; *) die_usage "unsupported seat or kind" ;; esac
@@ -2268,7 +2352,7 @@ case "${1:-}" in
     ;;
   "")
     mercury_require_complete_home
-    mercury_activate_pending_at_launch "$@"
+    mercury_activate_pending_at_launch ${ORIGINAL_ARGS[@]+"${ORIGINAL_ARGS[@]}"}
     mercury_select_project || { rc=$?; mercury_menu_responder_stop; exit "$rc"; }
     mercury_menu_responder_stop
     mercury_apply_pick
@@ -2296,6 +2380,7 @@ if [ -n "$REPLACE_SEAT" ]; then
   if [ "$REPLACE_KIND" = antigravity ]; then PLANNED_AGY_SEAT="$REPLACE_SEAT"; fi
 else
   plan_project_pair
+  [ -z "$PAIR_TARGET" ] || [ "$PAIR_TARGET" = "$PLANNED_AGY_SEAT" ] || die_usage "cannot apply that pair to this project"
 fi
 check_prereqs
 # S2: the pane flags are parsed ONCE (refusing before any side effect); provenance and identity are computed
@@ -2350,14 +2435,21 @@ mercury_activate() {
     || mercury_activation_refuse "mercury: activation refused - the team roster cannot be read: $(printf '%s' "$roster" | tail -n 1) (nothing was launched)"
   local current bin probe
   current="$(printf '%s' "$roster" | perl "$SOURCE_ROOT/packaging/activation.pl" restart-scope "$SOURCE_ROOT" --pre 2>&1)" || mercury_activation_refuse "mercury: $current"
+  [ -z "$PAIR_FROM" ] || [ "$PAIR_FROM" = "$current" ] || mercury_activation_refuse "Roster changed during launch. Retry."
   AGY_SEAT="$current"
   if [ -n "$INITIAL_PAIR" ]; then
     [ "$current" = none ] || mercury_activation_refuse "Roster changed during launch. Retry."
-    AGY_SEAT=left
+    AGY_SEAT="$PLANNED_AGY_SEAT"
   fi
   if [ -n "$REPLACE_SEAT" ]; then
     [ -z "$INBOUND_ACTOR" ] && [ "$FIRST_CONTACT" = 0 ] && [ "$IMPORT_MODE" = 0 ] && [ "$LIVE_DIR" = "$COLLAB/state/live" ] || mercury_activation_refuse "mercury: replacement requires an Operator launch of a registered project"
-    if [ "$REPLACE_KIND" = antigravity ]; then AGY_SEAT="$REPLACE_SEAT"; else AGY_SEAT=none; fi
+    if [ -n "$PAIR_MOVE" ]; then
+      AGY_SEAT="$PAIR_MOVE"
+    elif [ "$REPLACE_KIND" = antigravity ]; then
+      AGY_SEAT="$REPLACE_SEAT"
+    else
+      AGY_SEAT=none
+    fi
   fi
   [ "$AGY_SEAT" = "$PLANNED_AGY_SEAT" ] || mercury_activation_refuse "Roster changed during launch. Retry."
   if [ "$AGY_SEAT" != none ]; then
@@ -2371,7 +2463,7 @@ mercury_activate() {
   rev="$(printf '%s' "$roster" | perl -MJSON::PP -e 'local $/; my $r = eval { decode_json(<STDIN>) } or exit 1; print $r->{roster_revision} // exit 1')" \
     || mercury_activation_refuse "mercury: activation refused - the team roster has no revision (nothing was launched)"
   if [ -n "$REPLACE_SEAT" ]; then
-    roster="$(exec perl "$SOURCE_ROOT/packaging/team.pl" "$COLLAB" "$PROJECT_ID" restart-change "$MERCURY_LAUNCH_ID" "$rev" "$REPLACE_SEAT" "$REPLACE_KIND" 2>&1)" || mercury_activation_refuse "mercury: $roster"
+    roster="$(exec perl "$SOURCE_ROOT/packaging/team.pl" "$COLLAB" "$PROJECT_ID" restart-change "$MERCURY_LAUNCH_ID" "$rev" "$REPLACE_SEAT" "$REPLACE_KIND" ${PAIR_MOVE:+"$PAIR_MOVE"} 2>&1)" || mercury_activation_refuse "mercury: $roster"
   else
   roster="$(env -u MERCURY_PROJECT_ID -u MERCURY_AGENT -u MERCURY_SEAT -u MERCURY_INCARNATION perl "$SOURCE_ROOT/packaging/team.pl" "$COLLAB" "$PROJECT_ID" begin-launch --launch "$MERCURY_LAUNCH_ID" --expect-roster-revision "$rev" ${INITIAL_PAIR:+"$INITIAL_PAIR"} 2>&1)" \
     || mercury_activation_refuse "mercury: activation refused - begin-launch: $(printf '%s' "$roster" | tail -n 1) (no session was created; launch again)"
@@ -2431,13 +2523,13 @@ if [ -n "$REGISTRATION_LEAD" ]; then
   if [ "$REGISTRATION_LEAD" = competition ]; then
     FORM_COMPETITION=" Neither agent is lead or reviewer. Competition is selected: after registration run mercury team status and mercury team guide. Independently solve the first real task in a blind pass, commit your submission, then independently score both submissions. Mercury forms the team only on agreement; the Operator resolves a tie or disagreement. Do not read peer reasoning, ballots, pane output, logs or state/team.json during the blind stages. Do not edit the shared repository until the team is formed. Keep progress notices free of solution details."
     P_CLAUDE="You are $LEFT_AGENT in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_COMPETITION} You are only the bootstrap registrar, not the project lead: interpret the name and repository requests into a suitable display name and absolute directory, preserving the Operator intent. Create that directory if missing and finalize with the resolved name and path as safely quoted arguments to mercury add-project. Ask only when uncertainty prevents progress. Report paths and begin your own blind pass. Do not delay registration on optional context."
-    P_CODEX="You are codex in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_COMPETITION} Do not register or create the repository; $LEFT_AGENT performs only bootstrap registration. Once the record is ready, begin your own blind pass. A Mercury team wake resumes you after registration or phase changes."
-  elif [ "$REGISTRATION_LEAD" = codex ]; then
-    P_CODEX="You are codex in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_LEAD}"
+    P_CODEX="You are $RIGHT_AGENT in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_COMPETITION} Do not register or create the repository; $LEFT_AGENT performs only bootstrap registration. Once the record is ready, begin your own blind pass. A Mercury team wake resumes you after registration or phase changes."
+  elif [ "$REGISTRATION_LEAD" = "$RIGHT_AGENT" ]; then
+    P_CODEX="You are $RIGHT_AGENT in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_LEAD}"
     P_CLAUDE="You are $LEFT_AGENT in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_REVIEW}"
   else
     P_CLAUDE="You are $LEFT_AGENT in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_LEAD}"
-    P_CODEX="You are codex in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_REVIEW}"
+    P_CODEX="You are $RIGHT_AGENT in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_REVIEW}"
   fi
 fi
 

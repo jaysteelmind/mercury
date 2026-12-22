@@ -5,19 +5,32 @@
 <!-- 2026-09-21 — protocol_version: 1: competition and persistent team roles -->
 <!-- 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric project menu. -->
 <!-- 2026-09-20 — protocol_version: 1: migration reference and memory continuity -->
-# First launch with Codex and Antigravity
+# Choose agents at launch
 
-Run `mercury` and choose a new project. The generic launcher keeps Codex on the right.
-If `claude` is absent and `agy` is available, it selects Antigravity on the left.
-The registration form shows that pair. Supported Antigravity CLI versions are
-1.5.29 and 1.6.1. Mercury checks the executable before saving the team and passes
-`--dangerously-skip-permissions` and `-i` when starting Antigravity.
+Run `mercury`, highlight **Register a new project** or an existing project,
+then press **A**. Choose a row with the arrow keys or its number and press Enter.
+Esc returns to the project list. The picker marks missing launchers. Mercury
+checks the selected executables again at launch and stops if either is missing.
 
-With all three installed, Claude remains the default left agent. An explicit
-`MERCURY_CLAUDE_BIN` takes precedence. Existing projects keep their saved
-participants even if the installed tools change. To change an existing team,
-complete a Mercury shutdown and run `mercury --replace left antigravity` or
-`mercury --replace left claude`.
+| Key | Left pane | Right pane | Command option |
+| --- | --- | --- | --- |
+| 1 | Claude | Codex | `--agents claude,codex` |
+| 2 | Antigravity | Codex | `--agents antigravity,codex` |
+| 3 | Claude | Antigravity | `--agents claude,antigravity` |
+
+For example, `mercury --agents claude,antigravity --select 3` chooses the third
+pair for project number 3. The registration form lists the selected agents for
+lead and reviewer. The generic profile runs agents without permission prompts
+by default. Mercury checks Antigravity CLI 1.5.29 or 1.6.1 and launches it with
+`--dangerously-skip-permissions` and `-i`.
+
+Enter on the project list keeps the saved pair. A fresh generic project defaults
+to Claude and Codex, with Antigravity on the left if Claude is absent and agy
+is available. An explicit `MERCURY_CLAUDE_BIN` takes precedence over detection.
+To change an existing pair, finish outstanding work and complete Mercury shutdown
+first. Roles follow the left and right seats. Mercury saves both seats together
+before starting tmux. If tmux fails, retry with Enter. The single-seat
+`--replace` commands remain available.
 
 # Current migration continuity boundary
 

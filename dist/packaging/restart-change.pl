@@ -54,21 +54,34 @@ sub prepare {
     my $old=$r->{seats}{$seat};
     my $target=$old->{kind} eq 'antigravity' ? $defaults->{seats}{$seat}{kind} : 'antigravity';
     matches($kind,$target) or die "choose Antigravity or restore the original agent\n";
-    my $outgoing=$old->{participant};
-    my $incoming=$k->{$kind}{participant};
+    # Moving Antigravity restores its original seat first. Both transitions
+    # happen on this private copy, with one launch and one durable publication.
+    my @changes=([$seat,$kind,$launch]);
+    if (defined(my $to=$a->{move_to})) {
+        $old->{kind} eq 'antigravity' && matches($to,$seat eq 'left'?'right':'left')
+          && $r->{seats}{$to}{kind} eq $defaults->{seats}{$to}{kind}
+          or die "invalid Antigravity move\n";
+        push @changes,[$to,'antigravity',"$launch-move"];
+    }
     MercuryRoster::begin_launch($r,$launch);
-    my $reservation=MercuryRoster::reserve_change_attempt($r,$k,{
-        launch_id=>$launch,change_id=>$launch,seat=>$seat,kind=>$kind,
-        attempt_kind=>'initial',expect_revision=>$r->{roster_revision}});
-    $r=$t->{roster}=MercuryRoster::publish_change_attempt($reservation->{roster},$k,{
-        attempt_id=>$reservation->{receipt}{attempt_id},expect_revision=>$reservation->{roster}{roster_revision}})->{roster};
-    $t->{protocol_version}=2;
-    for (qw(lead reviewer)) { $t->{$_}=$incoming if $t->{$_} eq $outgoing }
-    $t->{assignment_revision}=$t->{revision}=$t->{revision}+1;
-    push @{$t->{history}}, {action=>'restart-change',author=>'operator',
-        updated=>strftime('%Y-%m-%dT%H:%M:%SZ',gmtime), reason=>"Restart $launch replaces $outgoing with $incoming in $seat",
-        map {$_=>$t->{$_}} qw(revision phase lead reviewer work_mode active_agent)};
-    $w->{standing_lead}='unassigned' if $w->{standing_lead} eq $outgoing;
+    for my $step (@changes) {
+        my ($seat,$kind,$change)=@$step;
+        my $old=$r->{seats}{$seat};
+        my $outgoing=$old->{participant};
+        my $incoming=$k->{$kind}{participant};
+        my $reservation=MercuryRoster::reserve_change_attempt($r,$k,{
+            launch_id=>$launch,change_id=>$change,seat=>$seat,kind=>$kind,
+            attempt_kind=>'initial',expect_revision=>$r->{roster_revision}});
+        $r=$t->{roster}=MercuryRoster::publish_change_attempt($reservation->{roster},$k,{
+            attempt_id=>$reservation->{receipt}{attempt_id},expect_revision=>$reservation->{roster}{roster_revision}})->{roster};
+        $t->{protocol_version}=2;
+        for (qw(lead reviewer)) { $t->{$_}=$incoming if $t->{$_} eq $outgoing }
+        $t->{assignment_revision}=$t->{revision}=$t->{revision}+1;
+        push @{$t->{history}}, {action=>'restart-change',author=>'operator',
+            updated=>strftime('%Y-%m-%dT%H:%M:%SZ',gmtime), reason=>"Restart $launch replaces $outgoing with $incoming in $seat",
+            map {$_=>$t->{$_}} qw(revision phase lead reviewer work_mode active_agent)};
+        $w->{standing_lead}='unassigned' if $w->{standing_lead} eq $outgoing;
+    }
     @$w{qw(launch ready receipts receipt_assignments asked continued revision)}=($launch,{},{},{},0,0,$w->{revision}+1);
     MercuryTeamModel::normalize($t,$id,$k);
     MercuryTeamModel::view($t,$r);

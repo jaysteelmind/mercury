@@ -41,7 +41,7 @@ if ($mode eq 'scope' || $mode eq 'restart-scope') {
         if ($mode eq 'restart-scope' && ($a->{kind}//'') eq 'antigravity' &&
             ($a->{participant}//'') eq 'antigravity' && $target eq 'none' && exists $r->{binding}) {
             my @pub=grep {$_->{type} eq 'publication' && $_->{seat} eq $seat} @{$r->{receipts}};
-            my $initial=$seat eq 'left' && ($r->{initial_left}//'') eq 'antigravity';
+            my $initial=($r->{"initial_$seat"}//'') eq 'antigravity';
             (@pub ? $pub[-1]{target_tuple}{participant} eq 'antigravity' : $initial)
               or refuse('missing restart receipt');
             $target=$seat;

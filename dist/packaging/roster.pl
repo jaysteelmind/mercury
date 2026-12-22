@@ -18,7 +18,7 @@ our @SEATS = qw(left right);
 our %DEFAULT_SEAT_KIND = (left => 'claude', right => 'codex');
 my $ID_RE = qr/\A[a-z][a-z0-9-]{0,39}\z/;
 my $LAUNCH_RE = qr/\A[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\z/;
-my %KEYS = map { $_ => 1 } qw(schema roster_revision seats known next_incarnation receipts launch_id binding launches initial_left);
+my %KEYS = map { $_ => 1 } qw(schema roster_revision seats known next_incarnation receipts launch_id binding launches initial_left initial_right);
 
 # Match a scalar copy: regex on an aliased JSON number can mark the caller's
 # value as text in JSON::PP's flag-based number detection. Keep the old grammar.
@@ -49,12 +49,13 @@ sub default_roster {
 
 # An initial choice has no outgoing participant or replacement receipt.
 sub initial_antigravity {
-    my ($k)=@_;
+    my ($k,$side)=@_; $side //= "left";
+    $side =~ /\A(?:left|right)\z/ or die "invalid initial seat";
     my $r=default_roster($k);
     my $p={kind=>'antigravity',participant=>$k->{antigravity}{participant}};
-    $r->{initial_left}='antigravity';
-    $r->{known}[0]=$p;
-    $r->{seats}{left}={%$p,incarnation=>0};
+    $r->{"initial_$side"}='antigravity';
+    $r->{known}[$side eq 'left'?0:1]=$p;
+    $r->{seats}{$side}={%$p,incarnation=>0};
     return $r;
 }
 
@@ -118,10 +119,11 @@ sub validate {
     } else {
         !exists($r->{launch_id}) && !exists($r->{launches}) or return 'launch without a strict binding';
     }
-    if (exists $r->{initial_left}) {
-        $strict && ($r->{initial_left}//'') eq 'antigravity' && $known{antigravity}
+    my @initial=grep {exists $r->{$_}} qw(initial_left initial_right);
+    if (@initial) {
+        @initial==1 && $strict && ($r->{$initial[0]}//'') eq 'antigravity' && $known{antigravity}
           && $r->{binding}{since_roster_revision} == 1 && $r->{binding}{since_launch} eq $r->{launches}[0]
-          or return 'invalid initial left participant';
+          or return 'invalid initial participant';
     }
     ref($r->{receipts}) eq 'ARRAY' or return 'invalid roster receipts';
     return $validate_change_receipts->($r, $k, \%known);

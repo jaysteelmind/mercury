@@ -96,8 +96,14 @@ sub form_team {
 # roster-peek (agentchange S3c-2 r2): the roster for OPTIONAL diagnostics. It never waits on team.lock and never
 # recovers a pending bootstrap adoption: pending (or a lock it would need) fails at once and nothing is written.
 my %commands = map {$_=>1} qw(status guide reveal submit score decide set mode roster roster-peek restart-change begin-launch complete-bootstrap change-reserve);
-my $initial_agy=$cmd eq 'begin-launch' && @args==5 && $args[-1] eq '--initial-antigravity';
-pop @args if $initial_agy;
+my $initial_agy;
+if ($cmd eq 'begin-launch' && @args==5 && $args[-1] =~ /\A--initial-antigravity(-right)?\z/) {
+    $initial_agy=$1?'right':'left'; pop @args;
+}
+my $move_to;
+if ($cmd eq 'restart-change' && @args==5 && $args[-1] =~ /\A(?:left|right)\z/) {
+    $move_to=pop @args;
+}
 my $compact=$cmd eq 'roster-peek' && @args==1 && $args[0] eq '--compact';
 @args=() if $compact;
 my $roster_output=$compact ? JSON::PP->new->utf8->canonical : $json;
@@ -198,7 +204,7 @@ if ($rstate eq 'provisional') {
         $lf eq '--launch' && MercuryRoster::launch_ok($launch) && $ef eq '--expect-roster-revision' && defined($expect) && $expect =~ /\A\d+\z/
           or fail('supply --launch ID and --expect-roster-revision N');
         my ($pr,$perr)=MercuryBootstrap::read_provisional($collab,$KINDS); !defined($perr) or fail($perr);
-        $pr //= $initial_agy ? MercuryRoster::initial_antigravity($KINDS) : MercuryRoster::default_roster($KINDS);
+        $pr //= $initial_agy ? MercuryRoster::initial_antigravity($KINDS,$initial_agy) : MercuryRoster::default_roster($KINDS);
         $expect == $pr->{roster_revision} or fail('roster changed meanwhile; read mercury team roster and retry');
         !MercuryRoster::launch_used($pr,$launch) or fail('launch id already used; every launch needs a new id');
         my $n=MercuryRoster::begin_launch($pr,$launch);
@@ -374,7 +380,7 @@ if ($cmd eq 'restart-change') {
     my ($launch,$expect,$seat,$kind)=@args;
     my $store=MercuryChange::held_store($collab,$id,$KINDS,$lock,'exclusive');
     MercuryAdmission::with_durable_state($store,Cwd::abs_path("$RealBin/.."),{
-        seat=>$seat,kind=>$kind,expect_roster_revision=>$expect,operator_request=>"--replace-seat $seat $kind"
+        seat=>$seat,kind=>$kind,expect_roster_revision=>$expect,operator_request=>defined($move_to)?"move antigravity from $seat to $move_to":"--replace-seat $seat $kind"
     },sub {
         my ($snapshot)=@_;
         my $checked=sub {
@@ -387,7 +393,7 @@ if ($cmd eq 'restart-change') {
         my $pair=MercuryRestart::prepare({
             team=>$checked->('state/team.json'),workflow=>$checked->('state/workflow.json'),
             shutdown=>$checked->('state/live/shutdown.json'),collab=>$collab,id=>$id,
-            launch=>$launch,expect=>$expect,seat=>$seat,kind=>$kind
+            launch=>$launch,expect=>$expect,seat=>$seat,kind=>$kind,move_to=>$move_to
         },$KINDS);
         my $claim=MercuryAdmission::observe($store,'state/live/launch.claim/claim',{});
         my $parent=getppid();
@@ -421,7 +427,7 @@ if ($cmd eq 'begin-launch') {
     !MercuryRoster::launch_used($R,$launch) or fail('launch id already used; every launch needs a new id');
     if ($initial_agy) {
         $s->{phase} eq 'unassigned' or fail('existing assignment requires the saved pair');
-        $R=MercuryRoster::initial_antigravity($KINDS);
+        $R=MercuryRoster::initial_antigravity($KINDS,$initial_agy);
     }
     $s->{roster}=MercuryRoster::begin_launch($R,$launch);
     my $e=MercuryRoster::validate($s->{roster},$KINDS); !defined($e) or fail("roster invariant: $e");

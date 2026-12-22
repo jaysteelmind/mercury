@@ -35,6 +35,13 @@ is($new->{roster}{launch_id},'new','new launch');
 is($new->{roster}{seats}{right}{incarnation},2,'survivor rebound');
 is_deeply($v->{workflow}{ready},{},'no inherited readiness');
 is_deeply($v->{workflow}{task},$w->{task},'terminal evidence preserved');
+my $move={%$a,team=>$new,workflow=>$v->{workflow},shutdown=>shutdown_record($new),
+ launch=>'move',expect=>$new->{roster}{roster_revision},seat=>'left',kind=>'claude',move_to=>'right'};
+my $m=change($move);
+is_deeply([@{$m->{team}}{qw(lead reviewer)}],[qw(antigravity claude-code)],'both roles follow seats');
+is(scalar @{$m->{team}{roster}{receipts}},6,'both changes have paired receipts');
+is($m->{team}{roster}{launch_id},'move','one launch for both changes');
+ok(!eval {change({%$move,move_to=>'left'});1},'invalid move refused');
 for my $case (
  ['missing teardown evidence',sub {delete $_[0]{shutdown}{terminated_processes}}],
  ['live task',sub {$_[0]{workflow}{task}{status}='active'}],

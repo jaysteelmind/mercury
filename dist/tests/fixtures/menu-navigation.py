@@ -38,6 +38,13 @@ with tempfile.TemporaryDirectory(prefix='mercury-nav-') as tmp:
    p.stdout.close();os.close(m);os.close(s)
  def choose(name,keys,want,**kw):
   rc,out,raw,restored=exercise(keys,**kw);check(name,rc==0 and out==str(want)+'\n',raw+out);check(name+' restores terminal',restored and '\x1b[?1049l' in raw,raw);return raw
+ for i,pair in enumerate(('claude,codex','antigravity,codex','claude,antigravity'),1):
+  raw=choose('agent pair '+pair,b'0a'+str(i).encode()+b'\r','agents\t0\t'+pair)
+  check('shows pair and permission notice','Antigravity' in raw and 'permission prompts' in raw,raw)
+ raw=choose('show unavailable tools',b'a1\r','agents\t3\tclaude,codex',extra={'MERCURY_MENU_MISSING':'claude codex'})
+ check('missing pair labeled', 'Missing claude, codex' in raw,raw)
+ choose('arrow agent selection',b'a\x1b[B\r','agents\t3\tantigravity,codex')
+ choose('cancel agent choice returns to project',b'aq\r',3)
  raw=choose('Down and Enter',b'\x1b[B\r',4)
  check('highlight follows arrow','›  4. video' in ansi.sub('',raw),raw)
  choose('Up and Enter',b'\x1b[A\r',2)
