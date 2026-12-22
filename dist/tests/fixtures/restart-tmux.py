@@ -34,7 +34,16 @@ handoff=(A/'HANDOFF.md').read_bytes()
 assert b'from: add-project\n' in handoff
 sel=menu_index('alpha')
 live=A/'state/live'
-for step,opts in enumerate([[],['--replace','left','antigravity'],[],['--replace-seat','left','claude']]):
+steps=[[],['--replace','left','antigravity'],[],['--replace-seat','left','claude']]
+if '--without-claude' in sys.argv:
+    (SHIM/'claude').rename(SHIM/'inactive')
+    BASE.pop('MERCURY_CLAUDE_BIN')
+    BASE['PATH']=f'{SHIM}:/usr/bin:/bin'
+    assert not shutil.which('claude',path=BASE['PATH'])
+    steps[1]=[]
+for step,opts in enumerate(steps):
+    if step==1 and (SHIM/'inactive').exists():
+        (SHIM/'inactive').rename(SHIM/'claude')
     p=run('bash',MERC,'--select',sel,*opts)
     print(step,p.returncode,p.stderr[-700:],flush=True)
     assert p.returncode==0
@@ -50,7 +59,7 @@ for step,opts in enumerate([[],['--replace','left','antigravity'],[],['--replace
         print(s[:170],flush=True)
         seat=t['seats'][side]
         assert 'READY' in s and f" {seat['participant']} {seat['incarnation']}" in s
-        assert seat['kind']==('codex' if side=='right' else 'antigravity' if step in (1,2) else 'claude')
+        assert seat['kind']==('codex' if side=='right' else 'antigravity' if step in (1,2) or (step==0 and '--without-claude' in sys.argv) else 'claude')
         assert str(SHIM/('agy' if seat['kind']=='antigravity' else seat['kind'])) in s
         if seat['kind']=='antigravity':
             assert 'YOLO' in s.splitlines(),'Antigravity did not receive YOLO on step '+str(step)

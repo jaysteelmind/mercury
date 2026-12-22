@@ -2,6 +2,28 @@ import sys
 sys.dont_write_bytecode = True
 from restart_fixture import *
 before=(A/'state/team.json').read_bytes()
+# No Claude on PATH. Only a new project can choose a different initial pair.
+fresh=mkrecord('fresh','Fresh',T/'repos/fresh')
+index=menu_index('fresh')
+missing=dict(MERCURY_CLAUDE_BIN='', PATH=f'{SHIM}:/usr/bin:/bin')
+assert not shutil.which('claude',path=missing['PATH'])
+agy.write_text('#!/bin/sh\necho 1.6.1\n')
+p=start('existing-default',**missing)
+check('existing Claude team never switches automatically',p.returncode and not p.sk and (A/'state/team.json').read_bytes()==before,p.stderr)
+p=launch('fresh-invalid','--select',index,env=dict(missing,MERCURY_ANTIGRAVITY_BIN='/bin/false'))
+check('invalid agy leaves project unbound',p.returncode and not p.sk and not (fresh/'state/team.json').exists(),p.stderr)
+p=launch('fresh-pair','--select',index,env=missing)
+assert_launch(p,'left')
+if not p.returncode:
+    r=jread(fresh/'state/team.json')
+    check('first pair persisted',r['protocol_version']==2 and r['roster']['seats']['left']['participant']=='antigravity')
+    assert_launch(launch('fresh-retry','--select',index),'left')
+p=launch('fresh-contact','--select','0',env=missing)
+assert_launch(p,'left')
+if not p.returncode:
+    d=Path(penv(p,0)['MERCURY_COLLAB'])
+    check('first contact persists provisional pair',jread(d/'state/roster.provisional.json')['seats']['left']['participant']=='antigravity')
+agy.write_text(f'#!/bin/sh\ntouch "{T}/probed"\necho 1.5.29\n')
 for tag,args,reason in [
     ('mixed', ['--replace','left','antigravity','--replace-seat','right','antigravity'], 'once'),
     ('invalid', ['--replace','left','codex'], 'unsupported seat or kind'),

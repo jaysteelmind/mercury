@@ -4,9 +4,7 @@
 # 2026-09-21 — protocol_version: 1: free-form optional context, interpreted by agents.
 # Core Perl only. JSON is data, never shell source. The launcher owns allocation.
 use strict;
-# 2026-12-09 — protocol_version: 1: agentchange S2d-2a. A new project's roster is the implicit default pair:
-# the agent-kind registry's default participants (left = claude's, right = codex's). Registration names
-# roles from that pair; nothing here hard-codes participant ids.
+# A first launch may select Antigravity on the left. Use registry IDs for both roles.
 use FindBin ();
 require "$FindBin::RealBin/../packaging/agent-kinds.pl";
 my ($REG_KINDS) = MercuryAgentKinds::load_live("$FindBin::RealBin/mercury-live");
@@ -41,8 +39,12 @@ sub fail { die "mercury registration: $_[0]\n" }
 sub validate {
     my ($r) = @_;
     ref($r) eq 'HASH' or fail('request must be an object');
-    my %known = map { $_ => 1 } (@fields, qw(lead reviewer cybersecurity));
+    my %known = map { $_ => 1 } (@fields, qw(lead reviewer cybersecurity initial_left));
     for (keys %$r) { $known{$_} or fail('unknown request field') }
+    if (exists $r->{initial_left}) {
+        ($r->{initial_left}//'') eq 'antigravity' or fail('invalid initial left participant');
+        $REG_LEFT=$REG_KINDS->{antigravity}{participant};
+    }
     # Old saved forms have no declaration; omission must never turn into a false No.
     my $has_purpose = grep { exists $r->{$_} } ('cybersecurity', @purpose_fields);
     my @required = (@base_fields, qw(lead reviewer));
@@ -133,7 +135,7 @@ if ($mode eq 'brief') {
     my $r = read_request($file);
     # add-project validates the resolved identity under its home lock. The submitted
     # name and repository are prose for the agent, not equality constraints.
-    !$agent || $agent eq ($r->{lead} eq 'competition' ? $REG_LEFT : $r->{lead}) or fail('only the selected lead (or Claude bootstrap registrar for Competition) may register this project');
+    !$agent || $agent eq ($r->{lead} eq 'competition' ? $REG_LEFT : $r->{lead}) or fail('only the selected lead (or left bootstrap registrar for Competition) may register this project');
     print encode('UTF-8', brief($r)); exit;
 }
 $mode eq 'form' or fail('unknown mode');
@@ -165,6 +167,10 @@ $active = 1;
 emit("\e[?1049h\e[?25l\e[?2004h");
 my %r = (map { $_ => '' } @fields);
 $r{cybersecurity} = 'no';
+if (@ARGV && $ARGV[0] eq '--initial-antigravity') {
+    $REG_LEFT=$REG_KINDS->{antigravity}{participant};
+    $r{initial_left}='antigravity';
+}
 $r{lead} = $REG_LEFT; $r{reviewer} = $REG_RIGHT;
 my ($focus, $cursor, $message, $width, $height) = (0, 0, '', 80, 24);
 sub dimensions {
@@ -267,7 +273,7 @@ sub render {
                                   : '  Tab move / Enter / Esc cancel', $muted);
     push @footer, row('  ' . ($message ne '' ? $message : $multiline{$visible[$focus]} ? $hints{$visible[$focus]}
                                 : $visible[$focus] eq 'cybersecurity' ? 'Space/arrows: No / Yes. Yes asks who and what the work is for.'
-                                : $visible[$focus] eq 'roles' ? 'Space/arrows: Claude lead / Codex lead / Competition.'
+                                : $visible[$focus] eq 'roles' ? ($r{initial_left} ? 'Space/arrows: Antigravity lead / Codex lead / Competition.' : 'Space/arrows: Claude lead / Codex lead / Competition.')
                                 : 'INJECT starts the selected team workflow.'), $message ne '' ? $orange : $muted);
     my $available = $height - @header - @footer;
     $available = 2 if $available < 2;

@@ -68,7 +68,7 @@ audit_observe_project() {
 }
 # The launch id this process INHERITED (empty in a plain shell); `whoami` reports this, never the id
 # minted below for the launcher's own forensic events.
-PLANNED_AGY_SEAT=none; REPLACE_SEAT=""; REPLACE_KIND=""; INBOUND_ACTOR="${MERCURY_AGENT:-}"
+INITIAL_PAIR=""; PLANNED_AGY_SEAT=none; REPLACE_SEAT=""; REPLACE_KIND=""; INBOUND_ACTOR="${MERCURY_AGENT:-}"
 INBOUND_LAUNCH_ID="${MERCURY_LAUNCH_ID:-}"
 MERCURY_LAUNCH_ID="${MERCURY_LAUNCH_ID:-l-$(date -u '+%Y%m%dT%H%M%SZ' 2>/dev/null || printf 'now')-$$}"
 export MERCURY_LAUNCH_ID
@@ -541,7 +541,8 @@ mercury_select_project() {
       ;;
   esac
   if [ "$sel" = 0 ] && [ "$interactive" = 1 ]; then
-    if REGISTRATION_JSON="$(perl "$SOURCE_ROOT/bin/mercury-register-form" form)"; then
+    plan_initial_pair
+    if REGISTRATION_JSON="$(perl "$SOURCE_ROOT/bin/mercury-register-form" form ${INITIAL_PAIR:+"$INITIAL_PAIR"})"; then
       : # The form validated input; allocation happens only after INJECT.
     else
       form_rc=$?
@@ -885,6 +886,7 @@ uses the current directory and never prompts for project details in the shell.
                        PROVENANCE; never pushes (prints the push command)
 
 Launches a tmux session with claude-code and codex above management and live logs by default.
+New generic projects use Antigravity on the left when Claude is absent and agy is available.
 After a completed shutdown, run mercury --replace left antigravity or mercury --replace right antigravity.
 Restore the original agent with --replace left claude or --replace right codex.
 The longer --replace-seat spelling is also supported.
@@ -1943,6 +1945,43 @@ mercury_record_conversation() {
     || echo "mercury: warning: could not record conversation $CONVERSATION_RECORD_ID in $f" >&2
 }
 
+# Use installed defaults only for a new generic team. A saved team, an
+# explicit Claude launcher and trusted profiles keep their original contract.
+plan_initial_pair() {
+  INITIAL_PAIR=""
+  [ "${LAUNCH_PROFILE_RAW:-generic}" = generic ] && [ -z "$INBOUND_ACTOR" ] &&
+    [ -z "${MERCURY_CLAUDE_BIN:-}" ] && ! command -v claude >/dev/null 2>&1 &&
+    command -v "$GENERIC_ANTIGRAVITY_BIN" >/dev/null 2>&1 &&
+    INITIAL_PAIR=--initial-antigravity
+  return 0
+}
+plan_project_pair() {
+  local planned file
+  INITIAL_PAIR=""
+  if [ "${PROVISIONAL_PLAN:-0}" != 1 ]; then
+    if [ -f "$COLLAB/state/roster.provisional.json" ] && [ ! -L "$COLLAB/state/roster.provisional.json" ]; then
+      # A regular roster read can recover a pending adoption. Only inspect the
+      # provisional record here. Activation revalidates it under the claim.
+      if planned="$(perl "$SOURCE_ROOT/packaging/activation.pl" restart-scope "$SOURCE_ROOT" --pre < "$COLLAB/state/roster.provisional.json" 2>/dev/null)"; then
+        PLANNED_AGY_SEAT="$planned"
+      fi
+      return 0
+    fi
+    if [ -f "$COLLAB/state/team.json" ]; then
+      if planned="$(perl "$SOURCE_ROOT/packaging/team.pl" "$COLLAB" "$PROJECT_ID" roster-peek 2>/dev/null | perl "$SOURCE_ROOT/packaging/activation.pl" restart-scope "$SOURCE_ROOT" --pre 2>/dev/null)"; then
+        PLANNED_AGY_SEAT="$planned"
+      fi
+      return 0
+    fi
+    [ -f "$COLLAB/project.md" ] || return 0
+    for file in team.json roster.provisional.json workflow.json live/shutdown.json; do
+      [ ! -e "$COLLAB/state/$file" ] && [ ! -L "$COLLAB/state/$file" ] || return 0
+    done
+  fi
+  plan_initial_pair
+  if [ -n "$INITIAL_PAIR" ]; then PLANNED_AGY_SEAT=left; fi
+}
+
 check_prereqs() {
   command -v tmux >/dev/null 2>&1 || { echo "mercury: tmux not found on PATH." >&2; exit 1; }
   [ "${PLANNED_AGY_SEAT:-none}" = left ] || require_command_or_executable "claude" "$CLAUDE_BIN"
@@ -2203,6 +2242,7 @@ case "${1:-}" in
     mercury_apply_pick
     resolve_startup_doc
     resolve_launch_profile
+    plan_project_pair
     check_prereqs
     mercury_update_notice
     [ ! -f "$MERCURY_INSTALL_ROOT_DIR/pending" ] || printf 'update_pending=%s\n' "$(sed -n 's/^candidate=//p' "$MERCURY_INSTALL_ROOT_DIR/pending" | head -n 1)"
@@ -2254,10 +2294,8 @@ resolve_launch_profile
 if [ -n "$REPLACE_SEAT" ]; then
   [ -z "$INBOUND_ACTOR" ] && [ "$FIRST_CONTACT" = 0 ] && [ "$IMPORT_MODE" = 0 ] && [ "$LIVE_DIR" = "$COLLAB/state/live" ] || die_usage "replacement requires an Operator launch of a registered project"
   if [ "$REPLACE_KIND" = antigravity ]; then PLANNED_AGY_SEAT="$REPLACE_SEAT"; fi
-elif [ -f "$COLLAB/state/team.json" ]; then
-  if planned="$(perl "$SOURCE_ROOT/packaging/team.pl" "$COLLAB" "$PROJECT_ID" roster-peek 2>/dev/null | perl "$SOURCE_ROOT/packaging/activation.pl" restart-scope "$SOURCE_ROOT" --pre 2>/dev/null)"; then
-    PLANNED_AGY_SEAT="$planned"
-  fi
+else
+  plan_project_pair
 fi
 check_prereqs
 # S2: the pane flags are parsed ONCE (refusing before any side effect); provenance and identity are computed
@@ -2313,6 +2351,10 @@ mercury_activate() {
   local current bin probe
   current="$(printf '%s' "$roster" | perl "$SOURCE_ROOT/packaging/activation.pl" restart-scope "$SOURCE_ROOT" --pre 2>&1)" || mercury_activation_refuse "mercury: $current"
   AGY_SEAT="$current"
+  if [ -n "$INITIAL_PAIR" ]; then
+    [ "$current" = none ] || mercury_activation_refuse "Roster changed during launch. Retry."
+    AGY_SEAT=left
+  fi
   if [ -n "$REPLACE_SEAT" ]; then
     [ -z "$INBOUND_ACTOR" ] && [ "$FIRST_CONTACT" = 0 ] && [ "$IMPORT_MODE" = 0 ] && [ "$LIVE_DIR" = "$COLLAB/state/live" ] || mercury_activation_refuse "mercury: replacement requires an Operator launch of a registered project"
     if [ "$REPLACE_KIND" = antigravity ]; then AGY_SEAT="$REPLACE_SEAT"; else AGY_SEAT=none; fi
@@ -2331,7 +2373,7 @@ mercury_activate() {
   if [ -n "$REPLACE_SEAT" ]; then
     roster="$(exec perl "$SOURCE_ROOT/packaging/team.pl" "$COLLAB" "$PROJECT_ID" restart-change "$MERCURY_LAUNCH_ID" "$rev" "$REPLACE_SEAT" "$REPLACE_KIND" 2>&1)" || mercury_activation_refuse "mercury: $roster"
   else
-  roster="$(env -u MERCURY_PROJECT_ID -u MERCURY_AGENT -u MERCURY_SEAT -u MERCURY_INCARNATION perl "$SOURCE_ROOT/packaging/team.pl" "$COLLAB" "$PROJECT_ID" begin-launch --launch "$MERCURY_LAUNCH_ID" --expect-roster-revision "$rev" 2>&1)" \
+  roster="$(env -u MERCURY_PROJECT_ID -u MERCURY_AGENT -u MERCURY_SEAT -u MERCURY_INCARNATION perl "$SOURCE_ROOT/packaging/team.pl" "$COLLAB" "$PROJECT_ID" begin-launch --launch "$MERCURY_LAUNCH_ID" --expect-roster-revision "$rev" ${INITIAL_PAIR:+"$INITIAL_PAIR"} 2>&1)" \
     || mercury_activation_refuse "mercury: activation refused - begin-launch: $(printf '%s' "$roster" | tail -n 1) (no session was created; launch again)"
   fi
   incs="$(printf '%s' "$roster" | perl "$SOURCE_ROOT/packaging/activation.pl" restart-scope "$SOURCE_ROOT" 2>&1)" || mercury_activation_refuse "mercury: $incs"
@@ -2388,13 +2430,13 @@ if [ -n "$REGISTRATION_LEAD" ]; then
   FORM_REVIEW=" You are the reviewer. Do not register or create the repository. Read the submitted context and hard rules, then wait for the lead to register. After registration, read $COLLAB/project.md and independently verify that the resolved name, directory and project setup honor the original requests. Report findings to the lead; do not compete for implementation ownership."
   if [ "$REGISTRATION_LEAD" = competition ]; then
     FORM_COMPETITION=" Neither agent is lead or reviewer. Competition is selected: after registration run mercury team status and mercury team guide. Independently solve the first real task in a blind pass, commit your submission, then independently score both submissions. Mercury forms the team only on agreement; the Operator resolves a tie or disagreement. Do not read peer reasoning, ballots, pane output, logs or state/team.json during the blind stages. Do not edit the shared repository until the team is formed. Keep progress notices free of solution details."
-    P_CLAUDE="You are claude-code in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_COMPETITION} You are only the bootstrap registrar, not the project lead: interpret the name and repository requests into a suitable display name and absolute directory, preserving the Operator intent. Create that directory if missing and finalize with the resolved name and path as safely quoted arguments to mercury add-project. Ask only when uncertainty prevents progress. Report paths and begin your own blind pass. Do not delay registration on optional context."
-    P_CODEX="You are codex in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_COMPETITION} Do not register or create the repository; Claude performs only bootstrap registration. Once the record is ready, begin your own blind pass. A Mercury team wake resumes you after registration or phase changes."
+    P_CLAUDE="You are $LEFT_AGENT in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_COMPETITION} You are only the bootstrap registrar, not the project lead: interpret the name and repository requests into a suitable display name and absolute directory, preserving the Operator intent. Create that directory if missing and finalize with the resolved name and path as safely quoted arguments to mercury add-project. Ask only when uncertainty prevents progress. Report paths and begin your own blind pass. Do not delay registration on optional context."
+    P_CODEX="You are codex in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_COMPETITION} Do not register or create the repository; $LEFT_AGENT performs only bootstrap registration. Once the record is ready, begin your own blind pass. A Mercury team wake resumes you after registration or phase changes."
   elif [ "$REGISTRATION_LEAD" = codex ]; then
     P_CODEX="You are codex in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_LEAD}"
-    P_CLAUDE="You are claude-code in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_REVIEW}"
+    P_CLAUDE="You are $LEFT_AGENT in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_REVIEW}"
   else
-    P_CLAUDE="You are claude-code in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_LEAD}"
+    P_CLAUDE="You are $LEFT_AGENT in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_LEAD}"
     P_CODEX="You are codex in the Mercury collaboration. Read $STARTUP_DOC in full first.${FORM_CONTEXT}${FORM_REVIEW}"
   fi
 fi
@@ -2608,7 +2650,7 @@ LIVE_CMD="env $SCRUB_ENV MERCURY_PEER_AUTO_INPUT=${MERCURY_PEER_AUTO_INPUT:-0}$S
 submit_pane_command "$LIVE_PANE" "$LIVE_CMD"
 # 2026-09-22 — protocol_version: 1: explicit read-only dashboard runtime binding.
 submit_pane_command "$PANEL_PANE" "env $SCRUB_ENV $(quote "$SOURCE_ROOT/bin/mercury-panel") $(quote "$COLLAB") $(quote "$PROJECT_ID") $(quote "$SESSION") $(quote "$CLAUDE_PANE") $(quote "$CODEX_PANE") $(quote "$LIVE_DIR") $(quote "$MERCURY_LAUNCH_ID")"
-if [ "$REGISTRATION_LEAD" = claude-code ]; then tmux select-pane -t "$CLAUDE_PANE" 2>/dev/null || true
+if [ "$REGISTRATION_LEAD" = "$LEFT_AGENT" ]; then tmux select-pane -t "$CLAUDE_PANE" 2>/dev/null || true
 else tmux select-pane -t "$CODEX_PANE" 2>/dev/null || true; fi
 tmux set-option -t "=$SESSION" mouse on 2>/dev/null || true
 trap - ERR

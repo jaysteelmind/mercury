@@ -5,6 +5,20 @@
 <!-- 2026-09-21 — protocol_version: 1: competition and persistent team roles -->
 <!-- 2026-09-21T03:57:23.180920+00:00 — protocol_version: 1: numeric project menu. -->
 <!-- 2026-09-20 — protocol_version: 1: migration reference and memory continuity -->
+# First launch with Codex and Antigravity
+
+Run `mercury` and choose a new project. The generic launcher keeps Codex on the right.
+If `claude` is absent and `agy` is available, it selects Antigravity on the left.
+The registration form shows that pair. Supported Antigravity CLI versions are
+1.5.29 and 1.6.1. Mercury checks the executable before saving the team and passes
+`--dangerously-skip-permissions` and `-i` when starting Antigravity.
+
+With all three installed, Claude remains the default left agent. An explicit
+`MERCURY_CLAUDE_BIN` takes precedence. Existing projects keep their saved
+participants even if the installed tools change. To change an existing team,
+complete a Mercury shutdown and run `mercury --replace left antigravity` or
+`mercury --replace left claude`.
+
 # Current migration continuity boundary
 
 The manual upgrade runs `mercury migrate references --dry-run` and `--confirm` after layout commit,

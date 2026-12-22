@@ -34,7 +34,7 @@ use POSIX qw(:sys_wait_h setpgid);
 use Digest::SHA;
 use Time::HiRes qw(time);
 
-my $QUALIFIED = '1.5.29';
+my %qualified = map { $_ => 1 } qw(1.5.29 1.6.1);
 my $LIMIT = 4096;
 
 sub ident {   # PATH -> [dev, ino, size, mode, mtime, ctime, sha256] of the regular file, or undef
@@ -52,7 +52,7 @@ if ($cmd eq 'check') {
     my $line = <STDIN> // ''; chomp $line;
     my @f = split /\t/, $line, -1;
     (@f == 10 && $f[0] eq 'identity' && $f[1] =~ m{\A/} && !grep { !/\A[0-9]{1,20}\z/ } @f[2 .. 7])
-        && $f[8] =~ /\A[0-9a-f]{64}\z/ && $f[9] eq $QUALIFIED or out('invalid');
+        && $f[8] =~ /\A[0-9a-f]{64}\z/ && $qualified{$f[9]} or out('invalid');
     -e $f[1] or out('missing');
     my $now = ident($f[1]) or out('changed');
     my $real = abs_path($f[1]) // '';
@@ -145,7 +145,7 @@ out('failed ' . ($status & 127 ? 'signal ' . ($status & 127) : $status >> 8)) if
 my ($first) = split /\n/, $buf, 2; $first //= ''; $first =~ s/\r\z//;
 out('unparseable') unless $first =~ /\A([0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,6})\z/;
 my $version = $1;
-out("unqualified $version") unless $version eq $QUALIFIED;
+out("unqualified $version") unless $qualified{$version};
 my $after = ident($real);
 out('changed') unless $after && join("\t", @$after) eq join("\t", @$before) && (abs_path($path) // '') eq $real;
 print "ok $version\n";
