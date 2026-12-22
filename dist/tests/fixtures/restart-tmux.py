@@ -46,7 +46,30 @@ if '--pairs' in sys.argv:
 for step,opts in enumerate(steps):
     if step==1 and (SHIM/'inactive').exists():
         (SHIM/'inactive').rename(SHIM/'claude')
-    p=run('bash',MERC,'--select',sel,*opts)
+    if '--pairs' in sys.argv and step==1:
+        # Switch a saved project from the project list after clean shutdown.
+        import pty, select, fcntl, termios, struct
+        master,slave=pty.openpty()
+        fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',32,100,0,0))
+        try:
+            with subprocess.Popen(['bash',MERC],env=BASE,stdin=slave,stderr=slave,stdout=slave) as proc:
+                raw=b''
+                try:
+                    for token,keys in [(b'Number [',b'\x1b[B'*3+b'\r'),(b'[x] Antigravity',b'\x1b[A'*3+b'\r')]:
+                        while token not in raw:
+                            assert select.select([master],[],[],25)[0],raw[-900:]
+                            raw+=os.read(master,8192)
+                        os.write(master,keys)
+                    assert b'YOUR PROJECTS' in raw and b'AGENTS   /' not in raw,raw[-900:]
+                    proc.wait(timeout=60)
+                    p=subprocess.CompletedProcess(proc.args,proc.returncode,stderr=raw.decode(errors='replace'))
+                finally:
+                    if proc.poll() is None: proc.kill()
+        finally:
+            os.close(slave)
+            os.close(master)
+    else:
+        p=run('bash',MERC,'--select',sel,*opts)
     print(step,p.returncode,p.stderr[-700:],flush=True)
     assert p.returncode==0
     t=jread(A/'state/team.json')['roster']

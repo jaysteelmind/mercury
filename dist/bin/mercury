@@ -543,7 +543,7 @@ mercury_select_project() {
         hash="$(perl -MDigest::SHA -e 'open my $f,"<",$ARGV[0] or die $!;binmode $f;print Digest::SHA->new(256)->addfile($f)->hexdigest' "${briefs[$row]}")" || return 2
         menu_rows+=("${names[$row]}" "${rowids[$row]}" "${repos[$row]}" "$hash")
       done
-      if sel="$(MERCURY_MENU_MISSING="$(menu_missing_agents)" MERCURY_MENU_NOTICE="$MENU_NOTICE" perl "$SOURCE_ROOT/bin/mercury-menu" manage "$default_sel" "$count" ${menu_rows[@]+"${menu_rows[@]}"} ${unselectable[@]+"${unselectable[@]}"})"; then
+      if sel="$(MERCURY_MENU_FIXED="$PAIR_TARGET$REPLACE_SEAT$INBOUND_ACTOR" MERCURY_MENU_MISSING="$(menu_missing_agents)" MERCURY_MENU_NOTICE="$MENU_NOTICE" perl "$SOURCE_ROOT/bin/mercury-menu" manage "$default_sel" "$count" ${menu_rows[@]+"${menu_rows[@]}"} ${unselectable[@]+"${unselectable[@]}"})"; then
         interactive=1
       else
         form_rc=$?; return "$form_rc"
@@ -927,7 +927,7 @@ uses the current directory and never prompts for project details in the shell.
                        PROVENANCE; never pushes (prints the push command)
 
 Launches a tmux session with claude-code and codex above management and live logs by default.
-Press A on a project or Register to choose agents. Enter alone uses the saved pair or the default.
+Scroll below projects and press Enter to set agents, then select a project. A opens quick selection.
 Use --agents claude,codex or --agents antigravity,codex or --agents claude,antigravity.
 Changing a saved pair requires a completed shutdown. Selected agents run without permission prompts.
 New generic projects use Antigravity on the left when Claude is absent and agy is available.

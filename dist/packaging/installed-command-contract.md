@@ -7,12 +7,18 @@
 <!-- 2026-09-20 — protocol_version: 1: migration reference and memory continuity -->
 # Choose agents at launch
 
-Run `mercury`, highlight **Register a new project** or an existing project,
-then press **A**. Choose a row with the arrow keys or its number and press Enter.
-Esc returns to the project list. The picker marks missing launchers. Mercury
-checks the selected executables again at launch and stops if either is missing.
+Run **mercury** and scroll down past **Your projects** to **Agents**.
+Press Enter on a pair to mark it with [x]. Scroll back up to an existing
+project or **Register a new project** and press Enter. You can also type
+the project number and press Enter. Choosing a pair alone starts nothing.
+To clear the choice, select **Project setting (saved or default)**.
 
-| Key | Left pane | Right pane | Command option |
+For quick selection, highlight a project or registration and press **A**.
+In that shortcut, choose a pair with a number or the arrow keys and press
+Enter to proceed. Esc returns to the project list. Mercury marks missing
+launchers and stops at launch if either selected executable is missing.
+
+| Shortcut key | Left pane | Right pane | Command option |
 | --- | --- | --- | --- |
 | 1 | Claude | Codex | `--agents claude,codex` |
 | 2 | Antigravity | Codex | `--agents antigravity,codex` |
@@ -24,7 +30,7 @@ lead and reviewer. The generic profile runs agents without permission prompts
 by default. Mercury checks Antigravity CLI 1.5.29 or 1.6.1 and launches it with
 `--dangerously-skip-permissions` and `-i`.
 
-Enter on the project list keeps the saved pair. A fresh generic project defaults
+With no override, Enter keeps the saved pair. A fresh generic project defaults
 to Claude and Codex, with Antigravity on the left if Claude is absent and agy
 is available. An explicit `MERCURY_CLAUDE_BIN` takes precedence over detection.
 To change an existing pair, finish outstanding work and complete Mercury shutdown

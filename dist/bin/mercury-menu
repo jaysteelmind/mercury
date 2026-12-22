@@ -98,6 +98,12 @@ my @pairs=('claude,codex','antigravity,codex','claude,antigravity');
 my @pair_labels=('Claude         Codex','Antigravity    Codex','Claude         Antigravity');
 my %missing=map {$_=>1} split ' ',($ENV{MERCURY_MENU_MISSING}//'');
 my ($pair,$project);
+# Agent rows are focusable but never consume a project number. Zero keeps
+# the project's own launch policy. An override lives only in this menu.
+my $inline=$mode eq 'manage' && !$ENV{MERCURY_MENU_FIXED};
+my @choices=('Project setting (saved or default)','Claude + Codex','Antigravity + Codex','Claude + Antigravity');
+my $chosen=0;
+my $last=$top+($inline?scalar(@choices):0);
 sub render {
  dimensions();
  if (defined $pair) {
@@ -155,6 +161,17 @@ sub render {
   $selected_row=scalar(@rows) if $i==$focus;
   push @rows,line(($i==$focus?'  '.($unicode?'›':'>').'  ':'     ').$i.'. '.$labels[$i],$i==$focus?$orange:'');
  }
+ if ($inline) {
+  push @rows,line('  AGENTS     LEFT + RIGHT',$muted);
+  for my $i (0..$#choices) {
+   my $here=$focus==$top+1+$i;
+   $selected_row=scalar(@rows) if $here;
+   my @absent=$i ? grep {$missing{$_}} split /,/, $pairs[$i-1] : ();
+   my $status=@absent?'   Missing '.join(', ',@absent):'';
+   my $mark=$here?($unicode?'›':'>'):' ';
+   push @rows,line('  '.$mark.'  '.($chosen==$i?'[x] ':'[ ] ').$choices[$i].$status,$here?$orange:'');
+  }
+ }
  push @rows,map { line('     -  '.$_,$muted) } @invalid;
  # A notice (an import result with its notes and recovery locations, a rename/delete result or an error) is
 # shown in full: it wraps over as many footer lines as it needs. Hints stay one muted line.
@@ -167,7 +184,10 @@ sub render {
  $offset=$selected_row if $selected_row<$offset;
  $offset=$selected_row-$available+1 if $selected_row >= $offset+$available;
  my $end=$offset+$available-1; $end=$#rows if $end>$#rows;
- my @footer=(line($rule,$muted),line('  '.($unicode?'↑/↓':'Up/Down').' move · A agents · Enter select · type number',$muted),line("  Number [0-$top] > $number"),(@notice ? @notice : line('  '.(($mode eq 'manage'?'R rename · D delete · Esc exit':'Esc / Ctrl+C exit').(@rows>$available?' · Home/End jump':'')),$muted)));   # a notice stands out in full; hints stay muted
+ my $summary=$chosen?'  Agents: '.$choices[$chosen]:$rule;
+ my $hint=$focus>$top?'  Enter sets agents · Up to projects · Runs without permission prompts':
+           '  '.($unicode?'↑/↓':'Up/Down').' move · '.($ENV{MERCURY_MENU_FIXED}?'':'A agents · ').'Enter select · type number';
+ my @footer=(line($summary,$chosen?$orange:$muted),line($hint,$muted),line("  Number [0-$top] > $number"),(@notice ? @notice : line('  '.(($mode eq 'manage'?'R rename · D delete · Esc exit':'Esc / Ctrl+C exit').(@rows>$available?' · Home/End jump':'')),$muted)));   # a notice stands out in full; hints stay muted
  # For extremely short terminals keep the focused row and the input visible.
  my @view=(@header,@rows[$offset..$end],@footer);
  if ($height<7) {
@@ -245,9 +265,10 @@ while (1) {
   }
   $dirty=1; next;
  }
- if (!$pager && !$dialog && $key =~ /^[aA]$/) {
+ if (!$pager && !$dialog && !$ENV{MERCURY_MENU_FIXED} && $key =~ /^[aA]$/) {
   $project=length($number)?0+$number:$focus;
-  if ($project>$top) { $error="Selection out of range (0-$top)"; }
+  if ($inline && !length($number) && $focus>$top) { $focus=$top; }
+  elsif ($project>$top) { $error="Selection out of range (0-$top)"; }
   elsif ($project==1) { $error='Import first, then choose agents on the imported project.'; }
   else { $pair=0; }
   $dirty=1; next;
@@ -288,7 +309,13 @@ while (1) {
  exit 130 if $key eq 'cancel' || $key eq "\x03" || $key eq "\x04";
  if ($key eq "\r" || $key eq "\n") {
   my $pick=length($number)?0+$number:$focus;
-  if ($pick>$top) { $error="Selection out of range (0-$top)"; }
+  if (!length($number) && $focus>$top) {
+   $chosen=$focus-$top-1;
+   $error='';
+  }
+  elsif ($pick>$top) { $error="Selection out of range (0-$top)"; }
+  elsif ($chosen && $pick==1) { $error='Import first, then choose agents on the imported project.'; $number=''; }
+  elsif ($chosen) { restore(); print "agents\t$pick\t$pairs[$chosen-1]\n"; exit 0; }
   else { restore(); print "$pick\n"; exit 0; }
  } elsif ($key =~ /^\d$/) { $number.=$key if length($number)<9; $error=''; }
  elsif ($key eq "\x7f" || $key eq "\x08") { chop $number; $error=''; }
@@ -297,7 +324,7 @@ while (1) {
   $focus=0 if $key eq 'home'; $focus=$top if $key eq 'end';
   $focus-=($height>10?$height-10:1) if $key eq 'pageup';
   $focus+=($height>10?$height-10:1) if $key eq 'pagedown';
-  $focus=0 if $focus<0; $focus=$top if $focus>$top; $number=''; $error='';
+  $focus=0 if $focus<0; $focus=$last if $focus>$last; $number=''; $error='';
  }
  $dirty=1;
 }
