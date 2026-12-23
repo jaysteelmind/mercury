@@ -2,6 +2,8 @@
 
 A standalone app for macOS, iPhone, iPad, and Apple Vision Pro. Each Mercury host runs a small Python relay alongside tmux. The Apple apps connect to it over Tailscale HTTPS and list sessions from every saved host.
 
+**Sessions** lists each project above its host. The relay checks the matching Mercury project record on refresh, so a name set or changed after launch appears without reconnecting. It falls back to the launch name, repository folder, then tmux name. The app displays generated timestamps as **Untitled session** and adds a short session number for duplicate names on one host. Routing uses the host and session ID. Update the relay to pick up names finalized after launch.
+
 See the [0.3.16 code review](REVIEW.md) for reviewed areas, fixes, validation, and remaining limitations.
 
 Web addresses in conversation and terminal output are clickable and open in the device’s default browser. HTTP/HTTPS links preserve terminal colors and remain selectable and copyable. Opening a link does not send input to an agent or replace the Mercury workspace.
@@ -14,7 +16,7 @@ For shared-server Codex, suspending the terminal does **not** suspend the shared
 
 ## Install on a Mac
 
-1. Download the `.pkg` and `SHA256SUMS.txt` from the [Mercury Remote GitHub release](https://github.com/jaysteelmind/mercury/releases/tag/mercury-remote-v0.3.27-build53). Sign in to GitHub with an account that can access this private repository.
+1. Download the `.pkg` and `SHA256SUMS.txt` from the [Mercury Remote GitHub release](https://github.com/jaysteelmind/mercury/releases/tag/mercury-remote-v0.3.28-build54). Sign in to GitHub with an account that can access this private repository.
 2. Put both files in the same folder and run `shasum -a 256 -c SHA256SUMS.txt` there to verify the download.
 3. Open the package to install **Mercury Remote** in **Applications**. The universal package supports Apple silicon and Intel Macs running macOS 13 or later. Xcode is only needed to build it from source.
 4. Connect Tailscale, launch Mercury Remote, and choose **Hosts** to add the relay's Tailscale device name or its full HTTPS Serve address. Use the Tailscale account allowed by the relay. [Install the relay below](#install-the-linux-relay).
@@ -94,7 +96,7 @@ sudo tailscale serve --bg --https=8444 "unix:$HOME/.config/mercury-remote/relay.
 tailscale serve status
 ```
 
-Connect Tailscale on a client device. Open the HTTPS address printed by Serve with `/v1/sessions` appended. A JSON session list confirms that the relay accepted the connection, including when the list is empty. Then enter the Serve address in Mercury Remote's **Hosts** menu. You can enter just the device name when MagicDNS resolves it. If port 8444 is occupied, choose a free port and enter the full Serve address with that port. For service logs, run `journalctl --user -u mercury-remote.service`. [MagicDNS documentation](https://tailscale.com/docs/features/magicdns)
+Connect Tailscale on a client device. Open the HTTPS address printed by Serve with `/v1/sessions` appended. A JSON session list confirms that the relay accepted the connection, including when the list is empty. In **Hosts**, enter just the Tailscale device name. Mercury Remote uses MagicDNS for new devices and remembers a saved relay's port. For a new name it tries 8444 first, then 8443 if the connection or TLS check fails or the response is not a session list. Both ports require valid HTTPS. If 8444 is occupied, use 8443 in the Serve command above. To select a specific port, enter `name:port` or the full Serve URL. An explicit port or an access denial stops automatic discovery. For service logs, run `journalctl --user -u mercury-remote.service`. [MagicDNS documentation](https://tailscale.com/docs/features/magicdns)
 
 An allowed account can read Mercury sessions and send terminal input. The tailnet's access rules must also allow that account to reach the Serve port. Tagged clients without a user identity cannot authenticate to the relay. In this setup, the app uses the account's existing Tailscale connection and needs no relay token. [Tailscale Serve identity headers](https://tailscale.com/docs/features/tailscale-serve#identity-headers) · [Tailnet access controls](https://tailscale.com/docs/features/access-control)
 

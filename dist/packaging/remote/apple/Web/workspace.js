@@ -131,7 +131,8 @@ async function scanHosts() {
     await Promise.all([...hostState].map(async ([host, model]) => {
       try {
         const { sessions } = await invoke("sessions", { host });
-        model.sessions = sessions;
+        // The project can be named after launch. Keep routing by host and immutable session ID.
+        model.sessions = sessions.map(({id, project, name}) => ({id, name: project?.trim() || name}));
         model.status = sessions.length === 1 ? "1 session" : sessions.length + " sessions";
         model.offline = false;
       } catch (error) {
@@ -201,10 +202,13 @@ function renderSessions() {
   const nav = el("sessions");
   const tabs = [...hostState].flatMap(([host, model]) =>
     model.sessions.map(session => ({ ...session, host, offline: model.offline, key: host + "|" + session.id })));
-  if (!tabs.some(item => item.key === selected?.key)) {
+  const active = tabs.find(item => item.key === selected?.key);
+  if (!active) {
     selectSession(tabs.find(item => item.key === preferredSessionKey && !item.offline) ??
       tabs.find(item => !item.offline) ?? tabs[0]);
     if (selected) preferredSessionKey = undefined;
+  } else if (active.name !== selected.name) {
+    selectSession(active);
   }
   const signature = JSON.stringify(tabs.map(tab => [tab.key, tab.name, tab.offline, tab.key === selected?.key]));
   if (nav.dataset.signature !== signature) {
@@ -217,7 +221,9 @@ function renderSessions() {
         picker.open = false;
         picker.querySelector("summary").focus();
       }, "tab");
-      node.append(create("span", "", shortHost(tab.host) + " / " + tab.name));
+      const label = create("span", "session-label");
+      label.append(create("strong", "", tab.name), create("small", "", shortHost(tab.host)));
+      node.append(label);
       node.setAttribute("role", "tab");
       node.setAttribute("aria-controls", "workspace");
       node.setAttribute("aria-selected", String(selected?.key === tab.key));
@@ -247,9 +253,15 @@ function setConnection(label, status) {
 }
 function selectSession(session) {
   if (ios() && session && !session.offline && !reviewLocation && !detachedPanel) {
-    invoke("voiceSelection", {host: session.host, session: session.id, name: session.project || session.name}).catch(notice);
+    invoke("voiceSelection", {host: session.host, session: session.id, name: session.name}).catch(notice);
   }
-  if (selected?.key === session?.key) return;
+  if (selected?.key === session?.key) {
+    if (session) {
+      selected.name = session.name;
+      el("project").textContent = session.name;
+    }
+    return;
+  }
   if (selected) {
     const model = pref();
     for (const [id, view] of paneNodes) {
@@ -276,7 +288,7 @@ function selectSession(session) {
   el("asset-reader").close();
   el("asset-kind").value = "";
   if (session) {
-    el("project").textContent = session.project || session.name;
+    el("project").textContent = session.name;
     el("host").textContent = new URL(session.host).host;
     setConnection("Connecting…", "warning");
     refresh();

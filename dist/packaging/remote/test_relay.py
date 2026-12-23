@@ -114,6 +114,36 @@ class RelayTest(unittest.TestCase):
                 return response.read()
             return json.load(response)
 
+    def test_session_label_after_project_registration(self):
+        target = "mercury-alpha"
+        collab = self.root / "projects" / target
+        collab.mkdir(parents=True)
+        record = collab / "project.md"
+        self.tmux("set-environment", "-t", target, "MERCURY_COLLAB", str(collab))
+        self.tmux("set-environment", "-t", target, "MERCURY_PROJECT_NAME", "")
+        self.tmux("set-environment", "-t", target, "MERCURY_REPO", str(collab))
+
+        def current():
+            return next(row for row in self.request("sessions")["sessions"] if row["name"] == target)
+
+        initial = current()
+        self.assertEqual(initial["project"], "")
+        record.write_text(f"project_id: {target}\n\nproject_name: From brief\n")
+        self.assertEqual(current(), initial)
+        record.write_text("project_id: wrong\nproject_name: Wrong project\n")
+        self.assertEqual(current(), initial)
+        record.write_text(f"project_id: {target}\nproject_name: Research Notes\n\n# Brief\n")
+        self.assertEqual(current(), {**initial, "project": "Research Notes"})
+        self.tmux("set-environment", "-t", target, "MERCURY_PROJECT_NAME", "Named at launch")
+        record.write_text(f"project_id: {target}\nproject_name: New Name\n")
+        self.assertEqual(current(), {**initial, "project": "New Name"})
+        other = record.rename(collab / "other.md")
+        record.symlink_to(other)
+        self.assertEqual(current(), {**initial, "project": "Named at launch"})
+        self.tmux("set-environment", "-t", target, "MERCURY_PROJECT_NAME", "")
+        self.tmux("set-environment", "-t", target, "MERCURY_REPO", str(self.root / "repo-folder"))
+        self.assertEqual(current(), {**initial, "project": "repo-folder"})
+
     def test_sessions_and_pane_input(self):
         with self.assertRaises(HTTPError) as blocked:
             self.request("sessions", token=False, headers={"Tailscale-User-Login": "owner@example.org"})

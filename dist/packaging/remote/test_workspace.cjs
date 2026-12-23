@@ -40,7 +40,7 @@ const { webkit } = require(process.argv[2] || "playwright");
                 pane: {host, session, name: "Example", pane: "%" + location.search.slice(6)}} : {}),
               ...(location.search === "?arc-review" ? {arcPanel: true, review: {host, session, name: "Example"},
                 display: {...display, reviewGlass: true}} : {}),
-              appInfo: {version: "0.3.27", build: "53"},
+              appInfo: {version: "0.3.28", build: "54"},
               immersiveWorkspace: platform === "vision", immersiveAutoLaunch: false};
             case "hosts": return [{address: host}];
             case "voiceSelection": return true;
@@ -60,7 +60,10 @@ const { webkit } = require(process.argv[2] || "playwright");
             case "download":
               if (window.denyDownload) throw new Error("Download unavailable");
               return true;
-            case "sessions": return {sessions: [{id: session, name: "Example"}]};
+            case "sessions": return {sessions: [
+              {id: session, name: "mercury-p-20260101-123456", project: window.projectLabel ?? "Example"},
+              {id: "$2:99:other", name: "mercury-beta", project: "  "},
+            ]};
             case "snapshot": return {lead: "claude-code", taskAgent: "claude-code", projectPath: "/project",
               panes: ["claude-code", "codex", "mercury-panel", "mercury-live"].map((role, index) => ({
                 id: "%" + index, role, status: "Running", top: index < 2 ? 0 : 20, left: index % 2 * 60,
@@ -123,17 +126,26 @@ const { webkit } = require(process.argv[2] || "playwright");
       assert.equal(await panes.count(), platform === "ios" ? 1 : 4);
       await page.waitForFunction(() => calls.some(c => c.action === "snapshot" && c.reflow.includes("%3")));
       await page.locator("#session-picker summary").click();
+      const tabs = page.locator("#sessions [role=tab]");
+      assert.deepEqual(await tabs.locator("strong").allTextContents(), ["Example", "mercury-beta"]);
+      assert.deepEqual(await tabs.locator("small").allTextContents(), ["example", "example"]);
+      assert.equal(await page.locator("#project").textContent(), "Example");
+      await page.evaluate(() => { window.projectLabel = "Research Notes"; window.mercuryForeground(); });
+      await page.waitForFunction(() => document.getElementById("project").textContent === "Research Notes");
+      assert.equal(await tabs.first().locator("strong").textContent(), "Research Notes");
+      assert.equal(await tabs.first().getAttribute("aria-selected"), "true");
       await page.getByRole("button", {name: "Help & version", exact: true}).click();
       assert.ok(await page.locator("#help-dialog").isVisible());
       assert.equal(await page.locator("#voice-setup").isVisible(), platform === "ios");
       if (platform === "ios") {
         assert.ok(await page.evaluate(() => calls.some(c => c.action === "voiceSelection" &&
-          c.session === "$1:42:launch" && c.host === "https://example.tailnet.ts.net:8444")));
+          c.session === "$1:42:launch" && c.host === "https://example.tailnet.ts.net:8444" &&
+          c.name === "Research Notes")));
         await page.locator("#voice-access").click();
         await page.getByText("Speech ready.").waitFor();
       }
-      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.27 (build 53)");
-      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.27");
+      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.28 (build 54)");
+      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.28");
       assert.ok(await page.locator("#help-version-message").isHidden());
       await page.getByRole("button", {name: "Close Help", exact: true}).click();
       const lead = page.locator('[data-pane="%0"]');

@@ -20,6 +20,12 @@ jobs:
           ref: @SOURCE@
           persist-credentials: false
 
+      - name: Check Tailscale host discovery and explicit ports
+        working-directory: dist/packaging/remote
+        run: |
+          swiftc apple/RelayEndpoint.swift test_relay_endpoint.swift -o "$RUNNER_TEMP/test-endpoint"
+          "$RUNNER_TEMP/test-endpoint"
+
       - name: Check voice commands, numbered choices and confirmations
         working-directory: dist/packaging/remote
         run: |

@@ -228,6 +228,42 @@ class Mercury:
         except TmuxError:
             return ""
 
+    def project_label(self, session):
+        # A bound record can be finalized or renamed after launch. Read it only
+        # for the UI session list, never in the cutoff watchdog.
+        target = session["target"]
+        collab = Path(self.environment(target, "MERCURY_COLLAB"))
+        project = self.environment(target, "MERCURY_PROJECT_ID")
+        if project and collab.name == project and collab.parent.name == "projects":
+            label = self.project_field(collab, "project_name", project).strip()
+            if label:
+                return label
+        label = session["project"].strip()
+        if label:
+            return label
+        repo = Path(self.environment(target, "MERCURY_REPO") or self.environment(target, "MERCURY_PROJECT"))
+        return repo.name if repo.is_absolute() and repo != collab else ""
+
+    @staticmethod
+    def project_field(collab, field, expected_id=""):
+        record = Path(collab) / "project.md"
+        if not record.is_absolute() or record.is_symlink() or not record.is_file():
+            return ""
+        resolver = Path(__file__).resolve().parents[2] / "bin/mercury-resolve.sh"
+        command = ('. "$1" || exit 1\n'
+                   'if [[ -n "$4" && "$(mercury_project_field "$2" project_id)" != "$4" ]]; then exit 0; fi\n'
+                   'mercury_project_field "$2" "$3"')
+        try:
+            result = subprocess.run(
+                ["bash", "--noprofile", "--norc", "-c", command, "mercury-remote",
+                 str(resolver), str(record), field, expected_id],
+                capture_output=True, text=True, timeout=2, check=True,
+            )
+            return result.stdout.rstrip("\n")
+        except (OSError, subprocess.SubprocessError, UnicodeError) as error:
+            print(f"Mercury project field {field} unavailable: {type(error).__name__}", file=sys.stderr, flush=True)
+            return ""
+
     def project_directory(self, session, collab=None):
         target = session["target"]
         if collab is None:
@@ -235,18 +271,7 @@ class Mercury:
         repo = self.environment(target, "MERCURY_REPO") or self.environment(target, "MERCURY_PROJECT")
         # Registration can finalize in place after launch, when the tmux binding still points at the record folder.
         if not repo or repo == collab:
-            record = Path(collab) / "project.md"
-            if record.is_absolute() and not record.is_symlink() and record.is_file():
-                resolver = Path(__file__).resolve().parents[2] / "bin/mercury-resolve.sh"
-                try:
-                    result = subprocess.run(
-                        ["bash", "--noprofile", "--norc", "-c", '. "$1" && mercury_project_field "$2" repo_dir',
-                         "mercury-remote", str(resolver), str(record)],
-                        capture_output=True, text=True, timeout=2, check=True,
-                    )
-                    repo = result.stdout.rstrip("\n") or repo
-                except (OSError, subprocess.SubprocessError):
-                    pass
+            repo = self.project_field(collab, "repo_dir") or repo
         repo = repo or collab
         return Path(repo) if repo.startswith("/") and Path(repo).is_dir() else None
 
@@ -1550,8 +1575,8 @@ class Handler(BaseHTTPRequestHandler):
                 return query.get(name, [""])[0]
             route = (method, url.path)
             if route == ("GET", "/v1/sessions"):
-                sessions = [{field: session[field] for field in ("id", "name", "project")}
-                            for session in relay.inventory().values()]
+                sessions = [{"id": session["id"], "name": session["name"],
+                             "project": relay.project_label(session)} for session in relay.inventory().values()]
                 self.send_json(200, {"sessions": sessions})
                 return
             if route not in {("GET", "/v1/snapshot"), ("POST", "/v1/input"), ("POST", "/v1/cutoff"),

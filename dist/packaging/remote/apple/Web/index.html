@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="mercury-remote-interface" content="0.3.27">
+  <meta name="mercury-remote-interface" content="0.3.28">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
   <title>Mercury Remote</title>
   <link rel="stylesheet" href="workspace.css">
@@ -217,7 +217,7 @@
     <form id="host-form">
       <label for="address">Tailscale host</label>
       <input id="address" type="text" placeholder="mercury-host" aria-describedby="address-help" autocapitalize="none" autocorrect="off" spellcheck="false" required>
-      <small id="address-help" class="field-hint">Enter a Tailscale device name or its Serve URL.</small>
+      <small id="address-help" class="field-hint">Enter just the Tailscale device name. For a custom port, use name:port or the Serve URL.</small>
       <p id="host-error" role="alert" hidden></p>
       <button id="connect" class="button accent" type="submit"><span data-icon="plus"></span>Connect host</button>
     </form>

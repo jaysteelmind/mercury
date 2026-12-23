@@ -17,11 +17,6 @@ enum VoiceRemote {
         UserDefaults.standard.set(["host": item.host, "session": item.id, "name": item.name], forKey: selectionKey)
     }
 
-    struct Inventory: Decodable {
-        struct Item: Decodable { let id: String; let name: String; let project: String? }
-        let sessions: [Item]
-    }
-
     // Fan out one inventory read per saved host, with stable order even on partial failures.
     // A typical phone has a handful of hosts and sessions. O(hosts + sessions) time and space.
     static func inventory() async -> (sessions: [VoiceSession], unavailable: Int) {
@@ -31,9 +26,9 @@ enum VoiceRemote {
                 tasks.addTask {
                     do {
                         let data = try await RelayClient.request("sessions", host, [:])
-                        let records = try JSONDecoder().decode(Inventory.self, from: data)
-                        return (host, records.sessions.map {
-                            VoiceSession(host: host, id: $0.id, name: $0.project?.isEmpty == false ? ($0.project ?? $0.name) : $0.name)
+                        let records = try JSONDecoder().decode(RelayInventory.self, from: data)
+                        return (host, records.labeled.map {
+                            VoiceSession(host: host, id: $0.id, name: $0.name)
                         })
                     } catch { return (host, nil) }
                 }

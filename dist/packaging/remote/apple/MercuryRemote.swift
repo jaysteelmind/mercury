@@ -599,11 +599,6 @@ private struct WorkspaceWebView: UIViewRepresentable {
 }
 #endif
 
-private struct RemoteError: LocalizedError {
-    let errorDescription: String?
-    init(_ message: String) { errorDescription = message }
-}
-
 private enum RelayRoute: String {
     case sessions, snapshot, input, assets, file, changes, review, dashboard, sync, cutoff
 }
@@ -711,6 +706,14 @@ private final class PaneWindow: NSObject, NSWindowDelegate {
     }
 }
 #endif
+
+private func resolveDevice(_ host: String, suffix: String?) async -> String? {
+    await Task.detached(priority: .userInitiated) {
+        magicDNSHostname(for: host, lookup: host) ?? suffix.flatMap {
+            magicDNSHostname(for: host, lookup: "\(host).\($0)")
+        }
+    }.value
+}
 
 private func magicDNSHostname(for shortName: String, lookup: String) -> String? {
     func qualifiedName(_ value: String) -> String? {
@@ -1089,11 +1092,9 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
             #endif
         }
         if action == "save" {
-            let host = try await normalize(payload["host"] as? String ?? "")
-            let data = try await RelayClient.request("sessions", host, [:])
-            guard let response = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  response["sessions"] is [[String: Any]] else {
-                throw RemoteError("This address did not return a Mercury session list.")
+            let host = try await RelayEndpoint.find(payload["host"] as? String ?? "", saved: hosts,
+                                                    lookup: resolveDevice) { address in
+                try await RelayClient.request("sessions", address, [:])
             }
             if !hosts.contains(host) { hosts += [host] }
             return host
@@ -1268,6 +1269,10 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
             return true
         }
         let data = try await RelayClient.request(action, host, payload)
+        if action == "sessions" {
+            let inventory = try JSONDecoder().decode(RelayInventory.self, from: data)
+            return ["sessions": inventory.labeled.map { ["id": $0.id, "name": $0.name] }]
+        }
         return try JSONSerialization.jsonObject(with: data)
     }
 
@@ -1337,51 +1342,6 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         for panel in Array(paneWindows.values) { panel.window.close() }
     }
     #endif
-
-    private func normalize(_ address: String) async throws -> String {
-        let address = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasScheme = address.contains("://")
-        let raw = hasScheme ? address : "https://" + address
-        guard var url = URLComponents(string: raw), url.scheme?.lowercased() == "https",
-              let host = url.host?.lowercased(), !host.isEmpty,
-              url.user == nil, url.password == nil, url.fragment == nil, url.query == nil,
-              ["", "/"].contains(url.path), (1...65535).contains(url.port ?? 443) else {
-            throw RemoteError("Enter a Tailscale device name or HTTPS address.")
-        }
-        url.scheme = "https"
-        url.path = ""
-        if host.hasSuffix(".ts.net") {
-            url.host = host
-            if url.port == nil && !hasScheme { url.port = 8444 }
-        } else {
-            guard host.range(of: #"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"#,
-                             options: .regularExpression) != nil else {
-                throw RemoteError("Enter a Tailscale device name or HTTPS address.")
-            }
-            let savedNames = Set(hosts.compactMap { URLComponents(string: $0)?.host })
-            let matches = savedNames.filter { $0.hasPrefix(host + ".") }
-            let suffixes = Set(savedNames.compactMap { $0.split(separator: ".", maxSplits: 1).dropFirst().first })
-            let fullName: String?
-            if matches.count == 1 {
-                fullName = matches.first
-            } else {
-                let suffix = suffixes.count == 1 ? suffixes.first : nil
-                fullName = await Task.detached(priority: .userInitiated) {
-                    magicDNSHostname(for: host, lookup: host) ?? suffix.flatMap {
-                        magicDNSHostname(for: host, lookup: "\(host).\($0)")
-                    }
-                }.value
-            }
-            guard let fullName else {
-                throw RemoteError("Couldn’t find \(host) with MagicDNS. Check Tailscale or paste the full Serve URL.")
-            }
-            url.host = fullName
-            if url.port == nil { url.port = 8444 }
-        }
-        guard let endpoint = url.url else { throw RemoteError("Invalid host address.") }
-        return endpoint.absoluteString
-    }
-
 }
 
 enum RelayClient {
