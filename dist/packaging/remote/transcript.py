@@ -21,6 +21,50 @@ TEXT_BYTES = 64 * 1024
 RECENT_MESSAGES = 80
 RECENT_PEER_MESSAGES = 12
 CLAUDE_TAIL_BYTES = 1024 * 1024
+CURRENT_QUESTION = "claude-current-question"
+QUESTION_HINT = "Waiting for your answer — switch to Terminal to select or submit."
+
+
+def question_fields(inputs):
+    """Extract only public questions and option labels from AskUserQuestion."""
+    questions = inputs.get("questions") if isinstance(inputs, dict) else None
+    if not isinstance(questions, list):
+        return {}
+    fields = {}
+    for item in questions:
+        if not isinstance(item, dict) or not isinstance(item.get("question"), str) or not item["question"].strip():
+            continue
+        options = item.get("options")
+        labels = []
+        if isinstance(options, list):
+            for option in options:
+                if isinstance(option, dict) and isinstance(option.get("label"), str) and option["label"].strip():
+                    labels.append(option["label"].strip())
+        fields[item["question"]] = labels
+    return fields
+
+
+def question_text(fields):
+    return "\n\n".join("\n".join([title.strip(), *("- " + label for label in labels)])
+                       for title, labels in fields.items())
+
+
+def question_answers(record, tool_id, fields):
+    """Recover free text for the matching chooser. A default selection is not a typed message."""
+    results = record.get("toolUseResult")
+    answers = results.get("answers") if isinstance(results, dict) else None
+    if not isinstance(answers, dict):
+        return []
+    blocks = record["message"]["content"]
+    if not any(isinstance(b, dict) and b.get("type") == "tool_result" and not b.get("is_error")
+               and b.get("tool_use_id") == tool_id for b in blocks):
+        return []
+    texts = []
+    for title, labels in fields.items():
+        answer = answers.get(title)
+        if isinstance(answer, str) and answer.strip() and answer.strip() not in labels:
+            texts.append(answer)
+    return texts
 
 
 def recent_messages(messages):
@@ -68,7 +112,8 @@ class Transcript:
             at = message.get("at")
             if message["direction"] == "prompt" and at is not None:
                 candidates = (prompt for prompt in by_text[normalized(message["text"])]
-                              if prompt["id"] in available and -3 <= at - prompt["at"] <= 120)
+                              if prompt["id"] in available and prompt["at"] <= at + 3
+                              and prompt["at"] >= message.get("askedAt", at - 120))
                 match = min(candidates, key=lambda prompt: abs(at - prompt["at"]), default=None)
                 if match:
                     merged.append(available.pop(match["id"]))
@@ -123,6 +168,7 @@ class Transcript:
         if not data.endswith(b"\n"):
             data = data.rpartition(b"\n")[0]
         messages = OrderedDict()
+        pending = None
         for record in json_lines(data):
             if (record.get("sessionId") != native_id or record.get("isSidechain") or record.get("isMeta")
                     or record.get("isApiErrorMessage")):
@@ -145,15 +191,34 @@ class Transcript:
                 continue
             content = message.get("content")
             direction = "reply"
+            asked_at = None
             if record.get("type") == "assistant" and message.get("model") != "<synthetic>" and isinstance(content, list):
-                blocks = [block.get("text") if isinstance(block, dict) and block.get("type") == "text" else None
-                          for block in content]
+                pending = None
+                blocks = []
+                for index, block in enumerate(content):
+                    text = None
+                    if isinstance(block, dict) and block.get("type") == "text":
+                        text = block.get("text")
+                    elif (isinstance(block, dict) and block.get("type") == "tool_use"
+                          and block.get("name") == "AskUserQuestion" and isinstance(block.get("id"), str)
+                          and block["id"]):
+                        fields = question_fields(block.get("input"))
+                        if fields:
+                            text = question_text(fields)
+                            pending = (block["id"], fields, f"claude-{record_id}-{index}", at)
+                    blocks.append(text)
+            elif record.get("type") == "user" and pending and isinstance(content, list):
+                tool_id, fields, _, asked_at = pending
+                pending = None
+                direction = "prompt"
+                blocks = question_answers(record, tool_id, fields) if wake_digests is not None else []
             elif (record.get("type") == "user" and isinstance(content, str) and wake_digests is not None
                   and record.get("promptSource") in ("typed", "suggestion_accepted")
                   and isinstance(record.get("origin"), dict) and record["origin"].get("kind") == "human"
                   and not content.startswith(("Mercury wake: read ", "You are claude-code in the Mercury collaboration."))
                   and hashlib.sha256(content.encode("utf-8", "replace")).hexdigest().encode() not in wake_digests):
                 direction = "prompt"
+                pending = None
                 blocks = [content]
             else:
                 continue
@@ -165,6 +230,10 @@ class Transcript:
                 if len(encoded) > TEXT_BYTES:
                     text = encoded[:TEXT_BYTES].decode(errors="replace") + "\n[…]"
                 messages[key] = {"id": key, "direction": direction, "operator": direction == "prompt", "text": text, "at": at}
+                if asked_at is not None:
+                    messages[key]["askedAt"] = asked_at
+        if pending:
+            messages[pending[2]]["id"] = CURRENT_QUESTION
         return list(messages.values())[-RECENT_MESSAGES:]
 
     @staticmethod
@@ -172,16 +241,16 @@ class Transcript:
         """Expose only the visible question chooser, which may not be logged until answered."""
         lines = screen.splitlines()
         start = next((i for i, line in enumerate(lines) if re.match(r"^\s*Ask\s*·\s*\S", line)), None)
-        end = next((i for i, line in enumerate(lines) if "↑/↓ to navigate" in line
-                    and "enter to confirm" in line and "esc to cancel" in line), None)
+        end = next((i for i, line in enumerate(lines) if "esc to cancel" in line.lower()
+                    and any(label in line.lower() for label in ("enter to confirm", "enter to select", "enter to submit"))), None)
         if start is None or end is None or end <= start:
             return None
         body = "\n".join(line.strip().removeprefix("│").strip() for line in lines[start:end]).strip()
         if len(body) > TEXT_BYTES:
             return None
         # The first-observed timestamp would be misleading: the chooser doesn't expose one.
-        return {"id": "claude-current-question", "direction": "reply", "at": None,
-                "text": "Waiting for your answer — switch to Terminal to select or submit.\n\n" + body}
+        return {"id": CURRENT_QUESTION, "direction": "reply", "at": None,
+                "text": QUESTION_HINT + "\n\n" + body}
 
     @staticmethod
     def with_native_messages(messages, native):
@@ -191,6 +260,14 @@ class Transcript:
         merged = []
         for message in messages:
             key = (message["direction"], message.get("at"), message["text"])
+            # Some collectors decoded UTF-8 as Latin-1. Only reconcile against an
+            # exact native match at the same timestamp, never rewrite user text.
+            if message["direction"] == "prompt" and not duplicates[key] and not message["text"].isascii():
+                try:
+                    repaired = message["text"].encode("latin-1").decode("utf-8")
+                except UnicodeError:
+                    repaired = message["text"]
+                key = (message["direction"], message.get("at"), repaired)
             if duplicates[key]:
                 duplicates[key] -= 1
             else:
@@ -329,11 +406,24 @@ class Transcript:
                     digest = source.get("digest")
                     if isinstance(digest, str) and digest.startswith("sha256:"):
                         digests[role][digest[7:]] = None
-                    if event["kind"] not in MESSAGE_KINDS:
+                    kind = event["kind"]
+                    # Claude's collector marks skills and internal tool instructions
+                    # as agent-input. Human turns have explicit operator provenance.
+                    if role == "claude-code" and kind == "agent-input":
                         continue
-                    text = self.visible_text(event.get("content"))
+                    if (role == "claude-code" and kind == "tool-call" and isinstance(event.get("labels"), dict)
+                            and event["labels"].get("tool") == "AskUserQuestion"):
+                        try:
+                            fields = question_fields(json.loads(self.visible_text(event.get("content"))))
+                            text = question_text(fields)
+                        except ValueError:
+                            continue
+                        kind = "agent-message"
+                    elif kind in MESSAGE_KINDS:
+                        text = self.visible_text(event.get("content"))
+                    else:
+                        continue
                     if text:
-                        kind = event["kind"]
                         direction = "reply" if kind == "agent-message" else "prompt"
                         groups[role].append({"id": event.get("event_id"), "direction": direction, "text": text,
                                              "operator": kind == "operator-prompt",

@@ -28,7 +28,7 @@ from socketserver import ThreadingMixIn, UnixStreamServer
 from urllib.parse import parse_qs, quote, urlsplit
 
 from cutoff import BUDGET_START, Cutoff, OPTION as CUTOFF_OPTION, REASONS as CUTOFF_REASONS, valid_limits
-from transcript import Transcript
+from transcript import CURRENT_QUESTION, QUESTION_HINT, Transcript
 from process_guard import ProcessGuard, process_record, OPTION as PAUSED_PROCESSES, ERROR_OPTION as PAUSE_ERROR
 from usage import Usage, merge_request, timestamp, TOTAL_WINDOW
 
@@ -378,6 +378,8 @@ class Mercury:
                                 merge_request(requests, key, *usage)
                             if messages:
                                 batch = self.transcripts.claude_messages(handle, native_id, since, wake_digests)
+                                if active and active != native_id:
+                                    batch = [row for row in batch if row["id"] != CURRENT_QUESTION]
                                 replies = self.transcripts.add_recent_messages(replies, batch)
                 except (OSError, RelayError):
                     continue
@@ -547,9 +549,10 @@ class Mercury:
                         messages = self.transcripts.add_recent_messages(messages, (handoff,))
                     messages = self.transcripts.with_sent_prompts(messages, session["id"], pane["id"])
                     if role == "claude-code" and since is not None:
-                        question = self.transcripts.claude_question(self.tmux("capture-pane", "-p", "-J", "-t", pane["id"]))
+                        question = self.current_claude_question(pane, native)
                         if question:
-                            messages = [*messages, question]
+                            messages = [row for row in messages if row.get("id") != CURRENT_QUESTION]
+                            messages.append(question)
                     if messages:
                         pane["messages"] = [
                             {**message, **assignments[bisect_right(assignment_times, message["at"])]}
@@ -966,6 +969,12 @@ class Mercury:
                 "original": str(folder / baseline_name),
                 "modified": str(folder / f"Deleted{suffix}" if deleted else review.root / selected)}
 
+    def current_claude_question(self, pane, native):
+        for row in reversed(native):
+            if row.get("id") == CURRENT_QUESTION:
+                return {**row, "text": QUESTION_HINT + "\n\n" + row["text"]}
+        return self.transcripts.claude_question(self.tmux("capture-pane", "-p", "-J", "-t", pane["id"]))
+
     def voice_state(self, session, pane):
         """Require the agent's empty input line at the live cursor. Reject drafts and terminal menus."""
         report_wrapped_agents([pane])
@@ -1052,6 +1061,14 @@ class Mercury:
                     wheel = f"\x1b[<{code};{x};{y}M".encode("ascii")
                     self.tmux("send-keys", "-H", "-t", pane_id, *(f"{byte:02x}" for byte in wheel * steps))
                 elif text is not None:
+                    # A Conversation submit pastes and presses Enter, which can
+                    # accidentally answer a chooser. Manual terminal keys stay available.
+                    if enter and pane["role"] == "claude-code":
+                        collab = self.environment(session["target"], "MERCURY_COLLAB")
+                        since = self.live_transcript_since(session, collab)
+                        native, _ = self.live_claude(session, pane, collab, since, messages=True)
+                        if self.current_claude_question(pane, native):
+                            raise RelayError(409, "Claude is asking a question. Answer or cancel it in Terminal first.")
                     # Pass literal input over stdin so tmux's command parser never sees it.
                     buffer = "mercury-remote-" + uuid.uuid4().hex
                     self.tmux("load-buffer", "-b", buffer, "-", payload=text)

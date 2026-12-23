@@ -8,7 +8,9 @@ See the [0.3.16 code review](REVIEW.md) for reviewed areas, fixes, validation, a
 
 Web addresses in conversation and terminal output are clickable and open in the device’s default browser. HTTP/HTTPS links preserve terminal colors and remain selectable and copyable. Opening a link does not send input to an agent or replace the Mercury workspace.
 
-Conversation mode includes Claude's human corrections delivered mid-turn. An active Claude question chooser appears as a temporary **Waiting for your answer** entry; switch to Terminal to select or submit its answer. The entry disappears when the chooser closes. Completed replies are read from the native transcript; terminal activity summaries, thinking, and tool output are intentionally omitted.
+Conversation mode shows Claude's replies, your messages and peer handoffs. It hides internal skill instructions and unattributed Claude input. Claude's structured questions and option labels stay in the history when recorded. A question available only from the terminal screen appears temporarily.
+
+When you see **Waiting for your answer**, switch to **Terminal** to answer or cancel the chooser. While the relay detects a pending chooser it rejects new chat submissions before pasting or pressing Enter. The app keeps your draft. Once the chooser closes, you can send the draft from Conversation. The relay reads free-text answers only from the matching question record. It omits default option echoes, skill instructions and tool output.
 
 The relay also supports Codex terminals connected to a shared app server. When the terminal holds no rollout file, it checks Codex's read-only session index and requires a unique substantial public reply visible in that pane to identify the conversation. It never selects a conversation merely because it is the newest one in the project. Missing or ambiguous matches remain unavailable. Public assistant replies are read directly from that rollout, excluding reasoning and tool activity. This relay update works with the existing 0.3.16 app.
 

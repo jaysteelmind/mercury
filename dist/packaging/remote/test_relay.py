@@ -809,6 +809,104 @@ class RelayTest(unittest.TestCase):
         self.assertEqual([message["text"] for message in snapshot()], ["Real answer", "Real answer", "Another answer"])
         self.assertEqual(snapshot()[0]["id"], "audit-reply")
 
+    def test_claude_questions_and_skill_context_in_conversation(self):
+        target = "mercury-alpha"
+        session = next(s["id"] for s in self.request("sessions")["sessions"] if s["name"] == target)
+        native = "12345678-1234-4123-8123-123456789abc"
+        config = self.root / "claude-config"
+        folder = config / "projects" / "alpha"
+        folder.mkdir(parents=True)
+        self.tmux("set-environment", "-t", target, "CLAUDE_CONFIG_DIR", str(config))
+        launch = "l-test-2026"
+        (self.collab / "state/conversations.tsv").write_text(
+            f"{native}\tclaude-code\t{target}\t{self.collab}\t{launch}\t2026-12-01T00:00:00Z\n")
+        log = folder / (native + ".jsonl")
+        now = datetime.now(timezone.utc)
+        stamp = now.isoformat()
+        questions = {"questions": [
+            {"question": "Where?", "options": [{"label": "Local", "description": "Hidden context"}]},
+            {"question": "Continue?", "options": [{"label": "Yes"}, {"label": "No"}]},
+        ]}
+        ask = {"type": "tool_use", "id": "tool-1", "name": "AskUserQuestion", "input": questions}
+        item = {"type": "assistant", "sessionId": native, "uuid": "ask", "timestamp": stamp,
+                "message": {"content": [ask]}}
+        log.write_text(json.dumps(item) + "\n")
+        events = self.audit / "events" / now.strftime("%Y/%m/%Y-%m-%d.ndjson")
+        events.parent.mkdir(parents=True)
+        common = {"home": str(self.root), "project_id": target, "launch_id": launch, "ts": stamp,
+                  "source": {"kind": "claude-jsonl"}, "kind": "tool-call"}
+        audit = [
+            {**common, "event_id": "call", "labels": {"tool": "AskUserQuestion"},
+             "content": {"inline": json.dumps(questions)}},
+            {**common, "event_id": "internal", "kind": "agent-input",
+             "content": {"inline": json.dumps({"type": "text", "text": "Base directory for this skill: hidden"})}},
+            {**common, "event_id": "other", "labels": {"tool": "Skill"}, "content": {"inline": "Hidden skill"}},
+            {**common, "event_id": "broken", "labels": {"tool": "AskUserQuestion"}, "content": {"inline": "{"}},
+        ]
+        events.write_text("".join(json.dumps(event) + "\n" for event in audit))
+
+        def messages():
+            return self.request("snapshot", session=session, reflow="agents")["panes"][0]["messages"]
+
+        question, = messages()
+        self.assertEqual(question["id"], "claude-current-question")
+        self.assertIn("switch to Terminal", question["text"])
+        body = "Where?\n- Local\n\nContinue?\n- Yes\n- No"
+        self.assertIn(body, question["text"])
+        self.assertNotIn("Hidden context", question["text"])
+        before = self.tmux("capture-pane", "-p", "-t", self.first)
+        chat = {"text": "Unrelated request", "paste": True, "enter": True}
+        with self.assertRaises(HTTPError) as blocked:
+            self.request("input", session=session, pane=self.first, input=chat)
+        self.assertEqual(blocked.exception.code, 409)
+        self.assertIn(b"Terminal", blocked.exception.read())
+        self.assertEqual(before, self.tmux("capture-pane", "-p", "-t", self.first))
+        result = {**item, "type": "user", "uuid": "answer",
+                  "message": {"content": [{"type": "tool_result", "tool_use_id": "tool-1", "content": "Hidden"}]},
+                  "toolUseResult": {"answers": {"Where?": "My answer", "Continue?": "Yes", "Other": "Hidden"}}}
+        skill = {**item, "type": "user", "uuid": "skill", "isMeta": True, "message": {"content": "Hidden skill"}}
+        with log.open("a") as handle:
+            handle.write(json.dumps(result) + "\n" + json.dumps(skill) + "\n")
+        self.assertEqual([row["text"] for row in messages()], [body, "My answer"])
+        self.request("input", session=session, pane=self.first, input=chat)
+        self.assertIn(chat["text"], [row["text"] for row in messages()])
+        log.write_text("")
+        self.assertEqual([row["text"] for row in messages()], [body, chat["text"]])
+
+    def test_claude_question_boundaries_and_prompt_matching(self):
+        import io
+        from transcript import Transcript, question_fields
+        for invalid in (None, {}, {"questions": 1}, {"questions": [[], {"question": " "}]}):
+            self.assertEqual(question_fields(invalid), {})
+        stamp = datetime.now(timezone.utc)
+        ask = {"type": "tool_use", "id": "ask", "name": "AskUserQuestion",
+               "input": {"questions": [{"question": "Which?"}]}}
+        row = {"type": "assistant", "sessionId": "bound", "uuid": "call", "timestamp": stamp.isoformat(),
+               "message": {"content": [ask]}}
+        answer = {"type": "tool_result", "tool_use_id": "ask", "content": "Private tool output"}
+        later = datetime.fromtimestamp(stamp.timestamp() + 600, timezone.utc)
+        result = {**row, "uuid": "answer", "type": "user", "timestamp": later.isoformat(),
+                  "message": {"content": [answer]}, "toolUseResult": {"answers": {"Which?": "My answer"}}}
+
+        def read(*records):
+            data = io.BytesIO("".join(json.dumps(record) + "\n" for record in records).encode())
+            return Transcript.claude_messages(data, "bound", 0, set())
+
+        for key in ["isSidechain", "isMeta"]:
+            self.assertEqual(read({**row, key: True}, result), [])
+        for rejected in [{**answer, "is_error": True}, {**answer, "tool_use_id": "other"}]:
+            actual = read(row, {**result, "message": {"content": [rejected]}})
+            self.assertEqual([item["text"] for item in actual], ["Which?"])
+        tr = Transcript(self.audit)
+        tr.remember_prompt("s", "%1", "My answer", stamp.timestamp() + 1)
+        merged = tr.with_sent_prompts(read(row, result), "s", "%1")
+        self.assertEqual([item["text"] for item in merged], ["Which?", "My answer"])
+        self.assertTrue(merged[1]["id"].startswith("remote-"))
+        native = {"direction": "prompt", "at": 1, "text": "What’s next?"}
+        echo = {**native, "text": native["text"].encode().decode("latin-1")}
+        self.assertEqual(tr.with_native_messages([echo], [native]), [native])
+        self.assertEqual(len(tr.with_native_messages([{**echo, "at": 2}], [native])), 2)
+
     def test_claude_mid_turn_prompts_and_pending_question(self):
         import io
         from transcript import Transcript
