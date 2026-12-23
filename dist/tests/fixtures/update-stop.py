@@ -103,6 +103,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-stop-') as tmp:
         for tool in ['mercury-update','mercury-update-session','mercury-package','mercury-install-state.sh','mercury-resolve.sh','mercury-workspace.sh']:
             shutil.copy2(src/'bin'/tool,fixture/'bin'/tool)
         shutil.copy2(src/'install.sh',fixture/'install.sh')
+        shutil.copy2(src/'packaging/project-record.pl',fixture/'packaging/project-record.pl')
         shutil.copy2(co,fixture/'bin/mercury-live')
         launcher=fixture/'bin/mercury'
         launcher.write_text('''#!/usr/bin/env bash

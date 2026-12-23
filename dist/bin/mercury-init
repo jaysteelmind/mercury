@@ -322,6 +322,7 @@ build_managed_scaffold() {
   copy_file "$SOURCE_ROOT/packaging/team-model.pl" "$target/packaging/team-model.pl" || return 1
   # 2026-09-22 — protocol_version: 1: new/copied homes need the dashboard collector too.
   copy_file "$SOURCE_ROOT/packaging/panel-state.pl" "$target/packaging/panel-state.pl" || return 1
+  copy_file "$SOURCE_ROOT/packaging/live-reload.pl" "$target/packaging/live-reload.pl" || return 1
   # 2026-12-09 — protocol_version: 1: the dashboard and future agentchange read the agent-kind registry.
   copy_file "$SOURCE_ROOT/packaging/agent-kinds.pl" "$target/packaging/agent-kinds.pl" || return 1
   # 2026-12-09 — protocol_version: 1: team.pl loads the roster model (agentchange S2a).

@@ -59,7 +59,7 @@ while True:time.sleep(600)
   return str(p)
  try:
   p=run('init',str(home));check('initialize disposable home',p.returncode==0,p.stderr)
-  for dep in ('restart-change.pl','agent-change-cli.pl','manifest.tsv','installed-command-contract.md'):
+  for dep in ('live-reload.pl','restart-change.pl','agent-change-cli.pl','manifest.tsv','installed-command-contract.md'):
    check('new source home preserves '+dep,(home/'packaging'/dep).is_file() and
          (home/'packaging'/dep).read_bytes()==(src/'packaging'/dep).read_bytes())
   helper=home/'packaging/panel-state.pl'

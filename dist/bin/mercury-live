@@ -2468,6 +2468,7 @@ watch_agent_queue() {
   local agent="$1" blocked_since=0 now target reason kind
   while true; do
     sleep "$POLL_SECONDS"
+    reload_boundary
     kind=''; participant_kind_into kind "$agent" || true
     if [ "$kind" = claude ]; then cleanup_claude_wake; fi
     flush_agent_queue "$agent"
@@ -2986,6 +2987,7 @@ watch_presence_triggers() {
   printf '%s\n' "$last" > "$state_file"
   while true; do
     sleep "$POLL_SECONDS"
+    reload_boundary
     flush_presence_pending_triggers
     current="$(line_count "$pane_log")"
     if [ "$current" -lt "$last" ]; then
@@ -3171,6 +3173,7 @@ watch_log_shard() {
   fi
   while true; do
     sleep "$POLL_SECONDS"
+    reload_boundary
     current="$(line_count "$file")"
     if [ "$current" -lt "$last" ]; then
       last="$current"
@@ -3298,6 +3301,7 @@ poll_team_state() {
 watch_team_state() {
   local roster_rc
   while true; do
+    reload_boundary
     roster_rc=0; roster_refresh || roster_rc=$?
     [ "$roster_rc" -ne 2 ] || roster_input_failure
     poll_team_state || true
@@ -3325,6 +3329,7 @@ watch_handoff() {
   print_handoff_summary "$snapshot"
   while true; do
     sleep "$POLL_SECONDS"
+    reload_boundary
     # RESILIENCE: no single iteration's failure may kill this loop. If watch_handoff dies, ALL future
     # agent handoffs are silently lost while the other loops keep running (observed 2026-06-16: loop
     # died, last-handoff froze, codex never received its needs-validation baton). Guard every step.
@@ -3427,6 +3432,7 @@ RECON_EOF
 watch_baton_reconcile() {
   while true; do
     sleep "$BATON_RECONCILE_SECONDS"
+    reload_boundary
     baton_reconcile_tick
   done
 }
@@ -4200,6 +4206,7 @@ plan_ctl_advance() {
 watch_phase_walker() {
   while true; do
     sleep "$PHASE_WALKER_SECONDS"
+    reload_boundary
     phase_walker_tick \
       || printf '%s [mercury-live] phase_walker_tick nonzero; loop continues\n' "$(date '+%H:%M:%S')"
   done
@@ -4221,13 +4228,108 @@ SUP_LABELS=(); SUP_CMDS=(); SUP_PREDS=(); SUP_PIDS=(); SUP_RESTARTS=()
 # One responder per Mercury home answers discovery queries until this coordinator ($$) exits.
 run_discovery_responder() { exec "$LIVE_SELF_DIR/mercury-transfer" __respond "$$"; }
 
+# Private to one supervisor and its forked workers. Preparing this barrier
+# before spawning workers is opt-in. No project file or environment variable
+# can request a pause. Only the supervisor may pause and resume.
+RELOAD_DIR=''
+reload_prepare() {
+  [ -z "$RELOAD_DIR" ] || return 1
+  RELOAD_DIR="$(mktemp -d /tmp/mercury-drain.XXXXXXXX)" || return 1
+}
+
+# Each worker parks between complete iterations, outside delivery locks.
+# Re-check its acknowledgement for back-to-back pause attempts.
+reload_boundary() {
+  [ -n "$RELOAD_DIR" ] || return 0
+  # A lost coordinator must not leave its input loops operating alone.
+  kill -0 "$$" 2>/dev/null || exit 1
+  local hold="$RELOAD_DIR/hold"
+  while [ -d "$hold" ]; do
+    [ ! -d "$RELOAD_DIR/switch/commit" ] || exit 0
+    [ -d "$hold/$reload_slot" ] || mkdir "$hold/$reload_slot" 2>/dev/null || true
+    kill -0 "$$" 2>/dev/null || exit 1
+    sleep .05 || true
+  done
+}
+
+reload_resume() {
+  [ -n "$RELOAD_DIR" ] || return 1
+  [ -d "$RELOAD_DIR/hold" ] || return 0
+  # Retire all acknowledgements atomically before another attempt.
+  mv "$RELOAD_DIR/hold" "$RELOAD_DIR/retired" || return 1
+  rmdir "$RELOAD_DIR"/retired/* 2>/dev/null || true
+  rmdir "$RELOAD_DIR/retired"
+}
+
+reload_cleanup() {
+  [ -n "$RELOAD_DIR" ] || return 0
+  reload_resume || return 1
+  rmdir "$RELOAD_DIR" || return 1
+  RELOAD_DIR=''
+}
+
+# Called synchronously by the supervisor, which cannot restart workers
+# while collecting acknowledgements. A dead worker is never a vote.
+reload_pause() {
+  local rounds="$1" i ready
+  local -a slots=()
+  [ -n "$RELOAD_DIR" ] && [ ! -e "$RELOAD_DIR/retired" ] || return 1
+  shutdown_active && return 1
+  for i in "${!SUP_LABELS[@]}"; do
+    case "${SUP_LABELS[$i]}" in
+      handoff|team|queue-*|log-*|baton-reconcile|phase-walker|presence-trigger)
+        # A restart predicate may turn false while a worker still runs.
+        if sup_enabled "$i" || sup_running "${SUP_PIDS[$i]}"; then slots+=("$i"); fi ;;
+      discovery|audit-collector|forensics|input-indicator) ;; # no agent input
+      *) return 1 ;;
+    esac
+  done
+  [ "${#slots[@]}" -gt 0 ] || return 1
+  mkdir "$RELOAD_DIR/hold" || return 1
+  while [ "$rounds" -gt 0 ]; do
+    ready=1
+    for i in "${slots[@]}"; do
+      [ -d "$RELOAD_DIR/hold/$i" ] || { ready=0; break; }
+    done
+    if [ "$ready" = 1 ]; then
+      for i in "${slots[@]}"; do
+        sup_running "${SUP_PIDS[$i]}" || break 2
+      done
+      shutdown_active && break
+      return 0
+    fi
+    sleep .05 || break
+    rounds=$((rounds-1))
+  done
+  reload_resume || return 2
+  return 1
+}
+
 sup_register() {  # label, run-command, enabled-predicate (empty = always enabled)
   SUP_LABELS+=("$1"); SUP_CMDS+=("$2"); SUP_PREDS+=("$3"); SUP_PIDS+=(""); SUP_RESTARTS+=("0")
 }
 
+# Fork every replacement worker before committing. No startup hook, pane
+# input, audit collector or discovery process runs before the commit point.
+standby_worker() {
+  local gate="$1" cmd="$2"
+  mkdir "$RELOAD_DIR/waiting-$reload_slot"
+  while [ ! -d "$gate/commit" ]; do
+    [ ! -d "$gate/abort" ] && kill -0 "$$" 2>/dev/null || exit 1
+    sleep .05
+  done
+  kill -0 "$$" 2>/dev/null || exit 1
+  eval "$cmd"
+}
+
 sup_spawn() {  # index -> launch the loop in background, record its pid
   local i="$1"
-  eval "${SUP_CMDS[$i]} &"
+  local reload_slot="$i"
+  if [ -n "${standby:-}" ]; then
+    standby_worker "$standby" "${SUP_CMDS[$i]}" &
+  else
+    eval "${SUP_CMDS[$i]} &"
+  fi
   SUP_PIDS[$i]=$!
 }
 
@@ -4265,6 +4367,39 @@ sup_force_kill() {
   wait "$pid" 2>/dev/null || true
 }
 
+# This coordinator owns dispatch until the host publishes commit. Never run
+# supervisor restart logic while parked. An aborted switch restores the
+# same workers and keeps their current cursors.
+reload_manage() {
+  local gate="$RELOAD_DIR/switch" p
+  if [ -d "$gate/abort" ]; then
+    rmdir "$gate"/* "$gate" 2>/dev/null || true
+    return 0
+  fi
+  [ -d "$gate/request" ] && [ ! -d "$gate/refused" ] || return 0
+  if ! reload_pause 440; then
+    mkdir "$gate/refused" || true
+    return 0
+  fi
+  mkdir "$gate/paused" || { reload_resume; return; }
+  while [ ! -d "$gate/commit" ] && [ ! -d "$gate/abort" ] && kill -0 "$PPID" 2>/dev/null; do
+    sleep .05 || true
+  done
+  if [ -d "$gate/commit" ]; then
+    # Only the successor owns the pid file and the launch from here.
+    trap - EXIT TERM INT
+    for p in "${SUP_PIDS[@]}"; do
+      [ -z "$p" ] || kill "$p" 2>/dev/null || true
+    done
+    if [ -n "${tail_pid:-}" ]; then kill "$tail_pid" 2>/dev/null || true; fi
+    # The successor already owns the audit registration.
+    exit 0
+  fi
+  audit_register register
+  reload_resume
+  rmdir "$gate"/* "$gate" 2>/dev/null || true
+}
+
 # The supervisor itself must be crash-proof: every per-iteration call is guarded.
 run_supervisor() {
   local i pid handoff_idx=-1 stall_since=0 live_fp last_fp now
@@ -4275,6 +4410,7 @@ run_supervisor() {
     sleep "$SUPERVISOR_INTERVAL" 2>/dev/null || true
     # 2026-10-14 — protocol_version: 1: exit intent also stops restarts.
     shutdown_active && continue
+    if [ -n "$RELOAD_DIR" ] && [ -d "$RELOAD_DIR/switch" ]; then reload_manage; fi
     # (1) DEATH check: restart any loop whose process is gone/zombie.
     for i in "${!SUP_LABELS[@]}"; do
       pid="${SUP_PIDS[$i]}"
@@ -4330,7 +4466,9 @@ run_supervisor() {
 # with `|| true`, so a broken/missing/slow module can only make this loop no-op — it can never stall,
 # slow, or crash the coordinator. Registered only when the switch is on AND the module binary exists.
 run_forensics_module() {
-  MERCURY_LIVE_DIR="$LIVE_DIR" MERCURY_FORENSICS="$MERCURY_FORENSICS" "$FORENSICS_BIN" run >/dev/null 2>&1 || true
+  # Keep the supervised PID attached to the recorder across reload.
+  [ "$MERCURY_FORENSICS" = 1 ] && [ -x "$FORENSICS_BIN" ] && [ ! -x "$AUDIT_BIN" ] || return 0
+  exec env MERCURY_LIVE_DIR="$LIVE_DIR" MERCURY_FORENSICS="$MERCURY_FORENSICS" "$FORENSICS_BIN" run >/dev/null 2>&1 || true
 }
 
 # 2026-10-04 — protocol_version: 1: the audit collector (phase 1c-ii-a). One bounded pass every
@@ -4394,6 +4532,11 @@ register_participant_watchers() {
 }
 
 run_feed() {
+  local standby="${1:-}"
+  if [ -n "$standby" ]; then
+    ROSTER_ONESHOT_TEXT="$(roster_source_text)" || exit 1
+    printf '%s\n' "$ROSTER_ONESHOT_TEXT" > "$RELOAD_DIR/roster"
+  else
   claim_single_instance
   if ! roster_start_fresh; then release_single_instance; exit 1; fi
   # Forensic session id (slice 3): mint once, export so supervised loops + inline emits share it.
@@ -4408,6 +4551,7 @@ run_feed() {
   trap 'release_single_instance' EXIT
   trap 'release_single_instance; exit 0' INT TERM
   setup_pipes
+  fi
   local pane_log="$LIVE_DIR/panes.log"
   printf 'Mercury live feed\n'
   printf '  pane output: %s\n' "$pane_log"
@@ -4436,7 +4580,7 @@ run_feed() {
   printf '  enable raw pane text display with MERCURY_DISPLAY_PANES=1\n'
   printf '  disable compact wake files with MERCURY_COMPACT_PROMPTS=0\n\n'
   local tail_pid=""
-  if display_panes_enabled; then
+  if [ -z "$standby" ] && display_panes_enabled; then
     tail -n 0 -F "$pane_log" | perl -pe 's/\e\[[0-9;?]*[ -\/]*[@-~]//g; s/\e\][^\a]*?(\a|\e\\)//g; s/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]//g' &
     tail_pid=$!
   else
@@ -4458,10 +4602,36 @@ run_feed() {
   sup_register audit-collector   "run_audit_collector"           'audit_collector_enabled'
   # 2026-09-28 — protocol_version: 1: answer same-network Mercury discovery while this session runs.
   sup_register discovery         "run_discovery_responder"       '[ "${MERCURY_DISCOVERY:-on}" != off ]'
+  if [ -n "$standby" ]; then
+    mkdir "$RELOAD_DIR/ready"
+    while [ ! -d "$standby/verify" ]; do
+      [ ! -d "$standby/abort" ] && kill -0 "$PPID" 2>/dev/null || exit 1
+      sleep .05
+    done
+    [ "$(cat "$(instance_pid_file)")" = "$$" ] || exit 1
+    [ "$(roster_source_text)" = "$ROSTER_ONESHOT_TEXT" ] || exit 1
+    mkdir "$RELOAD_DIR/verified"
+    while [ ! -d "$standby/go" ]; do
+      [ ! -d "$standby/abort" ] && kill -0 "$PPID" 2>/dev/null || exit 1
+      sleep .05
+    done
+    [ "$(cat "$(instance_pid_file)")" = "$$" ] || exit 1
+    ROSTER_ONESHOT_TEXT=''
+    audit_register register
+  fi
   local i
   for i in "${!SUP_LABELS[@]}"; do sup_spawn "$i"; done
 
   cleanup_run_feed() {
+    if [ -n "${standby:-}" ] && [ ! -d "$standby/commit" ]; then
+      local waiting
+      for waiting in "${SUP_PIDS[@]}"; do
+        [ -n "$waiting" ] || continue
+        kill -CONT "$waiting" 2>/dev/null || true
+        kill -TERM "$waiting" 2>/dev/null || true
+      done
+      return 0
+    fi
     if [ -z "${AUDIT_LAUNCH_STOPPED:-}" ]; then   # the EXIT trap may run this a second time after INT/TERM
       AUDIT_LAUNCH_STOPPED=1
       audit_seat_resumes stop
@@ -4486,6 +4656,23 @@ run_feed() {
   }
   trap cleanup_run_feed EXIT
   trap shutdown_run_feed INT TERM
+  if [ -n "$standby" ]; then
+    for i in "${!SUP_LABELS[@]}"; do
+      while [ ! -d "$RELOAD_DIR/waiting-$i" ]; do
+        sup_running "${SUP_PIDS[$i]}" || exit 1
+        sleep .02
+      done
+    done
+    printf '%s\n' "${SUP_PIDS[@]}" > "$RELOAD_DIR/workers"
+  fi
+  if [ -n "$RELOAD_DIR" ]; then mkdir "$RELOAD_DIR/running"; fi
+  if [ -n "$standby" ]; then
+    while [ ! -d "$standby/commit" ]; do
+      [ ! -d "$standby/abort" ] && kill -0 "$PPID" 2>/dev/null || exit 1
+      sleep .05
+    done
+    standby=''
+  fi
   # run_supervisor replaces the old `wait`: it keeps the coordinator alive AND restarts any dead loop.
   run_supervisor
 }
@@ -4554,7 +4741,20 @@ status() {
 }
 
 case "${1:-run}" in
-  run) run_feed ;;
+  run)
+    if [ "${2:-}" = managed ]; then
+      [[ "$3" =~ ^/tmp/mercury-live-[a-zA-Z0-9_]+/[0-9]+$ ]] && [ -O "$3" ] &&
+        [ -S "$(dirname "$3")/control" ] || exit 1
+      RELOAD_DIR="$3"
+      run_feed "$4"
+    elif [ -n "${TMUX_PANE:-}" ] && [ -n "${MERCURY_LAUNCH_ID:-}" ] &&
+         [ -n "${MERCURY_PROJECT_ID:-}" ] && [ -n "${MERCURY_LEFT_PANE:-}" ] && [ -n "${MERCURY_RIGHT_PANE:-}" ] &&
+         [ -f "$LIVE_SELF_DIR/../.mercury-install-root" ] && [ -f "$LIVE_SELF_DIR/../packaging/live-reload.pl" ] &&
+         ! display_panes_enabled; then
+      exec perl "$LIVE_SELF_DIR/../packaging/live-reload.pl" host
+    else
+      run_feed
+    fi ;;
   setup) setup_pipes ;;
   status) status ;;
   shutdown-drain) shift; shutdown_drain "$@" ;;

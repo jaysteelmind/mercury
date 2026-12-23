@@ -54,6 +54,86 @@ run_live() { # COLLAB_NAME SCRIPT [ENV=VAL ...]
     ' _ "$FUNCS" "$script" 2>&1
 }
 
+mkcollab drain
+# Reload preparation runs only in this disposable supervisor. Real queue
+# and reconciliation loops must reach a boundary before the supervisor wins.
+out="$(run_live drain '
+  set -e
+  type reload_pause >/dev/null
+  reload_prepare
+  POLL_SECONDS=.03; BATON_RECONCILE_SECONDS=.03
+  trap "kill \$(jobs -p) 2>/dev/null || true; wait; reload_cleanup" EXIT
+  shutdown_active() { [ -e "$LIVE_DIR/stopping" ]; }
+  participant_kind_into() { kind=codex; }
+  flush_agent_queue() {
+    if [ -e "$LIVE_DIR/item" ]; then
+      touch "$LIVE_DIR/started"
+      while [ ! -e "$LIVE_DIR/finish" ]; do sleep .02; done
+      echo delivered >> "$LIVE_DIR/result"
+      rm "$LIVE_DIR/item"
+    fi
+  }
+  baton_reconcile_tick() { echo tick >> "$LIVE_DIR/ticks"; }
+  sup_register queue-test "watch_agent_queue test" ""
+  sup_register baton-reconcile watch_baton_reconcile ""
+  HANDOFF_STABLE_SECONDS=.02
+  print_handoff_summary() { :; }
+  dispatch_baton() { echo "$2" >> "$LIVE_DIR/dispatched"; }
+  echo "task_id: initial" > "$COLLAB/HANDOFF.md"
+  sup_register handoff watch_handoff ""
+  touch "$LIVE_DIR/item"
+  sup_spawn 0; sup_spawn 1; sup_spawn 2
+  for n in {1..100}; do [ ! -e "$LIVE_DIR/started" ] || break; sleep .02; done
+  test -e "$LIVE_DIR/started"
+  if reload_pause 4; then exit 1; fi
+  test ! -f "$LIVE_DIR/result"
+  echo busy-refused
+  before=$(wc -l < "$LIVE_DIR/ticks")
+  sleep .25; test "$(wc -l < "$LIVE_DIR/ticks")" -gt "$before"
+  echo timeout-resumed
+  touch "$LIVE_DIR/finish"
+  reload_pause 50
+  test "$(cat "$LIVE_DIR/result")" = delivered
+  echo delivery-complete
+  touch "$LIVE_DIR/item"
+  echo "task_id: changed" > "$COLLAB/HANDOFF.md"
+  test ! -e "$LIVE_DIR/dispatched"
+  before=$(wc -l < "$LIVE_DIR/ticks")
+  sleep .25; test "$(wc -l < "$LIVE_DIR/ticks")" -eq "$before"
+  test -e "$LIVE_DIR/item"
+  test ! -e "$LIVE_DIR/dispatched"
+  echo all-paused
+  # Model a new handoff watcher inheriting the same durable cursor.
+  kill "${SUP_PIDS[2]}"; wait "${SUP_PIDS[2]}" || true
+  reload_resume
+  sup_spawn 2
+  for n in {1..100}; do [ -e "$LIVE_DIR/item" ] || break; sleep .02; done
+  test "$(wc -l < "$LIVE_DIR/result")" -eq 2
+  echo resumed-once
+  for n in {1..150}; do [ ! -s "$LIVE_DIR/dispatched" ] || break; sleep .02; done
+  reload_pause 50
+  test "$(cat "$LIVE_DIR/dispatched")" = "$(current_fingerprint)"
+  echo handoff-once
+  reload_resume
+  reload_pause 50; reload_resume
+  touch "$LIVE_DIR/stopping"
+  if reload_pause 4; then exit 1; fi
+  rm "$LIVE_DIR/stopping"
+  kill "${SUP_PIDS[2]}"; wait "${SUP_PIDS[2]}" || true
+  if reload_pause 4; then exit 1; fi
+  echo shutdown-and-death-refused
+  # A disabled restart predicate is no proof that a worker has exited.
+  SUP_PREDS[2]=false
+  SUP_PIDS[2]=""
+  sup_register presence-trigger "sleep 10" false
+  sup_spawn 3
+  if reload_pause 4; then exit 1; fi
+  echo unparked-refused
+')"
+for check in busy-refused timeout-resumed delivery-complete all-paused resumed-once handoff-once shutdown-and-death-refused unparked-refused; do
+  has "$out" "$check" && ok "reload-$check" || no "reload-$check" "$out"
+done
+
 # ---- L1: implicit roster (no team.json) is today's pair ----
 mkcollab plain
 out="$(run_live plain '
@@ -171,3 +251,5 @@ printf '\nroster-live: %s passed, %s failed\n' "$pass" "$fail"
 # R1 (codex s2b review): the same contract through the REAL roster reader in a disposable home.
 python3 "$ROOT/tests/fixtures/roster-live-real.py" "$ROOT" || fail=$((fail+1))
 [ "$fail" -eq 0 ]
+[ "$fail" -eq 0 ] || exit 1
+python3 "$ROOT/tests/fixtures/live-reload.py" "$ROOT"

@@ -1483,13 +1483,31 @@ that line with Up or Down. Press Right for **Update Mercury** and check the
 target version. Press **Y** to confirm or **Esc** to cancel. Left from the
 initial choice still offers **Exit MERCURY**.
 
-The updater runs in the background with `--activate-now`. It verifies the
-release and installs it for new sessions. Existing sessions and agents stay
-on their original version until they close. The footer shows both versions
-after installation. To use the new code in this project, reopen the project
-after its normal shutdown. Standalone `mercury update` keeps its usual
-shutdown behavior. From a terminal, use `mercury update --activate-now` to
-leave sessions open.
+The dashboard runs the updater in the background with `--activate-now`.
+After verification and installation, the initiating dashboard asks its
+live coordinator to reload. Each agent keeps its process, terminal, work
+and launch environment. The original application directory stays in use
+for those agents. Other sessions continue on their running versions.
+
+A compatible session shows **Reloading** while the supervisor checks the
+new release. The supervisor starts the replacement coordinator without
+enabling input and waits for current deliveries to finish. The replacement
+starts its workers with dispatch disabled. During a two-second startup
+check, the original workers stay paused. A startup failure restores the
+previous coordinator and its session records. After checking the workers,
+session binding and roster, Mercury enables the new coordinator. The dashboard then restarts and shows the running version.
+An agent that is working does not need to finish its task for this switch.
+
+If the coordinator crashes after takeover, the live pane warns that
+automatic handoffs have stopped. Save your work and reopen the project.
+
+If a session lacks reload support, the protocol changes, or the workers
+cannot pause safely, the installed version remains available to new sessions.
+Reopen this project after normal shutdown to use it. Older versions such
+as v6.5 need one normal session restart to gain reload support. Raw pane
+display mode also requires a restart. Standalone `mercury update` keeps
+its usual shutdown behavior. Terminal `mercury update --activate-now`
+keeps sessions open and does not request a dashboard reload.
 
 The control checks the advertised commit and release again. Stale or changed
 offers require a refresh. A separate pending release requires a terminal
