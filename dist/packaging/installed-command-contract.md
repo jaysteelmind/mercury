@@ -1475,11 +1475,26 @@ cover busy-to-save for either lead, recovery for unavailable or blocked models, 
 no session termination, cancellation, expired APIs, worker recovery, unsafe storage and damaged records.
 Real-model failures, macOS and physical storage failure still need platform trials.
 
-Dashboard release status — codex, 2026-09-23, protocol_version: 1:
-The footer (line 8 in the ordinary full layout) pairs its pinned running release with lowercase ok or
-update now. Unknown/checking are neutral; stale collector observations or expired/mismatched check
-metadata cannot stay green. Compact panes shorten branding before hiding status; tiny panes retain
-the version. Existing footer Left/Right/y Exit MERCURY behaviour is unchanged; status is observational.
+### Update from the dashboard
+
+The last line (normally line 10) shows the version running in this session.
+When **Update available** appears on an active consumer installation, select
+that line with Up or Down. Press Right for **Update Mercury** and check the
+target version. Press **Y** to confirm or **Esc** to cancel. Left from the
+initial choice still offers **Exit MERCURY**.
+
+The updater runs in the background with `--activate-now`. It verifies the
+release and installs it for new sessions. Existing sessions and agents stay
+on their original version until they close. The footer shows both versions
+after installation. To use the new code in this project, reopen the project
+after its normal shutdown. Standalone `mercury update` keeps its usual
+shutdown behavior. From a terminal, use `mercury update --activate-now` to
+leave sessions open.
+
+The control checks the advertised commit and release again. Stale or changed
+offers require a refresh. A separate pending release requires a terminal
+decision. Failed updates leave details in the installation's update-run
+directory. Source builds and inactive versions do not offer this action.
 
 The collector reads its physical application marker and that marker's install-root update.conf,
 independently of the current symlink target, inherited MERCURY_* overrides and selected project repo.
@@ -1488,11 +1503,13 @@ a consumer channel may use the recorded distribution checkout's origin. An unins
 not claim a release status. Unsafe/missing/invalid files and channels fail to unknown.
 
 A three-second, noninteractive Git ls-remote probe reads the configured branch/tag and version tags.
-A branch must have one unambiguous release tag at its head; a pinned version tag selects that release.
+A pinned version tag selects its release. For an untagged head, the collector recognizes the
+installed commit or reads PROVENANCE.txt at that commit from local Git or public GitHub via curl.
+Conflicting tags and unrecognized metadata yield unknown.
 Unrelated higher tags do not win. Date-based releases precede the decimal series, decimal components
 compare numerically, and an older channel never recommends a downgrade. This is advertised version
 status; normal update artifact/inventory verification still applies when the Operator runs the updater.
-No fetch, update-cache write, configuration change, project mutation or installation is performed.
+Observation alone performs no Git fetch, cache write, project change or installation.
 Collector memory caches the result for 300 seconds, invalidated when marker/config content changes.
 Network errors replace the result with unknown. Rendering and navigation stay independent of probes.
 

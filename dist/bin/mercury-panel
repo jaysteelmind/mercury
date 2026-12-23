@@ -133,11 +133,16 @@ sub cloud_local_only {
  return -e $marker || -l $marker;
 }
 # 2026-09-23 — protocol_version: 1: release status stays bound to the running snapshot.
+my ($update_pid,$updating,$activated)=(0,'','');
 sub update_label {
+ return ("Updating $updating",'amber') if $update_pid;
+ return ("$activated for new sessions",'green') if $activated;
  my($s,$stale)=@_;return ('','muted') unless $version =~ /^v[0-9]+(?:\.[0-9]+){1,3}$/;
  return ('checking','muted') unless keys %$s;
  my $u=$s->{mercury_update}||{};my $at=$u->{checked_at}//0;my $label=$u->{label}//'';
  return ('unknown','muted') if $stale || ($u->{current}//'') ne $version || $at !~ /^\d+$/ || time()-$at>330 || $at>time()+30 || $label !~ /^(ok|update now|unknown)$/;
+ return ("$u->{installed} for new sessions",'green') if ($u->{installed}//'') =~ /\Av[0-9]+(?:\.[0-9]+){1,3}\z/;
+ return ('Update available','amber') if $label eq 'update now';
  return ($label,$label eq 'ok'?'green':$label eq 'update now'?'amber':'muted');
 }
 sub render {
@@ -245,7 +250,7 @@ sub render {
  shift @footer if cellwidth(plain(\@footer))>$limit;
  if($update) {
   my @status=(piece($sep,'muted'),piece($update.' ',$update_tone));
-  shift @footer if cellwidth(plain([@footer,@status]))>$limit;
+  shift @footer while @footer>1 && cellwidth(plain([@footer,@status]))>$limit;
   push @footer,@status if cellwidth(plain([@footer,@status]))<=$limit;
  }
  my $observed=$sep.($stale?'STALE ': 'observed ').$age.'s ago ';
@@ -300,6 +305,46 @@ sub roster_pair {
  return map {my($p,$k)=@{$row{$_}};my $def=$kinds && $kinds->{$k} ? $kinds->{$k}{participant} : '';
   {id=>$p,name=>ucfirst($k).($p eq $def?'':" ($p)")}} qw(left right);
 }
+# Keep the panel and agents attached to their physical app. The installed
+# updater owns verification, activation, durable output and lock handling.
+sub release_offer {
+ return unless @binding==7 && $state && !$update_pid && !$activated;
+ my ($label)=update_label($state,time()-$last_received>10);
+ my $u=$state->{mercury_update};
+ return unless $label eq 'Update available' && $u->{actionable}
+   && ($u->{commit}//'') =~ /\A[0-9a-f]{40}(?:[0-9a-f]{24})?\z/
+   && ($u->{latest}//'') =~ /\Av[0-9]+(?:\.[0-9]+){1,3}\z/;
+ return $u;
+}
+sub start_update {
+ my ($choice)=@_;my $offer=release_offer();
+ return (0,'Release changed or expired. Select again.') unless $offer &&
+   $choice->{commit} eq $offer->{commit} && $choice->{latest} eq $offer->{latest};
+ my $pid=fork();return (0,'Could not start updater') unless defined $pid;
+ if(!$pid){
+  setsid()>=0 or POSIX::_exit(126);
+  open STDIN,'<','/dev/null' or POSIX::_exit(126);
+  open STDOUT,'>','/dev/null' or POSIX::_exit(126);
+  open STDERR,'>&',\*STDOUT or POSIX::_exit(126);
+  chdir $ENV{HOME} or POSIX::_exit(126);
+  delete @ENV{grep {/^MERCURY_|^GIT_(?:DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES)$/} keys %ENV};
+  @ENV{qw(MERCURY_PANEL_COMMIT MERCURY_PANEL_RELEASE)}=@$choice{qw(commit latest)};
+  exec "$RealBin/mercury-update",'--activate-now' or POSIX::_exit(127);
+ }
+ ($update_pid,$updating)=($pid,$choice->{latest});
+ return (1,"Installing $updating for new sessions. This session stays on $version.");
+}
+sub poll_update {
+ return unless $update_pid && waitpid($update_pid,WNOHANG)==$update_pid;
+ my $status=$?;$update_pid=0;
+ if($status==0 || $status==(20<<8)){
+  $activated=$updating;
+  say_notice('UPDATE INSTALLED','green',$status?'Run mercury cloud complete-setup':"New sessions use $activated. This one stays on $version.",15);
+ }else{
+  say_notice('UPDATE FAILED','red','Check the latest update-run log or run mercury update --activate-now',20);
+ }
+ stop_worker();$last_start=0;
+}
 my %controls=(team=>{
  options=>[qw(unassigned)], text=>\%role_text, done=>'ROLES UPDATED',
  begin=>sub{my ($rc,$out)=run_team('status');my $t=$rc==0?eval{$json->decode($out)}:undef;
@@ -321,8 +366,14 @@ my %controls=(team=>{
  apply=>sub{return start_save('start-documents')},
 },exit=>{
  options=>[qw(stay exit)],text=>{stay=>'Keep Mercury running',exit=>'Exit MERCURY'},done=>'SHUTDOWN REQUESTED',
- begin=>sub{return @binding==7?({current=>'stay'},''):(undef,'Exit requires a live Mercury session')},
+ begin=>sub{
+  return (undef,'Exit requires a live Mercury session') unless @binding==7;
+  my $offer=release_offer();
+  return ({current=>'stay',options=>[qw(stay install exit)],commit=>$offer->{commit},latest=>$offer->{latest}},'') if $offer;
+  return ({current=>'stay'},'');
+ },
  apply=>sub{
+  return start_update($_[0]) if $_[1] eq 'install';
   return start_save('start');
  },
 });
@@ -354,10 +405,11 @@ sub apply {
  return unless defined($sel) && $controls{row_kind($sel)} && defined($pending);
  unless(visible()){leave();return}
  if($pending eq ($ctl->{current}//'')){say_notice('NO CHANGE','muted',$controls{row_kind($sel)}{text}{$pending}.' is already current',4);$pending=undef;return}
+ my $install=$pending eq 'install';
  my ($ok,$msg)=$controls{row_kind($sel)}{apply}->($ctl,$pending);$pending=undef;$ctl={};
- my $done=$controls{row_kind($sel)}{done};$ok?say_notice($done,'green',$msg,10):say_notice('CHANGE REFUSED','red',$msg,12);
+ my $done=$install?'UPDATING MERCURY':$controls{row_kind($sel)}{done};$ok?say_notice($done,'green',$msg,10):say_notice('CHANGE REFUSED','red',$msg,12);
  # Restart the collector now so the applied value replaces the old observation without waiting a cycle.
- if($ok){stop_worker();$last_start=0}
+ if($ok && !$install){stop_worker();$last_start=0}
 }
 # Input is a byte stream: sequences may split across reads. Keep unfinished input; an ESC with nothing
 # after it for ESC_WAIT seconds is a standalone Escape, while a stalled partial sequence is dropped.
@@ -457,10 +509,13 @@ sub ui {
  my $ui={sel=>$sel};
  if(defined $sel){
   my $c=$controls{row_kind($sel)};
-  if(defined $pending){my $t=$c->{text}{$pending}.($pending eq ($ctl->{current}//'')?' (current)':'');$ui->{pending}=$t}
+  if(defined $pending){my $t=($pending eq 'install'?"Update Mercury $ctl->{latest}":$c->{text}{$pending}).($pending eq ($ctl->{current}//'')?' (current)':'');$ui->{pending}=$t}
   my ($lr,$ud,$dot)=$unicode?('←/→','↑/↓',' · '):('left/right','up/down',' | ');
   $ui->{att}=$notice||($c?{label=>'SELECTED',tone=>'cyan',detail=>"$lr choose${dot}y apply${dot}Esc done",short=>"$lr${dot}y apply${dot}Esc"}
     :{label=>'SELECTED',tone=>'cyan',detail=>"$ud move${dot}no options on this row${dot}Esc done",short=>"$ud${dot}Esc"});
+  if(($pending//'') eq 'install'){
+   $ui->{att}={label=>'KEEP SESSION RUNNING',tone=>'cyan',detail=>'y installs for new sessions. Esc cancels',short=>'y install / Esc cancel'};
+  }
  } elsif($notice){$ui->{att}=$notice}
  return $ui;
 }
@@ -471,6 +526,7 @@ if($interactive){$screen=1;print "\e[?1049h\e[?25l";
 }
 my $begin=time();
 while(1){
+ poll_update();
  @retired=grep {waitpid($_,WNOHANG)==0} @retired;
  if(!$operation && !$worker && @retired<2 && time()-$last_start>=3){start_worker()}
  if($select && $select->can_read(.15)){

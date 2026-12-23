@@ -464,7 +464,7 @@ if [ "$verbs" -eq 0 ] && [ "$DRY_RUN" -eq 0 ] && [ -d "$INSTALL_ROOT" ] &&
   # cannot interrupt this update or its cleanup; status/output are durable under the installation.
   update_rc=0
   perl "$SCRIPT_DIR/mercury-update-session" run "$INSTALL_ROOT" "$BASH" "$SCRIPT_PATH" ${ORIGINAL_ARGS[@]+"${ORIGINAL_ARGS[@]}"} || update_rc=$?
-  if [ "$update_rc" -eq 20 ]; then complete_cloud_foreground; exit $?; fi
+  if [ "$update_rc" -eq 20 ] && [ -z "${MERCURY_PANEL_COMMIT:-}" ]; then complete_cloud_foreground; exit $?; fi
   exit "$update_rc"
 fi
 if [ "$DISCARD_PENDING" -eq 1 ]; then
@@ -516,6 +516,18 @@ activate_dir() { # target expected_current pending_hash logresult [extra install
   [ "$noop" -eq 1 ] || append_update_log "$logresult" ""
   write_cache_line up-to-date "$(marker_of "$target" release)" "$(marker_of "$target" channel_commit)" "$(marker_of "$target" inventory_hash)"
 }
+# A footer confirmation authorizes only the displayed consumer release.
+# Never fall through to pending activation or the publisher source path.
+panel_update_guard() {
+  [ -n "${MERCURY_PANEL_COMMIT:-}" ] || return 0
+  [ "$ACTIVATE_NOW" = 1 ] && [ "$STOP_SESSIONS" = 0 ] || die 'dashboard update must keep sessions running'
+  [ "$(installed_real)" = "$DEFAULT_SOURCE" ] || die 'running version changed, reopen the dashboard'
+  [ ! -e "$PENDING" ] && [ ! -L "$PENDING" ] || die 'pending release requires an explicit terminal update'
+  [ -f "$CONF" ] && [ ! -L "$CONF" ] && [ -n "$(conf_get channel)" ] && [ "$(conf_get role)" != source ] ||
+    die 'dashboard update requires a configured consumer channel'
+}
+panel_update_guard
+
 # A staged release is activated by --activate-pending (idle only) or --activate-now (also while live).
 if [ "$ACTIVATE_PENDING" -eq 1 ] || { { [ "$ACTIVATE_NOW" -eq 1 ] || [ "$STOP_SESSIONS" -eq 1 ]; } && [ -f "$PENDING" ] && [ "$ROLLBACK" -eq 0 ] && [ "$PRUNE" -eq 0 ] && [ "$CHECK" -eq 0 ]; }; then
   if [ ! -f "$PENDING" ]; then printf 'ACTIVATE pending=none\n'; exit 0; fi
@@ -689,6 +701,11 @@ if [ "$CONSUMER" -eq 1 ]; then
   CANDIDATE_RELEASE="$(printf '%s\n' "$vout" | sed -n 's/.*release=\([^ ]*\).*/\1/p' | head -n 1)"
   CANDIDATE_HASH="$(printf '%s\n' "$vout" | sed -n 's/.*inventory_hash=\([0-9a-f]*\).*/\1/p' | head -n 1)"
   CANDIDATE_SCHEMA="$(printf '%s\n' "$vout" | sed -n 's/.*state_schema=\([0-9]*\).*/\1/p' | head -n 1)"
+  if [ -n "${MERCURY_PANEL_COMMIT:-}" ]; then
+    panel_update_guard
+    [ "$CANDIDATE_COMMIT" = "$MERCURY_PANEL_COMMIT" ] && [ "$CANDIDATE_RELEASE" = "${MERCURY_PANEL_RELEASE:-}" ] ||
+      die 'the advertised release changed, refresh the dashboard before updating'
+  fi
   inst="$(installed_real)"; inst_commit="$(marker_of "$inst" channel_commit)"; inst_hash="$(marker_of "$inst" inventory_hash)"
   [ -n "$inst_hash" ] || inst_hash="$("$PKG" hash --skip-marker "$inst" 2>/dev/null | sed -n 's/^inventory_hash=//p')"
   if [ -n "$inst_commit" ] && [ "$inst_commit" != none ] && [ "$inst_commit" != "$commit" ]; then
@@ -747,6 +764,7 @@ if [ "$CONSUMER" -eq 1 ]; then
       write_pending "$existing" "$(readlink "$CURRENT_LINK")" "$CANDIDATE_HASH"
       printf 'UPDATE result=staged candidate=%s pending=%s release=%s next=mercury update --activate-pending\n' "$existing" "$PENDING" "$CANDIDATE_RELEASE"; exit 0
     fi
+    panel_update_guard
     activate_dir "$existing" "$(readlink "$CURRENT_LINK")" "$CANDIDATE_HASH" activate
     printf 'UPDATE PASS old_target=%s new_target=%s log=%s\n' "$OLD_TARGET" "$existing" "$UPDATE_LOG"; exit 0
   fi
@@ -897,6 +915,7 @@ else
   fi
 fi
 EXPORT_HASH="$(tree_hash "$EXPORT_DIR")"
+panel_update_guard
 update_stage install
 INSTALL_RC=0
 MERCURY_INSTALL_PROFILE="$PROFILE" scrub perl "$SCRIPT_DIR/mercury-update-session" step "$OP_TIMEOUT" install "$EXPORT_DIR/install.sh" --install --confirm --source "$EXPORT_DIR" \

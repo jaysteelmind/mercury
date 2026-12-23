@@ -121,11 +121,27 @@ sub release_compare {
   my $c=length($a)<=>length($b) || $a cmp $b;return $c if $c;
  }return 0;
 }
+# A main-only publication may have no tag. Read the advertised release
+# from that exact object. This is display metadata, never install authority.
+sub channel_release {
+ my($channel,$head)=@_;
+ my $raw;
+ if($channel =~ m{\A(?:file://)?(/.*)\z}){
+  $raw=command(2,'git','-C',$1,'cat-file','blob',"$head:PROVENANCE.txt");
+ }elsif($channel =~ m{\A(?:https://github\.com/|git\@github\.com:|ssh://git\@github\.com/)([\w.-]+)/([\w.-]+?)(?:\.git)?/?\z}i){
+  $raw=command(3,'curl','-q','-fsS','--max-time','2','--max-filesize','65536',
+    "https://raw.githubusercontent.com/$1/$2/$head/PROVENANCE.txt");
+ }
+ return undef unless defined $raw && length($raw)<=65536 && $raw =~ /^protocol_version: 1$/m
+  && $raw =~ /^inventory_hash: [0-9a-f]{64}$/m;
+ my @v=$raw =~ /^version: (.*)$/mg;
+ return @v==1 && release_valid($v[0])?$v[0]:undef;
+}
 my($update_key,$update_at,$update_cache)=('',0,undef);
 sub mercury_update {
  my $u={label=>'unknown',tone=>'muted',current=>'unknown',latest=>'',checked_at=>int(time()),detail=>'Release status unavailable'};
  my $raw=app_file("$app/.mercury-install-root");return $u unless defined $raw;
- my %m;for(split /\n/,$raw){if(/^(protocol_version|release|version|current_link|source): (.*)$/){return $u if exists $m{$1};$m{$1}=$2}}
+ my %m;for(split /\n/,$raw){if(/^(protocol_version|release|version|channel_commit|current_link|source): (.*)$/){return $u if exists $m{$1};$m{$1}=$2}}
  return $u unless ($m{protocol_version}//'') eq '1';
  my $current=$m{release}//'';if(!$current){$current=$m{version}//'';$current =~ s/-[0-9a-f]{7,40}$//}
  return $u unless release_valid($current);$u->{current}=$current;
@@ -135,7 +151,10 @@ sub mercury_update {
  my $conf=dirname($link).'/update.conf';my $config=app_file($conf);
  return $u if !defined($config) && (-e $conf || -l $conf);
  my %c;for(split /\n/,$config//''){if(/^(channel|ref|role|source)=(.*)$/){return $u if exists $c{$1};$c{$1}=$2}}
- my $key=$raw."\0".($config//'');
+ my $active=realpath($link)//'';
+ my $pending=dirname($link).'/pending';
+ my $staged=-e $pending || -l $pending;
+ my $key=join("\0",$raw,$config//'',$active,$staged);
  return {%$update_cache} if $watch && $key eq $update_key && time()>=$update_at && time()-$update_at<300 && $update_cache;
  ($update_key,$update_at)=($key,time());$update_cache=$u;
  my $channel=$c{channel}//'';my $ref=$c{ref}||'main';
@@ -158,8 +177,19 @@ sub mercury_update {
  my @releases;
  for my $name(keys %refs){next unless $name =~ m{\Arefs/tags/(v[0-9.]+)\z};my $v=$1;next unless release_valid($v);push @releases,$v if ($refs{"$name^{}"}//$refs{$name}) eq $head}
  @releases=($1) if $head_ref =~ m{\Arefs/tags/(v[0-9.]+)\z} && release_valid($1);
+ if(!@releases) {
+  my $v=($m{channel_commit}//'') eq $head ? $current : channel_release($channel,$head);
+  push @releases,$v if defined $v;
+ }
  return $u unless @releases==1;
  my $latest=$releases[0];my $newer=release_compare($latest,$current)>0;
+ $u->{commit}=$head;
+ $u->{actionable}=JSON::PP::true if $newer && $active eq $app && !$staged &&
+   ($c{channel}//'') ne '' && ($c{role}//'') ne 'source';
+ if($newer && $active ne '' && $active ne $app && dirname($active) eq dirname($app)){
+  my $other=app_file("$active/.mercury-install-root")//'';
+  $u->{installed}=$latest if $other =~ /^channel_commit: \Q$head\E$/m && $other =~ /^release: \Q$latest\E$/m;
+ }
  @{$u}{qw(label tone latest detail)}=($newer?'update now':'ok',$newer?'amber':'green',$latest,$newer?'A newer Mercury release is available':'Running Mercury is current or newer than this channel');
  return $u;
 }
