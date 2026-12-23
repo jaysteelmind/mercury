@@ -3,6 +3,7 @@
 
 import argparse
 import difflib
+import errno
 import fcntl
 import hashlib
 import heapq
@@ -216,7 +217,11 @@ class Mercury:
                 [*self.prefix, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 encoding="utf-8", errors="replace", input=payload, timeout=3, check=False,
             )
-        except (OSError, subprocess.TimeoutExpired) as error:
+        except subprocess.TimeoutExpired as error:
+            raise RelayError(503, "The relay timed out waiting for tmux. Check the host.") from error
+        except OSError as error:
+            if error.errno in (errno.EMFILE, errno.ENFILE):
+                raise RelayError(503, "Too many open files on the relay host. Check the relay and host limits.") from error
             raise RelayError(503, "tmux is unavailable") from error
         if result.returncode:
             raise TmuxError(result.stderr.strip())
@@ -657,7 +662,9 @@ class Mercury:
                         continue  # Session or pane closed during sampling.
                     except RelayError as error:
                         print(f"Knight Capital Cutoff session check failed: {error}", file=sys.stderr, flush=True)
-            except (OSError, ValueError, RelayError, TmuxError) as error:
+            except RelayError as error:
+                print(f"Knight Capital Cutoff check failed: {error}", file=sys.stderr, flush=True)
+            except (OSError, ValueError, TmuxError) as error:
                 print(f"Knight Capital Cutoff check failed: {type(error).__name__}", file=sys.stderr, flush=True)
             done.wait(interval)
 

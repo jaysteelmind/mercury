@@ -1,5 +1,6 @@
 """Read public Codex messages and resolve shared-server TUI rollouts, read-only."""
 
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -12,6 +13,11 @@ import time
 from usage import CODEX_TAIL, json_lines, timestamp
 
 
+def _reader(database):
+    # A sqlite3 context manager ends a transaction but leaves the connection open.
+    return closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=.2))
+
+
 def shared_server_client(pid):
     """A paused TUI cannot suspend work owned by the shared Codex daemon."""
     try:
@@ -20,7 +26,7 @@ def shared_server_client(pid):
         database = Path.home() / '.codex/logs_2.sqlite'
         if not stat.S_ISREG(database.lstat().st_mode) or database.stat().st_uid != os.getuid():
             return False
-        with sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=.2) as db:
+        with _reader(database) as db:
             return db.execute('SELECT 1 FROM logs WHERE thread_id IS NULL AND process_uuid GLOB ? '
                               'AND ts>=? AND target=? AND feedback_log_body LIKE ? LIMIT 1',
                               (f'pid:{pid}:*', int(started), 'codex_tui::app::startup',
@@ -85,7 +91,7 @@ def resolve_index(home, cwd, screen):
     try:
         if not stat.S_ISREG(index.lstat().st_mode) or index.stat().st_uid != os.getuid():
             return None
-        with sqlite3.connect(index.as_uri() + '?mode=ro', uri=True, timeout=.2) as db:
+        with _reader(index) as db:
             # A running project may be moved while the old path remains a symlink.
             # Resolve directory identity before filtering; never fall back to newest.
             directories = db.execute('SELECT DISTINCT cwd FROM threads WHERE archived=0 LIMIT 1025').fetchall()

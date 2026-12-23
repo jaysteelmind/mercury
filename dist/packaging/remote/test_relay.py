@@ -1,5 +1,7 @@
 """Integration coverage with a private tmux socket and throwaway workspaces."""
 
+from contextlib import closing
+import errno
 import gzip
 import hashlib
 import json
@@ -1060,6 +1062,54 @@ class RelayTest(unittest.TestCase):
         with mock.patch("usage.Path.home", return_value=self.root):
             self.assertEqual(Usage.codex_rollout(str(process.pid)), rollout)
 
+    def test_codex_readers_release_connections_before_gc(self):
+        from codex_native import resolve_index, shared_server_client
+        home = self.root / ".codex"
+        home.mkdir()
+        files = [home / "state_5.sqlite", home / "logs_2.sqlite"]
+        for path in files:
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("PRAGMA journal_mode=WAL")
+
+        # Keep references to real readers so garbage collection cannot hide a leak.
+        connect = sqlite3.connect
+        readers = []
+
+        def open_reader(*args, **kwargs):
+            reader = connect(*args, **kwargs)
+            readers.append(reader)
+            self.addCleanup(reader.close)
+            return reader
+
+        with mock.patch("codex_native.Path.home", return_value=self.root):
+            for ready in (False, True):
+                if ready:
+                    with closing(connect(files[0])) as db:
+                        db.execute("CREATE TABLE threads(cwd TEXT, archived INTEGER)")
+                    with closing(connect(files[1])) as db:
+                        db.execute("CREATE TABLE logs(thread_id TEXT, process_uuid TEXT, ts INTEGER, "
+                                   "target TEXT, feedback_log_body TEXT)")
+                with mock.patch("codex_native.sqlite3.connect", side_effect=open_reader):
+                    self.assertIsNone(resolve_index(home, self.root, "visible"))
+                    self.assertFalse(shared_server_client(os.getpid()))
+                self.assertEqual(len(readers), 2)
+                for reader in readers:
+                    with self.assertRaises(sqlite3.ProgrammingError):
+                        reader.execute("SELECT 1")
+                readers.clear()
+
+    def test_tmux_launch_errors_identify_relay_exhaustion(self):
+        mercury = relay.Mercury(None, [], self.audit, self.root / "cutoff")
+        cases = [(OSError(errno.EMFILE, "limit"), "open files"),
+                 (OSError(errno.ENFILE, "limit"), "open files"),
+                 (FileNotFoundError(), "unavailable"),
+                 (subprocess.TimeoutExpired("tmux", 3), "timed out")]
+        for error, expected in cases:
+            with self.subTest(error=error), mock.patch("relay.subprocess.run", side_effect=error):
+                with self.assertRaisesRegex(relay.RelayError, expected) as caught:
+                    mercury.tmux("list-sessions")
+                self.assertEqual(caught.exception.status, 503)
+
     def test_codex_shared_server_binding_and_public_replies(self):
         from codex_native import public_messages, resolve_index
         home = self.root / ".codex"
@@ -1083,14 +1133,14 @@ class RelayTest(unittest.TestCase):
             return path
         one = write_rollout("one", reply, 1200)
         two = write_rollout("two", "Another independent session has a completely different response that is not visible in this terminal pane.", 9900)
-        with sqlite3.connect(home / "state_5.sqlite") as db:
+        with closing(sqlite3.connect(home / "state_5.sqlite")) as db, db:
             db.execute("CREATE TABLE threads(id TEXT, rollout_path TEXT, cwd TEXT, archived INTEGER)")
             db.executemany("INSERT INTO threads VALUES(?,?,?,0)", [("one", str(one), str(self.root)), ("two", str(two), str(self.root))])
         screen = "• " + reply.replace(" ", "\n ") + "\n› Enter a command"
         self.assertEqual(resolve_index(home, self.root, screen), one)
         old_name = self.root / "old-project-name"
         old_name.symlink_to(self.root, target_is_directory=True)
-        with sqlite3.connect(home / "state_5.sqlite") as db:
+        with closing(sqlite3.connect(home / "state_5.sqlite")) as db, db:
             db.execute("UPDATE threads SET cwd=? WHERE id='one'", (str(old_name),))
         rows = one.read_text().splitlines()
         metadata = json.loads(rows[0])
@@ -1115,7 +1165,7 @@ class RelayTest(unittest.TestCase):
         write_rollout("two", reply, 9900)
         self.assertIsNone(resolve_index(home, self.root, screen))
         # A database path outside Codex's sessions is not an admissible source.
-        with sqlite3.connect(home / "state_5.sqlite") as db:
+        with closing(sqlite3.connect(home / "state_5.sqlite")) as db, db:
             db.execute("UPDATE threads SET rollout_path=?", (str(self.root / "outside.jsonl"),))
         self.assertIsNone(resolve_index(home, self.root, screen))
 
@@ -1127,7 +1177,7 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(process.stdout.readline().strip(), "ready")
         home = self.root / ".codex"
         home.mkdir()
-        with sqlite3.connect(home / "logs_2.sqlite") as db:
+        with closing(sqlite3.connect(home / "logs_2.sqlite")) as db, db:
             db.execute("CREATE TABLE logs(thread_id TEXT,process_uuid TEXT,ts INTEGER,target TEXT,feedback_log_body TEXT)")
             row = (None, f"pid:{process.pid}:test", int(time.time()), "codex_tui::app::startup",
                    "connected app-server platform has_platform_family=true")
@@ -1141,7 +1191,7 @@ class RelayTest(unittest.TestCase):
                 with self.assertRaisesRegex(OSError, "shared server"):
                     guard.pause("%1", 999999)
             # A stale PID's old logs cannot mark a new process as a shared client.
-            with sqlite3.connect(home / "logs_2.sqlite") as db:
+            with closing(sqlite3.connect(home / "logs_2.sqlite")) as db, db:
                 db.execute("UPDATE logs SET ts=0")
             self.assertFalse(shared_server_client(process.pid))
 

@@ -108,6 +108,15 @@ systemctl --user restart mercury-remote.service
 systemctl --user status mercury-remote.service
 ```
 
+If an older relay reports **tmux is unavailable** while `tmux list-sessions` still works, check the relay's file count and logs. Earlier Codex readers could leave SQLite connections open until the relay ran out of file handles. This also interrupted the host's usage cutoff checks. Update and restart the relay as above. The tmux sessions stay running and the Apple app needs no rebuild for this fix.
+
+```sh
+pid=$(systemctl --user show mercury-remote.service --property MainPID --value)
+ls -1 "/proc/$pid/fd" | wc -l
+grep 'Max open files' "/proc/$pid/limits"
+journalctl --user -u mercury-remote.service -n 10
+```
+
 ### Siri and CarPlay
 
 On iPhone, update the app, connect Tailscale and select a Mercury session. Siri Shortcuts use the saved hosts and most recently selected voice or phone session. Try **“Siri, check Mercury Remote status”**, **“Next session in Mercury Remote”**, **“Read the last reply in Mercury Remote”** or **“Talk to Mercury Remote”**. Siri may require authentication. A session change from Siri affects the voice target. Select a phone tab again to set the target from the phone.
