@@ -37,9 +37,8 @@ struct MercuryWatch: App {
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }
-            .task { await phone.permissions() }
-            .onChange(of: phase) { state in
-                if state == .active { Task { await phone.permissions() } }
+            .task(id: phase) {
+                if phase == .active { await phone.permissions() }
             }
         }
         .backgroundTask(.watchConnectivity) {
@@ -71,6 +70,7 @@ final class PhoneLink: NSObject, ObservableObject, WCSessionDelegate {
 
     func permissions() async {
         let status = await notifications.notificationSettings().authorizationStatus
+        guard !Task.isCancelled else { return }
         authorized = status == .authorized || status == .provisional
         if status == .denied { note = "Allow notifications in Watch settings." }
         if authorized { note = "" }

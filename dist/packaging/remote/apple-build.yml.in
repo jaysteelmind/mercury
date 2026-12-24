@@ -116,9 +116,10 @@ jobs:
           PY
           xcodebuild -quiet -project "$project" -scheme 'Mercury Remote' -configuration Debug \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath "$derived" \
-            SWIFT_TREAT_WARNINGS_AS_ERRORS=YES build
+            WATCHOS_DEPLOYMENT_TARGET=10.0 SWIFT_TREAT_WARNINGS_AS_ERRORS=YES build
           app="$derived/Build/Products/Debug-iphonesimulator/Mercury Remote.app"
           test -x "$app/Watch/Mercury Watch.app/Mercury Watch"
+          test "$(plutil -extract MinimumOSVersion raw "$app/Watch/Mercury Watch.app/Info.plist")" = 10.0
           python3 - "$app/Info.plist" <<'PY'
           import plistlib, sys
           with open(sys.argv[1], "rb") as file:
