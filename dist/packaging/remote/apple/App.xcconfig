@@ -28,6 +28,7 @@ INFOPLIST_KEY_NSSpeechRecognitionUsageDescription[sdk=iphone*] = Recognize spoke
 MERCURY_CARPLAY = NO
 #include? "LocalCarPlay.xcconfig"
 CARPLAY_INFO_YES = CarPlayInfo.plist
+CARPLAY_INFO_NO = PhoneInfo.plist
 CARPLAY_SIGNING_YES = CarPlay.entitlements
 INFOPLIST_FILE[sdk=iphone*] = $(CARPLAY_INFO_$(MERCURY_CARPLAY))
 CODE_SIGN_ENTITLEMENTS[sdk=iphone*] = $(CARPLAY_SIGNING_$(MERCURY_CARPLAY))

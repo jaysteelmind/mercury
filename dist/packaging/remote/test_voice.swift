@@ -44,7 +44,7 @@ enum VoiceTests {
         precondition((try? VoiceAction(session: session, pane: pane, command: .option(3))) == nil)
         let frozen = try view.agent("claude-code")
         precondition((try? VoiceAction(session: session, pane: frozen, command: request.command)) == nil)
-        let old = VoiceSnapshot.Pane(id: "%1", role: "codex", status: "Running", inputOff: false, voiceOffer: nil, messages: nil)
+        let old = VoiceSnapshot.Pane(id: "%1", role: "codex", status: "Running", inputOff: false, cutoffReason: nil, voiceOffer: nil, messages: nil)
         precondition((try? VoiceAction(session: session, pane: old, command: request.command)) == nil)
         precondition((try? VoiceAction(session: session, pane: old, command: .option(1))) == nil)
         let paused = try VoiceAction(session: session, pane: old, command: .pause)

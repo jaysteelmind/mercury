@@ -27,6 +27,7 @@ struct VoiceSnapshot: Decodable {
         let role: String
         let status: String
         let inputOff: Bool?
+        let cutoffReason: String?
         let voiceOffer: String?
         let messages: [Message]?
 

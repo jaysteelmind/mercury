@@ -31,6 +31,8 @@ jobs:
         run: |
           swiftc apple/VoiceModel.swift test_voice.swift -o "$RUNNER_TEMP/test-voice"
           "$RUNNER_TEMP/test-voice"
+          swiftc apple/VoiceModel.swift apple/WatchModel.swift test_watch.swift -o "$RUNNER_TEMP/test-watch"
+          "$RUNNER_TEMP/test-watch"
 
       - name: Check curved surfaces, drag bounds and frame coverage
         working-directory: dist/packaging/remote
@@ -105,6 +107,11 @@ jobs:
         run: |
           app="$RUNNER_TEMP/mercury-platform-build/Build/Products/Release-iphonesimulator/Mercury Remote.app"
           test -s "$app/Metadata.appintents/extract.actionsdata"
+          watch="$app/Watch/Mercury Watch.app"
+          test -x "$watch/Mercury Watch"
+          test "$(plutil -extract WKCompanionAppBundleIdentifier raw "$watch/Info.plist")" = com.4minds.mercuryremote
+          test "$(plutil -extract CFBundleVersion raw "$watch/Info.plist")" = @BUILD@
+          test "$(plutil -extract BGTaskSchedulerPermittedIdentifiers.0 raw "$app/Info.plist")" = com.4minds.mercuryremote.watch-refresh
           plutil -extract NSMicrophoneUsageDescription raw "$app/Info.plist"
           plutil -extract NSSpeechRecognitionUsageDescription raw "$app/Info.plist"
           xcodebuild -quiet -project "$RUNNER_TEMP/mercury-project/MercuryRemote.xcodeproj" \

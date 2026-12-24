@@ -119,6 +119,14 @@ grep 'Max open files' "/proc/$pid/limits"
 journalctl --user -u mercury-remote.service -n 10
 ```
 
+### Apple Watch
+
+1. Install watchOS support in Xcode. Set the same signing team on **Mercury Remote** and **Mercury Watch**. If you change the phone bundle ID, set the companion ID in `Watch/Watch.xcconfig` to match it and append `.watchkitapp` for the Watch product ID.
+2. Run **Mercury Remote** on the paired iPhone. Install **Mercury** from the iPhone Watch app if automatic installation is off. Open Mercury on your Watch (watchOS 9 or newer), tap **Enable alerts**, then select a session on iPhone. The watch follows the phone's voice session, including changes from Siri. Check the session name before tapping **Status**.
+3. **Status** sends one short request to the lead over the phone's existing relay connection. It uses model tokens and appears in the conversation. The Watch checks for a reply for up to one minute. Busy, paused, ambiguous or unsupported prompts require checking the phone. The Watch has no general terminal access.
+
+Watch alerts cover token cutoffs for either agent and pending Claude questions or the lead's latest reply ending in a question mark. The notification omits project names and question text. Foreground updates come from the selected session. Enable Background App Refresh on iPhone for additional checks. [iOS schedules background refresh](https://developer.apple.com/documentation/backgroundtasks/choosing-background-strategies-for-your-app) and [Watch Connectivity](https://developer.apple.com/documentation/watchconnectivity/wcsession/updateapplicationcontext(_:)) delivers the latest state when possible. Alerts can be delayed or missed while disconnected or suspended. These are standard notifications subject to Focus and notification settings. The Linux cutoff still operates independently.
+
 ### Siri and CarPlay
 
 On iPhone, update the app, connect Tailscale and select a Mercury session. Siri Shortcuts use the saved hosts and most recently selected voice or phone session. Try **“Siri, check Mercury Remote status”**, **“Next session in Mercury Remote”**, **“Read the last reply in Mercury Remote”** or **“Talk to Mercury Remote”**. Siri may require authentication. A session change from Siri affects the voice target. Select a phone tab again to set the target from the phone.

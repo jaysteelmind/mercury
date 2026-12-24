@@ -1,0 +1,161 @@
+#if os(iOS)
+import BackgroundTasks
+import Foundation
+import OSLog
+import WatchConnectivity
+
+@MainActor
+final class WatchPhone: NSObject, WCSessionDelegate {
+    static let shared = WatchPhone()
+    static let refreshID = "com.4minds.mercuryremote.watch-refresh"
+    private let log = Logger(subsystem: "com.4minds.mercuryremote", category: "watch")
+    private var session: WCSession?
+    private var target: VoiceSession?
+    private var token = ""
+    private var pending: WatchQuery?
+    private var nextSample = Date.distantPast
+    private var sending = false
+
+    func start() {
+        guard WCSession.isSupported(), session == nil else { return }
+        let link = WCSession.default
+        session = link
+        link.delegate = self
+        link.activate()
+    }
+
+    private var connected: Bool {
+        guard let session, session.activationState == .activated else { return false }
+        return session.isPaired && session.isWatchAppInstalled
+    }
+
+    // The opaque token binds a tap to the selection shown on the watch, even
+    // when the phone is relaunched in the background. Never send host URLs.
+    func selected() {
+        let current = VoiceRemote.selected
+        guard target != current || token.isEmpty else { return }
+        target = current
+        pending = nil
+        nextSample = .distantPast
+        let defaults = UserDefaults.standard
+        let key = "mercury.watch.selection"
+        let old = defaults.dictionary(forKey: key) as? [String: String]
+        if let current, old?["host"] == current.host, old?["id"] == current.id,
+           let prior = old?["token"] {
+            token = prior
+        } else {
+            token = UUID().uuidString
+            defaults.set(["host": current?.host ?? "", "id": current?.id ?? "", "token": token], forKey: key)
+        }
+        if connected, session?.applicationContext["token"] as? String != token { publish([]) }
+    }
+
+    private func publish(_ alerts: [String]) {
+        guard connected, let session else { return }
+        let label = target?.label ?? "Select a session on iPhone"
+        let old = session.applicationContext
+        if old["token"] as? String == token, old["label"] as? String == label,
+           old["alerts"] as? [String] == alerts { return }
+        do {
+            try session.updateApplicationContext(["token": token, "label": label, "alerts": alerts,
+                "available": target != nil, "date": Date().timeIntervalSince1970])
+        } catch { log.error("Watch context update failed: \(error.localizedDescription, privacy: .private)") }
+    }
+
+    // Piggyback on the foreground snapshot. Occasionally include the other
+    // panes too so a token cutoff is visible even in the single-pane layout.
+    func sample(host: String, id: String?) -> VoiceSession? {
+        guard connected, Date() >= nextSample else { return nil }
+        selected()
+        guard let target, target.host == host, target.id == id else { return nil }
+        nextSample = Date().addingTimeInterval(5)
+        return target
+    }
+
+    func observe(_ snapshot: VoiceSnapshot, for item: VoiceSession) {
+        guard item == VoiceRemote.selected, item == target else { return }
+        publish(snapshot.watchAlerts)
+    }
+
+    func schedule() {
+        guard connected, VoiceRemote.selected != nil else { return }
+        let request = BGAppRefreshTaskRequest(identifier: Self.refreshID)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+        do { try BGTaskScheduler.shared.submit(request) }
+        catch { log.notice("Background refresh unavailable: \(error.localizedDescription, privacy: .private)") }
+    }
+
+    func refresh() async {
+        selected()
+        guard let item = target else { return }
+        do {
+            let snapshot = try await VoiceRemote.snapshot(item)
+            try Task.checkCancellation()
+            observe(snapshot, for: item)
+        } catch { log.notice("Watch refresh unavailable: \(error.localizedDescription, privacy: .private)") }
+    }
+
+    private func reply(_ message: [String: Any]) async throws -> [String: Any] {
+        selected()
+        guard let item = target else { throw VoiceFailure("Select a session on iPhone.") }
+        guard let action = message["action"] as? String, message["token"] as? String == token else {
+            throw VoiceFailure("Session changed. Wait for sync.")
+        }
+        if action == "check", let query = pending, query.session == item,
+           message["query"] as? String == query.id, Date().timeIntervalSince(query.started) < 90 {
+            let snapshot = try await VoiceRemote.snapshot(item)
+            guard pending?.id == query.id, item == VoiceRemote.selected else { throw VoiceFailure("Session changed.") }
+            observe(snapshot, for: item)
+            if let text = try query.response(snapshot) {
+                pending = nil
+                return ["brief": text]
+            }
+            return ["query": query.id]
+        }
+        guard action == "status", message.count == 2 else { throw VoiceFailure("Check the conversation on iPhone.") }
+        guard !sending, pending.map({ Date().timeIntervalSince($0.started) >= 90 }) ?? true else {
+            throw VoiceFailure("Already requested. Check iPhone.")
+        }
+        sending = true
+        defer { sending = false }
+        let snapshot = try await VoiceRemote.snapshot(item, preparing: true)
+        guard item == VoiceRemote.selected, message["token"] as? String == token else { throw VoiceFailure("Session changed.") }
+        observe(snapshot, for: item)
+        let query = try WatchQuery(session: item, snapshot: snapshot)
+        let plan = try VoiceAction(session: item, pane: snapshot.agent(query.role), command: .message(query.prompt))
+        pending = query
+        _ = try await VoiceRemote.submit(plan)
+        return ["query": query.id]
+    }
+
+    nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any],
+                             replyHandler: @escaping ([String: Any]) -> Void) {
+        Task { @MainActor in
+            do { replyHandler(try await self.reply(message)) }
+            catch let error as VoiceFailure { replyHandler(["error": error.localizedDescription]) }
+            catch { replyHandler(["error": "Check iPhone connection and conversation."]) }
+        }
+    }
+
+    nonisolated func session(_ session: WCSession, activationDidCompleteWith state: WCSessionActivationState,
+                             error: Error?) {
+        Task { @MainActor in
+            guard state == .activated else { self.log.error("Watch activation failed"); return }
+            self.selected()
+            if self.connected {
+                self.schedule()
+                await self.refresh()
+            }
+        }
+    }
+
+    nonisolated func sessionWatchStateDidChange(_ session: WCSession) {
+        Task { @MainActor in
+            if self.connected { self.schedule(); await self.refresh() }
+        }
+    }
+
+    nonisolated func sessionDidBecomeInactive(_ session: WCSession) {}
+    nonisolated func sessionDidDeactivate(_ session: WCSession) { session.activate() }
+}
+#endif

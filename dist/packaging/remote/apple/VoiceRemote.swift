@@ -15,6 +15,7 @@ enum VoiceRemote {
 
     static func select(_ item: VoiceSession) {
         UserDefaults.standard.set(["host": item.host, "session": item.id, "name": item.name], forKey: selectionKey)
+        WatchPhone.shared.selected()
     }
 
     // Fan out one inventory read per saved host, with stable order even on partial failures.

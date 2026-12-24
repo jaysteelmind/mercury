@@ -17,6 +17,11 @@
         1000000000000000000000B2 /* CarVoiceAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1000000000000000000000A2 /* CarVoiceAudio.swift */; };
         1000000000000000000000B3 /* CarPlayScene.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1000000000000000000000A3 /* CarPlayScene.swift */; };
         1000000000000000000000B4 /* RelayEndpoint.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1000000000000000000000A4 /* RelayEndpoint.swift */; };
+        200000000000000000000011 = {isa = PBXBuildFile; fileRef = 200000000000000000000001; };
+        200000000000000000000012 = {isa = PBXBuildFile; fileRef = 200000000000000000000002; };
+        200000000000000000000013 = {isa = PBXBuildFile; fileRef = 200000000000000000000003; };
+        200000000000000000000014 = {isa = PBXBuildFile; fileRef = 200000000000000000000004; };
+        200000000000000000000016 = {isa = PBXBuildFile; fileRef = 200000000000000000000006; platformFilter = ios; settings = {ATTRIBUTES = (RemoveHeadersOnCopy,); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -33,7 +38,25 @@
         1000000000000000000000A2 /* CarVoiceAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarVoiceAudio.swift; sourceTree = "<group>"; };
         1000000000000000000000A3 /* CarPlayScene.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlayScene.swift; sourceTree = "<group>"; };
         1000000000000000000000A4 /* RelayEndpoint.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayEndpoint.swift; sourceTree = "<group>"; };
+        200000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WatchPhone.swift"; sourceTree = "<group>"; };
+        200000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WatchModel.swift"; sourceTree = "<group>"; };
+        200000000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Watch/MercuryWatch.swift"; sourceTree = "<group>"; };
+        200000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "Watch/Assets.xcassets"; sourceTree = "<group>"; };
+        200000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "Watch/Watch.xcconfig"; sourceTree = "<group>"; };
+        200000000000000000000006 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Mercury Watch.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
+
+        200000000000000000000021 = {isa = PBXContainerItemProxy; containerPortal = 100000000000000000000061; proxyType = 1; remoteGlobalIDString = 200000000000000000000051; remoteInfo = "Mercury Watch"; };
+        200000000000000000000022 = {isa = PBXTargetDependency; platformFilter = ios; target = 200000000000000000000051; targetProxy = 200000000000000000000021; };
+        200000000000000000000023 = {
+            isa = PBXCopyFilesBuildPhase;
+            buildActionMask = 2147483647;
+            dstPath = "$(CONTENTS_FOLDER_PATH)/Watch";
+            dstSubfolderSpec = 16;
+            files = (200000000000000000000016,);
+            name = "Embed Watch Content";
+            runOnlyForDeploymentPostprocessing = 0;
+        };
 
 /* Begin PBXFrameworksBuildPhase section */
         100000000000000000000031 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
@@ -54,6 +77,11 @@
                 1000000000000000000000A4 /* RelayEndpoint.swift */,
                 100000000000000000000022 /* Assets.xcassets */,
                 100000000000000000000023 /* Web */,
+                200000000000000000000001 /* WatchPhone.swift */,
+                200000000000000000000002 /* WatchModel.swift */,
+                200000000000000000000003 /* Watch/MercuryWatch.swift */,
+                200000000000000000000004 /* Watch/Assets.xcassets */,
+                200000000000000000000005 /* Watch/Watch.xcconfig */,
                 100000000000000000000025 /* App.xcconfig */,
                 100000000000000000000042 /* Products */,
             );
@@ -61,7 +89,7 @@
         };
         100000000000000000000042 /* Products */ = {
             isa = PBXGroup;
-            children = (100000000000000000000024 /* Mercury Remote.app */,);
+            children = (200000000000000000000006, 100000000000000000000024 /* Mercury Remote.app */,);
             name = Products;
             sourceTree = "<group>";
         };
@@ -75,12 +103,24 @@
                 100000000000000000000071 /* Sources */,
                 100000000000000000000031 /* Frameworks */,
                 100000000000000000000072 /* Resources */,
+                200000000000000000000023 /* Embed Watch Content */,
             );
             buildRules = ();
-            dependencies = ();
+            dependencies = (200000000000000000000022,);
             name = "Mercury Remote";
             productName = "Mercury Remote";
             productReference = 100000000000000000000024 /* Mercury Remote.app */;
+            productType = "com.apple.product-type.application";
+        };
+        200000000000000000000051 /* Mercury Watch */ = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = 200000000000000000000091;
+            buildPhases = (200000000000000000000071, 200000000000000000000072,);
+            buildRules = ();
+            dependencies = ();
+            name = "Mercury Watch";
+            productName = "Mercury Watch";
+            productReference = 200000000000000000000006;
             productType = "com.apple.product-type.application";
         };
 /* End PBXNativeTarget section */
@@ -105,7 +145,7 @@
             productRefGroup = 100000000000000000000042 /* Products */;
             projectDirPath = "";
             projectRoot = "";
-            targets = (100000000000000000000051 /* Mercury Remote */,);
+            targets = (200000000000000000000051, 100000000000000000000051 /* Mercury Remote */,);
         };
 /* End PBXProject section */
 
@@ -119,15 +159,17 @@
             );
             runOnlyForDeploymentPostprocessing = 0;
         };
+        200000000000000000000072 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (200000000000000000000014,); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
         100000000000000000000071 /* Sources */ = {
             isa = PBXSourcesBuildPhase;
             buildActionMask = 2147483647;
-            files = (1000000000000000000000B0 /* VoiceModel.swift in Sources */, 1000000000000000000000B1 /* VoiceRemote.swift in Sources */, 1000000000000000000000B2 /* CarVoiceAudio.swift in Sources */, 1000000000000000000000B3 /* CarPlayScene.swift in Sources */, 1000000000000000000000B4 /* RelayEndpoint.swift in Sources */, 100000000000000000000011 /* MercuryRemote.swift in Sources */, 100000000000000000000014 /* MonitorGeometry.swift in Sources */, 100000000000000000000015 /* MonitorDisplay.swift in Sources */, 100000000000000000000016 /* GitHubBranch.swift in Sources */,);
+            files = (200000000000000000000011, 200000000000000000000012, 1000000000000000000000B0 /* VoiceModel.swift in Sources */, 1000000000000000000000B1 /* VoiceRemote.swift in Sources */, 1000000000000000000000B2 /* CarVoiceAudio.swift in Sources */, 1000000000000000000000B3 /* CarPlayScene.swift in Sources */, 1000000000000000000000B4 /* RelayEndpoint.swift in Sources */, 100000000000000000000011 /* MercuryRemote.swift in Sources */, 100000000000000000000014 /* MonitorGeometry.swift in Sources */, 100000000000000000000015 /* MonitorDisplay.swift in Sources */, 100000000000000000000016 /* GitHubBranch.swift in Sources */,);
             runOnlyForDeploymentPostprocessing = 0;
         };
+        200000000000000000000071 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (200000000000000000000013,); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin XCBuildConfiguration section */
@@ -156,6 +198,8 @@
             buildSettings = {CLANG_ENABLE_MODULES = YES; DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym"; };
             name = Release;
         };
+        200000000000000000000081 = {isa = XCBuildConfiguration; baseConfigurationReference = 200000000000000000000005; buildSettings = {}; name = Debug; };
+        200000000000000000000082 = {isa = XCBuildConfiguration; baseConfigurationReference = 200000000000000000000005; buildSettings = {}; name = Release; };
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -171,6 +215,7 @@
             defaultConfigurationIsVisible = 0;
             defaultConfigurationName = Release;
         };
+        200000000000000000000091 = {isa = XCConfigurationList; buildConfigurations = (200000000000000000000081, 200000000000000000000082,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 /* End XCConfigurationList section */
     };
     rootObject = 100000000000000000000061 /* Project object */;

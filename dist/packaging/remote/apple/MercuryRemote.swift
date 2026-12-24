@@ -19,6 +19,10 @@ import simd
 
 @main
 struct MercuryRemoteApp: App {
+    #if os(iOS)
+    @Environment(\.scenePhase) private var phase
+    @MainActor init() { WatchPhone.shared.start() }
+    #endif
     var body: some SwiftUI.Scene {
         #if os(visionOS)
         WindowGroup("Mercury Remote", id: "workspace") {
@@ -104,6 +108,13 @@ struct MercuryRemoteApp: App {
         #else
         WindowGroup("Mercury Remote") {
             WorkspaceView()
+        }
+        .onChange(of: phase) { state in
+            if state == .background { WatchPhone.shared.schedule() }
+        }
+        .backgroundTask(.appRefresh(WatchPhone.refreshID)) {
+            await WatchPhone.shared.refresh()
+            await WatchPhone.shared.schedule()
         }
         #endif
     }
@@ -1268,7 +1279,19 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
             previewURL = file
             return true
         }
-        let data = try await RelayClient.request(action, host, payload)
+        var query = payload
+        #if os(iOS)
+        let watch = action == "snapshot" ? WatchPhone.shared.sample(host: host, id: payload["session"] as? String) : nil
+        if watch != nil, let pane = query.removeValue(forKey: "pane") as? String {
+            if query["history"] != nil { query["reflow"] = pane }
+        }
+        #endif
+        let data = try await RelayClient.request(action, host, query)
+        #if os(iOS)
+        if let watch, let snapshot = try? JSONDecoder().decode(VoiceSnapshot.self, from: data) {
+            WatchPhone.shared.observe(snapshot, for: watch)
+        }
+        #endif
         if action == "sessions" {
             let inventory = try JSONDecoder().decode(RelayInventory.self, from: data)
             return ["sessions": inventory.labeled.map { ["id": $0.id, "name": $0.name] }]
