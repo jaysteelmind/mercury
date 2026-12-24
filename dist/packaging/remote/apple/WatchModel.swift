@@ -3,7 +3,11 @@ import Foundation
 // Only the phone resolves hosts, reads transcripts and prepares input. A watch
 // can request one fixed status question, never supply a prompt or pane ID.
 extension VoiceSnapshot {
-    var watchLead: Pane? { try? agent(nil) }
+    var watchLead: Pane? {
+        // A preferred tab is a display fallback, not an assignment.
+        guard let role = taskAgent ?? lead else { return nil }
+        return try? agent(role)
+    }
 
     var watchAlerts: [String] {
         var events = agents.compactMap { pane -> String? in
@@ -37,9 +41,13 @@ struct WatchQuery {
     }
 
     init(session: VoiceSession, snapshot: VoiceSnapshot) throws {
-        guard let pane = snapshot.watchLead, pane.status == "Running", pane.inputOff != true,
-              pane.cutoffReason == nil, !pane.needsAnswer, pane.voiceOffer != nil else {
-            throw VoiceFailure("Lead busy, paused, or waiting for input. Check iPhone.")
+        guard let pane = snapshot.watchLead else { throw VoiceFailure("Choose a lead on iPhone.") }
+        guard pane.status == "Running", pane.inputOff != true, pane.cutoffReason == nil else {
+            throw VoiceFailure("\(pane.name) is paused or unavailable.")
+        }
+        guard !pane.needsAnswer else { throw VoiceFailure("\(pane.name) needs your answer on iPhone.") }
+        guard pane.voiceOffer != nil else {
+            throw VoiceFailure("\(pane.name) isn’t ready for input. Nothing sent.")
         }
         self.session = session
         paneID = pane.id

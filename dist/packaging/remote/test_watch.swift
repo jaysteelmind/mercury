@@ -10,7 +10,9 @@ enum WatchTests {
             if ready { first["voiceOffer"] = "single-use" }
             if !cutoff.isEmpty { first["cutoffReason"] = cutoff }
             let other = ["id": "%2", "role": "codex", "status": "Running"]
-            let data = try JSONSerialization.data(withJSONObject: ["lead": lead, "panes": [first, other]])
+            var fields: [String: Any] = ["panes": [first, other], "preferred": "claude-code"]
+            if !lead.isEmpty { fields["lead"] = lead }
+            let data = try JSONSerialization.data(withJSONObject: fields)
             return try JSONDecoder().decode(VoiceSnapshot.self, from: data)
         }
 
@@ -28,6 +30,9 @@ enum WatchTests {
             precondition((try? WatchQuery(session: session, snapshot: view)) == nil)
         }
         precondition((try? WatchQuery(session: session, snapshot: snapshot(ready: false))) == nil)
+        precondition((try? WatchQuery(session: session, snapshot: snapshot(lead: ""))) == nil)
+        let noAssignment = try snapshot([question], lead: "")
+        precondition(noAssignment.watchAlerts.isEmpty)
         let query = try WatchQuery(session: session, snapshot: snapshot([old]))
         let sent = ["direction": "prompt", "text": query.prompt]
         let long = ["direction": "reply", "text": "a b c d e f g h i j k l"]

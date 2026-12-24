@@ -83,9 +83,12 @@ final class PhoneLink: NSObject, ObservableObject, WCSessionDelegate {
     }
 
     func drain() async {
-        while !Task.isCancelled && (link.activationState != .activated || link.hasContentPending || updating) {
+        let deadline = Date().addingTimeInterval(5)
+        while !Task.isCancelled && Date() < deadline &&
+              (link.activationState != .activated || link.hasContentPending || updating) {
             do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
         }
+        guard !Task.isCancelled, link.activationState == .activated, !updating else { return }
         await receive(link.receivedApplicationContext)
     }
 
