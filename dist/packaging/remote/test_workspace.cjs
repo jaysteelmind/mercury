@@ -40,7 +40,7 @@ const { webkit } = require(process.argv[2] || "playwright");
                 pane: {host, session, name: "Example", pane: "%" + location.search.slice(6)}} : {}),
               ...(location.search === "?arc-review" ? {arcPanel: true, review: {host, session, name: "Example"},
                 display: {...display, reviewGlass: true}} : {}),
-              appInfo: {version: "0.3.28", build: "54"},
+              appInfo: {version: "0.3.29", build: "55"},
               immersiveWorkspace: platform === "vision", immersiveAutoLaunch: false};
             case "hosts": return [{address: host}];
             case "voiceSelection": return true;
@@ -144,8 +144,8 @@ const { webkit } = require(process.argv[2] || "playwright");
         await page.locator("#voice-access").click();
         await page.getByText("Speech ready.").waitFor();
       }
-      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.28 (build 54)");
-      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.28");
+      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.29 (build 55)");
+      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.29");
       assert.ok(await page.locator("#help-version-message").isHidden());
       await page.getByRole("button", {name: "Close Help", exact: true}).click();
       const lead = page.locator('[data-pane="%0"]');
@@ -195,6 +195,31 @@ const { webkit } = require(process.argv[2] || "playwright");
       await draft.press("Enter");
       await page.waitForFunction(() => calls.some(c => c.action === "input" && c.input.text === "Review this\n" && c.input.enter));
       assert.equal(await draft.inputValue(), "");
+      const chooser = lead.locator(".chooser");
+      const showScreen = text => page.evaluate(terminal => {
+        window.sample = terminal ? [{terminal}] : undefined;
+        window.mercuryForeground();
+      }, text);
+      const modelMenu = "previous conversation\n▔▔▔▔▔▔\n Select model\n \x1b[32m❯ 1. Default\x1b[0m\n  2. Other\n" +
+        " ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel\n\n";
+      await draft.fill("/model");
+      await draft.press("Enter");
+      await page.waitForFunction(() => calls.some(c => c.input?.text === "/model" && c.input.enter));
+      await showScreen(modelMenu);
+      await chooser.waitFor();
+      assert.equal(await draft.isVisible(), false);
+      assert.equal((await chooser.locator(".chosen").innerText()).trim(), "❯ 1. Default");
+      assert.ok(!(await chooser.innerText()).includes("previous conversation"));
+      await chooser.locator('button[title="Down"]').click();
+      await page.waitForFunction(() => calls.some(c => c.pane === "%0" && c.input?.key === "Down"));
+      await showScreen(modelMenu.replace("❯ 1", "  1").replace("  2.", "❯ 2."));
+      await chooser.locator(".chosen").filter({hasText: "Other"}).waitFor();
+      await chooser.locator(".chooser-body").press("Escape");
+      await page.waitForFunction(() => calls.some(c => c.pane === "%0" && c.input?.key === "Escape"));
+      await showScreen(modelMenu + "\n❯ \n");
+      await draft.waitFor();
+      assert.equal(await chooser.isVisible(), false);
+      await showScreen("");
 
       if (!platform) {
         await draft.fill("Keep my draft");
@@ -228,6 +253,12 @@ const { webkit } = require(process.argv[2] || "playwright");
       }
       await page.getByRole("button", {name: "Terminal", exact: true}).click();
       await lead.getByLabel("Claude Code terminal", {exact: true}).waitFor();
+      await showScreen("Select Model and Effort\n› 1. Default\nPress enter to continue");
+      await chooser.waitFor();
+      await chooser.locator('button[title="Enter"]').click();
+      await page.waitForFunction(() => calls.some(c => c.input?.key === "Enter" && c.pane === "%0"));
+      await showScreen("");
+      await lead.locator(".terminal").waitFor();
       assert.deepEqual(await lead.locator(".terminal a").evaluateAll(nodes => nodes.map(n => n.href)), expectedURLs);
       assert.ok(await lead.locator(".terminal a span").count() > 0); // ANSI colors survive inside links.
       const inputsBeforeLink = await page.evaluate(() => calls.filter(c => c.action === "input").length);

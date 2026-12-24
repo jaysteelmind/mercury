@@ -351,6 +351,7 @@ async function refresh() {
     for (const view of paneNodes.values()) {
       view.screen.setAttribute("aria-disabled", "true");
       for (const control of view.keys.children) control.disabled = true;
+      if (view.chooser) for (const control of view.chooser.keys.children) control.disabled = true;
       if (view.dashboard) {
         view.dashboard.root.setAttribute("aria-disabled", "true");
         view.dashboard.newTask.disabled = true;
@@ -883,6 +884,81 @@ async function readDashboard(dashboard, session) {
   }
 }
 
+// A CLI chooser only exists in the live viewport. Ignore stale menus in
+// scrollback and require navigation instructions at the end of the screen.
+function chooserText(output, height) {
+  const rows = terminalRuns(output.slice(-Math.min(height || 40, 160)))
+    .map(runs => runs.map(run => run.text).join("").trimEnd());
+  while (rows.length && !rows.at(-1).trim()) rows.pop();
+  const footer = rows.slice(-3).join(" ").toLowerCase().trim();
+  if (!/\benter to (?:save|confirm|select|submit|continue|accept|apply|choose)\b/.test(footer) ||
+      !/(?:esc(?:ape)? to (?:cancel|go back|exit|dismiss)|[↑↓] to (?:navigate|select|move)|enter to continue)[^.!?\n]{0,60}$/.test(footer) ||
+      rows.slice(-2).some(row => /^\s*[❯›]\s*$/.test(row))) return "";
+  let start = rows.length - 2;
+  for (; start > 0; start--) {
+    if (/^\s*(?:select (?:a )?model\b|ask\s*·)/i.test(rows[start])) break;
+    if (/^\s*[▔─━═]{4,}$/.test(rows[start])) { start++; break; }
+  }
+  return rows.slice(start).join("\n").trim();
+}
+
+function makeChooser(view, session, label) {
+  const box = create("section", "chooser");
+  box.hidden = true;
+  const body = create("div", "chooser-body");
+  body.tabIndex = 0;
+  body.setAttribute("aria-label", label + " interactive prompt");
+  const keys = create("div", "keys chooser-keys");
+  const sendKey = input => {
+    if (box.hidden || view.screen.getAttribute("aria-disabled") === "true") return;
+    body.focus({preventScroll: true});
+    send(view.pane.id, input, session).catch(notice);
+  };
+  for (const [mark, key] of [["↑","Up"], ["↓","Down"], ["←","Left"], ["→","Right"],
+    ["Enter","Enter"], ["Esc","Escape"], ["Tab","Tab"], ["Space","Space"]]) {
+    const control = button(mark, null, () => sendKey({key}), "");
+    control.title = key;
+    keys.append(control);
+  }
+  const once = button("Session only", null, () => sendKey({text: "s"}), "");
+  keys.append(once);
+  body.addEventListener("keydown", event => {
+    if (event.metaKey || event.altKey || event.ctrlKey || event.isComposing) return;
+    const key = {ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right",
+      Enter: "Enter", Escape: "Escape", Backspace: "BSpace", Tab: event.shiftKey ? "BTab" : "Tab"}[event.key];
+    if (!key && event.key.length !== 1) return;
+    event.preventDefault();
+    if (event.repeat && (key === "Enter" || key === "Escape")) return;
+    sendKey(key ? {key} : {text: event.key});
+  });
+  box.append(body, keys);
+  view.screen.before(box);
+  return {box, body, keys, once};
+}
+
+function updateChooser(view, text) {
+  const menu = view.chooser;
+  if (!menu || menu.text === text) return;
+  menu.text = text;
+  if (!text) {
+    const restore = menu.box.contains(document.activeElement);
+    menu.box.hidden = true;
+    updatePaneMode(view);
+    if (restore) (view.screen.hidden ? view.draft : view.screen).focus({preventScroll: true});
+    return;
+  }
+  const focus = menu.box.hidden && (view.panel.contains(document.activeElement) ||
+    (document.activeElement === document.body && view.pane.id === activePane));
+  menu.box.hidden = false;
+  updatePaneMode(view);
+  menu.once.hidden = !/s to use this session only/i.test(text);
+  const rows = text.split("\n").map(line => create("div", /^\s*[❯›]/.test(line) ? "chosen" : "", line));
+  menu.body.replaceChildren(...rows);
+  if (focus) menu.body.focus({preventScroll: true});
+  const chosen = menu.body.querySelector(".chosen");
+  if (chosen) chosen.scrollIntoView({block: "nearest"});
+}
+
 function makePane(pane) {
   const [label, icon] = agent(pane.role);
   const session = selected;
@@ -1098,6 +1174,7 @@ function makePane(pane) {
   const view = { pane, panel, status, screen, keys, older, newer, transcript, composer, draft, stop, readOnly, newTask,
     dashboard: dashboardView, usageButton, frozenNotice, resumeButton, cutoffError,
     conversationNotice, conversationStatus, viewScroll: new Map() };
+  if (usageButton) view.chooser = makeChooser(view, session, label);
   paneNodes.set(pane.id, view);
   bindHostScroll(view, pane.id, session);
   return panel;
@@ -1174,7 +1251,7 @@ function readingAnchor(view) {
 }
 
 function updatePaneMode(view, anchor) {
-  if (view.dashboard && !view.dashboard.root.hidden) {
+  if ((view.dashboard && !view.dashboard.root.hidden) || (view.chooser && !view.chooser.box.hidden)) {
     view.transcript.hidden = view.screen.hidden = view.keys.hidden = view.composer.hidden =
       view.conversationNotice.hidden = true;
     return;
@@ -1299,6 +1376,7 @@ function renderWorkspace(snapshot, read) {
     view.draft.disabled = pane.dead || frozen || (ios() && pane.status !== "Running");
     view.stop.disabled = view.draft.disabled;
     for (const control of view.keys.children) control.disabled = pane.dead || frozen;
+    if (view.chooser) for (const control of view.chooser.keys.children) control.disabled = pane.dead || frozen;
     if (view.newTask) {
       view.newTask.disabled = pane.dead || !taskPane || isFrozen(taskPane);
       view.newTask.title = taskPane ? "New request for " + agent(taskPane.role)[0] : "Assign a lead or active agent first";
@@ -1324,6 +1402,7 @@ function renderWorkspace(snapshot, read) {
 function renderTerminal(view, pane, output, read) {
   if (read < (view.terminalRead ?? 0)) return;
   view.terminalRead = read;
+  if (view.chooser) updateChooser(view, chooserText(output, pane.height));
   const messages = view.messages ?? [];
   const cursorRow = view.readOnly ? undefined : pane.reflow ? pane.cursor?.row : output.length - pane.height + pane.y;
   const cursorColumn = pane.reflow ? pane.cursor?.column : pane.x;

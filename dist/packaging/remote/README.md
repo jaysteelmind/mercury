@@ -10,7 +10,7 @@ Web addresses in conversation and terminal output are clickable and open in the 
 
 Conversation mode shows Claude's replies, your messages and peer handoffs. It hides internal skill instructions and unattributed Claude input. Claude's structured questions and option labels stay in the history when recorded. A question available only from the terminal screen appears temporarily.
 
-When you see **Waiting for your answer**, switch to **Terminal** to answer or cancel the chooser. While the relay detects a pending chooser it rejects new chat submissions before pasting or pressing Enter. The app keeps your draft. Once the chooser closes, you can send the draft from Conversation. The relay reads free-text answers only from the matching question record. It omits default option echoes, skill instructions and tool output.
+Type `/model` and press Enter in Conversation or Terminal. A recognized live menu temporarily takes over just that agent's pane. Use the arrows to move, Enter to confirm or Esc to cancel. Claude also offers **Session only** when supported. The app keeps your draft and returns to your previous view. If a prompt uses unfamiliar instructions, open Terminal to check it directly. The relay rejects chat submissions while it detects a pending Claude question.
 
 The relay also supports Codex terminals connected to a shared app server. When the terminal holds no rollout file, it checks Codex's read-only session index and requires a unique substantial public reply visible in that pane to identify the conversation. It never selects a conversation merely because it is the newest one in the project. Missing or ambiguous matches remain unavailable. Public assistant replies are read directly from that rollout, excluding reasoning and tool activity. This relay update works with the existing 0.3.16 app.
 
@@ -18,7 +18,7 @@ For shared-server Codex, suspending the terminal does **not** suspend the shared
 
 ## Install on a Mac
 
-1. Download the `.pkg` and `SHA256SUMS.txt` from the [Mercury Remote GitHub release](https://github.com/jaysteelmind/mercury/releases/tag/mercury-remote-v0.3.28-build54). Sign in to GitHub with an account that can access this private repository.
+1. Download the `.pkg` and `SHA256SUMS.txt` from the [Mercury Remote GitHub release](https://github.com/jaysteelmind/mercury/releases/tag/mercury-remote-v0.3.29-build55). Sign in to GitHub with an account that can access this private repository.
 2. Put both files in the same folder and run `shasum -a 256 -c SHA256SUMS.txt` there to verify the download.
 3. Open the package to install **Mercury Remote** in **Applications**. The universal package supports Apple silicon and Intel Macs running macOS 13 or later. Xcode is only needed to build it from source.
 4. Connect Tailscale, launch Mercury Remote, and choose **Hosts** to add the relay's Tailscale device name or its full HTTPS Serve address. Use the Tailscale account allowed by the relay. [Install the relay below](#install-the-linux-relay).
