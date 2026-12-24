@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="mercury-remote-interface" content="0.3.31">
+  <meta name="mercury-remote-interface" content="0.3.32">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
   <title>Mercury Remote</title>
   <link rel="stylesheet" href="workspace.css">
@@ -14,11 +14,12 @@
   <header class="topbar">
     <div class="brand"><img src="mark.svg" width="36" height="36" alt=""><strong>Mercury<span> Remote</span></strong></div>
     <details id="session-picker">
-      <summary class="button" aria-label="Sessions" title="Sessions"><span data-icon="terminal"></span><span>Sessions</span></summary>
+      <summary class="button" aria-label="Sessions" title="Sessions"><span data-icon="terminal"></span><span>Sessions</span><b id="signal-count" hidden></b></summary>
       <div class="session-tabs">
         <nav id="sessions" class="session-list" aria-label="Mercury sessions" role="tablist"></nav>
         <div class="session-menu-actions">
           <button id="refresh-sessions" class="button" type="button"><span data-icon="refresh"></span><span>Refresh sessions</span></button>
+          <button id="notifications" type="button" class="button" aria-pressed="false" hidden>Notifications off</button>
           <button id="workspace-help" class="button" type="button"><span data-icon="help"></span>Help &amp; version</button>
         </div>
       </div>
@@ -57,6 +58,7 @@
           <button id="controls-stop" type="button" class="button" hidden>Stop active agent</button>
         </div>
       </div>
+      <div id="interventions" role="status" aria-live="polite" hidden></div>
       <nav id="panels" class="panel-tabs" aria-label="Mercury panels" role="tablist"></nav>
       <div class="work-area">
         <div id="grid" class="pane-grid"></div>
@@ -182,6 +184,7 @@
       <p id="voice-result" role="status" hidden></p>
     </section>
     <p><strong>App version</strong> identifies the app installed on this device. To update from Xcode, select this device as the destination and choose <strong>Run (⌘R)</strong>. Build (⌘B) only compiles; it does not install the update.</p>
+    <p><strong>ALARM</strong> needs urgent intervention. <strong>ALERT</strong> needs your attention. Tap the banner to open the agent. The agent clears it after resolution. Enable standard notifications in <strong>Sessions</strong> on each device. Delivery depends on connectivity and app activity.</p>
     <p>New sessions appear automatically under <strong>Sessions</strong> on connected hosts. Choose <strong>Refresh sessions</strong> to check immediately.</p>
     <p>Open <strong>Code Changes</strong> to find <strong>GitHub</strong> in the review toolbar. On Mac, <strong>GitHub Desktop</strong> opens the repository and requests the published branch. Choose <strong>VS Code</strong> for live edits on the remote host.</p>
   </dialog>

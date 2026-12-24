@@ -16,6 +16,11 @@ enum WatchTests {
             return try JSONDecoder().decode(VoiceSnapshot.self, from: data)
         }
 
+        let event = #"{"id":"a","level":"ALARM","role":"codex","text":"Confirm recovery."}"#
+        let urgent = try JSONDecoder().decode(VoiceSnapshot.self,
+            from: Data("{\"panes\":[],\"signals\":[\(event)]}".utf8))
+        precondition(urgent.watchAlerts == ["ALARM · Codex · Confirm recovery."])
+        precondition(urgent.summary.contains("ALARM") && !urgent.summary.contains("recovery"))
         let old = ["direction": "reply", "text": "Previous answer"]
         let question = ["direction": "reply", "text": "Continue?"]
         let chooser = ["direction": "reply", "id": "claude-current-question", "text": "Choose"]

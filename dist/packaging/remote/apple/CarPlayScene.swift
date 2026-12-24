@@ -13,6 +13,7 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate {
     private var attached = false
     private var sessions: [VoiceSession] = []
     private var unavailable = 0
+    private var signals = [VoiceSession: [MercurySignal]]()
 
     func templateApplicationScene(_ scene: CPTemplateApplicationScene, didConnect interfaceController: CPInterfaceController) {
         controller = interfaceController
@@ -32,19 +33,35 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate {
         close()
     }
 
-    func sceneWillResignActive(_ scene: UIScene) { close() }
+    func sceneWillResignActive(_ scene: UIScene) {
+        discovery?.cancel()
+        close()
+    }
     func sceneDidBecomeActive(_ scene: UIScene) { if attached { refresh() } }
     @objc private func interrupted(_ notification: Notification) { close() }
 
     private func refresh() {
         discovery?.cancel()
         discovery = Task { [weak self] in
-            let result = await VoiceRemote.inventory()
-            guard let self, self.attached, !Task.isCancelled else { return }
-            self.sessions = result.sessions
-            self.unavailable = result.unavailable
-            if VoiceRemote.selected == nil, let first = self.sessions.first { VoiceRemote.select(first) }
-            if self.template == nil { self.showSessions(loading: false) }
+            var initial = true
+            while !Task.isCancelled {
+                let result = await VoiceRemote.inventory()
+                guard self?.attached == true, !Task.isCancelled else { return }
+                self?.apply(result.sessions, result.unavailable, result.signals, initial)
+                initial = false
+                do { try await Task.sleep(nanoseconds: 12_000_000_000) } catch { return }
+            }
+        }
+    }
+
+    private func apply(_ items: [VoiceSession], _ offline: Int, _ events: [VoiceSession: [MercurySignal]], _ initial: Bool) {
+        guard initial || sessions != items || unavailable != offline || signals != events else { return }
+        sessions = items
+        unavailable = offline
+        signals = events
+        if VoiceRemote.selected == nil, let first = sessions.first { VoiceRemote.select(first) }
+        if template == nil {
+            showSessions(loading: false)
         }
     }
 
@@ -60,14 +77,24 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate {
     private func showSessions(loading: Bool) {
         guard let controller else { return }
         let current = VoiceRemote.selected
-        let controls = [
+        var controls = [
             row("Talk", detail: current?.label ?? "Select a session") { [weak self] in self?.start(nil) },
             row("Status") { [weak self] in self?.start("status") },
             row("Last reply") { [weak self] in self?.start("last reply") },
             row("Next session") { [weak self] in self?.start("next session") }
         ]
+        // Keep agent text out of the driving UI. Tapping a warning only reads status.
+        let affected = sessions.filter { signals[$0] != nil }
+        if let first = affected.first(where: { signals[$0]?.first?.level == "ALARM" }) ?? affected.first,
+           let event = signals[first]?.first {
+            let extra = affected.count > 1 ? " +\(affected.count - 1)" : ""
+            controls.insert(row(event.title + extra, detail: first.label) { [weak self] in
+                VoiceRemote.select(first)
+                self?.start("status")
+            }, at: 0)
+        }
         let items = sessions.map { session in
-            row(session.label, detail: current == session ? "Selected" : nil) { [weak self] in
+            row(session.label, detail: signals[session]?.first?.title ?? (current == session ? "Selected" : nil)) { [weak self] in
                 VoiceRemote.select(session)
                 self?.start("status")
             }

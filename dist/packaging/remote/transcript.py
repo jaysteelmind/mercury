@@ -222,6 +222,7 @@ class Transcript:
                 blocks = [content]
             else:
                 continue
+            first_visible = True
             for index, text in enumerate(blocks):
                 if not isinstance(text, str) or not text.strip():
                     continue
@@ -230,6 +231,9 @@ class Transcript:
                 if len(encoded) > TEXT_BYTES:
                     text = encoded[:TEXT_BYTES].decode(errors="replace") + "\n[…]"
                 messages[key] = {"id": key, "direction": direction, "operator": direction == "prompt", "text": text, "at": at}
+                if direction == "reply" and (not first_visible or content[index].get("type") != "text"):
+                    messages[key]["embedded"] = True
+                first_visible = False
                 if asked_at is not None:
                     messages[key]["askedAt"] = asked_at
         if pending:
@@ -426,6 +430,7 @@ class Transcript:
                     if text:
                         direction = "reply" if kind == "agent-message" else "prompt"
                         groups[role].append({"id": event.get("event_id"), "direction": direction, "text": text,
+                                             **({"embedded": True} if event["kind"] == "tool-call" else {}),
                                              "operator": kind == "operator-prompt",
                                              "at": timestamp(event.get("ts")) or timestamp(event.get("ingested"))})
             self.files[key] = (signature, offset, groups, digests)

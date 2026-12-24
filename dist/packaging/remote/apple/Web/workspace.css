@@ -83,6 +83,18 @@ button:disabled { cursor: default; opacity: .5; }
 .session-tabs .session-label { display: grid; gap: 2px; white-space: normal; overflow-wrap: anywhere; }
 .session-label strong { font-size: 13px; }
 .session-label small { font-size: 11px; color: var(--muted); }
+.signal { color: var(--amber); font-weight: 700; }
+.signal.urgent { color: var(--danger); }
+#signal-count { font-variant-numeric: tabular-nums; }
+#interventions { max-height: 25vh; overflow: auto; flex-shrink: 0; }
+#interventions button {
+  width: 100%; display: block; text-align: start; padding: 9px 13px;
+  background: var(--surface); color: var(--text); border: 0; border-inline-start: 4px solid var(--amber);
+  font: inherit; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; cursor: pointer;
+}
+#interventions button.urgent { border-color: var(--danger); background: var(--diff-delete); }
+#interventions button:hover { background: var(--hover); }
+#notifications[aria-pressed="true"] { color: var(--mint); }
 .session-list { display: grid; gap: 4px; }
 .session-menu-actions { display: flex; flex-wrap: wrap; gap: 5px; padding-top: 5px; border-top: 1px solid var(--line); }
 .topbar .session-menu-actions .button > span:last-child:not(:first-child) { display: inline; }

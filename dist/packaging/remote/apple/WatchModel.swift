@@ -17,8 +17,10 @@ extension VoiceSnapshot {
             default: return nil
             }
         }
-        if let pane = watchLead, pane.needsAnswer { events.append("\(pane.name) has a question.") }
-        return events
+        if let pane = watchLead, pane.needsAnswer, signals?.contains(where: { $0.role == pane.role }) != true {
+            events.append("\(pane.name) has a question.")
+        }
+        return (signals ?? []).map { "\($0.title) · \($0.text)" } + events
     }
 }
 
@@ -44,6 +46,9 @@ struct WatchQuery {
         guard let pane = snapshot.watchLead else { throw VoiceFailure("Choose a lead on iPhone.") }
         guard pane.status == "Running", pane.inputOff != true, pane.cutoffReason == nil else {
             throw VoiceFailure("\(pane.name) is paused or unavailable.")
+        }
+        guard snapshot.signals?.contains(where: { $0.role == pane.role }) != true else {
+            throw VoiceFailure("Check the lead’s request on iPhone.")
         }
         guard !pane.needsAnswer else { throw VoiceFailure("\(pane.name) needs your answer on iPhone.") }
         guard pane.voiceOffer != nil else {

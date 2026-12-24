@@ -14,6 +14,9 @@ final class WatchPhone: NSObject, WCSessionDelegate {
     private var token = ""
     private var pending: WatchQuery?
     private var nextSample = Date.distantPast
+    private var otherRequests = [VoiceSession: [MercurySignal]]()
+    private var localAlerts = [String]()
+    private var localIDs = [String]()
     private var sending = false
 
     func start() {
@@ -35,6 +38,8 @@ final class WatchPhone: NSObject, WCSessionDelegate {
         let current = VoiceRemote.selected
         guard target != current || token.isEmpty else { return }
         target = current
+        localAlerts = []
+        localIDs = []
         pending = nil
         nextSample = .distantPast
         let defaults = UserDefaults.standard
@@ -47,17 +52,38 @@ final class WatchPhone: NSObject, WCSessionDelegate {
             token = UUID().uuidString
             defaults.set(["host": current?.host ?? "", "id": current?.id ?? "", "token": token], forKey: key)
         }
-        if connected, session?.applicationContext["token"] as? String != token { publish([]) }
+        if connected, session?.applicationContext["token"] as? String != token { publish() }
     }
 
-    private func publish(_ alerts: [String]) {
+    func observe(_ inventory: RelayInventory, host: String) {
+        guard connected else { return }
+        selected()
+        let hosts = Set(UserDefaults.standard.stringArray(forKey: RelayClient.hostsKey) ?? [])
+        otherRequests = otherRequests.filter { hosts.contains($0.key.host) && $0.key.host != host }
+        if hosts.contains(host) {
+            for item in inventory.labeled where !item.signals.isEmpty {
+                otherRequests[VoiceSession(host: host, id: item.id, name: item.name)] = item.signals
+            }
+        }
+        publish()
+    }
+
+    private func publish() {
         guard connected, let session else { return }
+        // Keep the Watch payload small. Status always addresses the selected session.
+        var others = [(MercurySignal, String)]()
+        for (item, signals) in otherRequests where item.host != target?.host || item.id != target?.id {
+            for signal in signals { others.append((signal, item.label)) }
+        }
+        others.sort { ($0.0.level, $0.0.id) < ($1.0.level, $1.0.id) }
+        let alerts = localAlerts + others.prefix(6).map { "\($0.0.title) · \($0.1) · \($0.0.text)" }
+        let ids = localIDs + others.prefix(6).map { $0.0.id }
         let label = target?.label ?? "Select a session on iPhone"
         let old = session.applicationContext
         if old["token"] as? String == token, old["label"] as? String == label,
-           old["alerts"] as? [String] == alerts { return }
+           old["alerts"] as? [String] == alerts, old["eventIDs"] as? [String] == ids { return }
         do {
-            try session.updateApplicationContext(["token": token, "label": label, "alerts": alerts,
+            try session.updateApplicationContext(["token": token, "label": label, "alerts": alerts, "eventIDs": ids,
                 "available": target != nil, "date": Date().timeIntervalSince1970])
         } catch { log.error("Watch context update failed: \(error.localizedDescription, privacy: .private)") }
     }
@@ -74,11 +100,14 @@ final class WatchPhone: NSObject, WCSessionDelegate {
 
     func observe(_ snapshot: VoiceSnapshot, for item: VoiceSession) {
         guard item == VoiceRemote.selected, item == target else { return }
-        publish(snapshot.watchAlerts)
+        localAlerts = snapshot.watchAlerts
+        let events = snapshot.signals ?? []
+        localIDs = events.map(\.id) + localAlerts.dropFirst(events.count).map { token + $0 }
+        publish()
     }
 
     func schedule() {
-        guard connected, VoiceRemote.selected != nil else { return }
+        guard (connected || InterventionNotifications.shared.enabled), VoiceRemote.selected != nil else { return }
         let request = BGAppRefreshTaskRequest(identifier: Self.refreshID)
         request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
         do { try BGTaskScheduler.shared.submit(request) }
@@ -86,6 +115,8 @@ final class WatchPhone: NSObject, WCSessionDelegate {
     }
 
     func refresh() async {
+        if connected || InterventionNotifications.shared.enabled { _ = await VoiceRemote.inventory() }
+        guard connected, !Task.isCancelled else { return }
         selected()
         guard let item = target else { return }
         do {

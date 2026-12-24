@@ -5,8 +5,26 @@ struct RemoteError: LocalizedError {
     init(_ message: String) { errorDescription = message }
 }
 
-struct RelayInventory: Decodable {
-    struct Item: Decodable { let id: String; let name: String; let project: String? }
+struct MercurySignal: Decodable, Equatable, Sendable {
+    let id: String
+    let level: String
+    let role: String
+    let text: String
+
+    var title: String { "\(level) · \(Self.name(role))" }
+    static func name(_ role: String) -> String {
+        ["claude-code": "Claude", "codex": "Codex", "symi": "Symi"][role] ?? role
+    }
+    var fields: [String: String] { ["id": id, "level": level, "role": role, "text": text] }
+}
+
+struct RelayInventory: Decodable, Sendable {
+    struct Item: Decodable, Sendable {
+        let id: String
+        let name: String
+        let project: String?
+        var signals: [MercurySignal]? = nil
+    }
     let sessions: [Item]
 
     // Mercury creates provisional IDs as p-YYYYMMDD-HHMMSS with an optional counter.
@@ -23,13 +41,14 @@ struct RelayInventory: Decodable {
 
     // One inventory per host. Group by label in O(n) time and space. The tmux
     // number distinguishes duplicates without renumbering when the list reorders.
-    var labeled: [(id: String, name: String)] {
+    var labeled: [(id: String, name: String, signals: [MercurySignal])] {
         let titles = sessions.map(Self.title)
         let groups = Dictionary(grouping: titles, by: { $0.lowercased() })
         return zip(sessions, titles).map { item, title in
-            guard groups[title.lowercased()]?.count != 1 else { return (item.id, title) }
+            let signals = item.signals ?? []
+            guard groups[title.lowercased()]?.count != 1 else { return (item.id, title, signals) }
             let number = item.id.prefix(while: { $0 != ":" }).dropFirst()
-            return (item.id, "\(title) · #\(number)")
+            return (item.id, "\(title) · #\(number)", signals)
         }
     }
 }

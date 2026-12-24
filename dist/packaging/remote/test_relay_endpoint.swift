@@ -16,7 +16,11 @@ struct RelayEndpointTests {
             RelayInventory.Item(id: "$9:13:test", name: "mercury-p-20260101-123456-2", project: nil),
             RelayInventory.Item(id: "$10:14:test", name: "mercury-p-20260101-123456-extra", project: nil)
         ]
+        let notice = #"{"sessions":[{"id":"one","name":"Work","signals":[{"id":"event","role":"codex","level":"ALERT","text":"Pick a branch."}]}]}"#
+        let sample = try JSONDecoder().decode(RelayInventory.self, from: Data(notice.utf8))
+        precondition(sample.labeled.first?.signals.first?.title == "ALERT · Codex")
         let labels = RelayInventory(sessions: rows).labeled
+        precondition(labels.allSatisfy { $0.signals.isEmpty })
         precondition(labels.map { $0.id } == rows.map { $0.id })
         precondition(labels.map { $0.name } == ["Research · #3", "research · #7", "mercury-notes",
                                                  "Untitled session", "mercury-p-20260101-123456-extra"])

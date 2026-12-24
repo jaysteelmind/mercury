@@ -116,6 +116,55 @@ class RelayTest(unittest.TestCase):
                 return response.read()
             return json.load(response)
 
+    def test_intervention_markers(self):
+        marker = "[[MERCURY:ALARM]] Stop and inspect the failed check."
+        def sample(body, prior=None, at=10, **extra):
+            row = {"direction": "reply", "at": at, "text": body, **extra}
+            return relay.latest_intervention("launch", "codex", [row], 5, prior)
+
+        for body in ("", "ALARM", "Example\n" + marker, "> " + marker, "~~~\n" + marker,
+                     marker + "\x1b", marker + "x" * 181, "[[MERCURY:ALERT]]   ", "[[MERCURY:CLEAR]] no"):
+            self.assertIsNone(sample(body))
+        for excluded in ({"direction": "prompt"}, {"direction": "peer"}, {"at": 1},
+                         {"at": None}, {"embedded": True}, {"id": relay.CURRENT_QUESTION}):
+            self.assertIsNone(sample(marker, **excluded))
+        alarm = sample(marker + "\nPrivate details")
+        self.assertEqual(alarm[1]["text"], "Stop and inspect the failed check.")
+        self.assertEqual(sample(marker, alarm, id="other"), alarm)
+        self.assertEqual(sample("progress", alarm, at=11), alarm)
+        cleared = sample("[[MERCURY:CLEAR]]", alarm, at=12)
+        self.assertEqual(sample(marker, cleared), (12, None))
+        self.assertNotEqual(sample(marker, cleared, at=13)[1]["id"], alarm[1]["id"])
+
+    def test_interventions_across_sessions(self):
+        path = self.audit / "events" / datetime.now(timezone.utc).strftime("%Y/%m/%Y-%m-%d.ndjson")
+        path.parent.mkdir(parents=True)
+        def emit(source, body):
+            with path.open("a") as stream:
+                event = {"event_id": secrets.token_hex(8), "home": str(self.root), "project_id": "mercury-beta",
+                         "launch_id": "l-test-2026", "kind": "agent-message", "source": {"kind": source},
+                         "ts": datetime.now(timezone.utc).isoformat(), "content": {"inline": body}}
+                print(json.dumps(event), file=stream)
+
+        def wait_for(levels):
+            for _ in range(50):
+                records = {s["name"]: s for s in self.request("sessions")["sessions"]}
+                self.assertEqual(records["mercury-alpha"]["signals"], [])
+                beta = records["mercury-beta"]
+                if [event["level"] for event in beta["signals"]] == levels:
+                    self.assertEqual(self.request("snapshot", session=beta["id"])["signals"], beta["signals"])
+                    return
+                time.sleep(0.2)
+            self.fail("Unexpected intervention levels")
+
+        emit("claude-jsonl", "[[MERCURY:ALERT]] Choose a target.")
+        emit("codex-rollout", "[[MERCURY:ALARM]] Confirm recovery plan.")
+        wait_for(["ALARM", "ALERT"])
+        emit("codex-rollout", "[[MERCURY:CLEAR]]")
+        wait_for(["ALERT"])
+        self.tmux("set-environment", "-t", "mercury-beta", "MERCURY_AUDIT", "0")
+        wait_for([])
+
     def test_session_label_after_project_registration(self):
         target = "mercury-alpha"
         collab = self.root / "projects" / target

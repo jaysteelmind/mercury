@@ -132,7 +132,7 @@ async function scanHosts() {
       try {
         const { sessions } = await invoke("sessions", { host });
         // The project can be named after launch. Keep routing by host and immutable session ID.
-        model.sessions = sessions.map(({id, project, name}) => ({id, name: project?.trim() || name}));
+        model.sessions = sessions.map(({id, project, name, signals = []}) => ({id, name: project?.trim() || name, signals}));
         model.status = sessions.length === 1 ? "1 session" : sessions.length + " sessions";
         model.offline = false;
       } catch (error) {
@@ -197,6 +197,32 @@ el("ssh-form").onsubmit = async event => {
   } catch (error) { displayError("ssh-error", error); }
   finally { if (submit) submit.disabled = false; }
 };
+function showAgent(role) {
+  const pane = metadata?.panes.find(item => item.role === role);
+  if (!pane) return;
+  if (pref().detached.has(pane.id)) return invoke("focusPane", panelAddress(pane)).catch(notice);
+  if (pref().hidden.has(pane.id)) setPaneHidden(pane, false);
+  if (singlePane()) setActive(pane.id);
+  const view = paneNodes.get(pane.id);
+  if (view) (view.screen.hidden ? view.draft : view.screen).focus({preventScroll: true});
+}
+
+function showInterventions(signals) {
+  const area = el("interventions");
+  const signature = JSON.stringify([selected?.key, signals]);
+  if (area.dataset.signature === signature) return;
+  area.dataset.signature = signature;
+  area.hidden = !signals.length;
+  area.replaceChildren(...signals.map(({level, role, text}) => {
+    const row = create("button", level === "ALARM" ? "urgent" : "");
+    row.type = "button";
+    row.append(create("strong", level === "ALARM" ? "signal urgent" : "signal",
+      level + " · " + agent(role)[0] + "  "), document.createTextNode(text));
+    row.onclick = () => showAgent(role);
+    return row;
+  }));
+}
+
 function renderSessions() {
   if (reviewLocation) return;
   const nav = el("sessions");
@@ -210,7 +236,12 @@ function renderSessions() {
   } else if (active.name !== selected.name) {
     selectSession(active);
   }
-  const signature = JSON.stringify(tabs.map(tab => [tab.key, tab.name, tab.offline, tab.key === selected?.key]));
+  const signals = tabs.flatMap(tab => tab.offline ? [] : tab.signals ?? []);
+  const count = el("signal-count");
+  count.hidden = !signals.length;
+  count.className = signals.some(event => event.level === "ALARM") ? "signal urgent" : "signal";
+  count.textContent = signals.length ? String(signals.length) : "";
+  const signature = JSON.stringify(tabs.map(tab => [tab.key, tab.name, tab.offline, tab.signals, tab.key === selected?.key]));
   if (nav.dataset.signature !== signature) {
     nav.dataset.signature = signature;
     const picker = el("session-picker");
@@ -223,6 +254,11 @@ function renderSessions() {
       }, "tab");
       const label = create("span", "session-label");
       label.append(create("strong", "", tab.name), create("small", "", shortHost(tab.host)));
+      if (!tab.offline) for (const {level, role} of tab.signals ?? []) {
+        const title = level + " · " + agent(role)[0];
+        label.append(create("b", level === "ALARM" ? "signal urgent" : "signal", title));
+        node.setAttribute("aria-label", node.getAttribute("aria-label") + ", " + title);
+      }
       node.append(label);
       node.setAttribute("role", "tab");
       node.setAttribute("aria-controls", "workspace");
@@ -271,6 +307,7 @@ function selectSession(session) {
   selected = session;
   liveSync = undefined;
   activePane = undefined;
+  showInterventions([]);
   metadata = undefined;
   layoutSignature = undefined;
   paneNodes.clear();
@@ -1296,6 +1333,7 @@ function renderWorkspace(snapshot, read) {
   const taskRole = snapshot.taskAgent === undefined ? lead : snapshot.taskAgent;
   const taskPane = snapshot.panes.find(pane => pane.role === taskRole && !pane.dead && pane.status !== "Shell");
   metadata = { ...snapshot, panes, taskPane };
+  showInterventions((snapshot.signals ?? []).filter(event => panes.some(pane => pane.role === event.role)));
   el("open-review").hidden = !!detachedPanel || !snapshot.projectPath;
   el("tablet-layout").hidden = !ipad();
   el("spatial-tools").hidden = !spatial() || !!detachedPanel || !panes.length;
@@ -2930,6 +2968,19 @@ el("review-close").onclick = () => {
 el("review-glass").onclick = () => setDisplay("reviewGlass", !display.reviewGlass);
 el("review-wrap").onchange = event => diffOutput.toggleAttribute("data-wrap", event.target.checked);
 
+const notifications = el("notifications");
+function showNotifications(enabled) {
+  notifications.hidden = typeof enabled !== "boolean";
+  notifications.setAttribute("aria-pressed", String(!!enabled));
+  notifications.textContent = enabled ? "Notifications on" : "Notifications off";
+}
+notifications.onclick = async () => {
+  notifications.disabled = true;
+  try {
+    showNotifications(await invoke("setNotifications", {enabled: notifications.getAttribute("aria-pressed") !== "true"}));
+  } catch (error) { notice(error); }
+  finally { notifications.disabled = false; }
+};
 const sessionPicker = el("session-picker");
 const helpDialog = el("help-dialog");
 const interfaceVersion = document.querySelector('meta[name="mercury-remote-interface"]').content;
@@ -2985,6 +3036,7 @@ el("host-form").onsubmit = async event => {
 async function start() {
   try {
     const settings = await invoke("workspaceSettings");
+    showNotifications(settings.notifications);
     const { version, build } = settings.appInfo ?? {};
     if (version) el("help-app-version").textContent = build ? version + " (build " + build + ")" : version;
     const versionMessage = el("help-version-message");

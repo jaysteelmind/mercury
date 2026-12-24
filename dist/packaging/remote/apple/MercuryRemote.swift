@@ -11,18 +11,87 @@ import UIKit
 import SwiftUI
 import UniformTypeIdentifiers
 import WebKit
+import UserNotifications
 #if os(visionOS)
 import PDFKit
 import RealityKit
 import simd
 #endif
 
+// Only native, authenticated inventory reads schedule notifications. Keep the
+// agent's text and project name off the lock screen and out of defaults.
+@MainActor
+final class InterventionNotifications: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = InterventionNotifications()
+    private let center = UNUserNotificationCenter.current()
+    private let preference = "mercury.interventions.enabled"
+    private let history = "mercury.interventions.delivered"
+    var enabled: Bool { UserDefaults.standard.bool(forKey: preference) }
+
+    func start() { center.delegate = self }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .sound]
+    }
+
+    func configure(_ enable: Bool) async throws -> Bool {
+        if enable {
+            var options: UNAuthorizationOptions = [.alert, .sound]
+            #if os(iOS)
+            options.insert(.carPlay)
+            center.setNotificationCategories([UNNotificationCategory(identifier: "mercury.intervention",
+                actions: [], intentIdentifiers: [], options: [.allowInCarPlay])])
+            #endif
+            guard try await center.requestAuthorization(options: options) else {
+                UserDefaults.standard.set(false, forKey: preference)
+                throw RemoteError("Allow Mercury Remote notifications in system settings.")
+            }
+        }
+        UserDefaults.standard.set(enable, forKey: preference)
+        return enable
+    }
+
+    func observe(_ inventory: RelayInventory) {
+        guard enabled else { return }
+        let defaults = UserDefaults.standard
+        var seen = defaults.stringArray(forKey: history) ?? []
+        let incoming = inventory.sessions.flatMap { $0.signals ?? [] }
+        let fresh = incoming.filter { !seen.contains($0.id) && ["ALARM", "ALERT"].contains($0.level) }
+        guard !fresh.isEmpty else { return }
+        // Reserve IDs before yielding so multiple windows cannot notify twice.
+        seen.append(contentsOf: fresh.map(\.id))
+        defaults.set(Array(seen.suffix(512)), forKey: history)
+        let urgent = fresh.contains { $0.level == "ALARM" }
+        let content = UNMutableNotificationContent()
+        content.categoryIdentifier = "mercury.intervention"
+        content.title = urgent ? "Mercury ALARM" : "Mercury ALERT"
+        content.body = urgent ? "Urgent intervention requested. Check Sessions." : "An agent needs your attention. Check Sessions."
+        content.sound = .default
+        let ids = Set(fresh.map(\.id))
+        let request = UNNotificationRequest(identifier: "mercury." + fresh[0].id, content: content, trigger: nil)
+        center.add(request) { error in
+            guard error != nil else { return }
+            Task { @MainActor in
+                let key = InterventionNotifications.shared.history
+                let prior = UserDefaults.standard.stringArray(forKey: key) ?? []
+                UserDefaults.standard.set(prior.filter { !ids.contains($0) }, forKey: key)
+            }
+        }
+    }
+}
+
 @main
 struct MercuryRemoteApp: App {
     #if os(iOS)
     @Environment(\.scenePhase) private var phase
-    @MainActor init() { WatchPhone.shared.start() }
     #endif
+    @MainActor init() {
+        InterventionNotifications.shared.start()
+        #if os(iOS)
+        WatchPhone.shared.start()
+        #endif
+    }
     var body: some SwiftUI.Scene {
         #if os(visionOS)
         WindowGroup("Mercury Remote", id: "workspace") {
@@ -958,6 +1027,9 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
             return true
         }
         #endif
+        if action == "setNotifications", let enabled = payload["enabled"] as? Bool {
+            return try await InterventionNotifications.shared.configure(enabled)
+        }
         if action == "workspaceSettings" {
             var settings: [String: Any] = ["display": displaySettings, "cutoffControls": true, "reviewWindow": true,
                                           "githubLinks": true, "appInfo": Self.appInfo]
@@ -982,6 +1054,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
             if let location {
                 settings[controlBar ? "controls" : location.pane.isEmpty ? "review" : "pane"] = location.fields
             }
+            settings["notifications"] = InterventionNotifications.shared.enabled
             settings["arcPanel"] = arcPanel
             return settings
         }
@@ -1294,7 +1367,13 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         #endif
         if action == "sessions" {
             let inventory = try JSONDecoder().decode(RelayInventory.self, from: data)
-            return ["sessions": inventory.labeled.map { ["id": $0.id, "name": $0.name] }]
+            #if os(iOS)
+            WatchPhone.shared.observe(inventory, host: host)
+            #endif
+            InterventionNotifications.shared.observe(inventory)
+            return ["sessions": inventory.labeled.map { item -> [String: Any] in
+                ["id": item.id, "name": item.name, "signals": item.signals.map(\.fields)]
+            }]
         }
         return try JSONSerialization.jsonObject(with: data)
     }

@@ -34,6 +34,34 @@ from usage import Usage, merge_request, timestamp, TOTAL_WINDOW
 
 SEPARATOR = "\t"
 AGENTS = ("symi", "claude-code", "codex")
+INTERVENTION = re.compile(r"\[\[MERCURY:(?:(ALARM|ALERT)\]\] ([^\r\n]{1,180})|CLEAR\]\])(?:\r?\n|\Z)")
+
+
+def latest_intervention(session_id, role, messages, since, previous=None):
+    """Fold bounded public messages into one event per role. O(messages) time, O(1) state.
+
+    Keep a clear watermark when older records reappear. The two transcript sources may
+    give the same event different IDs, so identify it by its launch, author, time and line.
+    """
+    latest = previous if previous and previous[0] >= since else None
+    for message in messages:
+        at = message.get("at")
+        if (message.get("direction") != "reply" or message.get("embedded") or message.get("id") == CURRENT_QUESTION
+                or type(at) not in (int, float) or at < since or (latest and at < latest[0])):
+            continue
+        match = INTERVENTION.match(message["text"])
+        if not match:
+            continue
+        level, text = match.groups()
+        if level is None:
+            latest = (at, None)
+        elif text.isprintable() and text.strip():
+            key = json.dumps([session_id, role, float(at), level, text]).encode()
+            latest = (at, {"level": level, "role": role, "text": text.strip(),
+                           "id": hashlib.sha256(key).hexdigest()})
+    return latest
+
+
 ROLES = (*AGENTS, "mercury-panel", "mercury-live")
 SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "login"}
 AGENT_PROCESSES = {"claude-code": {"claude", "claude-code"}, "codex": {"codex"}, "symi": {"symi"}}
@@ -203,6 +231,8 @@ class Mercury:
         self.prefix = ["tmux", "-u", "-S", socket] if socket else ["tmux", "-u"]
         self.exports = exports
         self.input_lock = threading.Lock()
+        self.signal_lock = threading.Lock()
+        self.interventions = {}
         # Single use, in memory only. All access under input_lock, at most one outstanding offer per pane.
         self.voice_offers = {}
         self.transcripts = Transcript(audit_store)
@@ -321,7 +351,7 @@ class Mercury:
                 pass
         return None
 
-    def live_claude(self, session, pane, collab, since, *, messages=False):
+    def live_claude(self, session, pane, collab, since, *, messages=False, metering=True):
         target = session["target"]
         if since is None:
             return [], {}
@@ -374,8 +404,9 @@ class Mercury:
                         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
                             continue
                         with os.fdopen(descriptor, "rb", closefd=False) as handle:
-                            for key, usage in self.usage.claude_requests(handle, native_id, since).items():
-                                merge_request(requests, key, *usage)
+                            if metering:
+                                for key, usage in self.usage.claude_requests(handle, native_id, since).items():
+                                    merge_request(requests, key, *usage)
                             if messages:
                                 batch = self.transcripts.claude_messages(handle, native_id, since, wake_digests)
                                 if active and active != native_id:
@@ -532,7 +563,7 @@ class Mercury:
         lead, task_agent = team["lead"], team["taskAgent"]
         preferred = task_agent or next((agent for agent in AGENTS if agent in roles), None)
         result = {"panes": views, "lead": lead, "preferred": preferred, "taskAgent": task_agent, "team": team,
-                  "dashboard": True}
+                  "dashboard": True, "signals": self.signals(session)}
         if reflow:
             conversations, usage_sources = self.conversation(session)
             assignment_times, assignments = assignment_timeline(record or {}, registration)
@@ -582,20 +613,22 @@ class Mercury:
     def codex_screen(self, pane):
         return self.tmux("capture-pane", "-p", "-J", "-t", pane["id"])
 
-    def agent_data(self, session, pane, sources, *, messages=False, collab=None, since=None):
+    def agent_data(self, session, pane, sources, *, messages=False, collab=None, since=None, metering=True):
         """Use the same verified provider records for the toolbar and the host watchdog."""
         role = pane["role"]
         if role == "codex":
             from codex_native import public_messages
             path = self.usage.codex_rollout(pane["pid"], self.codex_screen(pane))
             replies = public_messages(path, since) if messages and path and since is not None else []
-            return replies, self.usage.codex(path)
+            return replies, self.usage.codex(path) if metering else None
         replies, native = [], {}
         if role == "claude-code":
             if not messages:
                 collab = self.environment(session["target"], "MERCURY_COLLAB")
                 since = self.live_transcript_since(session, collab)
-            replies, native = self.live_claude(session, pane, collab, since, messages=messages)
+            replies, native = self.live_claude(session, pane, collab, since, messages=messages, metering=metering)
+        if not metering:
+            return replies, None
         return replies, self.usage.audited(role, sources.get(role, {}), session["id"], session["created"], native)
 
     def read_usage(self, session, pane, sources):
@@ -654,6 +687,53 @@ class Mercury:
                     continue
                 except RelayError as error:
                     print(f"Knight Capital Cutoff pane check failed: {error}", file=sys.stderr, flush=True)
+
+    def signals(self, session):
+        with self.signal_lock:
+            events = self.interventions.get(session["id"], {})
+        return sorted((event for _, event in events.values() if event),
+                      key=lambda event: event["level"] != "ALARM")
+
+    def sample_signals(self, session):
+        """Sample all panes without a connected UI. Never parse terminal or handoff text."""
+        collab = self.environment(session["target"], "MERCURY_COLLAB")
+        since = self.live_transcript_since(session, collab)
+        current = {}
+        if since is not None:
+            with self.signal_lock:
+                prior = self.interventions.get(session["id"], {})
+            conversations, sources = self.conversation(session)
+            for pane in self.panes(session):
+                role = pane["role"]
+                if role not in AGENTS:
+                    continue
+                native, _ = self.agent_data(session, pane, sources, messages=True, collab=collab,
+                                            since=since, metering=False)
+                messages = self.transcripts.with_native_messages(conversations.get(role, []), native)
+                latest = latest_intervention(session["id"], role, messages, since, prior.get(role))
+                if latest:
+                    current[role] = latest
+        with self.signal_lock:
+            self.interventions[session["id"]] = current
+
+    def watch_signals(self, done):
+        # Independent of cutoff enforcement. Retain only the active launch IDs.
+        while not done.is_set():
+            try:
+                sessions = self.inventory()
+                with self.signal_lock:
+                    for key in self.interventions.keys() - sessions.keys():
+                        del self.interventions[key]
+                for session in sessions.values():
+                    try:
+                        self.sample_signals(session)
+                    except TmuxError:
+                        continue
+                    except (RelayError, OSError, ValueError) as error:
+                        print(f"Intervention sample unavailable: {type(error).__name__}", file=sys.stderr)
+            except (RelayError, TmuxError, OSError, ValueError) as error:
+                print(f"Intervention inventory unavailable: {type(error).__name__}", file=sys.stderr)
+            done.wait(4)
 
     def watch_usage(self, done, interval=3):
         while not done.is_set():
@@ -1682,7 +1762,8 @@ class Handler(BaseHTTPRequestHandler):
             route = (method, url.path)
             if route == ("GET", "/v1/sessions"):
                 sessions = [{"id": session["id"], "name": session["name"],
-                             "project": relay.project_label(session)} for session in relay.inventory().values()]
+                             "project": relay.project_label(session), "signals": relay.signals(session)}
+                            for session in relay.inventory().values()]
                 self.send_json(200, {"sessions": sessions})
                 return
             if route not in {("GET", "/v1/snapshot"), ("POST", "/v1/input"), ("POST", "/v1/cutoff"),
@@ -1825,6 +1906,7 @@ def main():
             done = threading.Event()
             watchdog = threading.Thread(target=server.mercury.watch_usage, args=(done,), daemon=True)
             watchdog.start()
+            threading.Thread(target=server.mercury.watch_signals, args=(done,), daemon=True).start()
             try:
                 server.serve_forever()
             finally:

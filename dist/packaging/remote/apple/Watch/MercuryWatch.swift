@@ -14,9 +14,10 @@ struct MercuryWatch: App {
                     Label("Mercury", systemImage: "paperplane.fill")
                         .font(.caption.bold()).foregroundStyle(.mint)
                     Text(phone.label).font(.headline).lineLimit(3)
-                    ForEach(phone.alerts, id: \.self) { alert in
+                    ForEach(Array(phone.alerts.enumerated()), id: \.offset) { _, alert in
                         Label(alert, systemImage: "exclamationmark.circle.fill")
-                            .foregroundColor(.orange).font(.caption)
+                            .foregroundColor(alert.hasPrefix("ALARM ·") ? .red : .orange).font(.caption)
+                            .privacySensitive()
                     }
                     if !phone.brief.isEmpty {
                         Text(phone.brief).privacySensitive()
@@ -106,8 +107,9 @@ final class PhoneLink: NSObject, ObservableObject, WCSessionDelegate {
         ready = link.activationState == .activated && context["available"] as? Bool == true
         let key = "mercury.watch.seen"
         let previous = UserDefaults.standard.stringArray(forKey: key) ?? []
-        let unseen = events.filter { !previous.contains(id + $0) }
-        UserDefaults.standard.set(events.map { id + $0 }, forKey: key)
+        let ids = context["eventIDs"] as? [String] ?? events.map { id + $0 }
+        let unseen = ids.filter { !previous.contains($0) }
+        UserDefaults.standard.set(ids, forKey: key)
         let identifier = "mercury.attention"
         if events.isEmpty || !unseen.isEmpty { notifications.removeDeliveredNotifications(withIdentifiers: [identifier]) }
         guard !unseen.isEmpty, Date().timeIntervalSince1970 - date < 3600 else { return }
@@ -116,8 +118,10 @@ final class PhoneLink: NSObject, ObservableObject, WCSessionDelegate {
         await permissions()
         guard authorized, id == token, events == alerts else { return }
         let content = UNMutableNotificationContent()
-        content.title = "Mercury needs attention"
-        content.body = events.joined(separator: " ")
+        let urgent = events.contains { $0.hasPrefix("ALARM ·") }
+        let attention = events.contains { $0.hasPrefix("ALERT ·") }
+        content.title = urgent ? "Mercury ALARM" : attention ? "Mercury ALERT" : "Mercury needs attention"
+        content.body = urgent || attention ? "Open Mercury to review the request." : events.joined(separator: " ")
         content.sound = .default
         do { try await notifications.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil)) }
         catch { note = "Alert delivery unavailable." }

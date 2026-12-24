@@ -20,25 +20,36 @@ enum VoiceRemote {
 
     // Fan out one inventory read per saved host, with stable order even on partial failures.
     // A typical phone has a handful of hosts and sessions. O(hosts + sessions) time and space.
-    static func inventory() async -> (sessions: [VoiceSession], unavailable: Int) {
+    static func inventory() async -> (sessions: [VoiceSession], unavailable: Int, signals: [VoiceSession: [MercurySignal]]) {
         let addresses = hosts
-        let groups = await withTaskGroup(of: (String, [VoiceSession]?).self) { tasks in
+        let groups = await withTaskGroup(of: (String, RelayInventory?).self) { tasks in
             for host in addresses {
                 tasks.addTask {
                     do {
                         let data = try await RelayClient.request("sessions", host, [:])
                         let records = try JSONDecoder().decode(RelayInventory.self, from: data)
-                        return (host, records.labeled.map {
-                            VoiceSession(host: host, id: $0.id, name: $0.name)
-                        })
+                        return (host, records)
                     } catch { return (host, nil) }
                 }
             }
-            var groups = [String: [VoiceSession]]()
+            var groups = [String: RelayInventory]()
             for await (host, items) in tasks { groups[host] = items }
             return groups
         }
-        return (addresses.flatMap { groups[$0] ?? [] }, addresses.count - groups.count)
+        let saved = Set(hosts)
+        var sessions = [VoiceSession]()
+        var signals = [VoiceSession: [MercurySignal]]()
+        for host in addresses {
+            guard let inventory = groups[host], saved.contains(host) else { continue }
+            WatchPhone.shared.observe(inventory, host: host)
+            InterventionNotifications.shared.observe(inventory)
+            for item in inventory.labeled {
+                let session = VoiceSession(host: host, id: item.id, name: item.name)
+                sessions.append(session)
+                if !item.signals.isEmpty { signals[session] = item.signals }
+            }
+        }
+        return (sessions, addresses.count - groups.count, signals)
     }
 
     static func snapshot(_ session: VoiceSession, preparing: Bool = false) async throws -> VoiceSnapshot {

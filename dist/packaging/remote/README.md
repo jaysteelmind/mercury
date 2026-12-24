@@ -18,7 +18,7 @@ For shared-server Codex, suspending the terminal does **not** suspend the shared
 
 ## Install on a Mac
 
-1. Download the `.pkg` and `SHA256SUMS.txt` from the [Mercury Remote GitHub release](https://github.com/jaysteelmind/mercury/releases/tag/mercury-remote-v0.3.31-build57). Sign in to GitHub with an account that can access this private repository.
+1. Download the `.pkg` and `SHA256SUMS.txt` from the [Mercury Remote GitHub release](https://github.com/jaysteelmind/mercury/releases/tag/mercury-remote-v0.3.32-build58).
 2. Put both files in the same folder and run `shasum -a 256 -c SHA256SUMS.txt` there to verify the download.
 3. Open the package to install **Mercury Remote** in **Applications**. The universal package supports Apple silicon and Intel Macs running macOS 13 or later. Xcode is only needed to build it from source.
 4. Connect Tailscale, launch Mercury Remote, and choose **Hosts** to add the relay's Tailscale device name or its full HTTPS Serve address. Use the Tailscale account allowed by the relay. [Install the relay below](#install-the-linux-relay).
@@ -56,7 +56,7 @@ Install `zstd` as well if using Symi, whose native usage logs are compressed.
 
 You also need tmux, Git, and Tailscale 1.104.4 or newer for Serve with a Unix socket. Install those tools for your host architecture, join the host to your tailnet, and enable HTTPS certificates there. Start Mercury normally. [Tailscale Serve setup](https://tailscale.com/docs/features/tailscale-serve) · [Tailscale release requirement](https://tailscale.com/security-bulletins#ts-2026-016)
 
-On a new host, check out the Mercury Remote branch as that user. This requires access to the private repository.
+On a new host, check out the Mercury Remote branch as that user.
 
 ```sh
 git clone --branch feature/mercury-remote --single-branch \
@@ -119,13 +119,31 @@ grep 'Max open files' "/proc/$pid/limits"
 journalctl --user -u mercury-remote.service -n 10
 ```
 
+### Agent intervention requests
+
+A shared marker lets agents choose urgency explicitly. [Claude hooks](https://code.claude.com/docs/en/hooks) and [Codex notifications](https://developers.openai.com/codex/config-advanced/) cover provider-specific events. Mercury needs the same operator decision signal from either agent.
+
+| First line of a public agent reply | Meaning |
+| --- | --- |
+| `[[MERCURY:ALERT]] Choose the target branch before I continue.` | Amber. A decision is needed. |
+| `[[MERCURY:ALARM]] Writes stopped after a failed integrity check. Review recovery.` | Red. Urgent intervention is needed. |
+| `[[MERCURY:CLEAR]]` | The same agent has verified resolution. |
+
+The [startup brief](../../templates/workspace/generic/STARTUP.md) teaches this convention. If an older installation or a project-specific STARTUP.md takes precedence, copy its **Operator intervention** paragraph into the brief the agents read. Running agents need that instruction once. Updating the relay alone does not change a pinned Mercury installation or send a prompt.
+
+Keep the first line plain, with one space after the marker and up to 180 printable characters. Put details below it. Use no secrets. With transcript capture enabled, the relay samples launch-bound public replies independently of the token cutoff. It ignores user prompts, terminal contents and peer handoffs. Each agent has one active request until replaced or cleared. The relay holds it in memory and reconstructs it from recent messages on restart. A request outside that window may be lost. The optional `signals` array on session entries and snapshots contains the event ID, level, role and text. Earlier relays return no signals.
+
+Tap the banner to open the agent. **Sessions** shows requests across hosts. On Mac, iPhone, iPad and Vision Pro use **Sessions → Notifications off** to opt in. The Watch uses **Enable alerts**. The active CarPlay list puts urgent requests first. Select a request to hear status, then use **Last reply** for details when appropriate. CarPlay notifications also depend on [Apple's notification settings](https://developer.apple.com/documentation/usernotifications/unauthorizationoptions/carplay).
+
+Notifications omit the reason and project name. They require a connected or refreshing app and remain subject to Focus. These are advisory messages. A model can miss or misstate a problem. Receiving a marker never sends input, approves work, suspends a process or changes a cutoff.
+
 ### Apple Watch
 
 1. Install watchOS support in Xcode. Set the same signing team on **Mercury Remote** and **Mercury Watch**. If you change the phone bundle ID, set the companion ID in `Watch/Watch.xcconfig` to match it and append `.watchkitapp` for the Watch product ID.
 2. Run **Mercury Remote** on the paired iPhone. Install **Mercury** from the iPhone Watch app if automatic installation is off. Open Mercury on your Watch (watchOS 9 or newer), tap **Enable alerts**, then select a session on iPhone. The watch follows the phone's voice session, including changes from Siri. Check the session name before tapping **Status**.
 3. **Status** sends one short request to the lead over the phone's existing relay connection. It uses model tokens and appears in the conversation. The Watch checks for a reply for up to one minute. Busy, paused, ambiguous or unsupported prompts require checking the phone. The Watch has no general terminal access.
 
-Watch alerts cover token cutoffs for either agent and pending Claude questions or the lead's latest reply ending in a question mark. The notification omits project names and question text. Foreground updates come from the selected session. Enable Background App Refresh on iPhone for additional checks. [iOS schedules background refresh](https://developer.apple.com/documentation/backgroundtasks/choosing-background-strategies-for-your-app) and [Watch Connectivity](https://developer.apple.com/documentation/watchconnectivity/wcsession/updateapplicationcontext(_:)) delivers the latest state when possible. Alerts can be delayed or missed while disconnected or suspended. These are standard notifications subject to Focus and notification settings. The Linux cutoff still operates independently.
+The Watch shows requests for the selected session and up to six requests from other sessions. Status always targets the selected session. Other Watch alerts cover token cutoffs for either agent and pending Claude questions or the lead's latest reply ending in a question mark. The notification omits project names and question text. Selected-session questions and cutoffs come from the foreground snapshot. Enable Background App Refresh on iPhone for additional checks. [iOS schedules background refresh](https://developer.apple.com/documentation/backgroundtasks/choosing-background-strategies-for-your-app) and [Watch Connectivity](https://developer.apple.com/documentation/watchconnectivity/wcsession/updateapplicationcontext(_:)) delivers the latest state when possible. Alerts can be delayed or missed while disconnected or suspended. These are standard notifications subject to Focus and notification settings. The Linux cutoff still operates independently.
 
 ### Siri and CarPlay
 

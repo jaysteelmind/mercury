@@ -33,14 +33,15 @@ const { webkit } = require(process.argv[2] || "playwright");
         window.webkit = {messageHandlers: {mercury: {postMessage: async request => {
           calls.push(request);
           switch (request.action) {
-            case "workspaceSettings": return {display, cutoffControls: true, reviewWindow: true,
+            case "setNotifications": return request.enabled;
+            case "workspaceSettings": return {display, notifications: false, cutoffControls: true, reviewWindow: true,
               ...(!platform ? {githubDesktopInstalled: location.search !== "?no-desktop"} : {}),
               ...(location.search === "?no-desktop" ? {review: {host, session, name: "Example"}} : {}),
               ...(location.search.startsWith("?pane=") ? {arcPanel: true, immersiveActive: true,
                 pane: {host, session, name: "Example", pane: "%" + location.search.slice(6)}} : {}),
               ...(location.search === "?arc-review" ? {arcPanel: true, review: {host, session, name: "Example"},
                 display: {...display, reviewGlass: true}} : {}),
-              appInfo: {version: "0.3.31", build: "57"},
+              appInfo: {version: "0.3.32", build: "58"},
               immersiveWorkspace: platform === "vision", immersiveAutoLaunch: false};
             case "hosts": return [{address: host}];
             case "voiceSelection": return true;
@@ -72,10 +73,10 @@ const { webkit } = require(process.argv[2] || "playwright");
               if (window.denyDownload) throw new Error("Download unavailable");
               return true;
             case "sessions": return {sessions: [
-              {id: session, name: "mercury-p-20260101-123456", project: window.projectLabel ?? "Example"},
+              {id: session, signals: window.signals, name: "mercury-p-20260101-123456", project: window.projectLabel ?? "Example"},
               {id: "$2:99:other", name: "mercury-beta", project: "  "},
             ]};
-            case "snapshot": return {lead: "claude-code", taskAgent: "claude-code", projectPath: "/project",
+            case "snapshot": return {signals: window.signals, lead: "claude-code", taskAgent: "claude-code", projectPath: "/project",
               panes: ["claude-code", "codex", "mercury-panel", "mercury-live"].map((role, index) => ({
                 id: "%" + index, role, status: "Running", top: index < 2 ? 0 : 20, left: index % 2 * 60,
                 dead: false, height: 20, width: 60, mouseScroll: index === 0 && !!window.fullscreen,
@@ -145,6 +146,24 @@ const { webkit } = require(process.argv[2] || "playwright");
       await page.waitForFunction(() => document.getElementById("project").textContent === "Research Notes");
       assert.equal(await tabs.first().locator("strong").textContent(), "Research Notes");
       assert.equal(await tabs.first().getAttribute("aria-selected"), "true");
+      await page.locator("#notifications").click();
+      assert.equal(await page.locator("#notifications").getAttribute("aria-pressed"), "true");
+      await page.evaluate(() => {
+        window.signals = [{id: "1", level: "ALARM", role: "codex", text: "Inspect <img src=x>"},
+          {id: "2", level: "ALERT", role: "claude-code", text: "Choose a target."}];
+        window.mercuryForeground();
+      });
+      await page.locator("#interventions button.urgent").waitFor();
+      await page.locator("#sessions .signal.urgent").waitFor();
+      assert.equal(await page.locator("#signal-count").textContent(), "2");
+      assert.equal(await page.locator("#interventions img").count(), 0);
+      await page.locator("#session-picker summary").click();
+      await page.locator("#interventions button.urgent").click();
+      if (platform === "ios") await page.locator('#grid [data-pane="%1"]').waitFor();
+      await page.locator("#interventions button").last().click();
+      await page.evaluate(() => { window.signals = []; window.mercuryForeground(); });
+      await page.locator("#interventions").waitFor({state: "hidden"});
+      await page.locator("#session-picker summary").click();
       await page.getByRole("button", {name: "Help & version", exact: true}).click();
       assert.ok(await page.locator("#help-dialog").isVisible());
       assert.equal(await page.locator("#voice-setup").isVisible(), platform === "ios");
@@ -155,8 +174,8 @@ const { webkit } = require(process.argv[2] || "playwright");
         await page.locator("#voice-access").click();
         await page.getByText("Speech ready.").waitFor();
       }
-      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.31 (build 57)");
-      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.31");
+      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.32 (build 58)");
+      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.32");
       assert.ok(await page.locator("#help-version-message").isHidden());
       await page.getByRole("button", {name: "Close Help", exact: true}).click();
       const lead = page.locator('[data-pane="%0"]');

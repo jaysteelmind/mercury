@@ -5,7 +5,7 @@ struct VoiceFailure: LocalizedError {
     init(_ message: String) { errorDescription = message }
 }
 
-struct VoiceSession: Equatable {
+struct VoiceSession: Hashable {
     let host: String
     let id: String
     let name: String
@@ -31,7 +31,7 @@ struct VoiceSnapshot: Decodable {
         let voiceOffer: String?
         let messages: [Message]?
 
-        var name: String { ["claude-code": "Claude", "codex": "Codex", "symi": "Symi"][role] ?? role }
+        var name: String { MercurySignal.name(role) }
         var last: Message? { messages?.last }
         var reply: Message? { messages?.last(where: { $0.direction == "reply" }) }
         var summary: String {
@@ -44,13 +44,14 @@ struct VoiceSnapshot: Decodable {
         }
     }
     let panes: [Pane]
+    let signals: [MercurySignal]?
     let taskAgent: String?
     let preferred: String?
     let lead: String?
 
     var agents: [Pane] { panes.filter { ["claude-code", "codex", "symi"].contains($0.role) } }
     var summary: String {
-        let items = agents.map(\.summary)
+        let items = (signals ?? []).map { "\($0.title) needs attention." } + agents.map(\.summary)
         return items.isEmpty ? "No agent panes." : items.joined(separator: " ")
     }
     func agent(_ role: String?) throws -> Pane {

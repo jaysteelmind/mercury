@@ -29,9 +29,9 @@ jobs:
       - name: Check voice commands, numbered choices and confirmations
         working-directory: dist/packaging/remote
         run: |
-          swiftc apple/VoiceModel.swift test_voice.swift -o "$RUNNER_TEMP/test-voice"
+          swiftc apple/RelayEndpoint.swift apple/VoiceModel.swift test_voice.swift -o "$RUNNER_TEMP/test-voice"
           "$RUNNER_TEMP/test-voice"
-          swiftc apple/VoiceModel.swift apple/WatchModel.swift test_watch.swift -o "$RUNNER_TEMP/test-watch"
+          swiftc apple/RelayEndpoint.swift apple/VoiceModel.swift apple/WatchModel.swift test_watch.swift -o "$RUNNER_TEMP/test-watch"
           "$RUNNER_TEMP/test-watch"
 
       - name: Check curved surfaces, drag bounds and frame coverage
