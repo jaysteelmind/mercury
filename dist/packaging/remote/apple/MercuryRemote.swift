@@ -1384,7 +1384,7 @@ enum RelayClient {
         guard var url = URLComponents(string: host) else { throw RemoteError("Invalid host address.") }
         url.path = "/v1/" + route.rawValue
         var keys = ["session", "pane", "history", "reflow", "path", "base", "context"]
-        if route == .assets { keys += ["scope", "kind"] }
+        if route == .assets { keys += ["scope", "kind", "order", "reference"] }
         if route == .file { keys += ["scope", "download"] }
         url.queryItems = keys.compactMap { key in
             (payload[key] as? String).map { URLQueryItem(name: key, value: $0) }

@@ -40,7 +40,7 @@ const { webkit } = require(process.argv[2] || "playwright");
                 pane: {host, session, name: "Example", pane: "%" + location.search.slice(6)}} : {}),
               ...(location.search === "?arc-review" ? {arcPanel: true, review: {host, session, name: "Example"},
                 display: {...display, reviewGlass: true}} : {}),
-              appInfo: {version: "0.3.29", build: "55"},
+              appInfo: {version: "0.3.30", build: "56"},
               immersiveWorkspace: platform === "vision", immersiveAutoLaunch: false};
             case "hosts": return [{address: host}];
             case "voiceSelection": return true;
@@ -49,13 +49,24 @@ const { webkit } = require(process.argv[2] || "playwright");
               if (window.oldAssets || !request.scope) return {entries: request.path ? [] :
                 [{name: "artifacts", path: "root", directory: true}]};
               if (request.scope === "task") return {scope: "task", notice: "Missing task baseline", entries: []};
+              if (request.reference) {
+                const item = {name: "DIFFERENCES.md", path: "pinned-abc/DIFFERENCES.md", folder: "h100"};
+                const entries = request.reference === "/other/h100/DIFFERENCES.md" ? [item] :
+                  request.reference === "DIFFERENCES.md" ? [item, {...item, folder: "docs", path: "project-abc/docs/DIFFERENCES.md"}] : [];
+                return {scope: "project", reference: request.reference, entries};
+              }
               const entries = ["report.md", "figure.pdf"].map((name, i) => ({
                 name, path: "project-abc/docs/" + name, kind: i ? "pdf" : "markdown",
                 folder: "docs", modified: 1700000000 - i, size: 4096,
               }));
               return {scope: request.scope, entries: entries.filter(entry => !request.kind || entry.kind === request.kind)};
             }
-            case "preview": return request.path.endsWith(".md") ?
+            case "preview":
+              if (window.pausePreview) {
+                window.pausePreview = false;
+                return new Promise(resolve => { window.finishPreview = () => resolve({markdown: "# Downloaded"}); });
+              }
+              return request.path.endsWith(".md") ?
               {markdown: "# Report\n\n**Summary**\n\n<img src=x onerror=alert(1)>"} : true;
             case "download":
               if (window.denyDownload) throw new Error("Download unavailable");
@@ -144,8 +155,8 @@ const { webkit } = require(process.argv[2] || "playwright");
         await page.locator("#voice-access").click();
         await page.getByText("Speech ready.").waitFor();
       }
-      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.29 (build 55)");
-      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.29");
+      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.30 (build 56)");
+      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.30");
       assert.ok(await page.locator("#help-version-message").isHidden());
       await page.getByRole("button", {name: "Close Help", exact: true}).click();
       const lead = page.locator('[data-pane="%0"]');
@@ -334,8 +345,45 @@ const { webkit } = require(process.argv[2] || "playwright");
       await page.getByRole("button", {name: "Conversation", exact: true}).click();
       await lead.getByLabel("Claude Code conversation", {exact: true}).waitFor();
       assert.ok(await lead.getByLabel("Claude Code terminal", {exact: true}).isHidden());
+      const beforeAssets = await page.evaluate(() => {
+        const count = calls.filter(c => c.action === "assets" || c.action === "preview").length;
+        window.pausePreview = true;
+        window.sample = [{chat: "In \x60/other/h100/DIFFERENCES.md\x60, see DIFFERENCES.md. [Summary](docs/report.md) " +
+          "https://example.org/file.pdf ../private.md .hidden.md"}];
+        window.mercuryForeground();
+        return count;
+      });
+      const links = lead.locator(".asset-link");
+      await links.first().waitFor();
+      assert.deepEqual(await links.allTextContents(), ["/other/h100/DIFFERENCES.md", "DIFFERENCES.md", "Summary"]);
+      assert.equal(await page.evaluate(() => calls.filter(c => c.action === "assets" || c.action === "preview").length), beforeAssets);
+      await links.first().click();
+      await page.waitForFunction(() => typeof window.finishPreview === "function");
+      assert.equal(await links.first().getAttribute("aria-busy"), "true");
+      assert.ok(await page.locator("#asset-reader").isHidden());
+      await page.evaluate(() => window.finishPreview());
+      await page.locator("#asset-reader").waitFor();
+      assert.equal(await page.locator("#asset-document").innerText(), "Downloaded");
+      assert.ok(await page.evaluate(() => calls.some(c => c.action === "preview" && c.scope === "project" &&
+        c.path === "pinned-abc/DIFFERENCES.md")));
+      await page.locator("#asset-dismiss").click();
+      await links.nth(1).click();
+      await page.locator("#asset-choices").waitFor();
+      await page.getByRole("button", {name: "docs/DIFFERENCES.md", exact: true}).click();
+      await page.locator("#asset-reader").waitFor();
+      assert.ok(await page.evaluate(() => calls.some(c => c.action === "preview" && c.path === "project-abc/docs/DIFFERENCES.md")));
+      await page.locator("#asset-dismiss").click();
+      await links.last().click();
+      await page.locator("#notice").filter({hasText: "File unavailable"}).waitFor();
+      await page.evaluate(() => { window.sample = undefined; window.mercuryForeground(); });
       await page.getByRole("button", {name: "Assets", exact: true}).click();
       const drawer = page.locator("#assets");
+      const order = drawer.getByLabel("Sort assets");
+      for (const [value, first] of [["name-asc", "figure.pdf"], ["name-desc", "report.md"],
+                                    ["oldest", "figure.pdf"], ["newest", "report.md"]]) {
+        await order.selectOption(value);
+        await drawer.locator(".asset-row strong").first().filter({hasText: first}).waitFor();
+      }
       await drawer.getByRole("button", {name: "report.md", exact: true}).click();
       assert.equal(await page.locator("#asset-document strong").textContent(), "Summary");
       assert.equal(await page.locator("#asset-document img").count(), 0);

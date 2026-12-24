@@ -1103,10 +1103,37 @@ class Mercury:
         review, label, base, _ = self.review_selection(session, "task" if scope == "task" else "uncommitted")
         return review, label, base
 
-    def documents(self, session, scope, kind):
+    def pinned_documents(self, session):
+        """Read explicit single-file grants from this tmux session, never from chat text."""
+        raw = self.tmux("show-options", "-qv", "-t", session["target"], "@mercury-remote-documents")
+        if not raw.strip():
+            return {}
+        try:
+            paths = json.loads(raw)
+            if not isinstance(paths, list) or len(paths) > 128:
+                raise ValueError
+            files = {}
+            for name in paths:
+                if not isinstance(name, str) or not name.startswith("/") or not document_kind(name):
+                    raise ValueError
+                name.encode("utf-8")
+                components(name[1:])
+                key = "pinned-" + hashlib.sha256(name.encode()).hexdigest()[:24]
+                files[key] = Path(name)
+            return files
+        except (ValueError, RelayError, RecursionError) as error:
+            raise RelayError(409, "Check the session's @mercury-remote-documents file list") from error
+
+    def documents(self, session, scope, kind, order="", reference=""):
         if kind and kind not in DOCUMENT_TYPES and kind != "other":
             raise RelayError(400, "Unknown document type")
         roots = self.asset_roots(session)
+        origins = dict(roots)
+        if reference:
+            reference = reference.removeprefix("./")
+            components(reference.removeprefix("/"))
+            if not reference or len(reference) > 4096 or reference == "/":
+                raise RelayError(400, "Invalid document reference")
         since = int(session["created"]) if scope == "session" else 0
         notice = ""
         task = None
@@ -1114,8 +1141,13 @@ class Mercury:
             collab = self.environment(session["target"], "MERCURY_COLLAB")
             task = task_assets(read_team_record(collab, "workflow"), session, collab)
         sources = [shared_documents(roots, task)]
+        if scope != "task":
+            pins = self.pinned_documents(session)
+            origins.update({key: path.parent for key, path in pins.items()})
+            sources.append(pinned_entries(pins))
         try:
             review, label, base = self.document_review(session, scope)
+            origins[project_key(review.root)] = review.root
             names = review.changes(base) if scope == "task" else review.document_paths()
             sources.append(project_documents(review, roots, names, task))
             if scope == "task":
@@ -1125,15 +1157,25 @@ class Mercury:
                 raise
             reason = str(error).replace("Choose Whole branch or Uncommitted", "Choose This session or Project")
             notice = reason.rstrip(".") + ". Showing shared files only."
-        # Rank only matching entries so a large folder cannot displace newer matching files.
+        # Match only authorized entries. A reference never becomes a path to open.
+        def refers_to(entry):
+            key, relative = entry["path"].split("/", 1)
+            full = str(origins[key] / relative)
+            return full == reference if reference.startswith("/") else full.endswith("/" + reference)
+
         matches = (entry for source in sources for entry in source
-                   if entry["modified"] >= since and (not kind or entry["kind"] == kind))
-        newest = heapq.nsmallest(2001, matches, key=lambda entry: (-entry["modified"], entry["path"]))
-        return {"entries": newest[:2000], "truncated": len(newest) > 2000, "scope": scope, "notice": notice}
+                   if entry["modified"] >= since and (not kind or entry["kind"] == kind)
+                   and (not reference or refers_to(entry)))
+        return {**rank_assets(matches, order), "scope": scope, "notice": notice, "reference": reference}
 
     def read_document(self, session, path, scope, download):
         parts = components(path)
         roots = self.asset_roots(session)
+        if parts and parts[0].startswith("pinned-"):
+            pin = self.pinned_documents(session).get(parts[0])
+            if not pin or parts[1:] != [pin.name]:
+                raise RelayError(404, "Shared document is unavailable")
+            return read_asset(Path("/"), pin.parts[1:], MAX_DOWNLOAD if download else MAX_FILE)
         if parts and parts[0].startswith("project-"):
             review, _, _ = self.document_review(session, scope)
             relative = "/".join(parts[1:])
@@ -1172,16 +1214,38 @@ def open_asset(root, parts, directory):
         os.close(descriptor)
 
 
-def browse(roots, path):
+def rank_assets(entries, order, folders=False):
+    """Rank before limiting. For n matches and k=2001, use O(n log k) time
+    and O(k) additional space. Test both ends of a listing larger than k.
+    """
+    order = order or ("name-asc" if folders else "newest")
+    if order not in ("name-asc", "name-desc", "oldest", "newest"):
+        raise RelayError(400, "Choose a name or modified date sort")
+    reverse = order in ("name-desc", "newest")
+
+    def key(entry):
+        value = entry["name"].casefold() if order.startswith("name") else entry["modified"]
+        return (entry["directory"] == reverse, value, entry["path"])
+
+    select = heapq.nlargest if reverse else heapq.nsmallest
+    page = select(2001, entries, key=key)
+    return {"entries": page[:2000], "truncated": len(page) > 2000, "order": order}
+
+
+def browse(roots, path, order=""):
     parts = components(path)
     if not parts:
-        return {"entries": [{"name": root.name, "path": root_id, "directory": True}
-                            for root_id, root in roots.items()]}
+        entries = []
+        for root_id, root in roots.items():
+            with open_asset(root, (), True) as fd:
+                entries.append({"name": root.name, "path": root_id, "directory": True,
+                                "modified": os.fstat(fd).st_mtime})
+        return rank_assets(entries, order, folders=True)
     if parts[0] not in roots:
         raise RelayError(404, "Asset folder is unavailable")
     with open_asset(roots[parts[0]], parts[1:], True) as folder:
         entries = []
-        for name in sorted(os.listdir(folder), key=str.casefold):
+        for name in os.listdir(folder):
             if name.startswith("."):
                 continue
             try:
@@ -1192,16 +1256,20 @@ def browse(roots, path):
             directory = stat.S_ISDIR(info.st_mode)
             if directory or stat.S_ISREG(info.st_mode):
                 entries.append({"name": name, "path": f"{path}/{name}", "directory": directory,
-                                "size": None if directory else info.st_size})
-        entries.sort(key=lambda item: not item["directory"])
-        return {"entries": entries[:2000], "truncated": len(entries) > 2000}
+                                "size": None if directory else info.st_size, "modified": info.st_mtime})
+        return rank_assets(entries, order, folders=True)
 
 
 def asset_bytes(roots, path, limit=MAX_FILE):
     parts = components(path)
     if len(parts) < 2 or parts[0] not in roots:
         raise RelayError(404, "File is unavailable")
-    with open_asset(roots[parts[0]], parts[1:], False) as descriptor:
+    return read_asset(roots[parts[0]], parts[1:], limit)
+
+
+def read_asset(root, parts, limit):
+    """Read validated path components below a trusted directory without following links."""
+    with open_asset(root, parts, False) as descriptor:
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode):
             raise RelayError(404, "File is unavailable")
@@ -1265,6 +1333,20 @@ def document_entry(key, root, relative, info):
     return {"name": relative.name, "path": f"{key}/{relative}",
             "folder": str(Path(root.name) / relative.parent), "modified": info.st_mtime,
             "size": info.st_size, "kind": document_kind(relative) or "other", "directory": False}
+
+
+def pinned_entries(pins):
+    """List live metadata for the exact files shared with this session."""
+    for key, path in pins.items():
+        try:
+            with open_asset(Path("/"), path.parts[1:], False) as fd:
+                info = os.fstat(fd)
+                if stat.S_ISREG(info.st_mode):
+                    yield document_entry(key, path.parent, Path(path.name), info)
+        except RelayError as error:
+            if error.status != 404:
+                raise
+            # Missing or rotated files must not hide the rest of the list.
 
 
 def shared_documents(roots, task):
@@ -1640,9 +1722,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(200, relay.sync(session))
             elif route == ("GET", "/v1/assets"):
                 if value("scope"):
-                    self.send_json(200, relay.documents(session, value("scope"), value("kind")))
+                    self.send_json(200, relay.documents(session, value("scope"), value("kind"),
+                                                        value("order"), value("reference")))
                 else:
-                    self.send_json(200, browse(relay.asset_roots(session), value("path")))
+                    self.send_json(200, browse(relay.asset_roots(session), value("path"), value("order")))
             elif route == ("GET", "/v1/changes"):
                 self.send_json(200, relay.inspect_changes(session, value("path"), value("base"), value("context")))
             elif route == ("POST", "/v1/review"):

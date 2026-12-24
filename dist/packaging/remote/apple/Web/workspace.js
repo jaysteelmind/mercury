@@ -285,6 +285,7 @@ function selectSession(session) {
   el("sync-live").hidden = !session;
   assetPath = "";
   assetScope = "session";
+  el("asset-choices").close();
   el("asset-reader").close();
   el("asset-kind").value = "";
   if (session) {
@@ -1474,7 +1475,9 @@ function updateMessageEntry(entry, message, role, colors) {
       messageAgent(role, lead, reviewer));
   }
   header.append(messageTime(message.at), messageCopyButton("Copy message", message.text));
-  entry.replaceChildren(header, messageBody(message.text, colors, !isPrompt));
+  const body = messageBody(message.text, colors, !isPrompt);
+  linkConversationAssets(body);
+  entry.replaceChildren(header, body);
 }
 
 function messageCopyButton(label, text) {
@@ -1563,6 +1566,12 @@ function messageTokens(tokens, colors, inLink = false) {
       }
       case "link": {
         const link = !inLink && webLink(token.href);
+        if (!link && !inLink && isAssetReference(token.href)) {
+          const file = create("span", "", token.text);
+          file.dataset.documentPath = token.href;
+          fragment.append(file);
+          continue;
+        }
         if (!link) { fragment.append(token.raw); continue; }
         link.append(messageTokens(token.tokens, colors, true));
         fragment.append(link);
@@ -1909,6 +1918,104 @@ el("input-stop").onclick = async () => {
   } catch (error) { reportInputError(error); }
 };
 
+// Recognize document names, not URL schemes, hidden paths or parent traversals.
+// Filenames with spaces are supported in inline code and Markdown links.
+const assetExtensions = new Set(("md mdx markdown mdown pdf png jpg jpeg gif webp heic tif tiff bmp svg " +
+  "doc docx ppt pptx xls xlsx odt ods odp pages numbers key txt rtf rst tex csv tsv html htm adoc").split(" "));
+function isAssetReference(text) {
+  if (!text || text.length > 4096 || /[:\\?#<>\x00-\x1f]/.test(text)) return false;
+  const parts = text.replace(/^(?:\.\/|\/)/, "").split("/");
+  if (parts.some(part => !part || part.startsWith("."))) return false;
+  const name = parts.at(-1);
+  const dot = name.lastIndexOf(".");
+  return dot > 0 && assetExtensions.has(name.slice(dot + 1).toLowerCase());
+}
+function assetLink(path, label) {
+  const link = button(label, null, () => openReference(path, link), "asset-link");
+  link.title = "Preview " + path;
+  return link;
+}
+function linkConversationAssets(body) {
+  for (const node of body.querySelectorAll("[data-document-path]")) {
+    node.replaceWith(assetLink(node.dataset.documentPath, node.textContent));
+  }
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+  const replacements = [];
+  let node;
+  while ((node = walker.nextNode())) {
+    if (node.parentElement?.closest("a, button")) continue;
+    const text = node.data;
+    if (!text.includes(".")) continue;
+    if (node.parentElement?.matches("code") && isAssetReference(text)) {
+      replacements.push([node, assetLink(text, text)]);
+      continue;
+    }
+    const fragment = document.createDocumentFragment();
+    let offset = 0;
+    // Split prose into unquoted tokens, retaining punctuation and source text for copy.
+    for (const match of text.matchAll(/[^\s"'“”‘’()[\]<>]+/gu)) {
+      let end = match[0].length;
+      while (end && ".,;:!?".includes(match[0][end - 1])) end--;
+      const path = match[0].slice(0, end);
+      if (!isAssetReference(path)) continue;
+      fragment.append(text.slice(offset, match.index), assetLink(path, path));
+      offset = match.index + path.length;
+    }
+    if (offset) {
+      fragment.append(text.slice(offset));
+      replacements.push([node, fragment]);
+    }
+  }
+  for (const [original, replacement] of replacements) original.replaceWith(replacement);
+}
+
+let openingReference = false;
+async function openReference(path, link) {
+  const session = selected, ticket = fileTicket;
+  if (!session || link.disabled) return;
+  if (openingReference) { notice("Another document is opening."); return; }
+  openingReference = true;
+  link.disabled = true;
+  link.setAttribute("aria-busy", "true");
+  try {
+    const reference = path.replace(/^\.\//, "");
+    const response = await invoke("assets", { host: session.host, session: session.id, scope: "project", reference });
+    if (selected !== session || ticket !== fileTicket) return;
+    // Older hosts return an ordinary project page. Only use an unambiguous match.
+    let matches = response.entries;
+    if (response.reference !== reference) {
+      if (!response.scope || response.truncated) throw Error("Update the relay to open this reference.");
+      matches = matches.filter(item => {
+        const relative = item.path.slice(item.path.indexOf("/") + 1);
+        if (reference.startsWith("/")) {
+          return item.path.startsWith("project-") && metadata?.projectPath + "/" + relative === reference;
+        }
+        return relative === reference || relative.endsWith("/" + reference);
+      });
+    }
+    if (!matches.length) throw Error("File unavailable. Check that it belongs to this project or is shared in Assets.");
+    if (matches.length === 1) {
+      await openAsset(matches[0], "preview", link, null, "project");
+    } else {
+      const dialog = el("asset-choices");
+      el("asset-matches").replaceChildren(...matches.map(item =>
+        button(item.folder + "/" + item.name, null, () => {
+          dialog.close();
+          if (selected === session && ticket === fileTicket) openAsset(item, "preview", link, null, "project");
+        }, "button")));
+      dialog.showModal();
+    }
+  } catch (error) {
+    if (selected === session && ticket === fileTicket) notice(error);
+  } finally {
+    openingReference = false;
+    link.removeAttribute("aria-busy");
+    link.disabled = false;
+  }
+}
+el("asset-choices-close").onclick = () => el("asset-choices").close();
+el("asset-choices").onclose = () => el("asset-matches").replaceChildren();
+
 const assetHints = {
   task: "Changes since the task baseline and shared files linked to this task.",
   session: "Files modified since this session started, including changes by others.",
@@ -1950,24 +2057,29 @@ function assetControls(path) {
     if (index >= 0) breadcrumb.append(create("span", "", path.slice(index + 1)));
   }
 }
-async function openAsset(item, action, source, status = "asset-status") {
+async function openAsset(item, action, source, status = "asset-status", scope = assetScope) {
   const session = selected, ticket = fileTicket;
   source.disabled = true;
-  displayError(status, null);
+  if (status) displayError(status, null);
+  source.setAttribute("aria-busy", "true");
   try {
-    const result = await invoke(action, { host: session.host, session: session.id, scope: assetScope, path: item.path });
+    const result = await invoke(action, { host: session.host, session: session.id, scope, path: item.path });
     if (ticket !== fileTicket || selected !== session || typeof result?.markdown !== "string") return;
     el("asset-reader-name").textContent = item.name;
     const documentView = el("asset-document");
     documentView.replaceChildren(messageBody(result.markdown, new Map(), true));
     displayError("asset-reader-status", null);
     const save = el("asset-save");
-    save.onclick = () => openAsset(item, "download", save, "asset-reader-status");
+    save.onclick = () => openAsset(item, "download", save, "asset-reader-status", scope);
     el("asset-reader").showModal();
     documentView.scrollTop = 0;
   } catch (error) {
-    if (ticket === fileTicket && selected === session) displayError(status, error);
+    if (ticket === fileTicket && selected === session) {
+      if (status) displayError(status, error);
+      else notice(error);
+    }
   } finally {
+    source.removeAttribute("aria-busy");
     source.disabled = false;
   }
 }
@@ -2007,7 +2119,8 @@ async function loadAssets(path = assetPath) {
   list.scrollTop = 0;
   try {
     const options = assetScope ? { scope: assetScope, kind: el("asset-kind").value } : { path };
-    const response = await invoke("assets", { host: session.host, session: session.id, ...options });
+    const order = el("asset-order").value;
+    const response = await invoke("assets", { host: session.host, session: session.id, order, ...options });
     if (ticket !== fileTicket || selected !== session) return;
     if (assetScope && !response.scope) {
       assetScope = "";
@@ -2015,19 +2128,27 @@ async function loadAssets(path = assetPath) {
       displayError("asset-status", "Update this host’s relay for document views. Showing shared folders.");
     } else if (response.notice) displayError("asset-status", response.notice);
     const entries = response.entries;
-    if (assetScope && entries.length) {
-      el("asset-hint").textContent += " " + (response.truncated ? "Newest 2,000 shown." : "Newest first.");
+    if (response.order !== order) {
+      const direction = order === "newest" || order === "name-desc" ? -1 : 1;
+      const names = order.startsWith("name");
+      entries.sort((a, b) => Number(!!b.directory) - Number(!!a.directory) ||
+        direction * (names ? a.name.localeCompare(b.name, undefined, {sensitivity: "base"}) :
+          (a.modified ?? 0) - (b.modified ?? 0)));
+      if (response.truncated || (!names && entries.some(item => item.modified == null))) {
+        el("asset-hint").textContent += " Update the relay for complete sorting.";
+      }
     }
+    if (response.truncated) el("asset-hint").textContent += " Showing 2,000 items.";
     list.replaceChildren(...entries.map(assetRow));
     if (!entries.length) list.append(create("p", "", assetScope ? "No matching files." :
       path ? "This folder is empty." : "This session has no shared asset folders."));
-    if (!assetScope && response.truncated) list.append(create("p", "", "Showing the first 2,000 items."));
   } catch (error) {
     if (ticket === fileTicket && selected === session) list.replaceChildren(create("p", "", error.message ?? String(error)));
   }
 }
 for (const node of document.querySelectorAll("[data-assets]")) node.onclick = () => chooseAssets(node.dataset.assets);
 el("asset-kind").onchange = () => loadAssets("");
+el("asset-order").onchange = () => loadAssets();
 el("asset-folders").onclick = () => chooseAssets(assetScope ? "" : "session");
 el("asset-dismiss").onclick = () => el("asset-reader").close();
 el("asset-reader").onclose = () => {

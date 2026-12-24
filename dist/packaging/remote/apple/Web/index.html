@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="mercury-remote-interface" content="0.3.29">
+  <meta name="mercury-remote-interface" content="0.3.30">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
   <title>Mercury Remote</title>
   <link rel="stylesheet" href="workspace.css">
@@ -71,6 +71,14 @@
             <button class="button" type="button" data-assets="project" aria-pressed="false">Project</button>
           </div>
           <div class="asset-tools">
+            <select id="asset-order" aria-label="Sort assets">
+              <option value="newest">Modified · newest first</option>
+              <option value="oldest">Modified · oldest first</option>
+              <option value="name-asc">Name · A to Z</option>
+              <option value="name-desc">Name · Z to A</option>
+            </select>
+          </div>
+          <div class="asset-tools">
             <select id="asset-kind" aria-label="File type">
               <option value="">All types</option><option value="markdown">Markdown</option>
               <option value="pdf">PDF</option><option value="image">Images</option>
@@ -87,6 +95,13 @@
       </div>
       <p id="notice" class="notice" role="status" hidden></p>
     </section>
+    <dialog id="asset-choices" aria-labelledby="asset-choices-title">
+      <div class="dialog-head">
+        <h1 id="asset-choices-title">Choose a document</h1>
+        <button id="asset-choices-close" class="icon-button" type="button" aria-label="Cancel document selection"><span data-icon="close"></span></button>
+      </div>
+      <div id="asset-matches"></div>
+    </dialog>
     <dialog id="asset-reader" aria-labelledby="asset-reader-name">
       <div class="dialog-head">
         <h1 id="asset-reader-name"></h1>

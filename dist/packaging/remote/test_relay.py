@@ -1704,10 +1704,110 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(len(listing["entries"]), 2000)
         self.assertEqual(listing["entries"][0]["name"], "unrelated.md")
         self.assertEqual(listing["entries"][-1]["name"], "file-2.md")
+        for order, first in (("oldest", "file-0.md"), ("name-asc", "file-0.md"),
+                             ("name-desc", "unrelated.md"), ("newest", "unrelated.md")):
+            page = self.request("assets", session=session, scope="project", kind="markdown", order=order)
+            self.assertEqual(page["entries"][0]["name"], first)
+            self.assertTrue(page["truncated"])
+        found = self.request("assets", session=session, scope="project", reference="file-0.md")
+        self.assertEqual([item["name"] for item in found["entries"]], ["file-0.md"])
         single = self.request("assets", session=session, scope="project", kind="pdf")
         self.assertFalse(single["truncated"])
         self.assertEqual([item["path"] for item in single["entries"]], [entry["path"]])
         self.assertEqual(single["entries"][0]["size"], large.stat().st_size)
+
+    def test_sort_assets_and_resolve_shared_documents(self):
+        sessions = {s["name"]: s["id"] for s in self.request("sessions")["sessions"]}
+        session = sessions["mercury-alpha"]
+        folder = self.root / "second checkout"
+        folder.mkdir()
+        chosen = folder / "DIFFERENCES.md"
+        chosen.write_text("# First")
+        (folder / "sibling.md").write_text("not shared")
+        (self.collab / "artifacts" / chosen.name).write_text("other")
+
+        def configure(value):
+            self.tmux("set-option", "-t", "mercury-alpha", "@mercury-remote-documents", json.dumps(value))
+
+        def lookup(reference, scope="project"):
+            return self.request("assets", session=session, scope=scope, reference=reference)["entries"]
+
+        self.assertEqual(lookup(str(chosen)), [])
+        configure([str(chosen)])
+        entry, = lookup(str(chosen), "session")
+        self.assertEqual(lookup("./second checkout/DIFFERENCES.md"), [entry])
+        self.assertEqual(len(lookup(chosen.name)), 2)
+        self.assertEqual(lookup("sibling.md"), [])
+        self.assertEqual(lookup(str(chosen), "task"), [])
+        chosen.write_text("# Revised")
+        key = entry["path"].split("/")[0]
+        self.assertEqual(self.request("file", session=session, path=entry["path"]), b"# Revised")
+        for sid, path in [(session, key + "/sibling.md"), (session, key + "/dir/" + chosen.name),
+                          (sessions["mercury-beta"], entry["path"])]:
+            with self.assertRaises(HTTPError) as denied:
+                self.request("file", session=sid, path=path, scope="project")
+            self.assertEqual(denied.exception.code, 404)
+        for invalid in ["../report.md", "./", "/", "a/.secret.md", "x" * 4097]:
+            with self.assertRaises(HTTPError):
+                lookup(invalid)
+        for value in ["bad", [{}], ["/.secret.md"], ["../secret.md"], ["/x.py"], [str(chosen)] * 129]:
+            configure(value)
+            with self.assertRaises(HTTPError) as invalid:
+                lookup("DIFFERENCES.md")
+            self.assertEqual(invalid.exception.code, 409)
+        configure([str(chosen)] * 128)
+        self.assertEqual(len(lookup(str(chosen))), 1)
+        chosen.unlink()
+        chosen.symlink_to(self.root / "token")
+        self.assertEqual(lookup(str(chosen)), [])
+        with self.assertRaises(HTTPError):
+            self.request("file", session=session, path=entry["path"])
+        chosen.unlink()
+        folder.rename(self.root / "moved")
+        folder.symlink_to(self.root / "moved")
+        (self.root / "moved" / chosen.name).write_text("different tree")
+        self.assertEqual(lookup(str(chosen)), [])
+        with self.assertRaises(HTTPError):
+            self.request("file", session=session, path=entry["path"])
+
+    def test_asset_sort_permutations(self):
+        items = [{"name": name, "path": str(i), "directory": i == 2, "modified": i}
+                 for i, name in enumerate(("b.md", "a.md", "folder", "C.md"))]
+        for order in ("name-asc", "name-desc", "oldest", "newest"):
+            expected = sorted(items, key=lambda item: item["name"].casefold() if order.startswith("name")
+                              else item["modified"], reverse=order in ("newest", "name-desc"))
+            expected.sort(key=lambda item: not item["directory"])
+            for i in range(len(items)):
+                self.assertEqual(relay.rank_assets(items[i:] + items[:i], order)["entries"], expected)
+            self.assertEqual(relay.rank_assets([], order)["entries"], [])
+        with self.assertRaises(relay.RelayError):
+            relay.rank_assets(items, "unrecognized")
+
+    def test_asset_rotation_during_read(self):
+        path = self.root / "missing.md"
+        path.mkdir()
+        self.assertEqual(list(relay.pinned_entries({"pin": path})), [])
+        with self.assertRaises(relay.RelayError):
+            relay.read_asset(self.root, [path.name], 10)
+        with mock.patch.object(relay, "open_asset", side_effect=relay.RelayError(503, "Unavailable")):
+            with self.assertRaises(relay.RelayError):
+                list(relay.pinned_entries({"pin": path}))
+        file = self.root / "growing.md"
+        file.write_bytes(b"abcd")
+        original = os.fstat
+
+        def grow(fd):
+            before = original(fd)
+            with file.open("ab") as output:
+                output.write(b"e")
+            return before
+
+        with mock.patch.object(os, "fstat", side_effect=grow):
+            with self.assertRaises(relay.RelayError) as too_large:
+                relay.read_asset(self.root, [file.name], 4)
+            self.assertEqual(too_large.exception.status, 413)
+        (path / os.fsdecode(b"bad-\xff")).touch()
+        self.assertEqual(relay.browse({"root": path}, "root")["entries"], [])
 
     def test_asset_nested_exports_and_rotating_directories(self):
         root = self.collab / "artifacts"
