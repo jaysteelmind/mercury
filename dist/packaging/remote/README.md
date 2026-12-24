@@ -145,6 +145,18 @@ Notifications omit the reason and project name. They require a connected or refr
 
 The Watch shows requests for the selected session and up to six requests from other sessions. Status always targets the selected session. Other Watch alerts cover token cutoffs for either agent and pending Claude questions or the lead's latest reply ending in a question mark. The notification omits project names and question text. Selected-session questions and cutoffs come from the foreground snapshot. Enable Background App Refresh on iPhone for additional checks. [iOS schedules background refresh](https://developer.apple.com/documentation/backgroundtasks/choosing-background-strategies-for-your-app) and [Watch Connectivity](https://developer.apple.com/documentation/watchconnectivity/wcsession/updateapplicationcontext(_:)) delivers the latest state when possible. Alerts can be delayed or missed while disconnected or suspended. These are standard notifications subject to Focus and notification settings. The Linux cutoff still operates independently.
 
+#### Watch installation fails integrity verification
+
+After building for the physical iPhone, unlock the Watch and confirm it is available in Device Hub. Run this on the build Mac from the repository root.
+
+```sh
+python3 dist/packaging/remote/check_watch.py
+```
+
+The read-only diagnostic checks the latest Debug iPhone build in Xcode's default DerivedData directory. For a custom location, pass the absolute path to the iPhone `.app`. Check the reported build number. It checks both signatures, the companion IDs, the teams and the embedded Watch profile against the available physical Watch. It omits device identifiers, signing identities and raw profiles from output.
+
+If the Watch is missing from the profile, [pair and register the Watch with Xcode](https://developer.apple.com/documentation/xcode/distributing-apps-to-your-development-devices), select the same development team with automatic signing on both targets, clean the build folder and run again. A successful local check cannot establish what the Watch actually installed or whether Apple accepted the certificate. For a remaining failure, collect the underlying error code from Xcode's installation details. See [Apple’s provisioning profile guide](https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles).
+
 ### Siri and CarPlay
 
 On iPhone, update the app, connect Tailscale and select a Mercury session. Siri Shortcuts use the saved hosts and most recently selected voice or phone session. Try **“Siri, check Mercury Remote status”**, **“Next session in Mercury Remote”**, **“Read the last reply in Mercury Remote”** or **“Talk to Mercury Remote”**. Siri may require authentication. A session change from Siri affects the voice target. Select a phone tab again to set the target from the phone.
