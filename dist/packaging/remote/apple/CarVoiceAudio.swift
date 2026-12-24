@@ -106,8 +106,8 @@ final class CarVoiceAudio: NSObject, AVSpeechSynthesizerDelegate {
                     self.finishRecognition(.failure(VoiceFailure("Didn’t catch that. Please try again.")))
                 } else if result != nil {
                     self.silence?.invalidate()
-                    self.silence = Timer.scheduledTimer(withTimeInterval: 1.6, repeats: false) { _ in
-                        Task { @MainActor [weak self] in
+                    self.silence = Timer.scheduledTimer(withTimeInterval: 1.6, repeats: false) { [weak self] _ in
+                        Task { @MainActor in
                             guard let self, self.listeningTurn == turn, self.tapInstalled else { return }
                             self.engine.stop()
                             self.engine.inputNode.removeTap(onBus: 0)

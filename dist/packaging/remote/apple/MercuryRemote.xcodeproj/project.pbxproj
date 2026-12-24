@@ -177,6 +177,7 @@
             isa = XCBuildConfiguration;
             baseConfigurationReference = 100000000000000000000025 /* App.xcconfig */;
             buildSettings = {
+                "COPY_PHASE_STRIP[sdk=iphone*]" = NO;
                 SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
                 SWIFT_OPTIMIZATION_LEVEL = "-Onone";
             };

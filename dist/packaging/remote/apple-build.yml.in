@@ -102,6 +102,32 @@ jobs:
             -scheme 'Mercury Remote' -configuration Release \
             -destination "generic/platform=$PLATFORM" \
             -derivedDataPath "$RUNNER_TEMP/mercury-platform-build" CODE_SIGNING_ALLOWED=NO build
+      - name: Check Debug Watch embedding and iPad multitasking
+        if: matrix.platform == 'iOS Simulator'
+        run: |
+          project="$RUNNER_TEMP/mercury-project/MercuryRemote.xcodeproj"
+          derived="$RUNNER_TEMP/mercury-platform-build"
+          xcodebuild -project "$project" -scheme 'Mercury Remote' -configuration Debug \
+            -destination 'generic/platform=iOS' -showBuildSettings -json > "$RUNNER_TEMP/phone-settings.json"
+          python3 - "$RUNNER_TEMP/phone-settings.json" <<'PY'
+          import json, sys
+          settings = next(row["buildSettings"] for row in json.load(open(sys.argv[1])) if row["target"] == "Mercury Remote")
+          assert settings["COPY_PHASE_STRIP"] == "NO", settings["COPY_PHASE_STRIP"]
+          PY
+          xcodebuild -quiet -project "$project" -scheme 'Mercury Remote' -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$derived" \
+            SWIFT_TREAT_WARNINGS_AS_ERRORS=YES build
+          app="$derived/Build/Products/Debug-iphonesimulator/Mercury Remote.app"
+          test -x "$app/Watch/Mercury Watch.app/Mercury Watch"
+          python3 - "$app/Info.plist" <<'PY'
+          import plistlib, sys
+          with open(sys.argv[1], "rb") as file:
+              info = plistlib.load(file)
+          assert not info.get("UIRequiresFullScreen")
+          assert set(info["UISupportedInterfaceOrientations~ipad"]) == {
+              "UIInterfaceOrientation" + name for name in ("Portrait", "PortraitUpsideDown", "LandscapeLeft", "LandscapeRight")
+          }
+          PY
       - name: Verify Siri metadata and opt-in CarPlay scene
         if: matrix.platform == 'iOS Simulator'
         run: |

@@ -160,6 +160,13 @@ struct MercuryTalkIntent: AppIntent {
     @Parameter(title: "Command", requestValueDialog: "Say status, options, option two, or message followed by your question.")
     var command: String
 
+    // The dialog-only overload was introduced in iOS 18. Older devices
+    // still require an explicit confirmation before any relay write.
+    @available(iOS, introduced: 16.0, deprecated: 18.0)
+    private func confirmLegacy(_ dialog: IntentDialog) async throws {
+        try await requestConfirmation(result: .result(dialog: dialog))
+    }
+
     func perform() async throws -> some IntentResult & ProvidesDialog {
         switch try await VoiceRemote.prepare(VoiceCommand.parse(command)) {
         case let .speak(text):
@@ -168,7 +175,7 @@ struct MercuryTalkIntent: AppIntent {
             if #available(iOS 18, *) {
                 try await requestConfirmation(dialog: "\(plan.confirmation)")
             } else {
-                try await requestConfirmation(result: .result(dialog: "\(plan.confirmation)"))
+                try await confirmLegacy("\(plan.confirmation)")
             }
             let result = try await VoiceRemote.submit(plan)
             return .result(dialog: "\(result)")

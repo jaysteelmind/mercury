@@ -1,7 +1,7 @@
 PRODUCT_NAME = Mercury Remote
 PRODUCT_BUNDLE_IDENTIFIER = com.4minds.mercuryremote
-MARKETING_VERSION = 0.3.30
-CURRENT_PROJECT_VERSION = 56
+MARKETING_VERSION = 0.3.31
+CURRENT_PROJECT_VERSION = 57
 SDKROOT = auto
 SUPPORTED_PLATFORMS = iphoneos iphonesimulator macosx xros xrsimulator
 SUPPORTS_MACCATALYST = NO
@@ -20,6 +20,7 @@ INFOPLIST_FILE[sdk=xr*] = VisionInfo.plist
 INFOPLIST_KEY_CFBundleDisplayName = Mercury Remote
 INFOPLIST_KEY_LSApplicationCategoryType = public.app-category.developer-tools
 INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphone*] = YES
+INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad[sdk=iphone*] = UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
 ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon
 ASSETCATALOG_COMPILER_APPICON_NAME[sdk=xr*] = VisionAppIcon
 INFOPLIST_KEY_NSMicrophoneUsageDescription[sdk=iphone*] = Use the car microphone when you start a Mercury voice command.
