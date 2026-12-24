@@ -233,6 +233,7 @@ class Mercury:
         self.input_lock = threading.Lock()
         self.signal_lock = threading.Lock()
         self.interventions = {}
+        self.published_notes = {}  # Same lock, one immutable snapshot per live session.
         # Single use, in memory only. All access under input_lock, at most one outstanding offer per pane.
         self.voice_offers = {}
         self.transcripts = Transcript(audit_store)
@@ -699,6 +700,7 @@ class Mercury:
         collab = self.environment(session["target"], "MERCURY_COLLAB")
         since = self.live_transcript_since(session, collab)
         current = {}
+        notes = {}
         if since is not None:
             with self.signal_lock:
                 prior = self.interventions.get(session["id"], {})
@@ -710,11 +712,13 @@ class Mercury:
                 native, _ = self.agent_data(session, pane, sources, messages=True, collab=collab,
                                             since=since, metering=False)
                 messages = self.transcripts.with_native_messages(conversations.get(role, []), native)
+                notes.update(referenced_notes(Path(collab), role, messages, since))
                 latest = latest_intervention(session["id"], role, messages, since, prior.get(role))
                 if latest:
                     current[role] = latest
         with self.signal_lock:
             self.interventions[session["id"]] = current
+            self.published_notes[session["id"]] = notes
 
     def watch_signals(self, done):
         # Independent of cutoff enforcement. Retain only the active launch IDs.
@@ -724,6 +728,7 @@ class Mercury:
                 with self.signal_lock:
                     for key in self.interventions.keys() - sessions.keys():
                         del self.interventions[key]
+                        self.published_notes.pop(key, None)
                 for session in sessions.values():
                     try:
                         self.sample_signals(session)
@@ -1184,22 +1189,22 @@ class Mercury:
         return review, label, base
 
     def pinned_documents(self, session):
-        """Read explicit single-file grants from this tmux session, never from chat text."""
+        """Combine operator pins with public documents under the author's own notes directory."""
+        with self.signal_lock:
+            files = self.published_notes.get(session["id"], {}).copy()
         raw = self.tmux("show-options", "-qv", "-t", session["target"], "@mercury-remote-documents")
         if not raw.strip():
-            return {}
+            return files
         try:
             paths = json.loads(raw)
             if not isinstance(paths, list) or len(paths) > 128:
                 raise ValueError
-            files = {}
             for name in paths:
                 if not isinstance(name, str) or not name.startswith("/") or not document_kind(name):
                     raise ValueError
                 name.encode("utf-8")
                 components(name[1:])
-                key = "pinned-" + hashlib.sha256(name.encode()).hexdigest()[:24]
-                files[key] = Path(name)
+                files[pin_key(name)] = Path(name)
             return files
         except (ValueError, RelayError, RecursionError) as error:
             raise RelayError(409, "Check the session's @mercury-remote-documents file list") from error
@@ -1209,11 +1214,20 @@ class Mercury:
             raise RelayError(400, "Unknown document type")
         roots = self.asset_roots(session)
         origins = dict(roots)
+        lookup = reference
         if reference:
             reference = reference.removeprefix("./")
-            components(reference.removeprefix("/"))
             if not reference or len(reference) > 4096 or reference == "/":
                 raise RelayError(400, "Invalid document reference")
+            collab = self.environment(session["target"], "MERCURY_COLLAB")
+            lookup = str(Path.home()) + reference[1:] if reference.startswith("~/") else reference
+            # Only the known workspace prefix can contain hidden components.
+            prefix = collab.rstrip("/") + "/" if collab and collab.startswith("/") else ""
+            if prefix and lookup.startswith(prefix):
+                if not components(lookup[len(prefix):]):
+                    raise RelayError(400, "Invalid document reference")
+            else:
+                components(lookup.removeprefix("/"))
         since = int(session["created"]) if scope == "session" else 0
         notice = ""
         task = None
@@ -1241,7 +1255,7 @@ class Mercury:
         def refers_to(entry):
             key, relative = entry["path"].split("/", 1)
             full = str(origins[key] / relative)
-            return full == reference if reference.startswith("/") else full.endswith("/" + reference)
+            return full == lookup if lookup.startswith("/") else full.endswith("/" + lookup)
 
         matches = (entry for source in sources for entry in source
                    if entry["modified"] >= since and (not kind or entry["kind"] == kind)
@@ -1382,6 +1396,46 @@ def is_utf8(name):
 
 def document_kind(name):
     return DOCUMENT_SUFFIXES.get(Path(name).suffix.lower())
+
+
+def pin_key(name):
+    return "pinned-" + hashlib.sha256(name.encode()).hexdigest()[:24]
+
+
+def referenced_notes(collab, role, messages, since):
+    """Index explicit first-party note paths in recent public replies, never arbitrary chat paths.
+
+    Linear in the bounded transcript tail. Keep the newest 128 unique paths per author.
+    Listing and reading reopen from / with O_NOFOLLOW at every component.
+    """
+    folder = collab / "notes" / role
+    if role not in AGENTS or not collab.is_absolute() or ".." in collab.parts:
+        return {}
+    prefixes = [str(folder), "notes/" + role, "./notes/" + role]
+    if folder.is_relative_to(Path.home()):
+        prefixes.append("~/" + str(folder.relative_to(Path.home())))
+    roots = "(?:" + "|".join(re.escape(prefix) for prefix in prefixes) + ")/"
+    pattern = re.compile(
+        r"[`]" + roots + r"([^`\r\n]{1,4096})[`]" +
+        r"""|(?<![^\s'"\[(<])""" + roots + r"""([^\s`'"<>()[\]]{1,4096})""")
+    files = {}
+    for message in reversed(messages):
+        if (message["direction"] != "reply" or (message.get("at") or 0) < since
+                or message.get("id") == CURRENT_QUESTION or message.get("embedded")):
+            continue
+        for match in pattern.finditer(message["text"]):
+            relative = match[1] or match[2].rstrip(".,;:!?")
+            # A .key file can be a private key as well as a Keynote document.
+            if not document_kind(relative) or relative.lower().endswith(".key") or not relative.isprintable():
+                continue
+            try:
+                path = folder.joinpath(*components(relative))
+                files[pin_key(str(path))] = path
+            except (RelayError, UnicodeEncodeError):
+                continue  # Hidden paths, traversal and invalid Unicode never become pins.
+            if len(files) == 128:
+                return files
+    return files
 
 
 def project_key(root):

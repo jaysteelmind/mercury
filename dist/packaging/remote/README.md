@@ -18,7 +18,7 @@ For shared-server Codex, suspending the terminal does **not** suspend the shared
 
 ## Install on a Mac
 
-1. Download the `.pkg` and `SHA256SUMS.txt` from the [Mercury Remote GitHub release](https://github.com/jaysteelmind/mercury/releases/tag/mercury-remote-v0.3.33-build59).
+1. Download the `.pkg` and `SHA256SUMS.txt` from the [Mercury Remote GitHub release](https://github.com/jaysteelmind/mercury/releases/tag/mercury-remote-v0.3.34-build60).
 2. Put both files in the same folder and run `shasum -a 256 -c SHA256SUMS.txt` there to verify the download.
 3. Open the package to install **Mercury Remote** in **Applications**. The universal package supports Apple silicon and Intel Macs running macOS 13 or later. Xcode is only needed to build it from source.
 4. Connect Tailscale, launch Mercury Remote, and choose **Hosts** to add the relay's Tailscale device name or its full HTTPS Serve address. Use the Tailscale account allowed by the relay. [Install the relay below](#install-the-linux-relay).
@@ -178,13 +178,13 @@ The phone uses its existing relay URLs and Tailscale connection. A session list 
 
 Choose **Assets** in the active session. The drawer starts in **This session**, newest first. Use **Sort assets** to order by modified time or name in either direction. Select a file type to narrow the results, or choose **Refresh assets** after a new report is written. The relay sorts all matches before returning the first 2,000. In Shared folders, directories stay above files.
 
-In **Conversation**, click a filename, path or local Markdown link. The app looks up the reference in Project, fetches that file in the background and opens its preview. Choose a folder if several names match. A chat mention alone never grants access to another path. Use **Download** to keep a separate copy.
+In **Conversation**, click a filename, path or local Markdown link. The app looks up the reference in Project, fetches that file in the background and opens its preview. Choose a folder if several names match. For a note outside Git, the relay recognizes a public agent reply that explicitly links a supported document under that same agent’s `notes/<agent>/` folder. Use the absolute path or the path starting at `notes/`. Put paths containing spaces in backticks. Auto-sharing excludes `.key` notes because that extension also identifies private keys. The relay makes these individual documents available in Project and, for recent edits, This session. This requires conversation capture and covers up to 128 distinct paths per agent in the recent conversation window. Move long-lived deliverables to `artifacts/`. User input, peer messages and arbitrary paths cannot grant access. Use **Download** to keep a separate copy.
 
 | View | Files shown |
 | --- | --- |
 | **This task** | Documents changed since the verified Code Changes task baseline, including uncommitted work. Shared files qualify when the workflow lists them as delivery evidence or an artifact, or their folder or filename stem matches the task ID. Without a verified baseline, only task-linked shared files appear. |
 | **This session** | Files modified since the running tmux session started. Edits by other people or tools count too. A copied file that retained an older timestamp may only appear in Project. |
-| **Project** | Older and newer supported documents in the connected Git checkout, plus shared files. |
+| **Project** | Older and newer supported documents in the connected Git checkout, shared files and agent-linked notes. |
 | **Shared folders** | Browse the collaboration directory’s `artifacts/` folder and any extra exports directly, including files outside Git. This also works with older relays. |
 
 Select a name to preview or use its download icon to save a local copy. UTF-8 Markdown up to 1 MB opens as formatted text. Larger Markdown uses the system preview where supported. PDFs use Quick Look on Mac, iPhone, and iPad, and a PDF viewer on Vision Pro. Preview support for other types varies by device. The relay allows previews up to 16 MB and downloads up to 64 MB.
@@ -197,7 +197,7 @@ tmux set-option -t mercury-example @mercury-remote-documents '["/absolute/path/t
 
 The app reads the current file at each listed path. Project includes these files, and This session includes those modified since launch. Hidden paths, symlinks and neighboring files remain excluded. Remove the list with `tmux set-option -u -t mercury-example @mercury-remote-documents`. No relay restart is needed after changing the list.
 
-**Host access.** Update the relay as well as the app to enable the three document views. Existing authorized session users gain read access to recognized Markdown, PDF, image, office, and text documents across the session’s Git worktree, including tracked and non-ignored untracked files. Hidden paths and symlinks are excluded. Project scans skip paths deeper than 31 components. Shared folders include all regular file types regardless of Git rules. To include an additional output directory, add `--assets mercury-example=/absolute/path/to/output` when starting the relay. Repeat for each additional folder or session. Only share directories your relay users may read.
+**Host access.** Update the relay as well as the app to enable the three document views. Existing authorized session users gain read access to recognized Markdown, PDF, image, office, and text documents across the session’s Git worktree, including tracked and non-ignored untracked files. A `.mercury` workspace prefix is accepted for authorized delivery paths. Hidden files inside the workspace and symlinks are excluded. Project scans skip paths deeper than 31 components. Shared folders include all regular file types regardless of Git rules. To include an additional output directory, add `--assets mercury-example=/absolute/path/to/output` when starting the relay. Repeat for each additional folder or session. Only share directories your relay users may read.
 
 ## Build with Xcode
 

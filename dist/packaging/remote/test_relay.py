@@ -1819,6 +1819,59 @@ class RelayTest(unittest.TestCase):
         with self.assertRaises(HTTPError):
             self.request("file", session=session, path=entry["path"])
 
+    def test_published_note_permissions(self):
+        root = Path.home() / ".mercury/projects/current"
+        path = root / "notes/codex/report.md"
+        def index(text, **kwargs):
+            message = {"direction": "reply", "text": text, "at": 8, **kwargs}
+            return list(relay.referenced_notes(root, "codex", [message], 5).values())
+
+        for ref in (str(path), "~/.mercury/projects/current/notes/codex/report.md", "./notes/codex/report.md",
+                    "[Review](notes/codex/report.md)", "See notes/codex/report.md."):
+            self.assertEqual(index(ref), [path])
+        self.assertEqual(index("`notes/codex/two words.md`"), [path.with_name("two words.md")])
+        for body in ("", "report.md", "notes/claude-code/private.md", "notes/codex/../../state/s.md",
+                     "notes/codex/a.key", "notes/codex/.private.md", "/another/notes/codex/report.md",
+                     "/a/notes/codex/unrelated.md", "https://host/notes/codex/test.md"):
+            self.assertEqual(index(body), [])
+        for ignored in ({"direction": "peer"}, {"direction": "prompt"}, {"at": 2}, {"embedded": True}):
+            self.assertEqual(index(str(path), **ignored), [])
+        self.assertEqual(len(index(" ".join(f"notes/codex/{i}.md" for i in range(129)))), 128)
+
+    def test_session_note_preview(self):
+        sessions = {s["name"]: s["id"] for s in self.request("sessions")["sessions"]}
+        session = sessions["mercury-alpha"]
+        collab = self.root / ".mercury/projects/test"
+        notes = collab / "notes/claude-code"
+        notes.mkdir(parents=True)
+        report = notes / "report.md"
+        report.write_text("# Report")
+        (notes / "other.md").write_text("private")
+        self.tmux("set-environment", "-t", "mercury-alpha", "MERCURY_COLLAB", str(collab))
+        audit = self.audit / "events" / datetime.now(timezone.utc).strftime("%Y/%m/%Y-%m-%d.ndjson")
+        audit.parent.mkdir(parents=True)
+        event = {"event_id": "example", "home": str(self.root), "project_id": "mercury-alpha",
+                 "launch_id": "l-test-2026", "kind": "agent-message", "source": {"kind": "claude-jsonl"},
+                 "ts": datetime.now(timezone.utc).isoformat(), "content": {"inline": f"**File:** `{report}`"}}
+        audit.write_text(json.dumps(event) + "\n")
+        def listing(ref):
+            return self.request("assets", session=session, scope="project", reference=ref)["entries"]
+        for _ in range(50):
+            if listing(str(report)):
+                break
+            time.sleep(0.2)
+        entry, = listing(str(report))
+        self.assertEqual(listing("report.md"), [entry])
+        self.assertEqual(listing(str(notes / "other.md")), [])
+        self.assertEqual(self.request("file", session=session, path=entry["path"]), b"# Report")
+        with self.assertRaises(HTTPError):
+            self.request("file", session=sessions["mercury-beta"], path=entry["path"])
+        report.unlink()
+        report.symlink_to(notes / "other.md")
+        self.assertEqual(listing(str(report)), [])
+        with self.assertRaises(HTTPError):
+            self.request("file", session=session, path=entry["path"])
+
     def test_asset_sort_permutations(self):
         items = [{"name": name, "path": str(i), "directory": i == 2, "modified": i}
                  for i, name in enumerate(("b.md", "a.md", "folder", "C.md"))]

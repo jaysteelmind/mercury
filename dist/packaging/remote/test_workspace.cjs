@@ -41,7 +41,7 @@ const { webkit } = require(process.argv[2] || "playwright");
                 pane: {host, session, name: "Example", pane: "%" + location.search.slice(6)}} : {}),
               ...(location.search === "?arc-review" ? {arcPanel: true, review: {host, session, name: "Example"},
                 display: {...display, reviewGlass: true}} : {}),
-              appInfo: {version: "0.3.33", build: "59"},
+              appInfo: {version: "0.3.34", build: "60"},
               immersiveWorkspace: platform === "vision", immersiveAutoLaunch: false};
             case "hosts": return [{address: host}];
             case "voiceSelection": return true;
@@ -51,6 +51,10 @@ const { webkit } = require(process.argv[2] || "playwright");
                 [{name: "artifacts", path: "root", directory: true}]};
               if (request.scope === "task") return {scope: "task", notice: "Missing task baseline", entries: []};
               if (request.reference) {
+                if (request.reference === "/home/test/.mercury/projects/demo/notes/claude-code/report.md") {
+                  return {scope: "project", reference: request.reference, entries: [
+                    {name: "report.md", path: "pinned-note/report.md", folder: "claude-code"}]};
+                }
                 const item = {name: "DIFFERENCES.md", path: "pinned-abc/DIFFERENCES.md", folder: "h100"};
                 const entries = request.reference === "/other/h100/DIFFERENCES.md" ? [item] :
                   request.reference === "DIFFERENCES.md" ? [item, {...item, folder: "docs", path: "project-abc/docs/DIFFERENCES.md"}] : [];
@@ -174,8 +178,8 @@ const { webkit } = require(process.argv[2] || "playwright");
         await page.locator("#voice-access").click();
         await page.getByText("Speech ready.").waitFor();
       }
-      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.33 (build 59)");
-      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.33");
+      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.34 (build 60)");
+      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.34");
       assert.ok(await page.locator("#help-version-message").isHidden());
       await page.getByRole("button", {name: "Close Help", exact: true}).click();
       const lead = page.locator('[data-pane="%0"]');
@@ -201,6 +205,8 @@ const { webkit } = require(process.argv[2] || "playwright");
       const opensBeforeSelection = await page.evaluate(() => calls.filter(c => c.action === "openWebLink").length);
       await lead.locator(".transcript a").first().dispatchEvent("click", {detail: 1});
       assert.equal(await page.evaluate(() => calls.filter(c => c.action === "openWebLink").length), opensBeforeSelection);
+      await lead.locator(".transcript a").nth(1).dispatchEvent("click", {detail: 1});
+      assert.equal(await page.evaluate(() => calls.filter(c => c.action === "openWebLink").length), opensBeforeSelection + 1);
       await page.evaluate(() => getSelection().removeAllRanges());
       assert.match(await lead.locator(".usage-bar").innerText(), /last 6h/);
       await lead.locator(".usage-bar").click();
@@ -364,6 +370,19 @@ const { webkit } = require(process.argv[2] || "playwright");
       await page.getByRole("button", {name: "Conversation", exact: true}).click();
       await lead.getByLabel("Claude Code conversation", {exact: true}).waitFor();
       assert.ok(await lead.getByLabel("Claude Code terminal", {exact: true}).isHidden());
+      await page.evaluate(() => {
+        const path = "/home/test/.mercury/projects/demo/notes/claude-code/report.md";
+        window.sample = [{chat: "**Send this file:** \x60" + path + "\x60 and [Report](" + path + ")"}];
+        window.mercuryForeground();
+      });
+      await lead.locator(".asset-link").first().waitFor();
+      assert.equal(await lead.locator(".asset-link").count(), 2);
+      for (const link of await lead.locator(".asset-link").all()) {
+        await link.click();
+        await page.locator("#asset-reader").waitFor();
+        assert.equal(await page.locator("#asset-reader-name").textContent(), "report.md");
+        await page.locator("#asset-dismiss").click();
+      }
       const beforeAssets = await page.evaluate(() => {
         const count = calls.filter(c => c.action === "assets" || c.action === "preview").length;
         window.pausePreview = true;
@@ -373,7 +392,7 @@ const { webkit } = require(process.argv[2] || "playwright");
         return count;
       });
       const links = lead.locator(".asset-link");
-      await links.first().waitFor();
+      await links.first().filter({hasText: "DIFFERENCES.md"}).waitFor();
       assert.deepEqual(await links.allTextContents(), ["/other/h100/DIFFERENCES.md", "DIFFERENCES.md", "Summary"]);
       assert.equal(await page.evaluate(() => calls.filter(c => c.action === "assets" || c.action === "preview").length), beforeAssets);
       await links.first().click();

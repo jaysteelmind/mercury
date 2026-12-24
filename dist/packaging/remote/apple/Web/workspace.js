@@ -1744,7 +1744,8 @@ function webLink(address) {
   link.addEventListener("click", event => {
     event.preventDefault();
     event.stopPropagation();
-    if (event.detail > 0 && window.getSelection()?.toString()) return;
+    const selection = window.getSelection();
+    if (event.detail > 0 && selection?.toString() && selection.containsNode(link, true)) return;
     invoke("openWebLink", { url: link.href }).catch(notice);
   });
   return link;
@@ -1963,7 +1964,9 @@ const assetExtensions = new Set(("md mdx markdown mdown pdf png jpg jpeg gif web
 function isAssetReference(text) {
   if (!text || text.length > 4096 || /[:\\?#<>\x00-\x1f]/.test(text)) return false;
   const parts = text.replace(/^(?:\.\/|\/)/, "").split("/");
-  if (parts.some(part => !part || part.startsWith("."))) return false;
+  // The relay still requires an exact match in this session’s authorized documents.
+  const workspace = (text.startsWith("/") || text.startsWith("~/")) ? parts.indexOf(".mercury") : -1;
+  if (parts.some((part, index) => !part || (part.startsWith(".") && index !== workspace))) return false;
   const name = parts.at(-1);
   const dot = name.lastIndexOf(".");
   return dot > 0 && assetExtensions.has(name.slice(dot + 1).toLowerCase());
