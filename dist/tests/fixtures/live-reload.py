@@ -143,10 +143,19 @@ with tempfile.TemporaryDirectory(prefix='live-reload-') as tmp:
         (third/'.mercury-install-root').write_text(original.replace('v7.2','v7.3').replace('b'*40,'d'*40))
         current.unlink()
         current.symlink_to(third)
-        call('env','TMUX='+str(home/'sock')+',0,0','TMUX_PANE=%1','perl',new/'packaging/live-reload.pl',
-             'request','d'*40,'v7.3',collab,'mercury',session,'%0','%2',live,launch)
-        assert owner(third) and seats()==before
-        print('PASS second coordinator switch preserves original seats')
+        # A link change alone (explicit --activate-now) is not a reload request.
+        prior=(live/'mercury-live.pid').read_text()
+        notice=home/'reload-request'
+        notice.write_text('v7.3 '+'a'*40+'\n')
+        time.sleep(2)
+        assert owner(new) and (live/'mercury-live.pid').read_text()==prior
+        print('PASS stale notification cannot reload a different release')
+        temp=home/'next-notice'
+        temp.write_text('v7.3 '+'d'*40+'\n')
+        temp.replace(notice)
+        wait(lambda:owner(third) and 'MERCURY v7.3' in panel(),22)
+        assert seats()==before and (live/'mercury-live.pid').read_text()!=prior
+        print('PASS terminal update switches coordinator and panel without touching seats')
         def process_running(pid):
             p=subprocess.run(['ps','-o','stat=','-p',pid],capture_output=True,text=True)
             return p.returncode==0 and not p.stdout.strip().startswith('Z')

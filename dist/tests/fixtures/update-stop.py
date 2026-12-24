@@ -127,7 +127,7 @@ esac
             '--install-dir',str(root/'versions/v1'),'--current-link',str(root/'current'),'--bin-dir',str(bins),
             '--workspace',str(home),'--project',str(w),'--version','v1'],env=env,cwd=w,capture_output=True,text=True)
         check('real installer fixture ready',p.returncode==0,p.stdout+p.stderr)
-        v1=(root/'current').resolve();session('updating',v1)
+        v1=(root/'current').resolve();initial=session('updating',v1)
         def update(*args,extra=None):
             return subprocess.run(['bash',str(root/'current/bin/mercury-update'),'--source',str(fixture),
                 '--installed',str(root/'current'),'--bin-dir',str(bins),'--workspace',str(home),'--project',str(w),*args],
@@ -152,13 +152,11 @@ esac
         stubborn=subprocess.Popen(['bash',str(stubborn_path),'run'],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         time.sleep(.1)
         try:
-            p=update('--confirm','--version','stubborn')
-            check('shutdown refusal preserves current version',p.returncode!=0 and (root/'current').resolve()==v1 and 'did not stop after TERM' in p.stdout,p.stdout+p.stderr)
+            p=update('--confirm','--version','v2')
+            check('default update leaves the coordinator running',p.returncode==0 and stubborn.poll() is None and 'UPDATE_STOP' not in p.stdout,p.stdout+p.stderr)
         finally:
             stubborn.kill();stubborn.wait(timeout=5);stubborn_path.write_text(original_co)
-        session('updating',v1)
-        p=update('--confirm','--version','v2')
-        check('default update stops sessions and activates',p.returncode==0 and tm('has-session','-t','=updating',ok=False).returncode!=0 and (root/'current').resolve()==root/'versions/v2' and 'UPDATE_STOP' in p.stdout,p.stdout+p.stderr)
+        check('default update activates without replacing the session',int(tm('list-panes','-t','=updating','-F','#{pane_pid}').stdout)==initial and (root/'current').resolve()==root/'versions/v2',p.stdout+p.stderr)
         check('other installation and unrelated session survive real update',tm('has-session','-t','=other-installation',ok=False).returncode==0 and tm('has-session','-t','=mercury-unrelated',ok=False).returncode==0)
         session('pending',root/'versions/v2');(fixture/'bin/payload').write_text('third version')
         pending_co=subprocess.Popen(['bash',str(root/'versions/v2/bin/mercury-live'),'run'],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -167,7 +165,7 @@ esac
         p=update()
         check('unconfirmed explicit source cannot activate pending',p.returncode!=0 and (root/'pending').exists() and (root/'current').resolve()==root/'versions/v2' and tm('has-session','-t','=pending',ok=False).returncode==0,p.stdout+p.stderr)
         p=update('--confirm')
-        check('normal retry activates pending and stops session',p.returncode==0 and (root/'current').resolve()==root/'versions/v3' and not (root/'pending').exists() and tm('has-session','-t','=pending',ok=False).returncode!=0,p.stdout+p.stderr)
+        check('normal retry activates pending and keeps session',p.returncode==0 and (root/'current').resolve()==root/'versions/v3' and not (root/'pending').exists() and tm('has-session','-t','=pending',ok=False).returncode==0 and pending_co.poll() is None,p.stdout+p.stderr)
     finally:
         tm('kill-server',ok=False)
         for proc in [orphan,pending_co,unrelated]:

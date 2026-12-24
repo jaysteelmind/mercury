@@ -806,7 +806,9 @@ run_install() {
   init_or_reuse_workspace
   verify_installed_tree
   post_install_verify
-  if [ "$STOP_SESSIONS" -eq 1 ] && [ "$STAGE_ONLY" -eq 0 ]; then
+  # Older channel updaters pass --stop-sessions to the incoming installer.
+  # Preserve running agents on this first upgrade too.
+  if [ "$STOP_SESSIONS" -eq 1 ] && [ "$STAGE_ONLY" -eq 0 ] && [ -z "$CHANNEL_COMMIT" ]; then
     mercury_without_lock perl "$SCRIPT_DIR/bin/mercury-update-session" stop "$CURRENT_LINK" "$WORKSPACE_DIR" || die 'session shutdown failed; current version preserved'
   fi
   # R1: the stage-vs-publish decision is taken HERE — after the candidate's own checks, under the install

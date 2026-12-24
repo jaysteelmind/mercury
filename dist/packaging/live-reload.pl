@@ -154,7 +154,7 @@ sub switch_version {
  encode_json(\@binding) eq encode_json([$collab,$project,$session,$left,$right,$live,$launch,$app]) or die "wrong launch\n";
  alarm 90;
  my $panes=verify_session($panel);
- my $install=lock_path("$root/.install.lock",LOCK_EX);
+ my $install=lock_path("$root/.install.lock",LOCK_SH);
  my $to=target($commit,$release);
  marker($app);
  my $hash=marker($to)->{inventory_hash}//'';

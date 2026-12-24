@@ -36,18 +36,18 @@ sub valid_stamp {
  return $d<=(31,$leap?29:28,31,30,31,30,31,31,30,31,30,31)[$m-1];
 }
 sub version_info {
- my $app="$RealBin/..";my $path="$app/.mercury-install-root";
+ my $app=shift // "$RealBin/..";my $path="$app/.mercury-install-root";
  return {label=>'dev',source=>1} unless -e $path || -l $path;
  return {label=>'unknown'} if -l $path;
  sysopen(my $f,$path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or return {label=>'unknown'};
  my @st=stat($f);return {label=>'unknown'} unless @st && S_ISREG($st[2]) && $st[7]<=16384;
  my $raw='';while(length($raw)<=16384){my $n=sysread($f,my $b,4096);return {label=>'unknown'} unless defined $n;last unless $n;$raw.=$b}
  return {label=>'unknown'} if length($raw)>16384;
- my %v;for(split /\n/,$raw){$v{$1}=$2 if /^(protocol_version|release|version|installed_utc): (.*)$/}
+ my %v;for(split /\n/,$raw){$v{$1}=$2 if /^(protocol_version|release|version|channel_commit|installed_utc): (.*)$/}
  return {label=>'unknown'} unless ($v{protocol_version}//'') eq '1';
  my $build=$v{version}//'';$build='' unless $build =~ /\A[A-Za-z0-9][A-Za-z0-9._-]{0,79}\z/;
  my $installed=$v{installed_utc}//'';$installed='' unless $installed =~ /\A(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)Z\z/ && valid_stamp($1,$2,$3,$4,$5,$6);
- my %info=(build=>$build,installed=>$installed);
+ my %info=(commit=>$v{channel_commit},build=>$build,installed=>$installed);
  my $release=$v{release}//'';$release='' if $release eq 'none';
  # Legacy installation markers may carry only the version directory label.
  if(!$release && $build =~ /\Av/){$release=$build;$release =~ s/-[0-9a-f]{7,40}$//}
@@ -349,6 +349,37 @@ sub request_reload {
  say_notice('RELOADING','amber','Checking compatibility. Agents stay connected.',120);
  return 1;
 }
+# Observe only fresh atomic replacements in this installation. Never read a
+# path or a command from the notification. Ignore old notices after exec.
+my ($install_root)=$RealBin =~ m{\A(.+)/versions/[^/]+/bin\z};
+my ($last_notice,$next_poll)=('',0);
+sub poll_notice {
+ my ($initial)=@_;
+ return unless $interactive && @binding==7 && $install_root && !$operation && !$update_pid && !$reload_pid;
+ my $now=clock_gettime(CLOCK_MONOTONIC);
+ return if $now<$next_poll;
+ $next_poll=$now+1;
+ my $path="$install_root/reload-request";
+ my @st=lstat($path);
+ return unless @st && S_ISREG($st[2]) && $st[4]==$< && $st[7]<=160;
+ my $id=join ':',@st[0,1,7,9,10];
+ return if $id eq $last_notice;
+ $last_notice=$id;
+ return if $initial;
+ sysopen(my $f,$path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or return;
+ my @actual=stat($f);
+ return unless @actual && S_ISREG($actual[2]) && $actual[4]==$< && $id eq join(':',@actual[0,1,7,9,10]);
+ my $n=sysread($f,my $raw,161);
+ return unless defined $n && $n==$st[7] && $raw =~ /\A(v[0-9]+(?:\.[0-9]+){1,3}) ([0-9a-f]{40}(?:[0-9a-f]{24})?)\n\z/;
+ my ($release,$commit)=($1,$2);
+ my $to=Cwd::abs_path("$install_root/current")//'';
+ return unless $to =~ m{\A\Q$install_root\E/versions/[^/]+\z} && "$to/bin" ne $RealBin;
+ my $marker=version_info($to);
+ return unless $marker->{label} eq $release && ($marker->{commit}//'') eq $commit;
+ ($activated,$updating,$update_commit)=($release,$release,$commit);
+ request_reload() or say_notice('RELOAD DEFERRED','amber',"Reopen to use $release.",20);
+}
+poll_notice(1);
 sub poll_update {
  if($reload_pid){
   return unless waitpid($reload_pid,WNOHANG)==$reload_pid;
@@ -370,7 +401,7 @@ sub poll_update {
   return if !$status && !$operation && -f "$RealBin/../packaging/live-reload.pl" && request_reload();
   say_notice('UPDATE INSTALLED','green',$status?'Run mercury cloud complete-setup':"New sessions use $activated. This one stays on $version.",15);
  }else{
-  say_notice('UPDATE FAILED','red','Check the latest update-run log or run mercury update --activate-now',20);
+  say_notice('UPDATE FAILED','red','Check the latest update-run log or run mercury update',20);
  }
  stop_worker();$last_start=0;
 }
@@ -557,6 +588,7 @@ if($interactive){$screen=1;print "\e[?1049h\e[?25l";
 my $begin=time();
 while(1){
  poll_update();
+ poll_notice(0);
  @retired=grep {waitpid($_,WNOHANG)==0} @retired;
  if(!$operation && !$worker && @retired<2 && time()-$last_start>=3){start_worker()}
  if($select && $select->can_read(.15)){

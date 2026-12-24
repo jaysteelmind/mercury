@@ -155,7 +155,7 @@ mercury_update_notice() {
     esac
   fi
   if [ -f "$MERCURY_INSTALL_ROOT_DIR/pending" ]; then
-    printf 'mercury: update pending: %s staged; it activates at the next idle launch, or stop Mercury sessions and activate with: mercury update\n' "$(sed -n 's/^candidate=//p' "$MERCURY_INSTALL_ROOT_DIR/pending" | head -n 1)" >&2
+    printf 'mercury: update pending: %s staged; it activates at the next idle launch, or apply now with mercury update\n' "$(sed -n 's/^candidate=//p' "$MERCURY_INSTALL_ROOT_DIR/pending" | head -n 1)" >&2
   fi
 }
 # Deferred activation at launch: only the INSTALLED launcher, only when no coordinator is alive, local and

@@ -316,18 +316,14 @@ unchanged; uncontended acquisition leaves no parked residue.
 ### Source-role live-session policy (S1 transition preparation, 2026-09-10)
 updated: 2026-09-10T15:20:00-0500; protocol_version: 1
 
-A source-role host (`update.conf` role=source) follows the same live-session policy as a channel consumer:
-while a session is live, `mercury update` installs the new version and records it as pending (current is
-never swapped under a running session); `mercury update --activate-pending` publishes it when idle, the
-installed launcher does the same at an idle launch, and `--activate-now` overrides deliberately. A staged
-version makes a repeated `mercury update` a no-op that names the pending candidate.
+A source-role host activates verified updates with sessions running. Sessions stay pinned
+when a build has no channel commit. Use `--defer` to stage while live.
 
 ### Live/defer decided at activation (transition R1, 2026-09-10)
 updated: 2026-09-10T16:40:00-0500; protocol_version: 1
 
 The stage-vs-publish decision is taken by the installer AFTER the candidate's own checks, under the install
-owner lock (`install.sh --defer-if-live`, passed by the updater on the channel path, the source-role path
-and every activation unless `--activate-now`): a session that is live at that instant — the workspace's
+owner lock (`install.sh --defer-if-live`, used for deferred updates and idle-only activation): a session that is live at that instant — the workspace's
 runtime pid, a launch that has reserved that runtime, or any process outside the installer's own ancestry
 bound to this root's trees (unknown liveness counts as live) — gets a pending record through the shared
 guarded writer and current is preserved; a session that appears during the build or during verification
@@ -972,33 +968,20 @@ is a remaining step; historical archive/reset clauses above describe the previou
   `tests/mercury-registration-form.test.sh`. The helper and support file ship through package/install/update.
 
 
-### Default update stops owned sessions (2026-09-21 — protocol_version: 1)
+### Default update preserves agents (protocol_version: 1)
 
-This supersedes the default deferral policy in the earlier dated sections. Normal `mercury update`
-(and `mercury --update`) verifies the candidate, stops Mercury sessions owned by the selected install
-root, then activates under the installer lock. Source-role and explicit-source confirmed updates use
-this policy too. No-op, check and dry-run do not stop sessions. Pending retries verify and activate the
-pending candidate before checking for newer releases. `--defer` explicitly selects the former staging
-policy; `--activate-now` keeps sessions running; `--activate-pending`, rollback and automatic activation
-at launch remain idle-gated unless explicitly overridden. No automatic conversation restart.
+Plain `mercury update` activates verified releases with agents running. It applies a pending
+release before checking for a newer one. On success, if the active channel version changed,
+the terminal updater atomically replaces `reload-request` in the install root with the release
+and full commit. Each compatible dashboard observes fresh notices, checks the active marker,
+and requests the same verified coordinator switch as the dashboard control. The shared install
+lock excludes installers during verification. Existing sessions can remain pinned if the notice
+is missed or the switch cannot proceed. Reopening loads the active version.
 
-A core-Perl detached worker survives closing the invoking Mercury pane. Each run retains a private
-`update-run-*/output.log` and numeric `status` under its installation root, including failed runs.
-Shutdown starts only after candidate inventory, static and doctor verification. The installer owns
-its kernel lock throughout shutdown/publication; new launch claims refuse while that lock is held.
-A shutdown refusal preserves the current version, though sessions already stopped remain closed.
-
-Ownership requires a session's MERCURY_APP to resolve to a version under the selected root with a
-matching installation marker. Inspect the inherited tmux socket and the user's sockets under
-TMUX_TMPDIR (default /tmp); never kill an entire tmux server. Refuse shared windows with unrelated
-sessions. Revalidate session identities and same-user process start identities before TERM; also
-stop matching orphan coordinators and their descendants. Saved PID files alone never authorize a
-signal. Protect the detached updater and its monitor. Refused/absent stale sockets do not block an
-update; inspection failures do. Unrelated sessions, other installations and saved checkpoints survive.
-
-`tests/mercury-update-stop.test.sh` uses a disposable HOME and private tmux socket to exercise actual
-shutdown, caller survival, durable failure status, last-session shutdown, stale sockets, retained
-checkpoints, foreign processes, candidate failure, dry-run, launch exclusion and pending retry.
+The incoming channel installer tolerates the old updater's shutdown flag and preserves sessions.
+Older dashboards need a reopen to load support for terminal requests. An already staged older
+installer still follows its original policy. Explicit `--activate-now` skips the broadcast.
+`--defer` stages while live and `--activate-pending` requires idle unless explicitly overridden.
 
 ### Update progress and bounded checks (2026-10-14 — protocol_version: 1)
 
@@ -1505,8 +1488,7 @@ If a session lacks reload support, the protocol changes, or the workers
 cannot pause safely, the installed version remains available to new sessions.
 Reopen this project after normal shutdown to use it. Older versions such
 as v6.5 need one normal session restart to gain reload support. Raw pane
-display mode also requires a restart. Standalone `mercury update` keeps
-its usual shutdown behavior. Terminal `mercury update --activate-now`
+display mode also requires a restart. Plain `mercury update` requests a compatible live reload. Terminal `mercury update --activate-now`
 keeps sessions open and does not request a dashboard reload.
 
 The control checks the advertised commit and release again. Stale or changed

@@ -3,7 +3,7 @@
 # 2026-09-09T19:03:27-05:00 — protocol_version: 1
 # 2026-09-21 — protocol_version: 1: install verified channel exports without rebuilding.
 # mercury-update - manually update an installed Mercury snapshot through verified export/install.
-# 2026-09-21 — protocol_version: 1: stop owned sessions before normal update activation.
+# 2026-09-21 — protocol_version: 1: keep agents running during normal updates.
 set -euo pipefail
 
 # SSH can forward locale categories unavailable on this machine. Fall back
@@ -66,7 +66,7 @@ WORKSPACE_EXPLICIT=0; { [ -n "${MERCURY_UPDATE_WORKSPACE:-}" ] || [ -n "${MERCUR
 CHECK=0; FROM=""; REF=""; SAVE=0; ROLE=""; QUIET=0
 OP_TIMEOUT=180
 ACTIVATE_NOW=0; ACTIVATE_PENDING=0; DISCARD_PENDING=0; ROLLBACK=0; TO=""; ALLOW_DOWNGRADE=0; ALLOW_REWIND=0
-STOP_SESSIONS=1
+DEFAULT_APPLY=1
 PRUNE=0; KEEP=3; INCLUDE_LEGACY=0
 EXTRA_INSTALL_ARGS=(); STAGE=0; CONSUMER=0; SOURCE_ROLE=0
 CANDIDATE_COMMIT=""; CANDIDATE_RELEASE=""; CANDIDATE_HASH=""; CANDIDATE_SCHEMA=""
@@ -111,8 +111,7 @@ usage: mercury update --dry-run [options]
 Manual, Operator-approved update of an installed Mercury snapshot.
 
 Consumer verbs (channel = --from, or <install root>/update.conf saved once by the first install):
-  (no flags)         verify the release, stop this installation's Mercury sessions, then activate
-                     it; interrupted conversations can be resumed after reopening Mercury
+  (no flags)         verify and activate, keep agents running and reload compatible dashboards
   --defer            keep running sessions; stage the update until an idle activation
   --activate-now     activate while keeping existing sessions on their current version
   --check            fetch + verify only; exit 0 up-to-date / 10 available / 11 fetch-failed /
@@ -275,7 +274,7 @@ while [ $# -gt 0 ]; do
     --verbose) export MERCURY_UPDATE_VERBOSE=1; shift ;;
     --timeout) [ $# -ge 2 ] || die "--timeout requires SECONDS"; OP_TIMEOUT="$2"; shift 2 ;;
     --activate-now) ACTIVATE_NOW=1; shift ;;
-    --defer) STOP_SESSIONS=0; shift ;;
+    --defer) DEFAULT_APPLY=0; shift ;;
     --activate-pending) ACTIVATE_PENDING=1; shift ;;
     --discard-pending) DISCARD_PENDING=1; shift ;;
     --rollback) ROLLBACK=1; shift ;;
@@ -456,14 +455,34 @@ if [ "$SOURCE_EXPLICIT" -eq 1 ] && [ "$CONFIRM" -eq 0 ] && [ "$DRY_RUN" -eq 0 ] 
 fi
 
 # ---- --discard-pending
-# Read-only and explicit maintenance policies do not inherit the normal apply shutdown policy.
-if [ "$CHECK" -eq 1 ] || [ "$ACTIVATE_NOW" -eq 1 ] || [ "$ACTIVATE_PENDING" -eq 1 ] || [ "$DISCARD_PENDING" -eq 1 ] || [ "$ROLLBACK" -eq 1 ] || [ "$PRUNE" -eq 1 ]; then STOP_SESSIONS=0; fi
+# Read-only and explicit maintenance policies do not inherit the default reload policy.
+if [ "$CHECK" -eq 1 ] || [ "$ACTIVATE_NOW" -eq 1 ] || [ "$ACTIVATE_PENDING" -eq 1 ] || [ "$DISCARD_PENDING" -eq 1 ] || [ "$ROLLBACK" -eq 1 ] || [ "$PRUNE" -eq 1 ]; then DEFAULT_APPLY=0; fi
 if [ "$verbs" -eq 0 ] && [ "$DRY_RUN" -eq 0 ] && [ -d "$INSTALL_ROOT" ] &&
    { [ "$SOURCE_EXPLICIT" -eq 0 ] || [ "$CONFIRM" -eq 1 ]; } && [ "${MERCURY_UPDATE_WORKER_PID:-}" != "$$" ]; then
   # The worker detaches before taking locks or allocating preparation scratch. Killing the invoking pane
   # cannot interrupt this update or its cleanup; status/output are durable under the installation.
+  # A notice is a hint only. The dashboard checks the current marker and
+  # the coordinator independently verifies the release before switching.
+  notify_dashboards() {
+    local target release commit tmp
+    target="$(installed_real)" || return 0
+    [ "$target" != "$before_update" ] || return 0
+    release="$(marker_of "$target" release)"
+    commit="$(marker_of "$target" channel_commit)"
+    [[ "$release" =~ ^v[0-9]+([.][0-9]+){1,3}$ && "$commit" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || return 0
+    tmp="$(mktemp "$INSTALL_ROOT/.reload-request.XXXXXXXX")" || return 1
+    if printf '%s %s\n' "$release" "$commit" > "$tmp" && mercury_atomic_rename "$tmp" "$INSTALL_ROOT/reload-request"; then
+      return 0
+    fi
+    rm -f "$tmp"
+    return 1
+  }
+  before_update="$(installed_real || true)"
   update_rc=0
   perl "$SCRIPT_DIR/mercury-update-session" run "$INSTALL_ROOT" "$BASH" "$SCRIPT_PATH" ${ORIGINAL_ARGS[@]+"${ORIGINAL_ARGS[@]}"} || update_rc=$?
+  if [ "$update_rc" -eq 0 ] && [ "$DEFAULT_APPLY" -eq 1 ]; then
+    notify_dashboards || printf '%s\n' 'Mercury updated. Reopen sessions to load the new version.' >&2
+  fi
   if [ "$update_rc" -eq 20 ] && [ -z "${MERCURY_PANEL_COMMIT:-}" ]; then complete_cloud_foreground; exit $?; fi
   exit "$update_rc"
 fi
@@ -481,8 +500,7 @@ fi
 activate_dir() { # target expected_current pending_hash logresult [extra install args...]
   local target="$1" expected="$2" phash="$3" logresult="$4"; shift 4
   local args=(--activate "$target" --current-link "$CURRENT_LINK" --bin-dir "$BIN_DIR" --workspace "$WORKSPACE_DIR" --project "$PROJECT_DIR")
-  if [ "$STOP_SESSIONS" -eq 1 ]; then args+=(--stop-sessions)
-  elif [ "$ACTIVATE_NOW" -eq 0 ]; then args+=(--defer-if-live); fi
+  if [ "$DEFAULT_APPLY" -eq 0 ] && [ "$ACTIVATE_NOW" -eq 0 ]; then args+=(--defer-if-live); fi
   [ -z "$expected" ] || args+=(--expected-current "$expected")
   [ -z "$phash" ] || args+=(--pending-hash "$phash")
   [ "$ALLOW_DOWNGRADE" -eq 0 ] || args+=(--allow-downgrade)
@@ -520,7 +538,7 @@ activate_dir() { # target expected_current pending_hash logresult [extra install
 # Never fall through to pending activation or the publisher source path.
 panel_update_guard() {
   [ -n "${MERCURY_PANEL_COMMIT:-}" ] || return 0
-  [ "$ACTIVATE_NOW" = 1 ] && [ "$STOP_SESSIONS" = 0 ] || die 'dashboard update must keep sessions running'
+  [ "$ACTIVATE_NOW" = 1 ] && [ "$DEFAULT_APPLY" = 0 ] || die 'dashboard update must keep sessions running'
   [ "$(installed_real)" = "$DEFAULT_SOURCE" ] || die 'running version changed, reopen the dashboard'
   [ ! -e "$PENDING" ] && [ ! -L "$PENDING" ] || die 'pending release requires an explicit terminal update'
   [ -f "$CONF" ] && [ ! -L "$CONF" ] && [ -n "$(conf_get channel)" ] && [ "$(conf_get role)" != source ] ||
@@ -529,22 +547,22 @@ panel_update_guard() {
 panel_update_guard
 
 # A staged release is activated by --activate-pending (idle only) or --activate-now (also while live).
-if [ "$ACTIVATE_PENDING" -eq 1 ] || { { [ "$ACTIVATE_NOW" -eq 1 ] || [ "$STOP_SESSIONS" -eq 1 ]; } && [ -f "$PENDING" ] && [ "$ROLLBACK" -eq 0 ] && [ "$PRUNE" -eq 0 ] && [ "$CHECK" -eq 0 ]; }; then
+if [ "$ACTIVATE_PENDING" -eq 1 ] || { { [ "$ACTIVATE_NOW" -eq 1 ] || [ "$DEFAULT_APPLY" -eq 1 ]; } && [ -f "$PENDING" ] && [ "$ROLLBACK" -eq 0 ] && [ "$PRUNE" -eq 0 ] && [ "$CHECK" -eq 0 ]; }; then
   if [ ! -f "$PENDING" ]; then printf 'ACTIVATE pending=none\n'; exit 0; fi
   cand="$(sed -n 's/^candidate=//p' "$PENDING" | head -n 1)"; exp="$(sed -n 's/^expected_current=//p' "$PENDING" | head -n 1)"; ph="$(sed -n 's/^inventory_hash=//p' "$PENDING" | head -n 1)"
   if [ "$DRY_RUN" -eq 1 ]; then
     printf 'ACTIVATE_DRY_RUN candidate=%s expected_current=%s current=%s live=%s writes=0\n' "$cand" "$exp" "$(readlink "$CURRENT_LINK" 2>/dev/null || printf none)" "$(session_live && printf 1 || printf 0)"
     exit 0
   fi
-  if [ "$STOP_SESSIONS" -eq 0 ] && [ "$ACTIVATE_NOW" -eq 0 ] && session_live; then
-    die "a Mercury session is live on this install root; the staged release stays pending (rerun when idle, or --activate-now to publish it: new shells then run the new version until relaunch)"
+  if [ "$DEFAULT_APPLY" -eq 0 ] && [ "$ACTIVATE_NOW" -eq 0 ] && session_live; then
+    die "a Mercury session is live on this install root; the staged release stays pending (rerun when idle, or run mercury update to publish it: new shells then run the new version until relaunch)"
   fi
   [ "$ACTIVATE_NOW" -eq 0 ] || printf 'ACTIVATE_LIVE note=sessions keep their current app; new shells use the new version after publication\n'
   requested_source="$SOURCE"
   activate_dir "$cand" "$exp" "$ph" activate
   printf 'ACTIVATE PASS target=%s\n' "$cand"
   # A normal update also checks for a newer release after consuming an older pending candidate.
-  [ "$STOP_SESSIONS" -eq 1 ] || exit 0
+  [ "$DEFAULT_APPLY" -eq 1 ] || exit 0
   SOURCE="$requested_source"
 fi
 
@@ -563,14 +581,14 @@ if [ "$ROLLBACK" -eq 1 ]; then
   target="$(mercury_physical_path "$target")"
   cur="$(readlink "$CURRENT_LINK" 2>/dev/null || printf none)"
   if [ "$DRY_RUN" -eq 1 ]; then
-    printf 'ROLLBACK_DRY_RUN target=%s current=%s mode=%s writes=0\n' "$target" "$cur" "$( { [ "$STOP_SESSIONS" -eq 0 ] && [ "$ACTIVATE_NOW" -eq 0 ] && session_live; } && printf 'stage-pending' || printf 'activate')"
+    printf 'ROLLBACK_DRY_RUN target=%s current=%s mode=%s writes=0\n' "$target" "$cur" "$( { [ "$DEFAULT_APPLY" -eq 0 ] && [ "$ACTIVATE_NOW" -eq 0 ] && session_live; } && printf 'stage-pending' || printf 'activate')"
     exit 0
   fi
   if [ "$target" = "$cur" ]; then
     activate_dir "$target" "" "" rollback   # completes any interrupted activation; publishes nothing new
     printf 'ROLLBACK result=no-op target=%s already current\n' "$target"; exit 0
   fi
-  if [ "$STOP_SESSIONS" -eq 0 ] && [ "$ACTIVATE_NOW" -eq 0 ] && session_live; then
+  if [ "$DEFAULT_APPLY" -eq 0 ] && [ "$ACTIVATE_NOW" -eq 0 ] && session_live; then
     # Stage the rollback: a pending record bound to the target as the installed packager sees it now.
     [ -f "$target/.mercury-install-root" ] || die "rollback target carries no install marker: $target"
     write_pending "$target" "$cur" "$("$PKG" hash --skip-marker "$target" 2>/dev/null | sed -n 's/^inventory_hash=//p')"
@@ -739,7 +757,7 @@ if [ "$CONSUMER" -eq 1 ]; then
   [ "$CHECK" -eq 0 ] || exit 10
   if [ -f "$PENDING" ]; then
     if [ "$(sed -n 's/^inventory_hash=//p' "$PENDING" | head -n 1)" = "$CANDIDATE_HASH" ]; then
-      printf 'UPDATE result=pending-exists candidate=%s note=already staged; run mercury update --activate-pending (or --activate-now)\n' "$(sed -n 's/^candidate=//p' "$PENDING" | head -n 1)"; exit 0
+      printf 'UPDATE result=pending-exists candidate=%s note=already staged; run mercury update to activate now\n' "$(sed -n 's/^candidate=//p' "$PENDING" | head -n 1)"; exit 0
     fi
     die "a different release is already staged ($PENDING); activate it (--activate-pending) or forget it (--discard-pending) first"
   fi
@@ -760,7 +778,7 @@ if [ "$CONSUMER" -eq 1 ]; then
       || die "a directory already occupies $existing but does not match the verified release; remove it with mercury update --prune (or by hand) and rerun"
     printf 'UPDATE result=retained candidate=%s note=this release is already installed and byte-identical to the channel; activating it\n' "$existing"
     [ "$DRY_RUN" -eq 0 ] || { printf 'UPDATE_DRY_RUN PASS writes=cache\n'; exit 0; }
-    if [ "$STOP_SESSIONS" -eq 0 ] && [ "$ACTIVATE_NOW" -eq 0 ] && session_live; then
+    if [ "$DEFAULT_APPLY" -eq 0 ] && [ "$ACTIVATE_NOW" -eq 0 ] && session_live; then
       write_pending "$existing" "$(readlink "$CURRENT_LINK")" "$CANDIDATE_HASH"
       printf 'UPDATE result=staged candidate=%s pending=%s release=%s next=mercury update --activate-pending\n' "$existing" "$PENDING" "$CANDIDATE_RELEASE"; exit 0
     fi
@@ -773,11 +791,10 @@ if [ "$CONSUMER" -eq 1 ]; then
     # The stage-vs-publish decision belongs to the installer, AFTER the candidate's checks (R1); the
     # observation here only announces the expected outcome.
     EXTRA_INSTALL_ARGS+=(--pending-hash "$CANDIDATE_HASH")
-    if [ "$STOP_SESSIONS" -eq 1 ]; then
-      printf 'UPDATE sessions=stop-after-verification activation=immediate\n'
+    if [ "$DEFAULT_APPLY" -eq 1 ]; then
+      printf 'UPDATE sessions=preserve activation=immediate\n'
     elif [ "$ACTIVATE_NOW" -eq 0 ]; then
-      EXTRA_INSTALL_ARGS+=(--defer-if-live)
-      ! session_live || printf 'UPDATE live_session=1 expected=stage note=a live session gets a pending record (activate when idle: mercury update --activate-pending; or now: --activate-now)\n'
+      ! session_live || printf 'UPDATE live_session=1 expected=stage note=a live session gets a pending record (activate when idle: mercury update --activate-pending; or now: mercury update)\n'
     elif session_live; then
       printf 'UPDATE live_session=1 action=activate-now note=sessions keep their current app; new shells use the new version after publication\n'
     fi
@@ -785,23 +802,20 @@ if [ "$CONSUMER" -eq 1 ]; then
 fi
 
 # A source-role host (the publishing host) follows the same live-session policy as a channel consumer:
-# verified updates stop owned sessions; --defer stages and --activate-now keeps sessions running.
+# verified updates keep agents running; --defer stages and --activate-now keeps sessions running.
 if [ "$SOURCE_ROLE" -eq 1 ] && [ "$DRY_RUN" -eq 0 ]; then
   if [ -f "$PENDING" ]; then
-    printf 'UPDATE result=pending-exists candidate=%s note=already staged; run mercury update --activate-pending (or --activate-now), or --discard-pending\n' "$(sed -n 's/^candidate=//p' "$PENDING" | head -n 1)"; exit 0
+    printf 'UPDATE result=pending-exists candidate=%s note=already staged; run mercury update to activate now, or --discard-pending\n' "$(sed -n 's/^candidate=//p' "$PENDING" | head -n 1)"; exit 0
   fi
-  if [ "$STOP_SESSIONS" -eq 1 ]; then
-    printf 'UPDATE sessions=stop-after-verification activation=immediate\n'
+  if [ "$DEFAULT_APPLY" -eq 1 ]; then
+    printf 'UPDATE sessions=preserve activation=immediate\n'
   elif [ "$ACTIVATE_NOW" -eq 0 ]; then
-    EXTRA_INSTALL_ARGS+=(--defer-if-live)
-    ! session_live || printf 'UPDATE live_session=1 expected=stage note=a live session gets a pending record (activate when idle: mercury update --activate-pending; or now: --activate-now)\n'
+    ! session_live || printf 'UPDATE live_session=1 expected=stage note=a live session gets a pending record (activate when idle: mercury update --activate-pending; or now: mercury update)\n'
   elif session_live; then
     printf 'UPDATE live_session=1 action=activate-now note=sessions keep their current app; new shells use the new version after publication\n'
   fi
 fi
-
-if [ "$STOP_SESSIONS" -eq 1 ]; then EXTRA_INSTALL_ARGS+=(--stop-sessions)
-elif [ "$ACTIVATE_NOW" -eq 0 ]; then EXTRA_INSTALL_ARGS+=(--defer-if-live); fi
+if [ "$DEFAULT_APPLY" -eq 0 ] && [ "$ACTIVATE_NOW" -eq 0 ]; then EXTRA_INSTALL_ARGS+=(--defer-if-live); fi
 
 if [ "$DRY_RUN" -eq 0 ] && [ "$CONFIRM" -eq 0 ]; then
   usage >&2
@@ -875,7 +889,7 @@ case "$STATUS_OUTPUT" in
 esac
 
 if [ "$DRY_RUN" -eq 1 ]; then
-  [ "$CONSUMER" -eq 0 ] || printf 'UPDATE_DRY_RUN channel=%s commit=%s release=%s inventory_hash=%s staging=%s\n' "$CHANNEL" "$CANDIDATE_COMMIT" "$CANDIDATE_RELEASE" "$CANDIDATE_HASH" "$( { [ "$STOP_SESSIONS" -eq 0 ] && [ "$ACTIVATE_NOW" -eq 0 ] && session_live; } && printf deferred || printf immediate)"
+  [ "$CONSUMER" -eq 0 ] || printf 'UPDATE_DRY_RUN channel=%s commit=%s release=%s inventory_hash=%s staging=%s\n' "$CHANNEL" "$CANDIDATE_COMMIT" "$CANDIDATE_RELEASE" "$CANDIDATE_HASH" "$( { [ "$DEFAULT_APPLY" -eq 0 ] && [ "$ACTIVATE_NOW" -eq 0 ] && session_live; } && printf deferred || printf immediate)"
   if [ "$CONSUMER" -eq 1 ]; then
     EXPORT_DIR="$SOURCE"
     printf 'UPDATE_PACKAGE mode=prebuilt-release inventory_hash=%s checks=inventory,install planned=1\n' "$CANDIDATE_HASH"
