@@ -32,6 +32,7 @@ const roleLabels = {
   symi: ["Symi", "agent"], "claude-code": ["Claude Code", "agent"], codex: ["Codex", "agent"],
   "mercury-panel": ["Status", "panel"], "mercury-live": ["Live feed", "live"], terminal: ["Terminal", "terminal"],
 };
+const phoneTabLabels = {"claude-code": "Claude", "mercury-live": "Live"};
 const chatTime = new Intl.DateTimeFormat(undefined, {
   month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit",
 });
@@ -75,8 +76,7 @@ const ipad = () => document.documentElement.dataset.platform === "ipad";
 const spatial = () => document.documentElement.dataset.platform === "vision";
 const supportsReviewGlass = () => spatial() && !document.documentElement.hasAttribute("data-arc-panel");
 const singlePane = () => ios() || (spatial() && !!detachedPanel) || (ipad() && display.tabletLayout === "single");
-if (ios() || ipad()) document.querySelector(".session-bar").append(el("open-review"));
-if (ios()) document.querySelector(".session-bar").append(el("font-toggle"));
+if (ipad()) document.querySelector(".session-bar").append(el("open-review"));
 const hostState = new Map();
 const paneNodes = new Map();
 const preferences = new Map();
@@ -288,6 +288,12 @@ function setConnection(label, status) {
   if (indicator.lastElementChild.textContent !== label) indicator.lastElementChild.textContent = label;
 }
 function selectSession(session) {
+  if (ios()) {
+    const title = el("session-title");
+    title.textContent = session?.name || "Sessions";
+    title.parentElement.setAttribute("aria-label", session ? "Sessions, " + session.name + " on " + shortHost(session.host) : "Sessions");
+    el("new-request").hidden = !session;
+  }
   if (ios() && session && !session.offline && !reviewLocation && !detachedPanel) {
     invoke("voiceSelection", {host: session.host, session: session.id, name: session.name}).catch(notice);
   }
@@ -591,7 +597,7 @@ function drawPanes(panes) {
       const label = ipad() && pane.role === metadata.lead ? "Lead · " + name :
         ipad() && pane.role === metadata.team?.reviewer ? "Review · " + name : name;
       const tab = button(label, icon, () => setActive(pane.id), "tab");
-      tab.append(create("span", "", label));
+      tab.append(create("span", "", ios() ? phoneTabLabels[pane.role] ?? label : label));
       tab.dataset.pane = pane.id;
       tab.setAttribute("role", "tab");
       return tab;
@@ -2218,8 +2224,13 @@ el("assets-close").onclick = () => setAssets(false);
 el("assets-refresh").onclick = () => loadAssets();
 const sizeSelect = el("font-size");
 for (let size = 10; size <= 36; size++) sizeSelect.add(new Option(String(size)));
-el(ios() ? "assets-toggle" : "font-toggle").before(makeModeControls());
-if (ios()) document.querySelector(".session-bar").append(el("assets-toggle"));
+if (ios()) {
+  el("new-request").hidden = true;
+  el("hosts-toggle").after(el("new-request"));
+  document.querySelector(".session-bar").append(makeModeControls(), el("open-review"), el("font-toggle"), el("assets-toggle"));
+} else {
+  el("font-toggle").before(makeModeControls());
+}
 
 const compactTokens = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
 const exactTokens = new Intl.NumberFormat();

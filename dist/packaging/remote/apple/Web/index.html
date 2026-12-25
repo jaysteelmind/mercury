@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="mercury-remote-interface" content="0.3.34">
+  <meta name="mercury-remote-interface" content="0.3.35">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
   <title>Mercury Remote</title>
   <link rel="stylesheet" href="workspace.css">
@@ -14,7 +14,7 @@
   <header class="topbar">
     <div class="brand"><img src="mark.svg" width="36" height="36" alt=""><strong>Mercury<span> Remote</span></strong></div>
     <details id="session-picker">
-      <summary class="button" aria-label="Sessions" title="Sessions"><span data-icon="terminal"></span><span>Sessions</span><b id="signal-count" hidden></b></summary>
+      <summary class="button" aria-label="Sessions" title="Sessions"><span data-icon="terminal"></span><span id="session-title">Sessions</span><b id="signal-count" hidden></b></summary>
       <div class="session-tabs">
         <nav id="sessions" class="session-list" aria-label="Mercury sessions" role="tablist"></nav>
         <div class="session-menu-actions">
@@ -30,7 +30,7 @@
       <button id="font-toggle" type="button" class="button" title="Display settings" aria-label="Display settings"><span data-icon="font"></span><span>Display</span></button>
       <button id="open-review" type="button" class="button" title="Code changes" aria-label="Code Changes" hidden><span data-icon="code"></span><span>Code Changes</span></button>
       <button id="assets-toggle" type="button" class="button" aria-expanded="false" aria-label="Assets" title="Session assets"><span data-icon="folder"></span><span>Assets</span></button>
-      <button id="hosts-toggle" type="button" class="button accent" title="Manage Mercury hosts"><span data-icon="server"></span><span>Hosts</span></button>
+      <button id="hosts-toggle" type="button" class="button accent" title="Manage Mercury hosts" aria-label="Hosts"><span data-icon="server"></span><span>Hosts</span></button>
     </div>
   </header>
   <main>
@@ -44,7 +44,7 @@
       <div class="session-bar">
         <div class="session-identity"><span data-icon="terminal"></span><strong id="project"></strong><span id="host"></span></div>
         <div class="session-details"><span id="agents"></span><span id="lead"></span></div>
-        <button id="new-request" type="button" class="button accent" disabled><span data-icon="plus"></span>New request</button>
+        <button id="new-request" type="button" class="button accent" aria-label="New request" disabled><span data-icon="plus"></span><span>New request</span></button>
         <div id="tablet-layout" class="mode-toggle" role="group" aria-label="iPad pane layout" hidden>
           <button id="tablet-grid" type="button" class="button" aria-pressed="true">4 panes</button>
           <button id="tablet-single" type="button" class="button" aria-pressed="false">Single pane</button>

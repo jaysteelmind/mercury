@@ -13,7 +13,7 @@ const { webkit } = require(process.argv[2] || "playwright");
   try {
     for (const platform of ["", "ios", "ipad", "vision"]) {
       const page = await browser.newPage({viewport: platform === "ios" ? {width: 390, height: 740} :
-        {width: 1100, height: 800}, hasTouch: !!platform});
+        {width: 1100, height: 800}, hasTouch: !!platform, isMobile: platform === "ios"});
       page.setDefaultTimeout(6000);
       const errors = [];
       page.on("pageerror", error => errors.push(error.message));
@@ -41,7 +41,7 @@ const { webkit } = require(process.argv[2] || "playwright");
                 pane: {host, session, name: "Example", pane: "%" + location.search.slice(6)}} : {}),
               ...(location.search === "?arc-review" ? {arcPanel: true, review: {host, session, name: "Example"},
                 display: {...display, reviewGlass: true}} : {}),
-              appInfo: {version: "0.3.34", build: "60"},
+              appInfo: {version: "0.3.35", build: "61"},
               immersiveWorkspace: platform === "vision", immersiveAutoLaunch: false};
             case "hosts": return [{address: host}];
             case "voiceSelection": return true;
@@ -178,8 +178,8 @@ const { webkit } = require(process.argv[2] || "playwright");
         await page.locator("#voice-access").click();
         await page.getByText("Speech ready.").waitFor();
       }
-      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.34 (build 60)");
-      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.34");
+      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.35 (build 61)");
+      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.35");
       assert.ok(await page.locator("#help-version-message").isHidden());
       await page.getByRole("button", {name: "Close Help", exact: true}).click();
       const lead = page.locator('[data-pane="%0"]');
@@ -538,12 +538,66 @@ const { webkit } = require(process.argv[2] || "playwright");
           fontSize: 14, font: "", mode: "conversation"}));
         assert.equal(await page.locator("body").evaluate(el => getComputedStyle(el).backgroundColor), "rgb(246, 248, 248)");
       }
+      if (platform === "ios") {
+        await page.goto(workspaceURL);
+        await checkPhoneLayout(page);
+      }
       assert.deepEqual(errors, []);
       console.log((platform || "mac") + ": input, layout, display settings, and output modes passed");
       await page.close();
     }
   } finally { await browser.close(); }
 })().catch(error => {console.error(error); process.exitCode = 1;});
+
+async function checkPhoneLayout(page) {
+  await page.locator("#grid .pane:visible").waitFor();
+  await page.evaluate(() => {
+    window.projectLabel = "Research-" + "very-long-session-name".repeat(3);
+    window.signals = [{id: "1", level: "ALARM", role: "codex", text: "Check the review."}];
+    window.mercuryForeground();
+  });
+  await page.waitForFunction(() => document.getElementById("session-title").textContent === window.projectLabel);
+  await page.locator("#signal-count").waitFor();
+  const sizes = [[320, 568], [375, 667], [390, 844], [400, 840], [402, 874], [430, 932],
+    [640, 320], [667, 320], [844, 390]];
+  let revision = 0;
+  for (const [width, height] of sizes) {
+    await page.setViewportSize({width, height});
+    for (const [font, fontSize, mode] of [["", 14, "conversation"], ["DejaVu Serif", 22, "conversation"],
+      ["DejaVu Sans Mono", 36, "conversation"], ["DejaVu Sans Mono", 36, "terminal"]]) {
+      const errors = await page.evaluate(settings => {
+        window.mercuryDisplayChanged(settings);
+        const problems = [];
+        const output = document.querySelector(".pane:not([hidden]) " +
+          (settings.mode === "conversation" ? ".transcript" : ".terminal"));
+        if (getComputedStyle(output).fontSize !== settings.fontSize + "px" || output.clientHeight < settings.fontSize) {
+          problems.push(settings.mode + " area");
+        }
+        for (const selector of ["body", ".topbar", ".session-bar", "#panels", ".pane-head", ".composer"]) {
+          const node = document.querySelector(selector);
+          if (node.scrollWidth > node.clientWidth + 1) problems.push(selector);
+        }
+        for (const node of document.querySelectorAll(
+          "#session-picker summary, #sync-live, .top-actions button, .session-bar > button, [data-mode], #panels .tab")) {
+          const r = node.getBoundingClientRect();
+          if (r.left < 0 || r.right > innerWidth || r.width < 44 || r.height < 44 ||
+              !node.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))) {
+            problems.push(node.id || node.getAttribute("aria-label"));
+          }
+        }
+        for (const label of document.querySelectorAll(".session-bar .mode-label, #panels .tab span")) {
+          if (!label.offsetWidth || label.scrollWidth > label.clientWidth + 1) problems.push(label.textContent);
+        }
+        return problems;
+      }, {font, fontSize, revision: ++revision, mode});
+      assert.deepEqual(errors, [], JSON.stringify({width, height, font, fontSize, mode, errors}));
+    }
+  }
+  await page.setViewportSize({width: 320, height: 568});
+  await page.locator("#session-picker summary").click();
+  await page.locator("#sessions .tab").last().click();
+  assert.equal(await page.locator("#session-title").textContent(), "mercury-beta");
+}
 
 async function checkReadingPosition(page, lead) {
   const received = await page.evaluate(() => {
