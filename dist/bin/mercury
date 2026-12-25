@@ -2429,7 +2429,23 @@ mercury_activate() {
   # A fresh launcher has selected its context explicitly. Old pane bindings do
   # not assert identity here; bound commands retain their strict agreement check.
   if ! out="$(env -u MERCURY_PROJECT_ID -u MERCURY_AGENT -u MERCURY_SEAT -u MERCURY_INCARNATION "$SOURCE_ROOT/bin/mercury-audit" vocabulary-boundary 2>&1)"; then
-    mercury_activation_refuse "mercury: activation refused - the audit store's participant vocabulary boundary could not be established ($(printf '%s' "$out" | tail -n 1)); it must precede activation, also while auditing is off (nothing was launched)"
+    # The nested reader reports the cause before its wrapper adds a generic failure.
+    # Keep one bounded diagnostic, even when the store is unsafe or malformed.
+    local reason
+    reason="$(printf '%s\n' "$out" | LC_ALL=C awk '
+      NF { last = $0 }
+      /^audit store: / && !cause { cause = $0 }
+      END {
+        msg = substr(cause ? cause : last, 1, 512)
+        gsub(/[[:cntrl:]]/, "?", msg)
+        print msg ? msg : "No audit diagnostic available."
+      }')"
+    mercury_activation_refuse "mercury: activation refused - audit boundary check failed (nothing was launched)
+$reason
+Run mercury audit verify to check the store. This check is required even when auditing is off."
+  fi
+  if type audit_store_dir >/dev/null 2>&1 && [ -f "$(audit_store_dir)/previous-store" ]; then
+    printf '%s\n' 'mercury: audit gap. The previous damaged history was preserved. Run mercury audit status for its location.' >&2
   fi
   roster="$(env -u MERCURY_PROJECT_ID -u MERCURY_AGENT -u MERCURY_SEAT -u MERCURY_INCARNATION perl "$SOURCE_ROOT/packaging/team.pl" "$COLLAB" "$PROJECT_ID" "$observation" 2>&1)" \
     || mercury_activation_refuse "mercury: activation refused - the team roster cannot be read: $(printf '%s' "$roster" | tail -n 1) (nothing was launched)"

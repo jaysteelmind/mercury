@@ -38,6 +38,8 @@ switch() {   # switch ACTION (disable | enable | status) — everything through 
     leaf_ok($lock) or unsafe("the store lock is not a private file");
     local $SIG{ALRM} = sub { print STDERR "mercury audit: the store is busy for more than 60 s; try again\n"; exit 4 }; alarm 60;
     flock($lock, $action eq "status" ? LOCK_SH : LOCK_EX) or unsafe("cannot lock the store"); alarm 0;
+    my @current = lstat $store;
+    @current && $current[0] == $s[0] && $current[1] == $s[1] or unsafe("store changed while waiting, retry");
     # Only complete, valid records are authority. A torn tail (no final newline) or a malformed line is kept as
     # evidence, counted as damaged, and never read as a transition; the next record starts on its own line.
     my ($last, $damaged, $torn) = ("", 0, 0); my ($last_r, $last_line); my @switch_records;
@@ -155,6 +157,14 @@ switch() {   # switch ACTION (disable | enable | status) — everything through 
     if ($action eq "status") {
       print $envoff ? "audit: off (MERCURY_AUDIT=0 in the environment)\n" : $off ? "audit: off (disabled with mercury audit disable)\n" : "audit: on\n";
       print "store: $store\n";
+      if (lstat "previous-store") {
+        my $notice; sysopen($notice, "previous-store", O_RDONLY | O_NOFOLLOW | O_NONBLOCK) && leaf_ok($notice)
+          or unsafe("unreadable previous-store notice");
+        my $n = sysread($notice,my $value,128);
+        defined $n && $value =~ m{\A(audit\.preserved-[A-Za-z0-9_]{8}/store)\n\z}
+          or unsafe("invalid previous-store notice");
+        print "audit gap: the previous damaged history is preserved at $store/../$1\n";
+      }
       print "transition: enable is incomplete; collection is paused, retry mercury audit enable\n" if lstat "ENABLING";
       # A completed enable can lose its closure after ENABLING is removed. Inspect the same required
       # history the collector uses; optional project diagnostics must not be the only outage signal.

@@ -831,6 +831,13 @@ run_install() {
   mercury_tx_commit "$JOURNAL"
   trap - EXIT INT TERM
   save_channel_once
+  # Channel installation is committed. Never create a store or let repairs
+  # block activation. A busy or slow store gets another chance at launch.
+  local audit_store="${MERCURY_AUDIT_STORE:-$HOME/.local/share/mercury/audit}"
+  if [ "$CHANNEL_COMMIT" != none ] && [ -n "$CHANNEL_COMMIT" ] && [ -d "$audit_store" ]; then
+    mercury_without_lock perl "$SCRIPT_DIR/packaging/audit/store.pl" update-id-index "$audit_store" ||
+      printf '%s\n' 'Mercury installed. Audit check deferred to launch. Run mercury audit verify for details.' >&2
+  fi
   refresh_enrolled_cloud
   printf 'INSTALL PASS install_dir=%s bin_dir=%s workspace=%s\n' "$INSTALL_DIR" "$BIN_DIR" "$WORKSPACE_DIR"
 }

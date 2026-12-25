@@ -314,6 +314,11 @@ sub take_lock {
   check_handle($LOCK, 'the store lock', 0);
   local $SIG{ALRM} = sub { die_msg('another writer holds the store for more than 60 s', 4) };
   alarm 60; flock($LOCK, $mode) or die_msg("cannot lock: $!"); alarm 0;
+  if ($STORE ne '.') {
+    my @held = stat $ROOTH; my @current = lstat $STORE;
+    @current && $held[0] == $current[0] && $held[1] == $current[1]
+      or die_msg('audit history changed while waiting, retry',4);
+  }
 }
 
 # ---- sealing ----
@@ -618,8 +623,128 @@ sub preview {
 }
 
 # ---- verify ----
+# Called only while holding the pinned store's exclusive writer lock. Check
+# complete records before normal recovery can discard an incomplete append.
+# A torn append alone still belongs to the normal crash recovery path.
+# Mixed evidence and index loss cannot be corrected by rebuilding the index.
+# Preserve the entire store under its original lock. Publish a separate verified
+# history in one exchange, so there is never a missing or half-created store.
+sub preserve_history {
+  my ($inv,$lost) = @_;
+  return unless $^O eq 'linux' && defined $ENV{HOME} && $ENV{HOME} =~ m{\A/};
+  my $parent = Cwd::abs_path("$ENV{HOME}/.local/share/mercury") // return;
+  return unless $STORE eq "$parent/audit" && ($inv->{store_id}//'') =~ /\A[0-9a-f]{32}\z/;
+  my $exchange = eval { require 'syscall.ph'; &SYS_renameat2 };
+  defined $exchange or die_msg('atomic history preservation unavailable', 6);
+  sysopen(my $dir,$parent,O_RDONLY|O_NOFOLLOW|$O_DIRECTORY) or unsafe('cannot open audit parent');
+  my @dir = stat $dir;
+  -d _ && $dir[4] == $< && !($dir[2] & 0002) or unsafe('unsafe audit parent');
+  # Linux home directories often inherit a user-private primary group and umask 002.
+  if ($dir[2] & 0020) {
+    my ($user,undef,undef,$primary) = getpwuid($<);
+    my ($group,undef,undef,$members) = getgrgid($dir[5]);
+    defined $user && defined $group && $group eq $user && $dir[5] == $primary &&
+      !grep { $_ ne $user } split /\s+/, ($members//'') or unsafe('shared audit parent');
+    setpwent();
+    while (my @pw = getpwent()) { unsafe('shared audit group') if $pw[3] == $primary && $pw[2] != $< }
+    endpwent();
+  }
+  my $idle = sub {
+    at(0,['live'],sub {
+      opendir(my $dh,'.') or unsafe('cannot inspect registered collectors');
+      for my $name (grep { /\A[0-9a-f]{16}\.json\z/ } readdir $dh) {
+        my $live = dec(read_leaf($name),'live registration');
+        my $pid = $live->{pid} // '';
+        $pid =~ /\A[1-9][0-9]*\z/ && !kill(0,$pid) && $!{ESRCH}
+          or die_msg('close running Mercury sessions before audit recovery',4);
+      }
+    });
+  };
+  $idle->();
+  pin(0);
+  lstat 'ENABLING' and die_msg('finish the audit enable transition before recovery',4);
+  my $self = "$FindBin::RealBin/$FindBin::RealScript";
+  my $box = File::Temp::tempdir('audit.preserved-XXXXXXXX',DIR=>$parent,CLEANUP=>0);
+  my $stage = "$box/store";
+  my $relative = substr($stage,length($parent)+1);
+  system('perl',$self,'init',$stage)==0 or die_msg('cannot initialize new history',7);
+  my $new = open_dir_nofollow($stage,'staged store',0);
+  # Preserve opt-out and observation boundaries. Never inherit old evidence,
+  # indexes, collector progress, or an already bound participant identity.
+  for my $sub ('','projects','enable-boundaries') {
+    next unless pin(0, length($sub) ? ($sub) : ());
+    my @files = qw(DISABLED switches.ndjson);
+    if (length $sub) {
+      opendir(my $d,'.') or unsafe('cannot read audit settings');
+      @files = grep { /\A[0-9a-f]+\.json\z/ } readdir $d;
+      chdir $new or unsafe('staged store');
+      mkdir $sub,0700 or die_msg('cannot stage settings',7);
+      sync_dir_here();
+    }
+    for my $name (@files) {
+      pin(0, length($sub) ? ($sub) : ()) or unsafe('missing audit settings');
+      my $bytes = read_leaf($name) // next;
+      length($bytes) == size_leaf($name) or unsafe('incomplete audit setting');
+      chdir $new or unsafe('staged store');
+      if (length $sub) { chdir $sub or unsafe('staged settings') }
+      write_atomic_leaf($name,$bytes,'audit setting');
+    }
+  }
+  chdir $new or unsafe('staged store');
+  write_atomic_leaf('previous-store',"$relative\n",'gap notice');
+  my $detail = "Audit gap. Evidence for committed record $lost is missing or inconsistent. Previous store $inv->{store_id} preserved at $relative";
+  my $cap = {source=>{kind=>'store',identity=>"store=$inv->{store_id}|component=recovery",generation=>'0:0:0',
+    coverage=>'producer-journal',format=>undef,parser_version=>'store-recovery-1'},range=>[0,0],raw_b64=>'',
+    events=>[{discriminator=>'gap-1',ts=>undef,home=>undef,project_id=>undef,task_id=>undef,launch_id=>undef,session_id=>undef,
+      actor=>'mercury',role=>undef,kind=>'gap',labels=>{gap_reason=>'inaccessible',gap_bytes=>undef,detail=>$detail},
+      summary=>'Audit gap after loss of committed evidence',text=>$detail,links=>{},flags=>[]}]};
+  my $pid = open(my $w,'|-') // die_msg('cannot start gap writer',7);
+  unless ($pid) { open STDOUT,'>','/dev/null' or exit 1; exec 'perl',$self,'commit',$stage,'-'; exit 1 }
+  print {$w} $jout->encode($cap),"\n" or die_msg('cannot write gap',7);
+  close $w or die_msg('cannot commit gap',7);
+  my $child = fork() // die_msg('cannot start verification',7);
+  unless ($child) { open STDOUT,'>','/dev/null' or exit 1; exec 'perl',$self,'verify',$stage; exit 1 }
+  waitpid($child,0)==$child && $?==0 or die_msg('new audit history failed verification',7);
+  my $container = open_dir_nofollow($box,'preservation directory',0);
+  $container->sync && $dir->sync or die_msg('cannot sync preservation folder',7);
+  $idle->();
+  chdir $dir or unsafe('audit parent');
+  my $same = sub {
+    my ($h,$path) = @_;
+    my @a = stat $h; my @b = lstat $path;
+    @a && @b && -d _ && $a[0]==$b[0] && $a[1]==$b[1] or unsafe('audit directory changed');
+  };
+  $same->($ROOTH,'audit'); $same->($new,$relative);
+  exit 9 if $FAULT eq 'before-exchange';
+  my ($oldname,$newname) = ('audit','store');
+  alarm 0;
+  syscall($exchange,fileno($dir),$oldname,fileno($container),$newname,2)==0
+    or die_msg("cannot atomically preserve audit history: $!",7);
+  $container->sync && $dir->sync or die_msg('cannot confirm audit exchange durability',7);
+  return $relative;
+}
+
+sub repair_malformed_ids {
+  my %broken;
+  at(0, ['ids'], sub {
+    for my $b (map { sprintf '%02x', $_ } 0 .. 255) {
+      my $data = read_leaf("$b.idx") // next;
+      length($data) == size_leaf("$b.idx") or die_msg("short read of ID bucket $b", 7);
+      for (my $i = 0; $i + 65 <= length $data; $i += 65) {
+        next if substr($data, $i, 65) =~ /\A[0-9a-f]{64}\n\z/;
+        $broken{$b} = sha256_hex($data);
+        last;
+      }
+    }
+  });
+  return unless keys %broken;
+  my $archive = cmd_verify(undef, undef, \%broken);
+  return $archive if defined $archive;
+  return scalar keys %broken;
+}
 sub cmd_verify {
-  my ($root, $reader_fd) = @_;
+  my ($root, $reader_fd, $repair) = @_;
+  my (%replacement, $lost);
   # The reader supplies its already pinned root descriptor. Never reopen its original pathname.
   # Both entry points share contract, object, link, record and index checks. The internal reader view
   # alone ignores an uncommitted open-segment tail and an incomplete final completion line.
@@ -628,8 +753,8 @@ sub cmd_verify {
     open($ROOTH, "<&", $reader_fd) or unsafe("cannot duplicate reader store root");
     check_handle($ROOTH, "reader store root", 1); chdir $ROOTH or unsafe("cannot enter reader store root");
     $STORE = ".";
-  } else { hold_root($root) }
-  take_lock(LOCK_SH, 1); load_registry();
+  } elsif (!$repair) { hold_root($root) }
+  unless ($repair) { take_lock(LOCK_SH, 1); load_registry() }
   my @bad;
   require File::Find;
   File::Find::find({ no_chdir => 1, wanted => sub {
@@ -645,14 +770,14 @@ sub cmd_verify {
   my %listed = map { $inv->{days}{$_}{file} => $_ } keys %{ $inv->{days} };
   File::Find::find({ no_chdir => 1, wanted => sub { return unless -f $_ && /\.ndjson(?:\.gz)?\z/; my $r = substr($_, length("$STORE/")); push @bad, "$r: day file not in the inventory" unless $listed{$r} } }, "$STORE/events");
   my $tmpd = File::Temp::tempdir('mercury-audit-verify-XXXXXX', TMPDIR => 1, CLEANUP => 1); chmod 0700, $tmpd;
-  my $spool = sub { my ($set, $id, $what) = @_; my $b = substr($id, 0, 2); open my $f, '>>', "$tmpd/$set-$b" or die_msg("verify scratch: $!"); print {$f} "$id\t$what\n"; close $f };
+  my $spool = sub { my ($set, $id, $what) = @_; my $b = substr($id, 0, 2); open my $f, '>>', "$tmpd/$set-$b" or die_msg("verify scratch: $!"); print {$f} "$id\t$what\n" or die_msg("verify scratch: $!"); close $f or die_msg("verify scratch: $!") };
   my %objects;
   my $checked_object = sub {
     my ($kind, $digest) = @_; my $key = "$kind:$digest";
     return $objects{$key} if exists $objects{$key};
     my $hex = substr($digest, 7); my $fh;
     at(0, [$kind, 'sha256', substr($hex, 0, 2)], sub {
-      sysopen($fh, "$hex.gz", O_RDONLY | O_NOFOLLOW) or do { return if $!{ENOENT}; unsafe("cannot open $kind evidence: $!") };
+      sysopen($fh, "$hex.gz", O_RDONLY | O_NOFOLLOW) or do { undef $fh; return if $!{ENOENT}; unsafe("cannot open $kind evidence: $!") };
       check_handle($fh, "$kind evidence", 0); 1;
     });
     return $objects{$key} = undef unless $fh;
@@ -760,6 +885,11 @@ sub cmd_verify {
         my $raw = $checked_object->('raw', $r->{digest});
         $spool->('link', $_, "$k commit record $r->{n} known evidence") for known_ids($r);
         $first{ $r->{identity} } //= $r->{n};
+        # Only a validated completion record can establish evidence loss.
+        if ($repair && !$lost && (!defined $raw || $raw->{digest} ne $r->{digest})) {
+          my $again = object_bytes('raw', substr($r->{digest},7));
+          $lost = $r->{n} if !defined $again || 'sha256:'.sha256_hex($again) ne $r->{digest};
+        }
         defined $raw && $raw->{digest} eq $r->{digest} && $raw->{bytes} == $r->{range}[1] - $r->{range}[0] or push @bad, "$k: commit record $r->{n} names raw evidence that is missing or of the wrong length";
         $progress{ $r->{identity} } = [$r->{generation}, $r->{cursor}];
       }
@@ -776,13 +906,37 @@ sub cmd_verify {
     if ($sealed) { $d->{count} == $n && $d->{terminal} eq $prev or push @bad, "$k: count or terminal hash differs from the inventory" }
   }
   my $prog = progress();
+  my $spooled = 0;
   for my $b (map { sprintf '%02x', $_ } 0 .. 255) {
     my %seen;
-    if (open my $f, '<', "$tmpd/id-$b") { while (<$f>) { chomp; my ($id, $where) = split /\t/; push @bad, "duplicate event id $id ($seen{$id} and $where)" if $seen{$id}; $seen{$id} //= $where } }
+    if (open my $f, '<', "$tmpd/id-$b") {
+      while (<$f>) {
+        chomp; my ($id, $where) = split /\t/;
+        push @bad, "duplicate event id $id ($seen{$id} and $where)" if $seen{$id};
+        $seen{$id} //= $where; $spooled++;
+      }
+      close $f or die_msg("verify scratch: $!");
+    } elsif (!$!{ENOENT}) { die_msg("verify scratch: $!") }
     my $idx = at(0, ['ids'], sub { read_leaf("$b.idx") }) // '';
-    length($idx) % 65 == 0 or push @bad, "id index bucket $b has a torn tail";
-    my %ix; for (my $i = 0; $i + 65 <= length $idx; $i += 65) { my $r = substr($idx, $i, 65); if ($r =~ /\A([0-9a-f]{64})\n\z/) { $ix{$1} = 1 } else { push @bad, "id index bucket $b is malformed"; last } }
-    $ix{$_} or push @bad, "id index is missing committed event $_" for sort keys %seen;
+    my $fix = $repair && exists $repair->{$b};
+    $fix || length($idx) % 65 == 0 or push @bad, "id index bucket $b has a torn tail";
+    my %ix;
+    for (my $i = 0; $i + 65 <= length $idx; $i += 65) {
+      my $r = substr($idx, $i, 65);
+      if ($r =~ /\A([0-9a-f]{64})\n\z/) { $ix{$1} = 1 }
+      elsif (!$fix) { push @bad, "id index bucket $b is malformed"; last }
+    }
+    if ($fix) {
+      # Never discard a valid but unexplained ID or infer an empty history.
+      keys %seen or push @bad, "no committed events for malformed bucket $b";
+      my $data = join('', map { "$_\n" } sort keys %seen);
+      $replacement{$b} = sha256_hex($data);
+      open my $out, '>:raw', "$tmpd/rebuild-$b" or die_msg("verify scratch: $!");
+      print {$out} $data or die_msg("verify scratch: $!");
+      close $out or die_msg("verify scratch: $!");
+    } else {
+      $ix{$_} or push @bad, "id index is missing committed event $_" for sort keys %seen;
+    }
     # Extra ids may belong to the ignored torn final record. They grant no visibility or link targets;
     # committed ids must still be present, and malformed index entries remain errors.
     unless ($torn_open) { $seen{$_} or push @bad, "id index names $_, which is not a committed event" for sort keys %ix }
@@ -806,7 +960,35 @@ sub cmd_verify {
     }
   }
   defined $want{$_} and push @bad, "source index is missing source $_" for sort keys %want;
+  if ($lost && @bad) {
+    my $archive = preserve_history($inv,$lost);
+    return $archive if defined $archive;
+  }
   if (@bad) { print STDERR "audit store: verify failed:\n", map { "  $_\n" } @bad; exit 1 }
+  if ($repair) {
+    $events == $spooled && is_int($prog->{indexed}) && $prog->{indexed} == $lastn &&
+      is_int($inv->{last_n}) && $inv->{last_n} <= $lastn && is_int($inv->{last_seq}) && $inv->{last_seq} <= $seq
+      or damaged('inconsistent audit progress during ID repair');
+    alarm 0; # Finish durable writes once verification has succeeded.
+    # Each replacement is individually durable. An interrupted repair can
+    # replay the remaining buckets from the same verified completion records.
+    for my $b (sort keys %replacement) {
+      open my $in, '<:raw', "$tmpd/rebuild-$b" or die_msg("verify scratch: $!");
+      my $data = do { local $/; <$in> };
+      close $in or die_msg("verify scratch: $!");
+      defined $data && sha256_hex($data) eq $replacement{$b} or die_msg("invalid repair scratch", 7);
+      my $old = at(0, ['ids'], sub { read_leaf("$b.idx") });
+      defined $old && sha256_hex($old) eq $repair->{$b} or damaged("ID bucket $b changed during verification");
+      keep_aside("ids-$b.idx", $old);
+      at(0, ['ids'], sub {
+        write_atomic_leaf("$b.idx", $data, "ID bucket $b");
+        (read_leaf("$b.idx") // '') eq $data or die_msg("cannot confirm repaired bucket $b", 7);
+        return 1;
+      }) or die_msg("cannot reach ID bucket $b", 7);
+      delete $BUCKET{$b};
+    }
+    return;
+  }
   print "verified $events events in " . scalar(keys %{ $inv->{days} }) . " segments (self-consistency against the store's own records)\n";
 }
 # progress: the collector's cursor source. For each identity on stdin (one per line, UTF-8), the latest completion
@@ -959,7 +1141,13 @@ sub find_boundary {   # → (the validated boundary event, its segment key), or 
 }
 sub cmd_vocabulary_boundary {
   my ($root) = @_;
-  open_store($root, LOCK_EX); load_registry(); my $inv = recover_all(inventory());
+  open_store($root, LOCK_EX); load_registry();
+  my $result = repair_malformed_ids();
+  if (defined $result && $result =~ m{^audit\.preserved-}) {
+    exec 'perl', "$FindBin::RealBin/$FindBin::RealScript", 'vocabulary-boundary', $STORE or
+    die_msg('cannot open recovered store',7);
+  }
+  my $inv = recover_all(inventory());
   my ($b) = find_boundary($inv);
   print $jout->encode($b ? { event_id => $b->{event_id}, seq => $b->{seq} } : { event_id => undef }), "\n";
 }
@@ -1033,6 +1221,17 @@ elsif ($cmd eq 'seal' && @ARGV == 1) {
   open_store($ARGV[0], LOCK_EX); load_registry();
   my $inv = recover_all(inventory());
   my $k = open_key($inv); seal_key($inv, $k) if $k && key_day($k) lt day_of(now_epoch());
+}
+elsif ($cmd eq 'update-id-index' && @ARGV == 1) {
+  hold_root($ARGV[0]);
+  take_lock(LOCK_EX | LOCK_NB, 1);
+  local $SIG{ALRM} = sub { die_msg('audit verification deferred to launch', 4) };
+  alarm 15;
+  load_registry();
+  my $count = repair_malformed_ids();
+  alarm 0;
+  if ($count && $count =~ m{^audit\.preserved-}) { print "AUDIT gap: previous history preserved at $count\n" }
+  elsif ($count) { print "AUDIT repaired $count ID index buckets, originals in recovered/\n" }
 }
 elsif ($cmd eq 'verify' && @ARGV == 1) { cmd_verify(@ARGV) }
 elsif ($cmd eq 'verify-committed-fd' && @ARGV == 1 && $ARGV[0] =~ /\A[0-9]+\z/) { cmd_verify(undef, $ARGV[0]) }

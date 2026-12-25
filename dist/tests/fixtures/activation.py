@@ -153,6 +153,16 @@ before = rstate(D)
 r = launch('v2', '--select', seld, env=dict(MERCURY_AUDIT='1'))
 check('V2-unavailable-store-refused-before-begin-launch', r.returncode != 0 and rstate(D) == before and not any(l.startswith('new-session') for l in r.calls) and 'boundary' in r.stderr, (r.returncode, r.stderr[-300:]))
 STORE.unlink()
+run('perl', STORE_PL, 'init', STORE)
+inventory = STORE/'inventory.json'
+inv = jread(inventory)
+inv['days']['2026-12-11'] = dict(state='sealed', sha256='0'*64)
+inventory.write_text(json.dumps(inv))
+before = rstate(D)
+r = launch('v2missing', '--select', seld, env=dict(MERCURY_AUDIT='0'))
+check('V2-missing-archive-names-cause-and-verification', r.returncode != 0 and rstate(D) == before
+      and not any(l.startswith('new-session') for l in r.calls) and 'sealed archive of 2026-12-11' in r.stderr
+      and 'mercury audit verify' in r.stderr, r.stderr[-500:])
 for tag, env in (('disabled-marker', {}), ('env-off', dict(MERCURY_AUDIT='0'))):
     fresh_store(); run('perl', STORE_PL, 'init', STORE)
     if tag == 'disabled-marker': (STORE/'DISABLED').write_text('')

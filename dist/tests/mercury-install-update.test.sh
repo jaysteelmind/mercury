@@ -524,5 +524,20 @@ if [ "$rc" -eq 0 ] && [ "$(tree_snapshot "$PREFIX/versions/permissions")" = "$be
   ok U40-dry-run-never-repairs-permissions
 else no U40-dry-run-never-repairs-permissions "$rc $out"; fi
 
+# U41: a channel update repairs a malformed ID bucket in an existing private store.
+audit="$TEST_HOME/.local/share/mercury/audit"
+mkdir -p "$(dirname "$audit")"
+store="$ROOT/packaging/audit/store.pl"
+boundary="$(perl "$store" init "$audit" && perl "$store" ensure-vocabulary-boundary "$audit")"
+bucket="$audit/ids/$(printf %.2s "$boundary").idx"
+if [ -n "$boundary" ] && [ -f "$bucket" ]; then
+  printf '%065d' 0 > "$bucket"
+  out="$(install_run --install-dir "$PREFIX/versions/repair" --version repair --channel-commit "$(printf '%040d' 1)" 2>&1)"; rc=$?
+  if [ "$rc" = 0 ] && [ "$(cat "$bucket")" = "$boundary" ] && perl "$store" verify "$audit" >/dev/null &&
+     [ "$(perl "$store" vocabulary-boundary "$audit" | grep -c "$boundary")" = 1 ]; then
+    ok U41-channel-repairs-malformed-audit-ID-index
+  else no U41-channel-repairs-malformed-audit-ID-index "$out"; fi
+else no U41-create-private-store; fi
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

@@ -158,6 +158,101 @@ rc, out, err = commit(S, [json.dumps({'source': {'kind': 'panes-log', 'identity'
                        env={'MERCURY_AUDIT_NOW': DAY2})
 check('a gap event commits and validates', rc == 0 and events_of(S)[-1]['kind'] == 'gap' and events_of(S)[-1]['labels']['gap_bytes'] is None, err)
 
+# The launch path must recover malformed ID buckets from verified history only.
+repair = tmp / 'repair'
+shutil.copytree(rb, repair)
+rc, boundary, err = run('ensure-vocabulary-boundary', repair)
+check('repair baseline has a boundary', rc == 0 and boundary.strip(), err)
+def files(d):
+    return {p.relative_to(d):p.read_bytes() for p in d.rglob('*') if p.is_file()}
+clean = files(repair)
+buckets = sorted((repair/'ids').glob('*.idx'))
+check('fixture spans multiple ID buckets', len(buckets) >= 3)
+for bucket in buckets[:2]:
+    bucket.write_bytes(b'\0'*65 + bucket.read_bytes()[65:])
+broken = files(repair)
+rc, out, err = run('verify', repair)
+check('verify reports malformed buckets and missing events without writing', rc != 0 and 'is malformed' in err
+      and 'missing committed event' in err and files(repair) == broken, err)
+for label in ('raw', 'archive', 'source', 'link', 'foreign'):
+    d = tmp / ('unsafe-' + label)
+    shutil.copytree(repair, d)
+    if label == 'raw': next((d/'raw').rglob('*.gz')).unlink()
+    if label == 'archive': next((d/'events').rglob('*.gz')).unlink()
+    if label == 'source': next((d/'sources').glob('*.idx')).write_bytes(b'x'*86)
+    if label == 'link':
+        target = d / buckets[0].relative_to(repair)
+        target.unlink(); target.symlink_to(buckets[0])
+    if label == 'foreign':
+        with (d / buckets[1].relative_to(repair)).open('ab') as f: f.write(b'a'*64+b'\n')
+    initial = files(d)
+    rc, out, err = run('ensure-vocabulary-boundary', d)
+    check('no ID repair on incompatible '+label, rc != 0 and files(d) == initial, err)
+rc, out, err = run('ensure-vocabulary-boundary', repair)
+check('launch repairs malformed ID buckets and reuses original boundary', rc == 0 and out == boundary, err)
+fixed = files(repair)
+check('preserve both damaged originals', all(any(p.name.startswith('ids-'+b.name) and data == broken[b.relative_to(repair)]
+      for p,data in fixed.items() if p.parts[0]=='recovered') for b in buckets[:2]))
+check('only affected ID files replaced', all(fixed[k] == data for k,data in clean.items() if repair/k not in buckets[:2]))
+check('repaired history verifies', run('verify', repair)[0] == 0)
+check('repeated launch makes no changes', run('ensure-vocabulary-boundary', repair)[:2] == (0, boundary) and files(repair) == fixed)
+
+# Simulate an interrupted day with both index damage and verified evidence loss.
+if sys.platform.startswith('linux'):
+    h = tmp/'account'
+    parent = h/'.local/share/mercury'
+    parent.mkdir(parents=True, mode=0o700)
+    active = parent/'audit'
+    shutil.copytree(repair, active)
+    (active/'DISABLED').write_bytes(b'')
+    (active/'DISABLED').chmod(0o600)
+    (active/'switches.ndjson').write_bytes(b'{"action":"disable","ts":"2026-10-03T00:00:00.000Z","pid":123}\n')
+    (active/'switches.ndjson').chmod(0o600)
+    for bucket in buckets[:2]:
+        (active/bucket.relative_to(repair)).write_bytes(b'\0'*65)
+    for f in (active/'raw').rglob('*.gz'):
+        if gzip.decompress(f.read_bytes()): f.unlink()
+    with sorted((active/'events').rglob('*.ndjson'))[-1].open('ab') as f:
+        f.write(b'{"truncated":7e2e')
+    live = active/'live'
+    live.mkdir(mode=0o700,exist_ok=True)
+    reg = live/'1111111111111111.json'
+    reg.write_text(json.dumps(dict(pid=os.getpid())))
+    reg.chmod(0o600)
+    check('live collector blocks exchange',run('update-id-index',active,env={'HOME':str(h)})[0]!=0 and reg.exists())
+    reg.unlink()
+    old = files(active)
+    env = {'HOME': str(h)}
+    rc, out, err = run('verify', active, env=env)
+    check('mixed loss is visible and verify never rotates', rc != 0 and 'raw evidence missing' in err
+          and 'is malformed' in err and 'beyond the last completion record' in err and files(active)==old,err)
+    import fcntl
+    with (active/'.lock').open() as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        check('busy account is untouched', run('update-id-index', active, env=env)[0] != 0 and files(active)==old)
+    parent.chmod(0o777)
+    check('unsafe parent refuses exchange',run('update-id-index',active,env=env)[0]!=0 and files(active)==old)
+    parent.chmod(0o700)
+    rc, out, err = run('update-id-index', active, env=dict(env, MERCURY_AUDIT_FAULT='before-exchange'))
+    check('interrupted preparation never unpublishes history', rc == 9 and files(active)==old)
+    rc, out, err = run('update-id-index', active, env=env)
+    check('confirmed loss starts a new account history', rc==0 and 'gap' in out.lower() and run('verify',active)[0]==0,(out,err))
+    archive = parent / (active/'previous-store').read_text().strip()
+    status = subprocess.run([str(src/'bin/mercury-audit'),'status'],env=dict(env, PATH='/usr/bin:/bin'),capture_output=True,text=True)
+    check('audit status names the gap and preserved folder', 'audit gap' in status.stdout.lower() and archive.parent.name in status.stdout,status.stdout+status.stderr)
+    check('old store preserved byte for byte', files(archive)==old and mode(archive)==0o700)
+    check('audit off survives recovery', (active/'DISABLED').exists() and (active/'switches.ndjson').read_bytes()==old[Path('switches.ndjson')])
+    check('new history records a visible gap', [e['kind'] for e in events_of(active)]==['gap'])
+    rc, out, err = run('ensure-vocabulary-boundary', active, env=env)
+    check('new boundary verifies and no second rotation', rc==0 and out!=boundary and
+          run('update-id-index',active,env=env)[0]==0 and run('verify',active)[0]==0 and
+          [e['kind'] for e in events_of(active)]==['gap','vocabulary'] and files(archive)==old,err)
+    shutil.rmtree(active)
+    shutil.copytree(archive, active)
+    rc, out, err = run('ensure-vocabulary-boundary',active,env=env)
+    check('launch retries recovery after deferred update', rc==0 and run('verify',active)[0]==0
+          and [e['kind'] for e in events_of(active)]==['gap','vocabulary'],err)
+
 # ---- verify detects damage ----
 def damaged(name, mutate, store_src=S):
     d = tmp / ('dmg-' + name.replace(' ', '-')); shutil.copytree(store_src, d, symlinks=True); mutate(d)

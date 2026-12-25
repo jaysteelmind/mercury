@@ -154,3 +154,30 @@ every chain link, strictly increasing `seq`, every referenced raw range and blob
 digest and length, every sealed day matching its inventory entry (terminal hash, count), and every expected
 day present. It cannot prove authenticity or completeness against someone who rewrites all events,
 evidence and checkpoints consistently; an empty gap list is not proof that nothing was missed.
+
+### Automatic repair of malformed event ID indexes
+
+A channel install checks an existing audit store after activation. It skips a busy
+store and allows 15 seconds for verification. The next launch checks again while
+establishing the participant boundary. A malformed full record in an ID bucket
+triggers a full check of the committed history under the exclusive store lock.
+Ordinary verification remains read-only.
+
+Mercury rebuilds only the affected buckets from verified events. It saves the
+original bytes under `recovered/ids-*.idx*` before replacing each file atomically.
+If verification finds other damage or a well-formed ID with no corresponding
+event, Mercury refuses the repair. Run `mercury audit verify` for the details.
+
+### When the event history itself is damaged
+
+For the default Linux account store, malformed ID buckets together with confirmed
+loss of raw evidence referenced by a validated completion record trigger a separate
+recovery. Mercury prepares a new store with a gap event, carries over audit switches,
+enable boundaries and project registrations, and verifies it before exchanging
+the directories atomically. The previous store remains in a private sibling folder
+named `audit.preserved-XXXXXXXX/store`. Run `mercury audit status` for its location.
+New queries use the new history. Missing content cannot be reconstructed.
+
+The exchange requires an idle store, a safe parent directory and Linux support
+for atomic directory exchange. Custom stores and unsupported hosts keep the
+original history in place. Verification alone never switches histories.
