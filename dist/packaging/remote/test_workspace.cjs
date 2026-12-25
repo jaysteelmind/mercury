@@ -41,7 +41,7 @@ const { webkit } = require(process.argv[2] || "playwright");
                 pane: {host, session, name: "Example", pane: "%" + location.search.slice(6)}} : {}),
               ...(location.search === "?arc-review" ? {arcPanel: true, review: {host, session, name: "Example"},
                 display: {...display, reviewGlass: true}} : {}),
-              appInfo: {version: "0.3.35", build: "61"},
+              appInfo: {version: "0.3.36", build: "62"},
               immersiveWorkspace: platform === "vision", immersiveAutoLaunch: false};
             case "hosts": return [{address: host}];
             case "voiceSelection": return true;
@@ -178,8 +178,8 @@ const { webkit } = require(process.argv[2] || "playwright");
         await page.locator("#voice-access").click();
         await page.getByText("Speech ready.").waitFor();
       }
-      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.35 (build 61)");
-      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.35");
+      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.36 (build 62)");
+      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.36");
       assert.ok(await page.locator("#help-version-message").isHidden());
       await page.getByRole("button", {name: "Close Help", exact: true}).click();
       const lead = page.locator('[data-pane="%0"]');
@@ -585,7 +585,18 @@ async function checkPhoneLayout(page) {
             problems.push(node.id || node.getAttribute("aria-label"));
           }
         }
-        for (const label of document.querySelectorAll(".session-bar .mode-label, #panels .tab span")) {
+        const mark = document.querySelector(".topbar .brand img");
+        if (!mark.naturalWidth || !mark.offsetWidth || mark.getBoundingClientRect().right >
+            document.querySelector("#session-picker").getBoundingClientRect().left) problems.push("Mercury icon");
+        for (const node of document.querySelectorAll(".session-bar > button:not([hidden]), .session-bar [data-mode]")) {
+          if (!node.querySelector("svg")?.getBoundingClientRect().width) problems.push(node.getAttribute("aria-label"));
+        }
+        for (const name of ["Conversation", "Terminal"]) {
+          const button = document.querySelector('.session-bar [data-mode="' + name.toLowerCase() + '"]');
+          if (!button || button.querySelector(".mode-label").offsetWidth || button.getAttribute("aria-label") !== name ||
+              button.getAttribute("aria-pressed") !== String(settings.mode === button.dataset.mode)) problems.push(name);
+        }
+        for (const label of document.querySelectorAll("#panels .tab span")) {
           if (!label.offsetWidth || label.scrollWidth > label.clientWidth + 1) problems.push(label.textContent);
         }
         return problems;

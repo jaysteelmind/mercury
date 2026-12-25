@@ -398,7 +398,7 @@ form .button { justify-self: end; }
   .topbar .connection span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .topbar .session-tabs { max-width: min(82vw, 310px); }
   .session-bar .session-details { display: none; }
-  .session-bar :is(.session-identity, #new-request) .icon { display: none; }
+  html:not([data-platform="ios"]) .session-bar :is(.session-identity, #new-request) .icon { display: none; }
   .session-bar #open-review > span:last-child { display: none; }
 }
 /* The phone uses the session picker as its title. Reserve the other tap targets
@@ -432,24 +432,22 @@ html[data-platform="ios"] :is(#sync-live, .top-actions > .button, .session-bar >
 html[data-platform="ios"] :is(#sync-live, .top-actions, .session-bar) .icon { width: 20px; height: 20px; }
 html[data-platform="ios"] .session-bar { gap: 4px; padding: 4px 6px; }
 html[data-platform="ios"] .session-bar .mode-toggle { flex: auto; min-width: 0; }
-html[data-platform="ios"] .session-bar [data-mode] { flex: auto; min-height: 44px; padding-inline: 2px; gap: 4px; }
-html[data-platform="ios"] .mode-toggle .mode-label { display: inline; }
+html[data-platform="ios"] .session-bar [data-mode] { flex: 1; min-width: 44px; min-height: 44px; padding: 0; }
+html[data-platform="ios"] .session-bar [data-mode] .icon { width: 23px; height: 23px; }
+html[data-platform="ios"] .mode-toggle .mode-label { display: none; }
 html[data-platform="ios"] .panel-tabs { display: flex; gap: 2px; padding: 2px 6px; }
 html[data-platform="ios"] .panel-tabs .tab { flex: 1; min-width: 0; min-height: 44px; padding-inline: 2px; gap: 4px; }
-html[data-platform="ios"] :is(.panel-tabs .tab, .session-bar [data-mode]) {
+html[data-platform="ios"] .panel-tabs .tab {
   font-family: var(--system-font); font-size: clamp(12px, 3.5vw, 15px);
 }
-@media (max-width: 374px) {
-  html[data-platform="ios"] .brand { display: none; }
-}
 @media (max-width: 399px), (min-width: 640px) {
-  html[data-platform="ios"] :is(.panel-tabs, .session-bar .mode-toggle) .icon { display: none; }
+  html[data-platform="ios"] .panel-tabs .icon { display: none; }
 }
 @media (min-width: 640px) {
   html[data-platform="ios"] #workspace { display: grid; grid-template-columns: 54% 1fr; grid-template-rows: auto auto minmax(0, 1fr) auto; }
   html[data-platform="ios"] .session-bar { grid-area: 1 / 1; }
   html[data-platform="ios"] .panel-tabs { grid-area: 1 / 2; align-items: center; min-width: 0; }
-  html[data-platform="ios"] :is(.panel-tabs .tab, .session-bar [data-mode]) { font-size: 14px; }
+  html[data-platform="ios"] .panel-tabs .tab { font-size: 14px; }
   html[data-platform="ios"] :is(#interventions, .work-area, .notice) { grid-column: 1 / -1; }
   html[data-platform="ios"] .work-area { grid-row: 3; }
   html[data-platform="ios"] .notice { grid-row: 4; }

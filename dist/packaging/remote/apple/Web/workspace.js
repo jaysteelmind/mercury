@@ -292,7 +292,6 @@ function selectSession(session) {
     const title = el("session-title");
     title.textContent = session?.name || "Sessions";
     title.parentElement.setAttribute("aria-label", session ? "Sessions, " + session.name + " on " + shortHost(session.host) : "Sessions");
-    el("new-request").hidden = !session;
   }
   if (ios() && session && !session.offline && !reviewLocation && !detachedPanel) {
     invoke("voiceSelection", {host: session.host, session: session.id, name: session.name}).catch(notice);
@@ -2225,9 +2224,8 @@ el("assets-refresh").onclick = () => loadAssets();
 const sizeSelect = el("font-size");
 for (let size = 10; size <= 36; size++) sizeSelect.add(new Option(String(size)));
 if (ios()) {
-  el("new-request").hidden = true;
-  el("hosts-toggle").after(el("new-request"));
-  document.querySelector(".session-bar").append(makeModeControls(), el("open-review"), el("font-toggle"), el("assets-toggle"));
+  document.querySelector(".session-bar").append(
+    makeModeControls(), el("open-review"), el("font-toggle"), el("assets-toggle"), el("new-request"));
 } else {
   el("font-toggle").before(makeModeControls());
 }
