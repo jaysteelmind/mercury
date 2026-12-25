@@ -19,7 +19,8 @@ PEER_AGENTS = frozenset(SOURCE_AGENTS.values())
 MESSAGE_KINDS = {"agent-message", "agent-input", "operator-prompt"}
 TEXT_BYTES = 64 * 1024
 RECENT_MESSAGES = 80
-RECENT_PEER_MESSAGES = 12
+RECENT_PEER_MESSAGES = 24
+PEER_DISPATCH_SECONDS = 10
 CLAUDE_TAIL_BYTES = 1024 * 1024
 CURRENT_QUESTION = "claude-current-question"
 QUESTION_HINT = "Waiting for your answer — switch to Terminal to select or submit."
@@ -328,6 +329,55 @@ class Transcript:
                         return self.peer_message(sender, labels.get("wake_target"), text.strip(), at)
         return None
 
+    def _collect_peer_record(self, event, source, binding, groups):
+        """Keep only dated handoff lines and exact launch-bound suppression receipts."""
+        launch, since = binding
+        labels = event.get("labels")
+        if not isinstance(labels, dict) or event.get("launch_id") not in (None, launch):
+            return
+        if source == "collab-snapshot" and event["kind"] == "handoff":
+            line = self.visible_text(event.get("content"))
+            stamp, _, rest = line.partition(" ")
+            author, _, text = rest.partition(": ")
+            at = timestamp(stamp)
+            if (author in PEER_AGENTS and labels.get("path") == f"log/handoff.{author}.md"
+                    and at is not None and at >= since and text.strip()
+                    and not text.lstrip().startswith("PRESENCE ") and "\n" not in text.strip()):
+                groups["notes"].append((author, at, text.strip()))
+        elif (source == "mercury-journal" and event["kind"] == "mercury-dispatch"
+              and event.get("launch_id") == launch and labels.get("outcome") == "assignment-suppressed"):
+            # The dispatch journal has a fixed route and transport but no note ID.
+            route = re.fullmatch(r"assignment-suppressed agent=([a-z-]+) label=peer update from ([a-z-]+) transport=peer",
+                                 self.visible_text(event.get("content")))
+            at = timestamp(event.get("ts"))
+            if route and at is not None and at >= since:
+                recipient, author = route.groups()
+                if author in PEER_AGENTS and recipient in PEER_AGENTS and author != recipient:
+                    groups["suppressed"].append((author, at, recipient))
+
+    @classmethod
+    def _suppressed_notes(cls, result):
+        """Join across audit days and ingestion order, rejecting ambiguous pairings.
+
+        Each deque holds at most 80 records. Scan at most 80 x 80 pairs and count
+        matches on both sides. Timestamps are UTC seconds, allowing one short poll delay.
+        """
+        notes = set(result.get("notes", ()))
+        receipts = set(result.get("suppressed", ()))
+        pairs = [(note, receipt) for note in notes for receipt in receipts
+                 if note[0] == receipt[0] and 0 <= receipt[1] - note[1] <= PEER_DISPATCH_SECONDS]
+        note_counts = Counter(note for note, _ in pairs)
+        receipt_counts = Counter(receipt for _, receipt in pairs)
+        for note, receipt in sorted(pairs):
+            if note_counts[note] != 1 or receipt_counts[receipt] != 1:
+                continue
+            author, at, text = note
+            recipient = receipt[2]
+            # Existing clients render the body and route without a delivery field.
+            peer = cls.peer_message(author, recipient, "**Peer note · Automatic delivery suppressed**\n\n" + text, at)
+            peer["delivery"] = "suppressed"
+            yield peer
+
     def recent(self, home, project, launch, created):
         if not (home and project and launch) or (self.store / "DISABLED").exists():
             return {}, {}
@@ -356,9 +406,12 @@ class Transcript:
                     result[role].extend(events)
                 for role, refs in digests.items():
                     usage[role].update(refs)
+        suppressed = list(self._suppressed_notes(result))
         conversations = {}
         for role in PEER_AGENTS:
-            messages = self.add_recent_messages(result.get(role, ()), result.get("peer:" + role, ()))
+            peers = list(result.get("peer:" + role, ()))
+            peers.extend(peer for peer in suppressed if role in (peer["from"], peer["to"]))
+            messages = self.add_recent_messages(result.get(role, ()), peers)
             if messages:
                 conversations[role] = messages
         return conversations, usage
@@ -400,6 +453,9 @@ class Transcript:
                     if binding[:2] != (event.get("home"), event.get("project_id")):
                         continue
                     if not role:
+                        if event["kind"] in ("handoff", "mercury-dispatch"):
+                            self._collect_peer_record(event, source_kind, (binding[2], since), groups)
+                            continue
                         peer = self.audit_peer_message(event, source_kind, binding[2], since)
                         if peer:
                             groups["peer:" + peer["from"]].append(peer)

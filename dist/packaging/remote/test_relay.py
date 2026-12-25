@@ -784,6 +784,47 @@ class RelayTest(unittest.TestCase):
             self.assertEqual(message["text"], "Review the patch\nCheck cancellation.")
             self.assertEqual(message["at"], now.timestamp())
 
+    def test_conversation_pairs_suppressed_notes_only_with_unique_launch_receipts(self):
+        session = next(row["id"] for row in self.request("sessions")["sessions"] if row["name"] == "mercury-beta")
+        now = datetime.now(timezone.utc)
+        events = self.audit / "events" / now.strftime("%Y/%m/%Y-%m-%d.ndjson")
+        events.parent.mkdir(parents=True)
+        base = {"home": str(self.root), "project_id": "mercury-beta"}
+
+        def stamp(offset):
+            return datetime.fromtimestamp(now.timestamp() + offset, timezone.utc).isoformat()
+
+        def note(offset, body):
+            return {**base, "kind": "handoff", "source": {"kind": "collab-snapshot"},
+                    "labels": {"path": "log/handoff.codex.md"}, "content": {"inline": f"{stamp(offset)} codex: {body}"}}
+
+        def receipt(offset):
+            return {**base, "launch_id": "l-test-2026", "ts": stamp(offset), "kind": "mercury-dispatch",
+                    "source": {"kind": "mercury-journal"}, "labels": {"outcome": "assignment-suppressed"},
+                    "content": {"inline": "assignment-suppressed agent=claude-code label=peer update from codex transport=peer"}}
+
+        rows = [receipt(2), receipt(2), note(0, "PRESENCE op-prompt: internal"),
+                note(0, "Check the result."), note(0, "Check the result."),
+                {**note(0, "Unrelated"), "project_id": "mercury-alpha"},
+                {**note(0, "Wrong path"), "labels": {"path": "log/handoff.claude-code.md"}},
+                note(20, "Other launch"), {**receipt(23), "launch_id": "wrong"},
+                note(40, "Ambiguous"), note(41, "Also possible"), receipt(43),
+                note(60, "Too late"), receipt(71), note(90, "Two recipients"), receipt(92), receipt(94),
+                note(110, "Invalid"), {**receipt(111), "content": {"inline": "transport=peer"}},
+                note(130, "Previous launch"), {**receipt(132), "source": {"kind": "dispatch-log"}}]
+        events.write_text("\n".join(map(json.dumps, rows)) + "\n")
+        for pane in self.request("snapshot", session=session, reflow="agents")["panes"][:2]:
+            message, = pane["messages"]
+            self.assertEqual((message["direction"], message["from"], message["to"]), ("peer", "codex", "claude-code"))
+            self.assertEqual(message["delivery"], "suppressed")
+            self.assertIn("Automatic delivery suppressed", message["text"])
+            self.assertTrue(message["text"].endswith("Check the result."))
+            self.assertEqual(message["at"], now.timestamp())
+        with events.open("a") as handle:
+            handle.write(json.dumps(note(0, "Another possible match")) + "\n")
+        for pane in self.request("snapshot", session=session, reflow="agents")["panes"][:2]:
+            self.assertFalse(pane.get("messages"))
+
     def test_claude_conversation_shows_native_replies_before_audit_catches_up(self):
         session = next(record["id"] for record in self.request("sessions")["sessions"]
                        if record["name"] == "mercury-alpha")
@@ -1311,6 +1352,18 @@ class RelayTest(unittest.TestCase):
         # Forked/copied history must not silently select either thread.
         write_rollout("two", reply, 9900)
         self.assertIsNone(resolve_index(home, self.root, screen))
+        # Tool output and Markdown link rendering interrupt an otherwise unique reply.
+        section = " ".join(f"Entry {index} verified." for index in range(22))
+        long_reply = f"[Report](results.md)\n{section}\n[Details](details.md)"
+        write_rollout("one", long_reply, 1200)
+        clipped = "Report\n" + section[34:-28].replace(" ", "\n ") + "\nDetails"
+        self.assertEqual(resolve_index(home, self.root, clipped), one)
+        self.assertIsNone(resolve_index(home, self.root, section[:120]))
+        self.assertIsNone(resolve_index(home, self.root, ""))
+        write_rollout("two", "Independent introduction\n" + section + "\nOther conclusion", 9900)
+        self.assertIsNone(resolve_index(home, self.root, clipped))
+        write_rollout("one", reply, 1200)
+        self.assertEqual(resolve_index(home, self.root, screen), one)
         # A database path outside Codex's sessions is not an admissible source.
         with closing(sqlite3.connect(home / "state_5.sqlite")) as db, db:
             db.execute("UPDATE threads SET rollout_path=?", (str(self.root / "outside.jsonl"),))

@@ -78,8 +78,25 @@ def normalized(text):
     return re.sub(r'\s+', '', text.translate(str.maketrans('', '', '`*_')))
 
 
+def _visible_reply(text: str, visible: str) -> bool:
+    """Match complete replies or long exact excerpts when the TUI clips or formats them.
+
+    For each of at most 80 replies per candidate, sample 160 characters every 80.
+    A continuous match of 239 normalized characters always contains a sample.
+    Linear in reply length for a fixed pane size, with no fuzzy matching.
+    """
+    reply = normalized(text)
+    if len(reply) < 80:
+        return False
+    if len(reply) <= 160:
+        return reply in visible
+    return reply[-160:] in visible or any(
+        reply[start:start + 160] in visible for start in range(0, len(reply) - 160, 80)
+    )
+
+
 def resolve_index(home, cwd, screen):
-    """Require a unique long public reply visible in this pane, never cwd alone.
+    """Require unique public reply evidence in this pane, never cwd alone.
 
     Shared app-server clients hold no rollout descriptor. Use the native index
     only to find candidates; validate identity and visible content independently.
@@ -126,9 +143,10 @@ def resolve_index(home, cwd, screen):
             except (OSError, ValueError, AttributeError):
                 continue
             for message in reversed(public_messages(path)):
-                anchor = normalized(message['text'])
-                if len(anchor) >= 80 and anchor in visible:
+                if _visible_reply(message['text'], visible):
                     matches.add(path)
+                    if len(matches) > 1:
+                        return None
                     break
         return next(iter(matches)) if len(matches) == 1 else None
     except (OSError, ValueError, sqlite3.Error):
