@@ -860,6 +860,46 @@ private final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
     }
 }
 
+#if os(iOS)
+// The system Done accessory dismisses a web form without a Return event.
+// Keep dismissal separate so switching apps or losing focus never sends text.
+@MainActor
+private final class PhoneWorkspace: WKWebView {
+    private lazy var toolbar: UIToolbar = {
+        let bar = UIToolbar()
+        bar.sizeToFit()
+        let hide = UIBarButtonItem(image: UIImage(systemName: "keyboard.chevron.compact.down"),
+                                   style: .plain, target: self, action: #selector(hideKeyboard))
+        hide.accessibilityLabel = "Hide keyboard"
+        bar.items = [hide, UIBarButtonItem(systemItem: .flexibleSpace), send]
+        return bar
+    }()
+    private lazy var send = UIBarButtonItem(image: UIImage(systemName: "checkmark.circle.fill"),
+                                           style: .plain, target: self, action: #selector(sendPrompt))
+    var promptID = 0 {
+        didSet {
+            send.isEnabled = promptID > 0
+            send.accessibilityLabel = "Send message"
+        }
+    }
+
+    override var inputAccessoryView: UIView? {
+        send.isEnabled = promptID > 0
+        return toolbar
+    }
+
+    @objc private func hideKeyboard() { endEditing(true) }
+
+    @objc private func sendPrompt() {
+        guard promptID > 0 else { return }
+        callAsyncJavaScript("window.mercuryKeyboardSend(id)", arguments: ["id": promptID],
+                            in: nil, in: .page) { result in
+            if case .failure = result { NSLog("Mercury keyboard send unavailable") }
+        }
+    }
+}
+#endif
+
 @MainActor
 private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelegate {
     #if os(macOS)
@@ -982,7 +1022,12 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         ))
         #endif
         config.userContentController.addScriptMessageHandler(WeakBridge(self), contentWorld: .page, name: "mercury")
+        #if os(iOS)
+        let view: WKWebView = platform == "ios" ? PhoneWorkspace(frame: .zero, configuration: config)
+                                                : WKWebView(frame: .zero, configuration: config)
+        #else
         let view = WKWebView(frame: .zero, configuration: config)
+        #endif
         view.navigationDelegate = self
         Self.views.add(view)
         #if os(macOS)
@@ -1023,6 +1068,13 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
             replyHandler(nil, "Invalid app request")
             return
         }
+        #if os(iOS)
+        if action == "keyboardPrompt", let phone = message.webView as? PhoneWorkspace {
+            phone.promptID = payload["id"] as? Int ?? 0
+            replyHandler(true, nil)
+            return
+        }
+        #endif
         Task {
             do {
                 replyHandler(try await handle(action, payload), nil)

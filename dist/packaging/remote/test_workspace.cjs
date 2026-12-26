@@ -41,10 +41,10 @@ const { webkit } = require(process.argv[2] || "playwright");
                 pane: {host, session, name: "Example", pane: "%" + location.search.slice(6)}} : {}),
               ...(location.search === "?arc-review" ? {arcPanel: true, review: {host, session, name: "Example"},
                 display: {...display, reviewGlass: true}} : {}),
-              appInfo: {version: "0.3.38", build: "64"},
+              appInfo: {version: "0.3.39", build: "65"},
               immersiveWorkspace: platform === "vision", immersiveAutoLaunch: false};
             case "hosts": return [{address: host}];
-            case "voiceSelection": return true;
+            case "keyboardPrompt": case "voiceSelection": return true;
             case "voicePermissions": return "Speech ready.";
             case "assets": {
               if (window.oldAssets || !request.scope) return {entries: request.path ? [] :
@@ -178,8 +178,8 @@ const { webkit } = require(process.argv[2] || "playwright");
         await page.locator("#voice-access").click();
         await page.getByText("Speech ready.").waitFor();
       }
-      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.38 (build 64)");
-      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.38");
+      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.39 (build 65)");
+      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.39");
       assert.ok(await page.locator("#help-version-message").isHidden());
       await page.getByRole("button", {name: "Close Help", exact: true}).click();
       const lead = page.locator('[data-pane="%0"]');
@@ -232,6 +232,28 @@ const { webkit } = require(process.argv[2] || "playwright");
       await draft.press("Enter");
       await page.waitForFunction(() => calls.some(c => c.action === "input" && c.input.text === "Review this\n" && c.input.enter));
       assert.equal(await draft.inputValue(), "");
+      if (platform === "ios") {
+        await draft.fill("Still editing");
+        const first = await page.evaluate(() => calls.findLast(c => c.action === "keyboardPrompt").id);
+        await draft.blur();
+        await draft.focus();
+        await page.evaluate(id => {
+          const current = calls.findLast(c => c.action === "keyboardPrompt").id;
+          window.mercuryKeyboardSend(id);
+          document.activeElement.dispatchEvent(new CompositionEvent("compositionstart"));
+          window.mercuryKeyboardSend(current);
+          document.activeElement.dispatchEvent(new CompositionEvent("compositionend"));
+        }, first);
+        assert.equal(await page.evaluate(() => calls.filter(c => c.input?.text === "Still editing").length), 0);
+        await page.evaluate(() => {
+          const id = calls.findLast(c => c.action === "keyboardPrompt").id;
+          window.mercuryKeyboardSend(id);
+          window.mercuryKeyboardSend(id);
+        });
+        await page.waitForFunction(() => calls.some(c => c.pane === "%0" && c.input?.text === "Still editing" && c.input.enter));
+        assert.equal(await page.evaluate(() => calls.filter(c => c.input?.text === "Still editing").length), 1);
+        assert.equal(await draft.inputValue(), "");
+      }
       const chooser = lead.locator(".chooser");
       const showScreen = text => page.evaluate(terminal => {
         window.sample = terminal ? [{terminal}] : undefined;

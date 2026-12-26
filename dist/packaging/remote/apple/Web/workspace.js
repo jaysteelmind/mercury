@@ -731,7 +731,26 @@ function replaceOutput(container, content) {
   container.scrollTop = following ? container.scrollHeight : scroll;
 }
 
+let promptSequence = 0;
 function bindPrompt(form, draft, submit, reportError) {
+  if (ios()) {
+    let composing = false;
+    draft.addEventListener("compositionstart", () => { composing = true; });
+    draft.addEventListener("compositionend", () => { composing = false; });
+    draft.addEventListener("focus", () => {
+      const id = ++promptSequence;
+      window.mercuryKeyboardSend = tapped => {
+        if (tapped === id && !composing && document.activeElement === draft &&
+            !draft.disabled && draft.getClientRects().length) form.requestSubmit();
+      };
+      invoke("keyboardPrompt", {id}).catch(notice);
+    });
+    draft.addEventListener("blur", () => {
+      composing = false;
+      window.mercuryKeyboardSend = () => {};
+      invoke("keyboardPrompt", {id: 0}).catch(notice);
+    });
+  }
   draft.setAttribute("enterkeyhint", "send");
   draft.title = "Enter to send · Shift–Enter for a newline";
   draft.addEventListener("keydown", event => {
