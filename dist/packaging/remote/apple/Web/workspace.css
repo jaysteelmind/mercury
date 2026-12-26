@@ -231,6 +231,13 @@ html[data-theme="light"] .pane[data-role="codex"] {
 .transcript {
   padding: 3px 13px 12px; overscroll-behavior: contain;
 }
+.conversation-jump {
+  flex: none; width: 100%; padding: 7px; font: inherit; font-weight: 600; cursor: pointer;
+  color: var(--accent-text); background: var(--accent-bg); border: 0; border-top: 1px solid var(--accent-line);
+}
+.conversation-jump.question { color: var(--amber); background: var(--raised); border-color: var(--amber); }
+.conversation-jump::after { content: " ↓"; }
+@media (pointer: coarse) { .conversation-jump { min-height: 44px; } }
 .conversation-notice {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   padding: 8px 12px; color: var(--muted); border-bottom: 1px solid var(--line);

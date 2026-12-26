@@ -108,20 +108,32 @@ final class PhoneLink: NSObject, ObservableObject, WCSessionDelegate {
         let key = "mercury.watch.seen"
         let previous = UserDefaults.standard.stringArray(forKey: key) ?? []
         let ids = context["eventIDs"] as? [String] ?? events.map { id + $0 }
-        let unseen = ids.filter { !previous.contains($0) }
+        guard ids.count == events.count else { return }
+        let known = Set(previous)
+        let unseen = zip(ids, events).filter { !known.contains($0.0) }
         UserDefaults.standard.set(ids, forKey: key)
-        let identifier = "mercury.attention"
-        if events.isEmpty || !unseen.isEmpty { notifications.removeDeliveredNotifications(withIdentifiers: [identifier]) }
-        guard !unseen.isEmpty, Date().timeIntervalSince1970 - date < 3600 else { return }
+        let active = Set(ids)
+        let resolved = previous.filter { !active.contains($0) }.map { "mercury." + $0 }
+        if !resolved.isEmpty { notifications.removeDeliveredNotifications(withIdentifiers: resolved) }
+        guard let first = unseen.first, Date().timeIntervalSince1970 - date < 3600 else { return }
         updating = true
         defer { updating = false }
         await permissions()
-        guard authorized, id == token, events == alerts else { return }
+        guard authorized, id == token, events == alerts,
+              UserDefaults.standard.stringArray(forKey: key) == ids else { return }
         let content = UNMutableNotificationContent()
-        let urgent = events.contains { $0.hasPrefix("ALARM ·") }
-        let attention = events.contains { $0.hasPrefix("ALERT ·") }
-        content.title = urgent ? "Mercury ALARM" : attention ? "Mercury ALERT" : "Mercury needs attention"
-        content.body = urgent || attention ? "Open Mercury to review the request." : events.joined(separator: " ")
+        let identifier = "mercury." + first.0
+        let fresh = unseen.map { $0.1 }
+        let urgent = fresh.contains { $0.hasPrefix("ALARM ·") }
+        let attention = fresh.contains { $0.hasPrefix("ALERT ·") }
+        if urgent || attention {
+            content.title = urgent ? "Mercury ALARM" : "Mercury ALERT"
+            let question = unseen.contains { $0.0.hasPrefix("question.") }
+            content.body = question ? "An agent also has a question. Open Mercury." : "Open Mercury to review the request."
+        } else {
+            content.title = first.0.hasPrefix("question.") ? "Mercury question" : "Mercury needs attention"
+            content.body = fresh.joined(separator: " ")
+        }
         content.sound = .default
         do { try await notifications.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil)) }
         catch { note = "Alert delivery unavailable." }

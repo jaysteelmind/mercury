@@ -9,26 +9,31 @@ extension VoiceSnapshot {
         return try? agent(role)
     }
 
-    var watchAlerts: [String] {
-        var events = agents.compactMap { pane -> String? in
+    // A selected session has two agents and about 100 recent rows per pane.
+    // Scan once in O(rows + reply bytes), storing one event per affected pane.
+    // Pair IDs and labels here so mixed cutoffs and questions cannot drift apart.
+    struct WatchEvent {
+        let text: String
+        var signalID: String?
+        var question: Message?
+        var role: String?
+    }
+
+    var watchEvents: [WatchEvent] {
+        var events = (signals ?? []).map { WatchEvent(text: "\($0.title) · \($0.text)", signalID: $0.id) }
+        let assigned = watchLead != nil
+        for pane in agents {
             switch pane.cutoffReason {
-            case "total": return "\(pane.name) reached the token limit."
-            case "rate", "raw-rate": return "\(pane.name) reached the token rate limit."
-            default: return nil
+            case "total": events.append(WatchEvent(text: "\(pane.name) reached the token limit."))
+            case "rate", "raw-rate": events.append(WatchEvent(text: "\(pane.name) reached the token rate limit."))
+            case nil where assigned:
+                if let turn = pane.question {
+                    events.append(WatchEvent(text: "\(pane.name) has a question.", question: turn, role: pane.role))
+                }
+            default: break
             }
         }
-        if let pane = watchLead, pane.needsAnswer, signals?.contains(where: { $0.role == pane.role }) != true {
-            events.append("\(pane.name) has a question.")
-        }
-        return (signals ?? []).map { "\($0.title) · \($0.text)" } + events
-    }
-}
-
-extension VoiceSnapshot.Pane {
-    var needsAnswer: Bool {
-        guard let last, last.direction == "reply" else { return false }
-        if last.id == "claude-current-question" { return true }
-        return last.text.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
+        return events
     }
 }
 
@@ -50,7 +55,7 @@ struct WatchQuery {
         guard snapshot.signals?.contains(where: { $0.role == pane.role }) != true else {
             throw VoiceFailure("Check the lead’s request on iPhone.")
         }
-        guard !pane.needsAnswer else { throw VoiceFailure("\(pane.name) needs your answer on iPhone.") }
+        guard pane.question == nil else { throw VoiceFailure("\(pane.name) needs your answer on iPhone.") }
         guard pane.voiceOffer != nil else {
             throw VoiceFailure("\(pane.name) isn’t ready for input. Nothing sent.")
         }

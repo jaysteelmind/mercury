@@ -18,7 +18,7 @@ import RealityKit
 import simd
 #endif
 
-// Only native, authenticated inventory reads schedule notifications. Keep the
+// Only native, authenticated relay reads schedule notifications. Keep the
 // agent's text and project name off the lock screen and out of defaults.
 @MainActor
 final class InterventionNotifications: NSObject, UNUserNotificationCenterDelegate {
@@ -28,7 +28,13 @@ final class InterventionNotifications: NSObject, UNUserNotificationCenterDelegat
     private let history = "mercury.interventions.delivered"
     var enabled: Bool { UserDefaults.standard.bool(forKey: preference) }
 
-    func start() { center.delegate = self }
+    func start() {
+        center.delegate = self
+        #if os(iOS)
+        center.setNotificationCategories([UNNotificationCategory(identifier: "mercury.intervention",
+            actions: [], intentIdentifiers: [], options: [.allowInCarPlay])])
+        #endif
+    }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
         willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
@@ -40,8 +46,6 @@ final class InterventionNotifications: NSObject, UNUserNotificationCenterDelegat
             var options: UNAuthorizationOptions = [.alert, .sound]
             #if os(iOS)
             options.insert(.carPlay)
-            center.setNotificationCategories([UNNotificationCategory(identifier: "mercury.intervention",
-                actions: [], intentIdentifiers: [], options: [.allowInCarPlay])])
             #endif
             guard try await center.requestAuthorization(options: options) else {
                 UserDefaults.standard.set(false, forKey: preference)
@@ -53,23 +57,38 @@ final class InterventionNotifications: NSObject, UNUserNotificationCenterDelegat
     }
 
     func observe(_ inventory: RelayInventory) {
-        guard enabled else { return }
+        let signals = inventory.sessions.flatMap { $0.signals ?? [] }
+            .filter { ["ALARM", "ALERT"].contains($0.level) }
+        deliver(signals)
+    }
+
+    func question(id: String, role: String) {
+        deliver([MercurySignal(id: id, level: "QUESTION", role: role, text: "")])
+    }
+
+    private func deliver(_ incoming: [MercurySignal]) {
+        guard enabled, !incoming.isEmpty else { return }
         let defaults = UserDefaults.standard
         var seen = defaults.stringArray(forKey: history) ?? []
-        let incoming = inventory.sessions.flatMap { $0.signals ?? [] }
-        let fresh = incoming.filter { !seen.contains($0.id) && ["ALARM", "ALERT"].contains($0.level) }
-        guard !fresh.isEmpty else { return }
+        let known = Set(seen)
+        let fresh = incoming.filter { !known.contains($0.id) }
+        guard let first = fresh.first else { return }
         // Reserve IDs before yielding so multiple windows cannot notify twice.
         seen.append(contentsOf: fresh.map(\.id))
         defaults.set(Array(seen.suffix(512)), forKey: history)
-        let urgent = fresh.contains { $0.level == "ALARM" }
         let content = UNMutableNotificationContent()
         content.categoryIdentifier = "mercury.intervention"
-        content.title = urgent ? "Mercury ALARM" : "Mercury ALERT"
-        content.body = urgent ? "Urgent intervention requested. Check Sessions." : "An agent needs your attention. Check Sessions."
+        if first.level == "QUESTION" {
+            content.title = "Mercury question"
+            content.body = "\(MercurySignal.name(first.role)) has a question."
+        } else {
+            let urgent = fresh.contains { $0.level == "ALARM" }
+            content.title = urgent ? "Mercury ALARM" : "Mercury ALERT"
+            content.body = urgent ? "Urgent intervention requested. Check Sessions." : "An agent needs your attention. Check Sessions."
+        }
         content.sound = .default
         let ids = Set(fresh.map(\.id))
-        let request = UNNotificationRequest(identifier: "mercury." + fresh[0].id, content: content, trigger: nil)
+        let request = UNNotificationRequest(identifier: "mercury." + first.id, content: content, trigger: nil)
         center.add(request) { error in
             guard error != nil else { return }
             Task { @MainActor in

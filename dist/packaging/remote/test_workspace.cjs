@@ -41,7 +41,7 @@ const { webkit } = require(process.argv[2] || "playwright");
                 pane: {host, session, name: "Example", pane: "%" + location.search.slice(6)}} : {}),
               ...(location.search === "?arc-review" ? {arcPanel: true, review: {host, session, name: "Example"},
                 display: {...display, reviewGlass: true}} : {}),
-              appInfo: {version: "0.3.37", build: "63"},
+              appInfo: {version: "0.3.38", build: "64"},
               immersiveWorkspace: platform === "vision", immersiveAutoLaunch: false};
             case "hosts": return [{address: host}];
             case "voiceSelection": return true;
@@ -89,7 +89,7 @@ const { webkit } = require(process.argv[2] || "playwright");
                 usageWindowSeconds: window.legacyHost ? undefined : 21600,
                 usage: index < 2 ? {total: 12345, cached: 10000, perMinute: 100} : undefined,
                 messages: index < 2 ? [{id: "reply-" + index, direction: "reply", text: window.sample?.[index]?.chat || message,
-                  lead: "claude-code", reviewer: "codex", at: 1700000000}] : undefined,
+                  lead: "claude-code", reviewer: "codex", at: 1700000000}, ...(index ? [] : window.added ?? [])] : undefined,
               }))};
             case "fonts": return ["monospace"];
             case "openReview": {
@@ -178,8 +178,8 @@ const { webkit } = require(process.argv[2] || "playwright");
         await page.locator("#voice-access").click();
         await page.getByText("Speech ready.").waitFor();
       }
-      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.37 (build 63)");
-      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.37");
+      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.38 (build 64)");
+      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.38");
       assert.ok(await page.locator("#help-version-message").isHidden());
       await page.getByRole("button", {name: "Close Help", exact: true}).click();
       const lead = page.locator('[data-pane="%0"]');
@@ -208,6 +208,7 @@ const { webkit } = require(process.argv[2] || "playwright");
       await lead.locator(".transcript a").nth(1).dispatchEvent("click", {detail: 1});
       assert.equal(await page.evaluate(() => calls.filter(c => c.action === "openWebLink").length), opensBeforeSelection + 1);
       await page.evaluate(() => getSelection().removeAllRanges());
+      await checkQuestionJump(page, lead);
       assert.match(await lead.locator(".usage-bar").innerText(), /last 6h/);
       await lead.locator(".usage-bar").click();
       assert.match(await page.locator("#usage-details").innerText(), /toolbar/);
@@ -710,4 +711,51 @@ async function checkReadingPosition(page, lead) {
   await page.evaluate(() => { window.sample = null; });
   await chat.locator("h2").waitFor({state: "detached"});
   await page.getByRole("button", {name: "Terminal", exact: true}).click();
+}
+
+
+async function checkQuestionJump(page, lead) {
+  const chat = lead.locator(".transcript");
+  const jump = lead.getByRole("button", {name: "Question waiting"});
+  assert.ok(await jump.isHidden(), "URL parameters are not questions");
+  await chat.evaluate(node => {
+    getSelection().selectAllChildren(node.querySelector("article p"));
+    window.savedSelection = getSelection().toString();
+    window.added = [{id: "first", direction: "reply", text: "**Should I continue?** I recommend yes."}];
+    window.mercuryForeground();
+  });
+  await jump.waitFor();
+  assert.ok(await page.evaluate(() => savedSelection.length > 0 && getSelection().toString() === savedSelection));
+  assert.match(await chat.innerText(), /Should I continue/);
+  await page.evaluate(() => {
+    getSelection().removeAllRanges();
+    added.push({id: "answer", direction: "prompt", text: "Yes"},
+      {id: "output", direction: "reply", text: "Earlier lines. ".repeat(500)});
+    window.mercuryForeground();
+  });
+  await jump.waitFor({state: "hidden"});
+  const top = await chat.evaluate(node => {
+    node.scrollTop = node.scrollHeight - node.clientHeight - 80;
+    added.push({id: "second", direction: "reply", text: "Which test should I run?"},
+      {id: "peer", direction: "peer", from: "codex", to: "claude-code", text: "Peer note. ".repeat(300)});
+    window.mercuryForeground();
+    return node.scrollTop;
+  });
+  await jump.waitFor();
+  assert.ok(top > 0 && Math.abs(await chat.evaluate(n => n.scrollTop) - top) < 2);
+  await jump.click();
+  assert.ok(await chat.evaluate(node => {
+    const target = node.querySelectorAll("article")[4].querySelector("p").getBoundingClientRect();
+    const rect = node.getBoundingClientRect();
+    return target.top >= rect.top && target.bottom <= rect.bottom;
+  }), "Jump targets the question even after a peer handoff");
+  await page.evaluate(() => {
+    added.push({id: "new", direction: "reply", text: "Report finished."});
+    window.mercuryForeground();
+  });
+  const more = lead.getByRole("button", {name: "New messages"});
+  await more.click();
+  assert.ok(await chat.evaluate(n => n.scrollHeight - n.scrollTop - n.clientHeight < 2));
+  await page.evaluate(() => { window.added = []; window.mercuryForeground(); });
+  await chat.locator("article").nth(1).waitFor({state: "detached"});
 }

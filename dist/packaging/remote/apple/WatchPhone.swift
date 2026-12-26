@@ -1,5 +1,6 @@
 #if os(iOS)
 import BackgroundTasks
+import CryptoKit
 import Foundation
 import OSLog
 import WatchConnectivity
@@ -91,7 +92,7 @@ final class WatchPhone: NSObject, WCSessionDelegate {
     // Piggyback on the foreground snapshot. Occasionally include the other
     // panes too so a token cutoff is visible even in the single-pane layout.
     func sample(host: String, id: String?) -> VoiceSession? {
-        guard connected, Date() >= nextSample else { return nil }
+        guard connected || InterventionNotifications.shared.enabled, Date() >= nextSample else { return nil }
         selected()
         guard let target, target.host == host, target.id == id else { return nil }
         nextSample = Date().addingTimeInterval(5)
@@ -100,9 +101,16 @@ final class WatchPhone: NSObject, WCSessionDelegate {
 
     func observe(_ snapshot: VoiceSnapshot, for item: VoiceSession) {
         guard item == VoiceRemote.selected, item == target else { return }
-        localAlerts = snapshot.watchAlerts
-        let events = snapshot.signals ?? []
-        localIDs = events.map(\.id) + localAlerts.dropFirst(events.count).map { token + $0 }
+        let events = snapshot.watchEvents
+        localAlerts = events.map(\.text)
+        localIDs = events.map { event in
+            guard let turn = event.question, let role = event.role else { return event.signalID ?? (token + event.text) }
+            // Neither Watch context nor notification history carries question text.
+            let digest = SHA256.hash(data: Data(turn.notificationKey(session: item, role: role).utf8))
+            let id = "question." + Data(digest).base64EncodedString()
+            InterventionNotifications.shared.question(id: id, role: role)
+            return id
+        }
         publish()
     }
 
@@ -115,14 +123,17 @@ final class WatchPhone: NSObject, WCSessionDelegate {
     }
 
     func refresh() async {
-        if connected || InterventionNotifications.shared.enabled { _ = await VoiceRemote.inventory() }
-        guard connected, !Task.isCancelled else { return }
+        guard connected || InterventionNotifications.shared.enabled else { return }
+        _ = await VoiceRemote.inventory()
+        await refreshSelection()
+    }
+
+    func refreshSelection() async {
+        guard !Task.isCancelled, connected || InterventionNotifications.shared.enabled else { return }
         selected()
         guard let item = target else { return }
         do {
-            let snapshot = try await VoiceRemote.snapshot(item)
-            try Task.checkCancellation()
-            observe(snapshot, for: item)
+            _ = try await VoiceRemote.snapshot(item)
         } catch { log.notice("Watch refresh unavailable: \(error.localizedDescription, privacy: .private)") }
     }
 
@@ -136,7 +147,6 @@ final class WatchPhone: NSObject, WCSessionDelegate {
            message["query"] as? String == query.id, Date().timeIntervalSince(query.started) < 90 {
             let snapshot = try await VoiceRemote.snapshot(item)
             guard pending?.id == query.id, item == VoiceRemote.selected else { throw VoiceFailure("Session changed.") }
-            observe(snapshot, for: item)
             if let text = try query.response(snapshot) {
                 pending = nil
                 return ["brief": text]
@@ -151,7 +161,6 @@ final class WatchPhone: NSObject, WCSessionDelegate {
         defer { sending = false }
         let snapshot = try await VoiceRemote.snapshot(item, preparing: true)
         guard item == VoiceRemote.selected, message["token"] as? String == token else { throw VoiceFailure("Session changed.") }
-        observe(snapshot, for: item)
         let query = try WatchQuery(session: item, snapshot: snapshot)
         let plan = try VoiceAction(session: item, pane: snapshot.agent(query.role), command: .message(query.prompt))
         pending = query

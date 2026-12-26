@@ -19,25 +19,47 @@ enum WatchTests {
         let event = #"{"id":"a","level":"ALARM","role":"codex","text":"Confirm recovery."}"#
         let urgent = try JSONDecoder().decode(VoiceSnapshot.self,
             from: Data("{\"panes\":[],\"signals\":[\(event)]}".utf8))
-        precondition(urgent.watchAlerts == ["ALARM · Codex · Confirm recovery."])
+        precondition(urgent.watchEvents.first?.signalID == "a")
+        precondition(urgent.watchEvents.map(\.text) == ["ALARM · Codex · Confirm recovery."])
         precondition(urgent.summary.contains("ALARM") && !urgent.summary.contains("recovery"))
+        let otherQuestion = #"{"id":"%2","role":"codex","status":"Running","messages":[{"direction":"reply","text":"Ready?"}]}"#
+        let mixed = try JSONDecoder().decode(VoiceSnapshot.self,
+            from: Data("{\"lead\":\"codex\",\"panes\":[\(otherQuestion)],\"signals\":[\(event)]}".utf8))
+        precondition(mixed.watchEvents.map(\.text) == ["ALARM · Codex · Confirm recovery.", "Codex has a question."])
+        precondition(mixed.watchEvents.last?.question?.text == "Ready?")
         let old = ["direction": "reply", "text": "Previous answer"]
         let question = ["direction": "reply", "text": "Continue?"]
         let chooser = ["direction": "reply", "id": "claude-current-question", "text": "Choose"]
         for reason in ["rate", "raw-rate", "total", "manual"] {
             let view = try snapshot([question], cutoff: reason, lead: "codex")
-            precondition(view.watchAlerts.count == (reason == "manual" ? 0 : 1))
+            precondition(view.watchEvents.count == (reason == "manual" ? 0 : 1))
             precondition((try? WatchQuery(session: session, snapshot: snapshot(cutoff: reason))) == nil)
         }
         for row in [question, chooser] {
             let view = try snapshot([row])
-            precondition(view.watchAlerts == ["Claude has a question."])
+            precondition(view.watchEvents.map(\.text) == ["Claude has a question."])
             precondition((try? WatchQuery(session: session, snapshot: view)) == nil)
         }
         precondition((try? WatchQuery(session: session, snapshot: snapshot(ready: false))) == nil)
         precondition((try? WatchQuery(session: session, snapshot: snapshot(lead: ""))) == nil)
+        let peer = ["direction": "peer", "text": "Agent handoff"]
+        let review = try snapshot([["direction": "reply", "text": "**Should I continue?** I recommend yes."], peer], lead: "codex")
+        precondition(review.watchEvents.map(\.text) == ["Claude has a question."])
+        precondition(review.watchEvents.first?.role == "claude-code")
+        precondition(review.watchEvents.first?.question?.text.contains("continue?") == true)
+        precondition(review.summary.contains("Claude has a question."))
+        let answered = try snapshot([question, ["direction": "prompt", "text": "Yes?"]])
+        let link = try snapshot([["direction": "reply", "text": "Review https://example.org/?id=5"]])
+        precondition(answered.watchEvents.isEmpty && link.watchEvents.isEmpty)
+        func key(_ id: String, _ at: Double, _ role: String = "claude-code") -> String {
+            let turn = VoiceSnapshot.Message(id: id, direction: "reply", text: "Again?", at: at)
+            return turn.notificationKey(session: session, role: role)
+        }
+        precondition(key("native", 101) == key("audit", 101))
+        precondition(key("native", 101) != key("native", 102))
+        precondition(key("native", 101) != key("native", 101, "codex"))
         let noAssignment = try snapshot([question], lead: "")
-        precondition(noAssignment.watchAlerts.isEmpty)
+        precondition(noAssignment.watchEvents.isEmpty)
         let query = try WatchQuery(session: session, snapshot: snapshot([old]))
         let sent = ["direction": "prompt", "text": query.prompt]
         let long = ["direction": "reply", "text": "a b c d e f g h i j k l"]

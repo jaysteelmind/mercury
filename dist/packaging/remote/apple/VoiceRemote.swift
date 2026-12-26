@@ -56,7 +56,10 @@ enum VoiceRemote {
         guard hosts.contains(session.host) else { throw VoiceFailure("The host was removed.") }
         let data = try await RelayClient.request("snapshot", session.host,
                                                  ["session": session.id, "reflow": preparing ? "voice" : "visible"])
-        return try JSONDecoder().decode(VoiceSnapshot.self, from: data)
+        try Task.checkCancellation()
+        let view = try JSONDecoder().decode(VoiceSnapshot.self, from: data)
+        WatchPhone.shared.observe(view, for: session)
+        return view
     }
 
     enum Result {

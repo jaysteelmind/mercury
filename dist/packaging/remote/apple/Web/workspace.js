@@ -1217,7 +1217,28 @@ function makePane(pane) {
   const view = { pane, panel, status, screen, keys, older, newer, transcript, composer, draft, stop, readOnly, newTask,
     dashboard: dashboardView, usageButton, frozenNotice, resumeButton, cutoffError,
     conversationNotice, conversationStatus, viewScroll: new Map() };
-  if (usageButton) view.chooser = makeChooser(view, session, label);
+  if (usageButton) {
+    view.chooser = makeChooser(view, session, label);
+    const jump = button("New messages", null, () => {
+      const question = view.question && transcript.children[view.questionIndex];
+      if (question) {
+        const target = [...question.querySelectorAll("p, li, h1, h2, h3")].find(node => questionMark.test(node.textContent)) ?? question;
+        transcript.scrollTop += target.getBoundingClientRect().top - transcript.getBoundingClientRect().top - 8;
+      } else transcript.scrollTop = transcript.scrollHeight;
+      view.unread = false;
+      updateJump(view);
+    }, "conversation-jump");
+    jump.hidden = true;
+    jump.setAttribute("aria-live", "polite");
+    transcript.after(jump);
+    view.jump = jump;
+    transcript.addEventListener("scroll", () => {
+      if (!transcript.hidden && view.unread && atLatest(transcript)) {
+        view.unread = false;
+        updateJump(view);
+      }
+    });
+  }
   paneNodes.set(pane.id, view);
   bindHostScroll(view, pane.id, session);
   return panel;
@@ -1297,6 +1318,7 @@ function updatePaneMode(view, anchor) {
   if ((view.dashboard && !view.dashboard.root.hidden) || (view.chooser && !view.chooser.box.hidden)) {
     view.transcript.hidden = view.screen.hidden = view.keys.hidden = view.composer.hidden =
       view.conversationNotice.hidden = true;
+    if (view.jump) view.jump.hidden = true;
     return;
   }
   const conversation = !!view.usageButton && display.mode === "conversation";
@@ -1307,6 +1329,7 @@ function updatePaneMode(view, anchor) {
     view.viewScroll.set(previous, following ? null : previous.scrollTop);
   }
   view.transcript.hidden = !conversation;
+  updateJump(view);
   view.conversationNotice.hidden = !conversation || (view.hasMessages && !view.approval);
   view.conversationStatus.textContent = view.approval ? "Codex is waiting for approval." :
     "No conversation messages available.";
@@ -1436,9 +1459,7 @@ function renderWorkspace(snapshot, read) {
       view.approval = screenText.includes("Yes, proceed (y)") && screenText.includes("confirm or esc to cancel");
     }
     updatePaneMode(view);
-    if (view.hasMessages && !selectedText(view.transcript)) {
-      renderConversation(view, view.messages, output);
-    }
+    if (view.hasMessages || view.messageEntries?.size) renderConversation(view, view.messages, output);
     if (!view.fastEcho || !view.echoes || liveSync) renderTerminal(view, pane, output, read);
   }
 }
@@ -1458,16 +1479,46 @@ function renderTerminal(view, pane, output, read) {
   replaceOutput(view.screen, content);
 }
 
+function atLatest(transcript) {
+  return transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight <= 12;
+}
+
+// Match the latest conversational turn, ignoring peer traffic. Recognize a
+// question mark at a word boundary, including trailing Markdown emphasis.
+const questionMark = /[?？][*_~]*(?:\s|$)/u;
+
+function updateJump(view) {
+  if (!view.jump) return;
+  const jump = view.jump;
+  jump.hidden = view.transcript.hidden || !(view.question || view.unread);
+  const title = view.question ? "Question waiting" : "New messages";
+  if (jump.title !== title) {
+    jump.title = jump.textContent = title;
+    jump.setAttribute("aria-label", title);
+    jump.classList.toggle("question", !!view.question);
+  }
+}
+
 function renderConversation(view, messages, output) {
   const colors = messageColors(view, messages, output);
   const signature = JSON.stringify([messages, [...colors]]);
-  if (signature === view.messageSignature) return;
-  view.messageSignature = signature;
-
   const transcript = view.transcript;
+  const selection = selectedText(transcript) ? getSelection().getRangeAt(0) : null;
+  if (signature === view.messageSignature && (!view.deferredStyle || selection)) return;
+  view.messageSignature = signature;
+  view.deferredStyle = false;
+
   const previous = view.messageEntries ?? new Map();
   const scroll = transcript.scrollTop;
-  const following = transcript.scrollHeight - scroll - transcript.clientHeight <= 12;
+  const following = !selection && atLatest(transcript);
+  const tail = messages.at(-1);
+  if (following || !tail) view.unread = false;
+  else if (view.tail && (view.tail.text !== tail.text || view.tail.at !== tail.at)) view.unread = true;
+  view.tail = tail;
+  view.questionIndex = messages.findLastIndex(message => message.direction !== "peer");
+  const turn = messages[view.questionIndex];
+  view.question = turn?.direction === "reply" && (turn.id === "claude-current-question" || questionMark.test(turn.text));
+  updateJump(view);
   const viewportTop = transcript.getBoundingClientRect().top;
   const keys = new Set(messages.map((message, index) => message.id ?? index));
   const anchor = following ? undefined : [...previous].find(([key, entry]) =>
@@ -1485,12 +1536,19 @@ function renderConversation(view, messages, output) {
     const entrySignature = JSON.stringify([message, runs]);
     const saved = previous.get(key);
     const node = saved?.node ?? create("article");
+    if (saved?.text === message.text && node === sibling && selection?.intersectsNode(node) && saved.signature !== entrySignature) {
+      // Defer style changes only for the selected bubble. Keep appending new replies.
+      view.deferredStyle = true;
+      entries.set(key, saved);
+      sibling = sibling.nextElementSibling;
+      continue;
+    }
     if (saved?.signature !== entrySignature) {
       updateMessageEntry(node, message, view.pane.role, colors);
     }
     if (node === sibling) sibling = sibling.nextElementSibling;
     else transcript.insertBefore(node, sibling);
-    entries.set(key, { signature: entrySignature, node });
+    entries.set(key, { signature: entrySignature, node, text: message.text });
   }
   view.messageEntries = entries;
 

@@ -21,6 +21,14 @@ struct VoiceSnapshot: Decodable {
         let id: String?
         let direction: String
         let text: String
+        let at: Double?
+
+        // Native and audit sources can assign different IDs to one reply.
+        // Hash this in memory on the phone before sharing or persisting it.
+        func notificationKey(session: VoiceSession, role: String) -> String {
+            let stamp = at.map { String($0) } ?? id ?? ""
+            return [session.host, session.id, role, stamp, text].joined(separator: "\u{0}")
+        }
     }
     struct Pane: Decodable {
         let id: String
@@ -34,9 +42,18 @@ struct VoiceSnapshot: Decodable {
         var name: String { MercurySignal.name(role) }
         var last: Message? { messages?.last }
         var reply: Message? { messages?.last(where: { $0.direction == "reply" }) }
+        // Only a reply can request input. Peer traffic neither asks nor answers.
+        // Match a question mark before whitespace or the end, allowing Markdown
+        // emphasis after it. A URL query string alone is not a question.
+        var question: Message? {
+            guard let turn = messages?.last(where: { $0.direction != "peer" }),
+                  turn.direction == "reply" else { return nil }
+            if turn.id == "claude-current-question" { return turn }
+            return turn.text.range(of: #"[?？][*_~]*(?:\s|$)"#, options: .regularExpression) == nil ? nil : turn
+        }
         var summary: String {
             if inputOff == true || status != "Running" { return "\(name) \(status)." }
-            if last?.id == "claude-current-question" { return "\(name) has a question." }
+            if question != nil { return "\(name) has a question." }
             if let last, last.direction == "reply", !VoiceCommand.choices(last.text).isEmpty {
                 return "\(name) listed options."
             }

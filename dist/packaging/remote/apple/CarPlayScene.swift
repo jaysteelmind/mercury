@@ -48,6 +48,9 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate {
                 let result = await VoiceRemote.inventory()
                 guard self?.attached == true, !Task.isCancelled else { return }
                 self?.apply(result.sessions, result.unavailable, result.signals, initial)
+                // Inventory contains explicit alarms only. Sample the selected
+                // conversation even when the iPhone workspace is suspended.
+                await WatchPhone.shared.refreshSelection()
                 initial = false
                 do { try await Task.sleep(nanoseconds: 12_000_000_000) } catch { return }
             }
