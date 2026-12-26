@@ -67,7 +67,13 @@ enum VoiceRemote {
         case confirm(VoiceAction)
     }
 
-    static func prepare(_ request: VoiceCommand.Request) async throws -> Result {
+    static func play(_ command: CarPlayback, session: VoiceSession) async throws -> Result {
+        let view = try await snapshot(session)
+        guard selected == session else { throw VoiceFailure("Session changed. Please repeat.") }
+        return .speak(view.playback(command, session: session))
+    }
+
+    static func prepare(_ request: VoiceCommand.Request, target: CarRecipient? = nil) async throws -> Result {
         if request.command == .next || request.command == .previous {
             let list = await inventory()
             try Task.checkCancellation()
@@ -88,6 +94,9 @@ enum VoiceRemote {
         }
         let view = try await snapshot(session, preparing: writing)
         guard selected == session else { throw VoiceFailure("Session changed. Please repeat.") }
+        if let target, target.role != request.role || view.recipient(target.position) != target {
+            throw VoiceFailure("Agent assignment changed. Nothing sent.")
+        }
         if request.command == .status && request.role == nil {
             return .speak("\(session.label). \(view.summary)")
         }
@@ -97,7 +106,7 @@ enum VoiceRemote {
         case .status: return .speak("\(session.label). \(pane.summary)")
         case .latest:
             guard let reply = pane.reply else { return .speak(intro + "No reply yet.") }
-            return .speak(intro + spoken(reply))
+            return .speak(intro + reply.spoken)
         case .options:
             guard let last = pane.last, last.direction == "reply", last.id != "claude-current-question" else {
                 return .speak(intro + "No chat choices. Terminal menus need manual review.")
@@ -110,13 +119,13 @@ enum VoiceRemote {
         }
     }
 
-    static func spoken(_ reply: VoiceSnapshot.Message) -> String {
-        if reply.id == "claude-current-question" { return "A terminal question needs manual review." }
-        let text = reply.text.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")
-        return String(text.prefix(420)) + (text.count > 420 ? ". More available when parked." : "")
-    }
-
-    static func submit(_ plan: VoiceAction) async throws -> String {
+    static func submit(_ plan: VoiceAction, target: CarRecipient? = nil) async throws -> String {
+        if let target {
+            let view = try await snapshot(plan.session)
+            guard view.recipient(target.position) == target, plan.pane.id == target.paneID else {
+                throw VoiceFailure("Agent assignment changed. Nothing sent.")
+            }
+        }
         try Task.checkCancellation()
         guard selected == plan.session else { throw VoiceFailure("Session changed. Nothing sent.") }
         let input: [String: String]

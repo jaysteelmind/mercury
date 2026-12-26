@@ -30,6 +30,24 @@ struct VoiceSnapshot: Decodable {
             return [session.host, session.id, role, stamp, text].joined(separator: "\u{0}")
         }
     }
+    struct Team: Decodable {
+        let reviewer: String?
+        let workMode: String?
+    }
+    struct Meters: Decodable {
+        struct Reading: Decodable {
+            let value: Double?
+            let max: Double?
+            let level: String?
+
+            var percent: Int? {
+                guard let value, value >= 0, let max, max > 0 else { return nil }
+                return Int((min(value / max, 1) * 100).rounded())
+            }
+        }
+        let total: Reading?
+        let rate: Reading?
+    }
     struct Pane: Decodable {
         let id: String
         let role: String
@@ -38,6 +56,7 @@ struct VoiceSnapshot: Decodable {
         let cutoffReason: String?
         let voiceOffer: String?
         let messages: [Message]?
+        var usageMeters: Meters?
 
         var name: String { MercurySignal.name(role) }
         var last: Message? { messages?.last }
@@ -61,6 +80,7 @@ struct VoiceSnapshot: Decodable {
         }
     }
     let panes: [Pane]
+    let team: Team?
     let signals: [MercurySignal]?
     let taskAgent: String?
     let preferred: String?
@@ -195,6 +215,144 @@ struct VoiceAction {
         }
         guard pane.voiceOffer != nil else {
             throw VoiceFailure("No safe chat input. Check the agent prompt and relay version when parked.")
+        }
+    }
+}
+
+// CarPlay reads one selected snapshot per refresh, independent of host count.
+// A page scans two agents, their four meters and up to 104 recent rows each.
+// O(rows + reply bytes) time. Page navigation preserves host and launch ID.
+struct CarPage: Equatable {
+    struct Tile: Equatable {
+        let title: String
+        let art: String
+    }
+
+    let session: VoiceSession
+    let title: String
+    let lead: CarRecipient?
+    let reviewer: CarRecipient?
+    let agents: [Tile]
+    let tokens: Tile
+    let attention: Tile
+
+    static func neighbor(of current: VoiceSession, in sessions: [VoiceSession], forward: Bool) -> VoiceSession? {
+        guard let i = sessions.firstIndex(of: current) else { return nil }
+        return sessions[(i + (forward ? 1 : sessions.count - 1)) % sessions.count]
+    }
+
+    static func position(_ index: Int, count: Int) -> String {
+        guard (0..<count).contains(index) else { return "" }
+        if count > 6 { return "\(index + 1)/\(count)" }
+        return (0..<count).map { $0 == index ? "●" : "○" }.joined(separator: " ")
+    }
+
+    init(session: VoiceSession, sessions: [VoiceSession], snapshot: VoiceSnapshot?, signal: MercurySignal?) {
+        self.session = session
+        let dots = Self.position(sessions.firstIndex(of: session) ?? -1, count: sessions.count)
+        title = "\(session.label)   \(dots)"
+        lead = snapshot?.recipient(.lead)
+        reviewer = snapshot?.recipient(.reviewer)
+        let panes = snapshot?.agents ?? []
+        let active = snapshot?.taskAgent ?? snapshot?.lead
+        let ordered = panes.filter { $0.role == active } + panes.filter { $0.role != active }
+        agents = ordered.prefix(2).map { pane in
+            let art: String
+            switch pane.status {
+            case "Running": art = "Running"
+            case "Frozen": art = "Frozen"
+            case "Input locked": art = "Alarm"
+            default: art = "Idle"
+            }
+            return Tile(title: "\(pane.name) \(pane.status.lowercased())", art: art)
+        }
+        let readings = panes.flatMap { [$0.usageMeters?.total, $0.usageMeters?.rate].compactMap { $0 } }
+        if let high = readings.compactMap(\.percent).max() {
+            let levels = Set(readings.compactMap(\.level))
+            tokens = Tile(title: "Tokens \(high)%", art: levels.contains("red") ? "Hot" :
+                          levels.contains("yellow") ? "Warn" : "Tokens")
+        } else {
+            tokens = Tile(title: "Tokens —", art: "Idle")
+        }
+        if let signal {
+            attention = Tile(title: signal.level, art: signal.level == "ALARM" ? "Alarm" : "Alert")
+        } else if panes.contains(where: { $0.question != nil }) {
+            attention = Tile(title: "Question", art: "Question")
+        } else if snapshot == nil {
+            attention = Tile(title: "Retry", art: "Idle")
+        } else {
+            attention = Tile(title: "All clear", art: "Clear")
+        }
+    }
+}
+
+struct CarRecipient: Equatable {
+    enum Position { case lead, reviewer }
+    let position: Position
+    let role: String
+    let paneID: String
+
+    // A dedicated Talk button selects dictation. Reuse the existing message
+    // validation and spoken confirmation. Never infer a different recipient.
+    func request(_ words: String) throws -> VoiceCommand.Request {
+        let body = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard body.lowercased().trimmingCharacters(in: .punctuationCharacters) != "cancel" else {
+            throw VoiceFailure("Cancelled.")
+        }
+        let command = try VoiceCommand.parse("message " + body).command
+        guard case .message = command else { throw VoiceFailure("No message heard.") }
+        return .init(command: command, role: role)
+    }
+}
+
+extension VoiceSnapshot {
+    func recipient(_ position: CarRecipient.Position) -> CarRecipient? {
+        let active = taskAgent ?? lead
+        let role = position == .lead ? active : team?.reviewer
+        guard let role, let pane = try? agent(role), pane.status == "Running", pane.inputOff != true,
+              position == .lead || (team?.workMode == "dual" && role != active) else { return nil }
+        return CarRecipient(position: position, role: role, paneID: pane.id)
+    }
+
+    var tokenSummary: String {
+        agents.map { pane in
+            let total = pane.usageMeters?.total?.percent.map { "total \($0) percent" }
+            let rate = pane.usageMeters?.rate?.percent.map { "rate \($0) percent" }
+            let readings = [total, rate].compactMap { $0 }
+            return pane.name + (readings.isEmpty ? " tokens unavailable." : ", " + readings.joined(separator: ", ") + " of cutoff.")
+        }.joined(separator: " ")
+    }
+
+    var latestSpeaker: Pane? {
+        agents.filter { $0.reply != nil }.max { ($0.reply?.at ?? 0) < ($1.reply?.at ?? 0) }
+    }
+}
+
+enum CarPlayback { case latest, status, tokens, attention }
+
+extension VoiceSnapshot.Message {
+    var spoken: String {
+        if id == "claude-current-question" { return "A terminal question needs manual review." }
+        let body = text.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")
+        return String(body.prefix(420)) + (body.count > 420 ? ". More available when parked." : "")
+    }
+}
+
+extension VoiceSnapshot {
+    func playback(_ command: CarPlayback, session: VoiceSession) -> String {
+        let intro = session.label + ". "
+        switch command {
+        case .latest:
+            guard let pane = latestSpeaker, let reply = pane.reply else { return intro + "No reply yet." }
+            return intro + pane.name + ". " + reply.spoken
+        case .status: return intro + summary
+        case .tokens: return intro + (agents.isEmpty ? "Tokens unavailable." : tokenSummary)
+        case .attention:
+            if let signal = signals?.first { return intro + signal.title + ". Check Mercury when parked." }
+            if let pane = agents.first(where: { $0.question != nil }), let turn = pane.question {
+                return intro + pane.name + ". " + turn.spoken
+            }
+            return intro + "No pending questions or alerts."
         }
     }
 }

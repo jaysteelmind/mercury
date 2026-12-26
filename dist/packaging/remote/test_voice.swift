@@ -3,6 +3,7 @@ import Foundation
 @main
 enum VoiceTests {
     static func main() throws {
+        try carPages()
         let parse = VoiceCommand.parse
         let request = try parse("Codex message What changed?")
         let punctuated = try parse("Codex, message What changed?")
@@ -49,5 +50,55 @@ enum VoiceTests {
         precondition((try? VoiceAction(session: session, pane: old, command: .option(1))) == nil)
         let paused = try VoiceAction(session: session, pane: old, command: .pause)
         precondition(paused.message == nil)
+    }
+
+    static func carPages() throws {
+        let a = VoiceSession(host: "https://one.example", id: "$1", name: "Demo")
+        let b = VoiceSession(host: "https://two.example", id: "$1", name: "Demo")
+        precondition(CarPage.neighbor(of: a, in: [], forward: false) == nil)
+        precondition(CarPage.neighbor(of: a, in: [a], forward: true) == a)
+        precondition(CarPage.neighbor(of: a, in: [a, b], forward: false) == b)
+        precondition(CarPage.neighbor(of: b, in: [a, b], forward: true) == a)
+        precondition(CarPage.position(0, count: 0).isEmpty)
+        precondition(CarPage.position(1, count: 3) == "○ ● ○")
+        precondition(CarPage.position(6, count: 7) == "7/7")
+        let sample = """
+        {"lead":"claude-code","team":{"workMode":"dual","reviewer":"codex"},"panes":[
+          {"role":"claude-code","id":"%0","status":"Running","messages":[{"direction":"reply","text":"Ready?","at":1}],
+           "usageMeters":{"total":{"level":"green","value":42,"max":100}}},
+          {"role":"codex","id":"%1","status":"Running","messages":[{"direction":"reply","text":"Finished","at":2}],
+           "usageMeters":{"rate":{"level":"yellow","value":74,"max":100}}}
+        ]}
+        """
+        func decode(_ text: String) throws -> VoiceSnapshot {
+            try JSONDecoder().decode(VoiceSnapshot.self, from: Data(text.utf8))
+        }
+        let view = try decode(sample)
+        let page = CarPage(session: a, sessions: [a, b], snapshot: view, signal: nil)
+        precondition(page.lead?.role == "claude-code" && page.agents.map(\.art) == ["Running", "Running"])
+        precondition(page.title.contains("Demo on one") && page.title.contains("● ○"))
+        precondition(page.tokens == .init(title: "Tokens 74%", art: "Warn"))
+        precondition(page.attention.art == "Question")
+        precondition(view.playback(.attention, session: a).hasSuffix("Claude. Ready?"))
+        precondition(view.playback(.latest, session: a).hasSuffix("Codex. Finished"))
+        precondition(view.playback(.tokens, session: a).contains("rate 74 percent"))
+        guard let reviewer = page.reviewer else { preconditionFailure("Missing reviewer") }
+        let request = try reviewer.request("Run tests")
+        precondition(request.role == "codex" && request.command == .message("Run tests"))
+        for phrase in ["", "Cancel.", " /model", "!shell", "a\nb"] {
+            precondition((try? reviewer.request(phrase)) == nil)
+        }
+        let solo = try decode(sample.replacingOccurrences(of: "dual", with: "single"))
+        precondition(solo.recipient(.reviewer) == nil)
+        let paused = try decode(sample.replacingOccurrences(of: "Running", with: "Frozen")
+            .replacingOccurrences(of: "yellow", with: "red").replacingOccurrences(of: "74", with: "120"))
+        let alarm = MercurySignal(id: "1", level: "ALARM", role: "codex", text: "Private")
+        let frozen = CarPage(session: b, sessions: [a,b], snapshot: paused, signal: alarm)
+        precondition(frozen.attention.art == "Alarm" && frozen.agents.first?.art == "Frozen")
+        precondition(frozen.lead == nil && frozen.reviewer == nil && frozen.tokens.art == "Hot")
+        precondition(frozen.tokens.title == "Tokens 100%")
+        let offline = CarPage(session: a, sessions: [a], snapshot: nil, signal: nil)
+        precondition(offline.lead == nil && offline.attention.title == "Retry")
+        precondition(VoiceSnapshot.Meters.Reading(value: 3, max: 0, level: nil).percent == nil)
     }
 }
