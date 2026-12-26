@@ -1,12 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 96 96">
-  <defs>
-    <linearGradient id="face" x1="0%" y1="0%" x2="26%" y2="100%">
-      <stop stop-color="#274969"/><stop offset="1" stop-color="#101d36"/>
-    </linearGradient>
-    <linearGradient id="rim" x1="25%" y1="0%" x2="70%" y2="100%">
-      <stop stop-color="#ffffff" stop-opacity=".58"/><stop offset=".42" stop-color="#ffffff" stop-opacity=".12"/><stop offset=".8" stop-color="#ffffff" stop-opacity=".06"/><stop offset="1" stop-color="#ffffff" stop-opacity=".32"/>
-    </linearGradient>
-  </defs>
-  <rect x="1" y="1" width="94" height="94" rx="25" fill="url(#face)" stroke="url(#rim)" stroke-width="1.8"/>
-  <path d="M48 18v60M22 33l52 30M22 63l52-30M39 24l9 8 9-8M39 72l9-8 9 8M23 43l11-3-3-11M65 67l-3-11 11-3M31 67l3-11-11-3M73 43l-11-3 3-11" fill="none" stroke="#9edaff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="1" y="15" width="94" height="66" rx="11" fill="#222728" stroke="#40514e" stroke-width="2"/>
+  <g fill="none" stroke="#f2a598" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M48 26v44M42 30l6 6 6-6m-12 36 6-6 6 6M29 37l38 22M29 44l8-2-2-8m26 28-2-8 8-2M29 59l38-22M29 52l8 2-2 8m26-28-2 8 8 2"/>
+  </g>
 </svg>

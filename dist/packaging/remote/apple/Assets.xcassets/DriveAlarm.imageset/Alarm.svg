@@ -1,13 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 96 96">
-  <defs>
-    <linearGradient id="face" x1="0%" y1="0%" x2="26%" y2="100%">
-      <stop stop-color="#ff626c"/><stop offset="1" stop-color="#c01e37"/>
-    </linearGradient>
-    <linearGradient id="rim" x1="25%" y1="0%" x2="70%" y2="100%">
-      <stop stop-color="#ffffff" stop-opacity=".58"/><stop offset=".42" stop-color="#ffffff" stop-opacity=".12"/><stop offset=".8" stop-color="#ffffff" stop-opacity=".06"/><stop offset="1" stop-color="#ffffff" stop-opacity=".32"/>
-    </linearGradient>
-  </defs>
-  <rect x="1" y="1" width="94" height="94" rx="25" fill="url(#face)" stroke="url(#rim)" stroke-width="1.8"/>
-  <path d="M48 37v12M48 60h0M42 24q6-10 12 0l23 39q5 9-6 9H25q-11 0-6-9Z" fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="48" cy="60" r="3" fill="#ffffff"/>
+  <rect x="1" y="15" width="94" height="66" rx="11" fill="#222728" stroke="#40514e" stroke-width="2"/>
+  <g fill="none" stroke="#f2a598" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M44 31q4-7 8 0l18 31q3 5-4 5H30q-7 0-4-5ZM48 42v11m0 7v.5"/>
+  </g>
 </svg>

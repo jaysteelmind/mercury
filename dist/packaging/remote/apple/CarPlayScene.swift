@@ -116,8 +116,13 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate {
         let side = limit > 0 ? min(limit, image.size.width) : image.size.width
         let square = CGSize(width: side, height: side)
         let icon = UIGraphicsImageRenderer(size: square).image { _ in
-            let box = CGRect(origin: .zero, size: square)
-            UIBezierPath(roundedRect: box, cornerRadius: side * 0.26).addClip()
+            var box = CGRect(origin: .zero, size: square)
+            if art == "Mercury" {
+                // Align the app mark with the 66-point control faces on the 96-point SVG canvas.
+                let inset = side * 15 / 96
+                box = box.insetBy(dx: inset, dy: inset)
+                UIBezierPath(roundedRect: box, cornerRadius: side * 11 / 96).addClip()
+            }
             image.draw(in: box)
         }
         let button = CPGridButton(titleVariants: labels, image: icon.withRenderingMode(.alwaysOriginal)) { _ in action?() }
