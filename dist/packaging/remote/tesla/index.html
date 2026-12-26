@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Mercury Remote</title>
+  <link rel="icon" href="mark.svg">
+  <link rel="stylesheet" href="dashboard.css">
+  <script defer src="dashboard.js"></script>
+</head>
+<body>
+  <header>
+    <img alt="" src="mark.svg" width="48" height="48">
+    <strong>Mercury <span>Remote</span></strong>
+    <div id="state" role="status">Connecting…</div>
+    <button id="refresh" aria-label="Refresh status">
+      <svg viewBox="0 0 24 24"><path d="M20 5v6h-6M20 11a8 8 0 1 0-2 7"/></svg>
+    </button>
+  </header>
+  <main>
+    <nav aria-label="Sessions">
+      <button id="back" aria-label="Previous session" disabled><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></button>
+      <div>
+        <div id="host"></div>
+        <h1 id="name">Checking sessions…</h1>
+        <div id="position"></div>
+      </div>
+      <button id="next" aria-label="Next session" disabled><svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button>
+    </nav>
+    <div id="signal" role="alert" hidden></div>
+    <section id="agents" aria-label="Agents"></section>
+  </main>
+  <footer>Parked use only <span>Read-only</span></footer>
+  <template id="panel">
+    <article>
+      <div class="heading">
+        <svg viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="14" rx="3"/><path d="M12 3v4M8 12v1m8-1v1m-6 4h4"/></svg>
+        <h2></h2><small></small><b></b>
+      </div>
+      <div class="usage"></div>
+      <div class="question" hidden>Question waiting</div>
+      <p hidden></p>
+    </article>
+  </template>
+</body>
+</html>

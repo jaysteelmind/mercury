@@ -1,0 +1,65 @@
+:root {
+  color-scheme: dark;
+  --mint: #8ce5ca;
+  --muted: #a0aeac;
+  --line: #2d3536;
+  --amber: #e8bc76;
+  --red: #f2a598;
+  font: 500 clamp(16px, 1.6vw, 22px)/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background: #101213;
+  color: #f4f0e7;
+}
+* { box-sizing: border-box }
+body { margin: auto; max-width: 1440px; min-height: 100vh; display: flex; flex-direction: column }
+header, footer, .heading { display: flex; align-items: center; gap: .6rem }
+header, footer { padding: .8rem 3vw }
+header { border-bottom: 1px solid var(--line) }
+header strong { font-size: 1.14rem; letter-spacing: -.035em }
+header img { border-radius: 12px }
+span, footer, #state, #position, b { color: var(--muted) }
+#state, footer, small, b { font-size: .84rem }
+#state, footer span, b { margin-left: auto }
+footer { border-top: 1px solid var(--line) }
+main { flex: 1; padding: 1.6rem 3vw; touch-action: pan-y }
+button {
+  border: 1px solid #40514e; border-radius: 14px; background: #222728;
+  width: 3.4rem; height: 3.4rem; color: var(--mint); cursor: pointer;
+  display: grid; place-items: center;
+}
+#refresh { width: 2.8rem; height: 2.8rem }
+button:active { background: #203b34 }
+button:disabled { opacity: .35; cursor: default }
+svg { width: 1.45rem; height: 1.45rem; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linejoin: round; stroke-linecap: round }
+nav { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; text-align: center; gap: .7rem }
+h1, h2 { margin: 0; line-height: 1.2; letter-spacing: -.03em; overflow-wrap: anywhere }
+h1 { font-size: 1.85rem; margin: .25rem 0 .55rem }
+h2 { font-size: 1.1rem }
+#host, .heading svg, small, b.running { color: var(--mint) }
+#host, #position { font-size: .87rem; overflow-wrap: anywhere }
+#position { display: flex; gap: .55rem; justify-content: center; align-items: center }
+i { display: block; width: .58rem; height: .58rem; background: #40514e; border-radius: 50% }
+.active { background: var(--mint) }
+#agents { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: 1rem; margin-top: 1.4rem }
+article { border: 1px solid var(--line); border-radius: 16px; background: #121617; overflow: hidden }
+.heading { background: #171a1b; padding: .9rem 1rem; border-bottom: 1px solid var(--line); flex-wrap: wrap }
+small { border-radius: 6px; padding: .12rem .4rem; background: #203b34 }
+b::before, #state.live::before { content: ""; display: inline-block; border-radius: 50%; width: .5rem; height: .5rem; margin-right: .4rem; background: currentColor }
+#state.live::before { background: #83d7ab }
+.usage { padding: 1.1rem; display: grid; gap: 1rem }
+label { display: grid; grid-template-columns: 1fr auto; gap: .4rem; color: var(--muted); font-size: .9rem }
+output { font-weight: 600; color: var(--mint); font-variant-numeric: tabular-nums }
+meter { grid-column: 1/-1; width: 100%; height: .44rem; border: 0; background: #2d3536; appearance: none; border-radius: 8px; overflow: hidden }
+meter::-webkit-meter-bar { background: #2d3536; border: 0 }
+meter::-webkit-meter-optimum-value { background: var(--tone, var(--mint)) }
+.yellow, .question, #signal { color: var(--amber); --tone: var(--amber) }
+.red, #signal.red { color: var(--red); --tone: var(--red) }
+#signal, .question { margin: 0 1rem 1rem; background: #352b20; padding: .6rem 1rem; border-radius: 10px; font-weight: 600 }
+#signal { margin: 1.25rem 0 0; text-align: center }
+#signal.red { background: #3b2427 }
+p { border-top: 1px solid var(--line); margin: 0; padding: 1rem; overflow-wrap: anywhere; white-space: pre-wrap }
+@media (max-width: 540px) {
+  header strong span { display: none }
+  main { padding-block: 1rem }
+  h1 { font-size: 1.42rem }
+  header img { width: 36px; height: 36px }
+}

@@ -161,6 +161,10 @@ The read-only diagnostic checks the latest Debug iPhone build in Xcode's default
 
 If the Watch is missing from the profile, [pair and register the Watch with Xcode](https://developer.apple.com/documentation/xcode/distributing-apps-to-your-development-devices), select the same development team with automatic signing on both targets, clean the build folder and run again. A successful local check cannot establish what the Watch actually installed or whether Apple accepted the certificate. For a remaining failure, collect the underlying error code from Xcode's installation details. See [Apple’s provisioning profile guide](https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles).
 
+### Optional Tesla dashboard
+
+For parked use, the [browser dashboard](TESLA.md) shows session status, agent meters, questions and alerts. It runs separately from the Apple apps. A trusted computer publishes read-only summaries over authenticated HTTPS. It is off by default and has not been tested in a vehicle.
+
 ### Siri and CarPlay
 
 On iPhone, update the app, connect Tailscale and select a Mercury session. Siri Shortcuts use the saved hosts and most recently selected voice or phone session. Try **“Siri, check Mercury Remote status”**, **“Next session in Mercury Remote”**, **“Read the last reply in Mercury Remote”** or **“Talk to Mercury Remote”**. Siri may require authentication. A session change from Siri affects the voice target. Select a phone tab again to set the target from the phone.

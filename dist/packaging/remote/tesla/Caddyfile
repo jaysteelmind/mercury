@@ -1,0 +1,22 @@
+{
+	admin off
+	auto_https disable_redirects
+}
+
+https://{$DASH_HOST}:8443 {
+	bind {$DASH_LAN_IP:127.0.0.1}
+	tls {$DASH_CERT} {$DASH_KEY}
+	basic_auth {
+		viewer {$DASH_HASH}
+	}
+	header {
+		Cache-Control "no-store"
+		Referrer-Policy "no-referrer"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+	}
+	root * {$DASH_SITE}
+	@other not path / /index.html /mark.svg /dashboard.css /dashboard.js /status.json
+	respond @other 404
+	file_server
+}
