@@ -27,6 +27,23 @@ class RuntimeTests(unittest.TestCase):
         self.downloader.chmod(0o755)
         self.env=dict(os.environ,HOME=str(self.home),XDG_DATA_HOME=str(self.home/'data'),PATH=str(self.bin),FIXTURE_ARCHIVE=str(self.archive))
     def tearDown(self):self.tmp.cleanup()
+    def test_audit_status_uses_python_shim_under_its_probed_name(self):
+        mise=self.bin/'mise'
+        mise.write_text('#!/bin/sh\ncase "$0" in */python3) exec "$REAL_PYTHON" "$@";; esac\necho "mise: unexpected argument $1" >&2\nexit 2\n')
+        mise.chmod(0o755)
+        (self.bin/'python3').symlink_to('mise')
+        config=self.home/'.config/mercury'
+        config.mkdir(parents=True,mode=0o700)
+        policy=config/'cloud-policy.json'
+        policy.write_text(json.dumps(dict(schema='mercury-cloud-policy-v1',managed=True,
+                lab_id='a'*32,endpoint='https://example.test',sources=[dict(kind='audit')])))
+        policy.chmod(0o600)
+        env=dict(self.env,REAL_PYTHON=sys.executable,XDG_CONFIG_HOME=str(config.parent),
+                 PATH=str(self.bin)+':/usr/bin:/bin')
+        result=subprocess.run([str(SOURCE/'bin/mercury-audit'),'status'],env=env,text=True,capture_output=True,timeout=15)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertIn('mercury-cloud-policy-v1',result.stdout)
+        self.assertNotIn('mise:',result.stderr)
     def make_archive(self,unsafe=False):
         with tarfile.open(self.archive,'w:gz') as t:
             info=tarfile.TarInfo('../escape' if unsafe else 'python/bin/python3')

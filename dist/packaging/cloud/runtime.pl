@@ -4,6 +4,7 @@ use strict;
 use warnings;
 use Cwd qw(abs_path);
 use File::Basename qw(dirname);
+use File::Spec ();
 use File::Path qw(make_path remove_tree);
 use File::Temp qw(tempdir);
 use Fcntl qw(:DEFAULT :flock :mode);
@@ -53,9 +54,11 @@ if (length $target && (-e $target || -l $target)) {
     print "$python\n";exit 0;
 }
 my $existing=which('python3');
+# Dispatchers such as mise choose the interpreter from the invoked filename.
+$existing=File::Spec->rel2abs($existing) if defined $existing;
 # Apple's command-line-tools placeholder can open a GUI installer. Do not invoke that stub.
 if ($existing && !($os eq 'Darwin' && abs_path($existing) eq '/usr/bin/python3' && !-d '/Library/Developer/CommandLineTools')) {
-    if (probe($existing)) {print abs_path($existing)."\n";exit 0}
+    if (probe($existing)) {print "$existing\n";exit 0}
 }
 $mode eq 'ensure' or fail('Python 3.9+ unavailable; run the Mercury installer to prepare its private runtime');
 $asset or fail("no pinned Python runtime for $key");
