@@ -766,6 +766,32 @@ class RelayTest(unittest.TestCase):
         self.assertEqual([message["id"] for message in received], ["earlier", sent[0]["id"], sent[1]["id"], "reply"])
         self.assertEqual(received[1:3], sent)
 
+    def test_claude_paste_echoes_match_once_per_send(self):
+        from transcript import Transcript
+        tr = Transcript(self.audit)
+        text = "Here’s the output\n  second line  "
+        wrapped = f'\n\n<pasted_content id="764e">\n{text}\n</pasted_content id="764e">\n'
+        native = {"id": "claude-test", "direction": "prompt", "operator": True, "at": 11, "text": wrapped}
+        audit = {**native, "id": "audit-test", "text": wrapped.encode().decode("latin-1")}
+
+        def merge(*rows):
+            return tr.with_sent_prompts(list(rows), "s", "%1")
+
+        self.assertEqual(merge(native), [native])
+        tr.remember_prompt("s", "%1", text, 10)
+        sent, = merge()
+        for body in (wrapped, wrapped.replace("\n", "\r\n"), audit["text"], text.encode().decode("latin-1")):
+            with self.subTest(body=body):
+                self.assertEqual(merge({**native, "text": body}), [sent])
+        self.assertEqual(merge(*tr.with_native_messages([audit], [native])), [sent])
+        for separate in ({**native, "direction": "reply"}, {**native, "at": 131},
+                         {**native, "text": wrapped.replace("764e", "abcd", 1)},
+                         {**native, "text": wrapped + "extra"}, {**native, "text": wrapped[:-5]}):
+            self.assertEqual(merge(separate), [sent, separate])
+        tr.remember_prompt("s", "%1", text, 12)
+        self.assertEqual(merge(native, {**native, "at": 13, "id": "claude-repeat"}), merge())
+        self.assertEqual([row["text"] for row in merge()], [text, text])
+
     def test_conversation_shows_peer_handoffs_in_both_agent_panes(self):
         session = next(record["id"] for record in self.request("sessions")["sessions"]
                        if record["name"] == "mercury-beta")

@@ -77,6 +77,39 @@ def recent_messages(messages):
     return sorted([*chats, *peers], key=order)
 
 
+def _collector_utf8(text):
+    """Some collectors decoded UTF-8 as Latin-1. Only use this for comparison."""
+    if text.isascii():
+        return text
+    try:
+        return text.encode("latin-1").decode("utf-8")
+    except UnicodeError:
+        return text
+
+
+def _prompt_key(text):
+    return text.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
+def _echo_keys(message):
+    """Prefer literal matches. Never change the text of an unmatched transcript turn."""
+    text = _prompt_key(message["text"])
+    yield text
+    if not message.get("operator"):
+        return
+    # Claude encloses a whole paste in two marker lines with the same hex ID.
+    opening, _, rest = text.partition("\n")
+    marker = re.fullmatch(r'<pasted_content id="([0-9a-f]{4})">', opening)
+    if marker:
+        body, newline, closing = rest.rpartition("\n")
+        if newline and closing == f'</pasted_content id="{marker[1]}">':
+            text = body.strip()
+            yield text
+    repaired = _collector_utf8(text)
+    if repaired != text:
+        yield repaired
+
+
 class Transcript:
     def __init__(self, store):
         self.store = Path(store)
@@ -101,24 +134,22 @@ class Transcript:
         if not sent:
             return messages
 
-        def normalized(text):
-            return text.replace("\r\n", "\n").replace("\r", "\n").strip()
-
         available = {prompt["id"]: prompt for prompt in sent}
         by_text = defaultdict(list)
         for prompt in sent:
-            by_text[normalized(prompt["text"])].append(prompt)
+            by_text[_prompt_key(prompt["text"])].append(prompt)
         merged = []
         for message in messages:
             at = message.get("at")
             if message["direction"] == "prompt" and at is not None:
-                candidates = (prompt for prompt in by_text[normalized(message["text"])]
-                              if prompt["id"] in available and prompt["at"] <= at + 3
-                              and prompt["at"] >= message.get("askedAt", at - 120))
-                match = min(candidates, key=lambda prompt: abs(at - prompt["at"]), default=None)
-                if match:
-                    merged.append(available.pop(match["id"]))
-                    continue
+                for key in _echo_keys(message):
+                    candidates = (prompt for prompt in by_text.get(key, ())
+                                  if prompt["id"] in available and prompt["at"] <= at + 3
+                                  and prompt["at"] >= message.get("askedAt", at - 120))
+                    match = min(candidates, key=lambda prompt: abs(at - prompt["at"]), default=None)
+                    if match:
+                        message = available.pop(match["id"])
+                        break
             merged.append(message)
         merged.extend(available.values())
         return recent_messages(merged)
@@ -265,14 +296,8 @@ class Transcript:
         merged = []
         for message in messages:
             key = (message["direction"], message.get("at"), message["text"])
-            # Some collectors decoded UTF-8 as Latin-1. Only reconcile against an
-            # exact native match at the same timestamp, never rewrite user text.
-            if message["direction"] == "prompt" and not duplicates[key] and not message["text"].isascii():
-                try:
-                    repaired = message["text"].encode("latin-1").decode("utf-8")
-                except UnicodeError:
-                    repaired = message["text"]
-                key = (message["direction"], message.get("at"), repaired)
+            if message["direction"] == "prompt" and not duplicates[key]:
+                key = (message["direction"], message.get("at"), _collector_utf8(message["text"]))
             if duplicates[key]:
                 duplicates[key] -= 1
             else:
