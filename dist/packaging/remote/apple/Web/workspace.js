@@ -1716,10 +1716,10 @@ function terminalRuns(lines) {
     return runs;
   });
 }
-function addStyledText(fragment, text, style, cursor = false) {
+function addStyledText(fragment, text, style, className = "") {
   if (!text) return;
-  if (!cursor && !Object.values(style).some(Boolean)) { fragment.append(text); return; }
-  const span = create("span", cursor ? "cursor" : "", text);
+  if (!className && !Object.values(style).some(Boolean)) { fragment.append(text); return; }
+  const span = create("span", className, text);
   const basicColor = style.bg ? -1 : palette.indexOf(style.fg);
   const fg = basicColor < 0 ? style.fg || "var(--terminal-text)" : `var(--ansi-${basicColor}, ${style.fg})`;
   const bg = style.bg || "var(--panel)";
@@ -1815,6 +1815,13 @@ function terminalText(lines, cursorRow, cursorColumn, messages = [], protectedRo
     return current.length >= 24 && next.length >= 6 && source.includes(current + " " + next);
   });
   parsed.forEach((runs, row) => {
+    if (row) fragment.append(joins[row - 1] ? " " : "\n");
+    // Only standalone box-drawing rules. Keep the cursor, table edges and command text literal.
+    if (row !== protectedRow && row !== cursorRow && /^(?:─{12,}|━{12,}|═{12,})$/.test(visible[row].trim())) {
+      const ink = runs.find(run => run.text.trim());
+      addStyledText(fragment, visible[row], ink.style, "terminal-rule");
+      return;
+    }
     let column = 0;
     const left = joins[row - 1] ? visible[row].length - visible[row].trimStart().length : 0;
     const right = joins[row] ? visible[row].trimEnd().length : visible[row].length;
@@ -1827,16 +1834,15 @@ function terminalText(lines, cursorRow, cursorColumn, messages = [], protectedRo
       if (row === cursorRow && cursorColumn >= column && cursorColumn < column + chars.length) {
         const index = cursorColumn - column;
         addStyledText(fragment, chars.slice(0, index).join(""), style);
-        addStyledText(fragment, chars[index], style, true);
+        addStyledText(fragment, chars[index], style, "cursor");
         addStyledText(fragment, chars.slice(index + 1).join(""), style);
       } else addStyledText(fragment, text, style);
       column += chars.length;
     }
     if (row === cursorRow && cursorColumn >= column && cursorColumn - column < 500) {
       fragment.append(" ".repeat(cursorColumn - column));
-      addStyledText(fragment, " ", {}, true);
+      addStyledText(fragment, " ", {}, "cursor");
     }
-    if (row < lines.length - 1) fragment.append(joins[row] ? " " : "\n");
   });
   return linkWebAddresses(fragment);
 }

@@ -209,6 +209,11 @@ main, #workspace { flex: 1; min-height: 0; display: flex; flex-direction: column
 }
 .terminal[data-fullscreen] { display: flex; flex-direction: column; }
 .terminal-content { display: block; flex: none; margin-top: auto; }
+/* Keep the source text for copy. The border scales with the pane inside one text row. */
+.terminal-rule {
+  display: inline-block; width: 100%; height: 1px; vertical-align: middle;
+  border-top: 1px solid currentColor; overflow: hidden; white-space: pre;
+}
 .output-link { color: inherit; text-decoration: underline; text-underline-offset: .16em; cursor: pointer; }
 .output-link:hover, .output-link:focus-visible { color: var(--mint); }
 .asset-link {

@@ -41,7 +41,7 @@ const { webkit } = require(process.argv[2] || "playwright");
                 pane: {host, session, name: "Example", pane: "%" + location.search.slice(6)}} : {}),
               ...(location.search === "?arc-review" ? {arcPanel: true, review: {host, session, name: "Example"},
                 display: {...display, reviewGlass: true}} : {}),
-              appInfo: {version: "0.3.36", build: "62"},
+              appInfo: {version: "0.3.37", build: "63"},
               immersiveWorkspace: platform === "vision", immersiveAutoLaunch: false};
             case "hosts": return [{address: host}];
             case "voiceSelection": return true;
@@ -178,8 +178,8 @@ const { webkit } = require(process.argv[2] || "playwright");
         await page.locator("#voice-access").click();
         await page.getByText("Speech ready.").waitFor();
       }
-      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.36 (build 62)");
-      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.36");
+      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.37 (build 63)");
+      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.37");
       assert.ok(await page.locator("#help-version-message").isHidden());
       await page.getByRole("button", {name: "Close Help", exact: true}).click();
       const lead = page.locator('[data-pane="%0"]');
@@ -302,6 +302,7 @@ const { webkit } = require(process.argv[2] || "playwright");
       assert.equal(await page.evaluate(() => calls.filter(c => c.action === "input").length), inputsBeforeLink);
       assert.equal(await page.evaluate(() => calls.filter(c => c.action === "openWebLink").at(-1).url), expectedURLs[0]);
 
+      await checkTerminalRules(page);
       await checkReadingPosition(page, lead);
 
       // Fullscreen history lives inside the agent, beyond the local scrollbar.
@@ -608,6 +609,47 @@ async function checkPhoneLayout(page) {
   await page.locator("#session-picker summary").click();
   await page.locator("#sessions .tab").last().click();
   assert.equal(await page.locator("#session-title").textContent(), "mercury-beta");
+}
+
+async function checkTerminalRules(page) {
+  const checks = await page.evaluate(() => {
+    const screen = document.createElement("pre");
+    screen.className = "terminal";
+    screen.style.position = "fixed";
+    const content = document.createElement("span");
+    content.className = "terminal-content";
+    screen.append(content);
+    document.body.append(screen);
+    try {
+      const top = "─".repeat(76), bottom = "─".repeat(85);
+      const rows = [top, "› Ask", bottom, "─".repeat(11), "├" + top + "┤", "---", top + " text", top];
+      const lines = rows.slice();
+      lines[0] = "\x1b[38;2;100;125;140m" + top.slice(0, 40) + "\x1b[0m" + top.slice(40);
+      content.append(terminalText(lines, 7, 3));
+      const rules = [...content.querySelectorAll(".terminal-rule")];
+      const checks = {count: rules.length, copied: content.textContent === rows.join("\n"),
+        cursor: content.querySelector(".cursor")?.textContent, sizes: []};
+      // Resize the same DOM without another snapshot or a terminal resize request.
+      for (const [width, size] of [[300, 36], [920, 12], [495, 18]]) {
+        screen.style.width = width + "px";
+        screen.style.fontSize = size + "px";
+        const [upper, lower] = rules.map(rule => rule.getBoundingClientRect());
+        checks.sizes.push({
+          fullWidth: [upper, lower].every(rect => Math.abs(rect.width - content.clientWidth) <= 1),
+          singleRow: Math.abs(lower.top - upper.top - 2 * parseFloat(getComputedStyle(screen).lineHeight)) <= 2,
+          color: getComputedStyle(rules[0]).borderTopColor,
+          noOverflow: screen.scrollWidth <= screen.clientWidth + 1,
+        });
+      }
+      return checks;
+    } finally { screen.remove(); }
+  });
+  assert.equal(checks.count, 2);
+  assert.ok(checks.copied);
+  assert.equal(checks.cursor, "─");
+  for (const size of checks.sizes) {
+    assert.deepEqual(size, {fullWidth: true, singleRow: true, color: "rgb(100, 125, 140)", noOverflow: true});
+  }
 }
 
 async function checkReadingPosition(page, lead) {
