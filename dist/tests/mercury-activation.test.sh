@@ -4,4 +4,5 @@
 # installed-older-app cases.
 set -eu
 ROOT="${MERCURY_SOURCE_ROOT_UNDER_TEST:-${MERCURY_SOURCE_ROOT:-$(cd "$(dirname "$0")/.." && pwd -P)}}"
+python3 "$ROOT/tests/fixtures/activation-macos.py" "$ROOT"
 exec python3 "$ROOT/tests/fixtures/activation.py" "$ROOT"

@@ -70,10 +70,12 @@ sub same_path { my ($x) = @_; my $y = defined($x) && $x ne '' ? abs_path($x) : u
 
 # The executed program of an argv: the script itself, or the first non-option operand of an interpreter (perl, bash,
 # sh, dash, env — env's assignments and -u/-C operands are skipped). `perl -e`, `bash -c` run no script file.
+my $darwin = $^O eq 'darwin';
 sub program {
     my (@a) = @_;
     while (@a) {
         my $b = (split m{/}, $a[0])[-1] // '';
+        $b = 'perl' if $darwin && $b =~ /\Aperl[0-9]+(?:\.[0-9]+)*\z/;
         if ($b eq 'env') {
             shift @a;
             while (@a) {
@@ -99,16 +101,99 @@ sub program {
 
 my (@refuse, @unresolved);
 my $uid = $<;
+# Darwin exposes the process table via ps. Keep its flattened command lines
+# separate from Linux's NUL-delimited argv. Never log a command or environment.
+my %commands;
+sub mac_table {
+    my $err = 'unresolved: cannot inspect the macOS process list for older Mercury sessions (nothing was launched)';
+    open my $ps, '-|', '/bin/ps', '-Aww', '-o', 'uid=,pid=,state=,command=' or refuse($err);
+    while (<$ps>) {
+        chomp;
+        /^\s*(\d+)\s+(\d+)\s+(\S+)(?:\s+(.*))?\z/ or refuse($err);
+        next if $1 != $uid || $3 =~ /^Z/;
+        $commands{$2} = $4 // '';
+    }
+    close($ps) && exists $commands{$$} or refuse($err);
+}
+sub mac_cwd {
+    my ($pid) = @_;
+    open my $f, '-|', '/usr/sbin/lsof', '-nP', '-a', '-p', $pid, '-d', 'cwd', '-Fn' or return;
+    my $cwd;
+    while (<$f>) { chomp; $cwd=$1 if m{\An(/.+)\z} }
+    close($f) or return;
+    return $cwd;
+}
+sub mac_binding {
+    my ($pid) = @_;
+    # Only inspect an identified older Mercury program. Strip the command
+    # before looking for a binding so arguments cannot impersonate one.
+    open my $f, '-|', '/bin/ps', '-wwE', '-p', $pid, '-o', 'command=' or return;
+    my $line=<$f>; close($f) && defined $line or return;
+    $line =~ s/^\s*\Q$commands{$pid}\E\s+// or return;
+    my %binding;
+    while ($line =~ /(?:^| )(MERCURY_COLLAB|MERCURY_LIVE_DIR)=(.*?)(?= [A-Za-z_][A-Za-z0-9_]*=|$)/g) {
+        return if exists $binding{$1};
+        $binding{$1}=$2;
+    }
+    my $path=$binding{MERCURY_COLLAB};
+    $path=$1 if !defined($path) && ($binding{MERCURY_LIVE_DIR}//'') =~ m{\A(.+)/state/live/*\z};
+    return unless defined $path && $path =~ m{\A/} && -d $path;
+    return same_path($path) ? 'this' : 'other';
+}
+sub mac_program {
+    my ($pid) = @_;
+    my $cmd=$commands{$pid};
+    return unless $cmd =~ m{(?:^|/)(?:mercury(?:-live|-audit)?|collect\.pl)(?:\s|\z)};
+    my @tokens=split /\s+/, $cmd;
+    my ($first,@args) = program(@tokens) or return;
+    my $prefix = @tokens - @args - 1;
+    # Rejoin spaces in a script pathname up to its known basename. A path
+    # appearing later as data cannot resolve as the executed program.
+    my $tail=$cmd;
+    $tail =~ s/\A(?:\S+\s+){$prefix}// if $prefix;
+    return unless $tail =~ m{\A((?:.*?/)?(?:mercury(?:-live|-audit)?|collect\.pl))(?:\s+(.*))?\z};
+    my ($file,$args)=($1,$2//'');
+    my $cwd;
+    if ($file !~ m{\A/}) {
+        return if !$prefix && $file =~ /\s/ && $first !~ m{/};
+        $cwd=mac_cwd($pid);
+        unless (defined $cwd) {
+            push @unresolved, "pid $pid: cannot resolve the working directory of a possible Mercury program"
+                if $file =~ m{(?:^|/)(?:bin/mercury(?:-live|-audit)?|packaging/audit/collect\.pl)\z} || $file =~ /\A(?:mercury(?:-live|-audit)?|collect\.pl)\z/;
+            return;
+        }
+    }
+    my @rest=split /\s+/, $args;
+    if ($args =~ /(?:^|\s)--project(?:\s+(.+?))?(?=\s+--|\z)/) {
+        my $project=$1//'';
+        $cwd //= mac_cwd($pid) unless $project =~ m{\A/};
+        my $path=$project =~ m{\A/} ? $project : defined($cwd) ? "$cwd/$project" : '';
+        @rest=(($rest[0]//''),'--project',(-d $path && length $project ? $path : ''));
+    }
+    return ($cwd,$file,@rest);
+}
+
 # ---- the process scan ----
-opendir(my $pd, '/proc') or refuse('unresolved: /proc is not readable, so an older Mercury cannot be ruled out (nothing was launched)');
-for my $pid (grep { /\A[0-9]+\z/ } readdir $pd) {
+my @pids;
+if ($darwin) {
+    mac_table(); @pids=keys %commands;
+} else {
+    opendir(my $pd, '/proc') or refuse('unresolved: /proc is not readable, so an older Mercury cannot be ruled out (nothing was launched)');
+    @pids=grep { /\A[0-9]+\z/ } readdir $pd;
+    closedir $pd;
+}
+for my $pid (@pids) {
     next if $pid == $$;
-    my @st = lstat("/proc/$pid") or next;
-    next unless $st[4] == $uid;
-    my $cl = slurp("/proc/$pid/cmdline"); next unless defined $cl && length $cl;   # not Mercury evidence
-    my @argv = split /\0/, $cl;
-    my ($prog, @rest) = program(@argv) or next;
-    my $cwd = readlink("/proc/$pid/cwd");
+    my ($cwd,$prog,@rest);
+    if ($darwin) {
+        ($cwd,$prog,@rest)=mac_program($pid) or next;
+    } else {
+        my @st = lstat("/proc/$pid") or next;
+        next unless $st[4] == $uid;
+        my $cl = slurp("/proc/$pid/cmdline"); next unless defined $cl && length $cl;
+        ($prog,@rest) = program(split /\0/, $cl) or next;
+        $cwd = readlink("/proc/$pid/cwd");
+    }
     my $path = $prog =~ m{\A/} ? $prog : defined($cwd) ? "$cwd/$prog" : undef;
     next unless defined $path;
     my $real = abs_path($path); next unless defined $real && -f $real;
@@ -121,13 +206,15 @@ for my $pid (grep { /\A[0-9]+\z/ } readdir $pd) {
     my %opt; for my $i (0 .. $#rest) { $opt{project} = $rest[$i + 1] if $rest[$i] eq '--project' && defined $rest[$i + 1] }
     if ($which eq 'packaging/audit/collect.pl' || $which eq 'bin/mercury-audit') {
         my $sub = $which eq 'bin/mercury-audit' ? ($rest[0] // '') : 'collect';
+        if ($darwin && defined $opt{project} && !length $opt{project}) { push @unresolved, "pid $pid: cannot resolve older collector project"; next }
         if (defined $opt{project}) {
             my $pp = $opt{project} =~ m{\A/} ? $opt{project} : defined($cwd) ? "$cwd/$opt{project}" : undef;
             $assoc = !defined($pp) ? undef : same_path($pp) ? 'this' : 'other';
         } elsif ($sub eq 'collect') { $assoc = 'all' }
         else { next }   # a non-collecting audit command names no project
     }
-    if (!defined $assoc) {
+    if (!defined $assoc && $darwin) { $assoc=mac_binding($pid) }
+    elsif (!defined $assoc) {
         my $env = slurp("/proc/$pid/environ");
         if (defined $env) {
             my %e = map { /\A([^=]+)=(.*)\z/s ? ($1 => $2) : () } split /\0/, $env;
@@ -140,7 +227,6 @@ for my $pid (grep { /\A[0-9]+\z/ } readdir $pd) {
     if (!defined $assoc) { push @unresolved, "$desc: a Mercury program of another app version whose project cannot be established" }
     else { push @refuse, "$desc: a Mercury program of another app version is live for " . ($assoc eq 'all' ? 'all projects' : 'this project') }
 }
-closedir $pd;
 # ---- the coordinator's instance metadata ----
 my $inst = "$COLLAB/state/live/instance.md";
 if (-e $inst || -l $inst) {
@@ -148,7 +234,7 @@ if (-e $inst || -l $inst) {
     my %m = map { /\A([a-z_]+):[ \t]*(.*?)[ \t]*\z/ ? ($1 => $2) : () } split /\n/, ($t // '');
     if (!defined $t || ($m{pid} // '') !~ /\A[1-9][0-9]*\z/) {
         push @unresolved, "$inst is unreadable or malformed (if no Mercury is running for this project, remove it)";
-    } elsif (-e "/proc/$m{pid}") {
+    } elsif ($darwin ? exists $commands{$m{pid}} : -e "/proc/$m{pid}") {
         my $now = lstart($m{pid});
         if (($m{start} // '') eq '' || $now eq '') { push @unresolved, "$inst names live pid $m{pid} whose start time cannot be compared" }
         elsif ($now eq $m{start}) {
