@@ -92,9 +92,10 @@ def _prompt_key(text):
 
 
 def _echo_keys(message):
-    """Prefer literal matches. Never change the text of an unmatched transcript turn."""
+    """Yield (text, wrapped) comparison keys, preferring literal transcript text."""
     text = _prompt_key(message["text"])
-    yield text
+    wrapped = False
+    yield text, wrapped
     if not message.get("operator"):
         return
     # Claude encloses a whole paste in two marker lines with the same hex ID.
@@ -104,10 +105,11 @@ def _echo_keys(message):
         body, newline, closing = rest.rpartition("\n")
         if newline and closing == f'</pasted_content id="{marker[1]}">':
             text = body.strip()
-            yield text
+            wrapped = True
+            yield text, wrapped
     repaired = _collector_utf8(text)
     if repaired != text:
-        yield repaired
+        yield repaired, wrapped
 
 
 class Transcript:
@@ -137,7 +139,13 @@ class Transcript:
         available = {prompt["id"]: prompt for prompt in sent}
         by_text = defaultdict(list)
         for prompt in sent:
-            by_text[_prompt_key(prompt["text"])].append(prompt)
+            text = _prompt_key(prompt["text"])
+            by_text[text, False].append(prompt)
+            by_text[text, True].append(prompt)
+            # Claude records each tab as four spaces regardless of column.
+            # Only a complete paste envelope may use this extra comparison key.
+            if "\t" in text:
+                by_text[text.replace("\t", "    "), True].append(prompt)
         merged = []
         for message in messages:
             at = message.get("at")

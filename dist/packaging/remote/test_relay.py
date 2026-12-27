@@ -792,6 +792,30 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(merge(native, {**native, "at": 13, "id": "claude-repeat"}), merge())
         self.assertEqual([row["text"] for row in merge()], [text, text])
 
+    def test_claude_paste_expands_tabs_without_changing_sent_text(self):
+        from transcript import Transcript
+        tr = Transcript(self.audit)
+        text = "Here’s a table\nfirst\t\tvalue\nnext\titem"
+        spaces = text.replace("\t", "    ")
+        wrapped = f'\n\n<pasted_content id="f747">\n{spaces}\n</pasted_content id="f747">\n'
+        echo = {"id": "claude-test", "direction": "prompt", "operator": True, "at": 11, "text": wrapped}
+        tr.remember_prompt("s", "%1", text, 10)
+
+        def merge(*rows):
+            return tr.with_sent_prompts(list(rows), "s", "%1")
+
+        sent, = merge()
+        for body in (wrapped, wrapped.replace(spaces, text), wrapped.encode().decode("latin-1")):
+            with self.subTest(body=body):
+                self.assertEqual(merge({**echo, "text": body}), [sent])
+        self.assertEqual(sent["text"], text)
+        for body in (spaces, wrapped.replace("    ", "   ", 1), wrapped.replace("f747", "aaaa", 1)):
+            separate = {**echo, "text": body}
+            self.assertEqual(merge(separate), [sent, separate])
+        tr.remember_prompt("s", "%1", spaces, 15)
+        plain = {**echo, "id": "second", "text": spaces, "at": 16}
+        self.assertEqual([m["text"] for m in merge(echo, plain)], [text, spaces])
+
     def test_conversation_shows_peer_handoffs_in_both_agent_panes(self):
         session = next(record["id"] for record in self.request("sessions")["sessions"]
                        if record["name"] == "mercury-beta")
