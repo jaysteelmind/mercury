@@ -14,12 +14,13 @@ final class WatchPhone: NSObject, WCSessionDelegate {
     private var session: WCSession?
     private var target: VoiceSession?
     private var token = ""
-    private var pending: WatchQuery?
+    private var directory = WatchDirectory()
+    private var pending = [VoiceSession: WatchQuery]()
     private var nextSample = Date.distantPast
     private var otherRequests = [VoiceSession: [MercurySignal]]()
     private var localAlerts = [String]()
     private var localIDs = [String]()
-    private var sending = false
+    private var sending = Set<VoiceSession>()
 
     private override init() {
         super.init()
@@ -53,7 +54,6 @@ final class WatchPhone: NSObject, WCSessionDelegate {
         target = current
         localAlerts = []
         localIDs = []
-        pending = nil
         nextSample = .distantPast
         let defaults = UserDefaults.standard
         let key = "mercury.watch.selection"
@@ -83,7 +83,7 @@ final class WatchPhone: NSObject, WCSessionDelegate {
 
     private func publish() {
         guard connected, let session else { return }
-        // Keep the Watch payload small. Status always addresses the selected session.
+        // Keep the Watch payload small. The Watch fetches its page list separately.
         var others = [(MercurySignal, String)]()
         for (item, signals) in otherRequests where item.host != target?.host || item.id != target?.id {
             for signal in signals { others.append((signal, item.label)) }
@@ -149,34 +149,50 @@ final class WatchPhone: NSObject, WCSessionDelegate {
         } catch { log.notice("Watch refresh unavailable: \(error.localizedDescription, privacy: .private)") }
     }
 
+    private func destination(_ id: String) -> VoiceSession? {
+        // Older Watch builds only know the phone's current selection token.
+        if id == token { return target }
+        return directory.sessions[id]
+    }
+
     private func reply(_ message: [String: Any]) async throws -> [String: Any] {
         selected()
-        guard let item = target else { throw VoiceFailure("Select a session on iPhone.") }
-        guard let action = message["action"] as? String, message["token"] as? String == token else {
-            throw VoiceFailure("Session changed. Wait for sync.")
+        guard let action = message["action"] as? String else { throw VoiceFailure("Unknown Watch request.") }
+        if action == "sessions", message.count == 1 {
+            let list = await VoiceRemote.inventory()
+            let pages = directory.pages(for: list.sessions, selected: VoiceRemote.selected)
+            return ["pages": pages, "offline": list.unavailable]
         }
-        if action == "check", let query = pending, query.session == item,
-           message["query"] as? String == query.id, Date().timeIntervalSince(query.started) < 90 {
+        guard let id = message["token"] as? String, let item = destination(id) else {
+            throw VoiceFailure("Refresh sessions on your Watch.")
+        }
+        pending = pending.filter { Date().timeIntervalSince($0.value.started) < 90 }
+        if action == "check" {
+            guard let query = pending[item], message["query"] as? String == query.id else {
+                throw VoiceFailure("Request expired. Check iPhone.")
+            }
             let snapshot = try await VoiceRemote.snapshot(item)
-            guard pending?.id == query.id, item == VoiceRemote.selected else { throw VoiceFailure("Session changed.") }
+            guard pending[item]?.id == query.id, destination(id) == item else { throw VoiceFailure("Session changed.") }
             if let text = try query.response(snapshot) {
-                pending = nil
+                pending[item] = nil
                 return ["brief": text]
             }
             return ["query": query.id]
         }
-        guard action == "status", message.count == 2 else { throw VoiceFailure("Check the conversation on iPhone.") }
-        guard !sending, pending.map({ Date().timeIntervalSince($0.started) >= 90 }) ?? true else {
+        let question = message["question"] as? String
+        guard (action == "status" && message.count == 2) ||
+              (action == "ask" && message.count == 3 && question != nil && directory.sessions[id] == item) else {
+            throw VoiceFailure("Check the conversation on iPhone.")
+        }
+        guard pending[item] == nil, sending.insert(item).inserted else {
             throw VoiceFailure("Already requested. Check iPhone.")
         }
-        sending = true
-        defer { sending = false }
+        defer { sending.remove(item) }
         let snapshot = try await VoiceRemote.snapshot(item, preparing: true)
-        guard item == VoiceRemote.selected, message["token"] as? String == token else { throw VoiceFailure("Session changed.") }
-        let query = try WatchQuery(session: item, snapshot: snapshot)
-        let plan = try VoiceAction(session: item, pane: snapshot.agent(query.role), command: .message(query.prompt))
-        pending = query
-        _ = try await VoiceRemote.submit(plan)
+        guard destination(id) == item else { throw VoiceFailure("Session changed.") }
+        let query = try WatchQuery(session: item, snapshot: snapshot, question: question)
+        pending[item] = query
+        try await VoiceRemote.submitWatch(query, snapshot: snapshot)
         return ["query": query.id]
     }
 

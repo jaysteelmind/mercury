@@ -9,36 +9,31 @@ struct MercuryWatch: App {
 
     var body: some Scene {
         WindowGroup {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 7) {
-                    Label("Mercury", systemImage: "paperplane.fill")
-                        .font(.caption.bold()).foregroundStyle(.mint)
-                    Text(phone.label).font(.headline).lineLimit(3)
-                    ForEach(Array(phone.alerts.enumerated()), id: \.offset) { _, alert in
-                        Label(alert, systemImage: "exclamationmark.circle.fill")
-                            .foregroundColor(alert.hasPrefix("ALARM ·") ? .red : .orange).font(.caption)
-                            .privacySensitive()
+            Group {
+                if phone.pages.isEmpty {
+                    ScrollView {
+                        VStack {
+                            PhoneAlerts(phone: phone)
+                            Text(phone.loading ? "Finding sessions…" : "No sessions")
+                            Text(phone.connection).font(.caption2)
+                            Button("Refresh") { Task { await phone.refresh() } }
+                                .disabled(phone.loading || !phone.activated)
+                        }
                     }
-                    if !phone.brief.isEmpty {
-                        Text(phone.brief).privacySensitive()
+                } else {
+                    TabView(selection: $phone.selection) {
+                        ForEach(phone.pages) { page in
+                            SessionPage(phone: phone, page: page).tag(page.id)
+                        }
                     }
-                    Button(action: phone.ask) {
-                        Label(phone.waiting ? "Asking…" : "Status", systemImage: "waveform")
-                    }
-                    .tint(.mint)
-                    .disabled(!phone.ready || phone.waiting)
-                    Text(phone.ready ? "Asks the lead for 10 words" : "Open Mercury on your paired iPhone")
-                        .font(.caption2).foregroundStyle(.secondary)
-                    if !phone.authorized {
-                        Button("Enable alerts") { Task { await phone.authorize() } }
-                    }
-                    if !phone.note.isEmpty { Text(phone.note).font(.caption2) }
-                    Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
-                        .font(.caption2).foregroundStyle(.secondary)
+                    .tabViewStyle(.page)
                 }
             }
-            .task(id: phase) {
-                if phase == .active { await phone.permissions() }
+            .task(id: phase == .active && phone.activated) {
+                if phase == .active && phone.activated {
+                    await phone.permissions()
+                    await phone.refresh()
+                }
             }
         }
         .backgroundTask(.watchConnectivity) {
@@ -47,17 +42,93 @@ struct MercuryWatch: App {
     }
 }
 
+private struct WatchPage: Identifiable {
+    let id: String
+    let label: String
+}
+
+private struct PhoneAlerts: View {
+    @ObservedObject var phone: PhoneLink
+
+    var body: some View {
+        if !phone.alerts.isEmpty {
+            Text("iPhone alerts · " + phone.label).font(.caption.bold())
+            ForEach(Array(phone.alerts.enumerated()), id: \.offset) { _, alert in
+                Label(alert, systemImage: "exclamationmark.circle.fill")
+                    .foregroundColor(alert.hasPrefix("ALARM ·") ? .red : .orange).font(.caption)
+                    .privacySensitive()
+            }
+        }
+    }
+}
+
+private struct SessionPage: View {
+    @ObservedObject var phone: PhoneLink
+    let page: WatchPage
+    @State private var draft = ""
+
+    private var question: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 7) {
+                Label("Mercury", systemImage: "paperplane.fill")
+                    .font(.caption.bold()).foregroundStyle(.mint)
+                Text(page.label).font(.headline).privacySensitive()
+                PhoneAlerts(phone: phone)
+                if let text = phone.replies[page.id] { Text(text).privacySensitive() }
+                Button { phone.ask(page.id) } label: {
+                    Label(phone.waiting.contains(page.id) ? "Asking…" : "Status", systemImage: "waveform")
+                }
+                .tint(.mint)
+                .disabled(phone.waiting.contains(page.id))
+                Text("Asks the lead for 10 words").font(.caption2).foregroundStyle(.secondary)
+                TextField("Ask the lead", text: $draft).privacySensitive()
+                if !question.isEmpty {
+                    Text(question).privacySensitive()
+                    if question.unicodeScalars.count > 400 {
+                        Text("Limit to 400 characters.").font(.caption2).foregroundStyle(.orange)
+                    }
+                    Text("To the lead in " + page.label).font(.caption2).privacySensitive()
+                    Button {
+                        phone.ask(page.id, question: question)
+                        draft = ""
+                    } label: {
+                        Label("Send to lead", systemImage: "paperplane.fill")
+                    }
+                    .tint(.mint)
+                    .disabled(phone.waiting.contains(page.id) || question.unicodeScalars.count > 400)
+                    Button("Cancel") { draft = "" }
+                }
+                if !phone.authorized {
+                    Button("Enable alerts") { Task { await phone.authorize() } }
+                }
+                if !phone.note.isEmpty { Text(phone.note).font(.caption2) }
+                if !phone.connection.isEmpty { Text(phone.connection).font(.caption2) }
+                Button("Refresh sessions") { Task { await phone.refresh() } }
+                    .disabled(phone.loading)
+                Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            .padding(.bottom, 18)
+        }
+    }
+}
+
 @MainActor
-final class PhoneLink: NSObject, ObservableObject, WCSessionDelegate {
+private final class PhoneLink: NSObject, ObservableObject, WCSessionDelegate {
+    @Published var pages = [WatchPage]()
+    @Published var selection = ""
+    @Published var connection = ""
+    @Published var activated = false
+    @Published var loading = false
+    @Published var waiting = Set<String>()
+    @Published var replies = [String: String]()
     @Published var label = "Waiting for iPhone"
     @Published var alerts = [String]()
-    @Published var ready = false
     @Published var authorized = false
-    @Published var waiting = false
-    @Published var brief = ""
     @Published var note = ""
     private var token = ""
-    private var request: Task<Void, Never>?
     private let link = WCSession.default
     private let notifications = UNUserNotificationCenter.current()
     private var updating = false
@@ -96,15 +167,9 @@ final class PhoneLink: NSObject, ObservableObject, WCSessionDelegate {
     private func receive(_ context: [String: Any]) async {
         guard let id = context["token"] as? String, let name = context["label"] as? String,
               let events = context["alerts"] as? [String], let date = context["date"] as? Double else { return }
-        if token != id {
-            token = id
-            request?.cancel()
-            waiting = false
-            brief = ""
-        }
+        token = id
         label = name
         alerts = events
-        ready = link.activationState == .activated && context["available"] as? Bool == true
         let key = "mercury.watch.seen"
         let previous = UserDefaults.standard.stringArray(forKey: key) ?? []
         let ids = context["eventIDs"] as? [String] ?? events.map { id + $0 }
@@ -149,31 +214,54 @@ final class PhoneLink: NSObject, ObservableObject, WCSessionDelegate {
 
     private enum LinkError: Error { case disconnected }
 
-    func ask() {
-        guard ready, !waiting else { return }
-        let selected = token
-        waiting = true
-        brief = ""
-        request = Task {
-            defer { if !Task.isCancelled { waiting = false } }
+    func refresh() async {
+        guard link.activationState == .activated, !loading else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            let result = try await exchange(["action": "sessions"])
+            guard let rows = result["pages"] as? [[String: String]] else { throw LinkError.disconnected }
+            let updated = rows.compactMap { row -> WatchPage? in
+                guard let id = row["id"], let label = row["label"] else { return nil }
+                return WatchPage(id: id, label: label)
+            }
+            let ids = Set(updated.map(\.id))
+            guard ids.count == rows.count else { throw LinkError.disconnected }
+            if !ids.contains(selection) {
+                selection = rows.first { $0["selected"] == "yes" }?["id"] ?? updated.first?.id ?? ""
+            }
+            pages = updated
+            replies = replies.filter { ids.contains($0.key) }
+            connection = (result["offline"] as? Int ?? 0) > 0 ? "Some hosts are offline." : ""
+        } catch {
+            connection = "Open Mercury on your paired iPhone and refresh."
+        }
+    }
+
+    func ask(_ selected: String, question: String? = nil) {
+        guard selection == selected, waiting.insert(selected).inserted else { return }
+        replies[selected] = nil
+        Task {
+            defer { waiting.remove(selected) }
             do {
-                // Never repeat the write. Follow-up reads are tied to its receipt.
-                var message = ["action": "status", "token": selected]
+                // Swipes never retarget a write or its follow-up reads.
+                var message = ["action": question == nil ? "status" : "ask", "token": selected]
+                message["question"] = question
                 let deadline = Date().addingTimeInterval(60)
                 repeat {
                     let response = try await exchange(message)
-                    guard !Task.isCancelled, selected == token else { return }
+                    guard pages.contains(where: { $0.id == selected }) else { return }
                     if let text = response["brief"] as? String ?? response["error"] as? String {
-                        brief = text
+                        replies[selected] = text
                         return
                     }
                     guard let query = response["query"] as? String else { throw LinkError.disconnected }
                     message = ["action": "check", "token": selected, "query": query]
                     try await Task.sleep(nanoseconds: 3_000_000_000)
                 } while Date() < deadline
-                brief = "Still waiting. Check iPhone."
+                replies[selected] = "Still waiting. Check iPhone."
             } catch {
-                if !Task.isCancelled { brief = "Connection lost. Check iPhone before retrying." }
+                replies[selected] = "Connection lost. Check iPhone before retrying."
             }
         }
     }
@@ -181,8 +269,9 @@ final class PhoneLink: NSObject, ObservableObject, WCSessionDelegate {
     nonisolated func session(_ session: WCSession, activationDidCompleteWith state: WCSessionActivationState,
                              error: Error?) {
         Task { @MainActor in
-            if state == .activated { await self.receive(session.receivedApplicationContext) }
-            else { self.note = "Couldn’t reach iPhone." }
+            self.activated = state == .activated
+            if self.activated { await self.receive(session.receivedApplicationContext) }
+            else { self.connection = "Couldn’t reach iPhone." }
         }
     }
 

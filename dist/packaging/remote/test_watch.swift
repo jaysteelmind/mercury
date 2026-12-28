@@ -4,6 +4,20 @@ import Foundation
 enum WatchTests {
     static func main() throws {
         let session = VoiceSession(host: "https://example.org", id: "$2", name: "Sample")
+        let otherHost = VoiceSession(host: "https://other.org", id: "$2", name: "Sample")
+        let sameHost = VoiceSession(host: session.host, id: "$3", name: "Second")
+        var directory = WatchDirectory()
+        let pages = directory.pages(for: [session, sameHost, otherHost, session], selected: otherHost)
+        let ids = pages.compactMap { $0["id"] }
+        precondition(pages.count == 3 && Set(ids).count == 3)
+        precondition(pages.map { $0["label"] } == ["Sample on example", "Second on example", "Sample on other"])
+        precondition(pages[2]["selected"] == "yes" && pages[0]["selected"] == nil)
+        let reordered = directory.pages(for: [otherHost, session], selected: nil)
+        precondition(reordered.compactMap { $0["id"] } == [ids[2], ids[0]])
+        precondition(directory.sessions[ids[1]] == nil && directory.sessions[ids[0]] == session)
+        precondition(directory.sessions[ids[2]] == otherHost && directory.sessions[session.host] == nil)
+        let empty = directory.pages(for: [], selected: nil)
+        precondition(empty.isEmpty && directory.sessions.isEmpty)
         func snapshot(_ rows: [[String: String]] = [], cutoff: String = "", lead: String = "claude-code",
                       ready: Bool = true) throws -> VoiceSnapshot {
             var first: [String: Any] = ["id": "%1", "role": "claude-code", "status": "Running", "messages": rows]
@@ -61,6 +75,20 @@ enum WatchTests {
         let noAssignment = try snapshot([question], lead: "")
         precondition(noAssignment.watchEvents.isEmpty)
         let query = try WatchQuery(session: session, snapshot: snapshot([old]))
+        let spoken = try WatchQuery(session: otherHost, snapshot: snapshot(), question: "What changed?")
+        precondition(spoken.prompt.hasSuffix("What changed?") && spoken.session == otherHost)
+        let full = String(repeating: "word ", count: 16) + "end"
+        let spokenRows = [["direction": "prompt", "text": spoken.prompt], ["direction": "reply", "text": full]]
+        let answer = try spoken.response(snapshot(spokenRows))
+        let unrelated = try query.response(snapshot(spokenRows))
+        precondition(answer == full && unrelated == nil)
+        let limit = try WatchQuery(session: session, snapshot: snapshot(), question: String(repeating: "a", count: 400))
+        precondition(limit.prompt.unicodeScalars.count <= 500)
+        for invalid in ["", " ", " /model", "/model", "!run", "$run", "a\nb", String(repeating: "a", count: 401)] {
+            precondition((try? WatchQuery(session: session, snapshot: snapshot(), question: invalid)) == nil)
+        }
+        precondition((try? WatchQuery(session: session, snapshot: snapshot([chooser]), question: "Hello?")) == nil)
+        precondition((try? WatchQuery(session: session, snapshot: snapshot(cutoff: "rate"), question: "Hello?")) == nil)
         let sent = ["direction": "prompt", "text": query.prompt]
         let long = ["direction": "reply", "text": "a b c d e f g h i j k l"]
         let missing = try query.response(snapshot([old, long]))

@@ -1,7 +1,28 @@
 import Foundation
 
-// Only the phone resolves hosts, reads transcripts and prepares input. A watch
-// can request one fixed status question, never supply a prompt or pane ID.
+// The phone resolves all hosts and panes. The Watch only sees opaque IDs and labels.
+// For dozens of sessions, rebuild both indexes in O(n) time and space. A page
+// stays bound to the same host and launch across reordering, never to a slot.
+struct WatchDirectory {
+    private(set) var sessions = [String: VoiceSession]()
+
+    mutating func pages(for items: [VoiceSession], selected: VoiceSession?) -> [[String: String]] {
+        var previous = Dictionary(uniqueKeysWithValues: sessions.map { ($0.value, $0.key) })
+        sessions.removeAll(keepingCapacity: true)
+        var pages = [[String: String]]()
+        for item in items {
+            let id = previous[item] ?? UUID().uuidString
+            guard sessions[id] == nil else { continue }
+            previous[item] = id
+            sessions[id] = item
+            var page = ["id": id, "label": item.label]
+            if item == selected { page["selected"] = "yes" }
+            pages.append(page)
+        }
+        return pages
+    }
+}
+
 extension VoiceSnapshot {
     var watchLead: Pane? {
         // A preferred tab is a display fallback, not an assignment.
@@ -43,11 +64,21 @@ struct WatchQuery {
     let role: String
     let id = UUID().uuidString
     let started = Date()
+    private let question: String?
     var prompt: String {
-        "Watch \(id.prefix(8)): Reply with current task status only, at most 10 words. No tools or actions."
+        if let question {
+            return "Watch \(id.prefix(8)): Answer in 40 words or fewer. No tools or actions. Question: \(question)"
+        }
+        return "Watch \(id.prefix(8)): Reply with current task status only, at most 10 words. No tools or actions."
     }
 
-    init(session: VoiceSession, snapshot: VoiceSnapshot) throws {
+    init(session: VoiceSession, snapshot: VoiceSnapshot, question: String? = nil) throws {
+        if let question {
+            guard question.unicodeScalars.count <= 400,
+                  case let .message(text) = try VoiceCommand.parse("message " + question).command,
+                  text == question else { throw VoiceFailure("Use one short question, up to 400 characters.") }
+        }
+        self.question = question
         guard let pane = snapshot.watchLead else { throw VoiceFailure("Choose a lead on iPhone.") }
         guard pane.status == "Running", pane.inputOff != true, pane.cutoffReason == nil else {
             throw VoiceFailure("\(pane.name) is paused or unavailable.")
@@ -77,6 +108,11 @@ struct WatchQuery {
               let next = rows.dropFirst(sent + 1).first else { return nil }
         guard next.direction == "reply", next.id != "claude-current-question" else {
             throw VoiceFailure("Another message arrived. Check iPhone.")
+        }
+        if question != nil {
+            let answer = next.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !answer.isEmpty else { return nil }
+            return String(answer.prefix(420)) + (answer.count > 420 ? "…" : "")
         }
         let words = next.text.split(whereSeparator: \.isWhitespace)
         let brief = words.prefix(10).joined(separator: " ")

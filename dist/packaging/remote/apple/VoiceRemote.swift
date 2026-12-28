@@ -128,6 +128,22 @@ enum VoiceRemote {
         }
         try Task.checkCancellation()
         guard selected == plan.session else { throw VoiceFailure("Session changed. Nothing sent.") }
+        return try await send(plan)
+    }
+
+    // Watch pages have their own selection. Only accept a validated question for
+    // the same live lead, never a generic command or a phone selection change.
+    static func submitWatch(_ query: WatchQuery, snapshot: VoiceSnapshot) async throws {
+        try Task.checkCancellation()
+        guard hosts.contains(query.session.host), let pane = snapshot.watchLead,
+              pane.id == query.paneID, pane.role == query.role else {
+            throw VoiceFailure("Session changed. Nothing sent.")
+        }
+        let plan = try VoiceAction(session: query.session, pane: pane, command: .message(query.prompt))
+        _ = try await send(plan)
+    }
+
+    private static func send(_ plan: VoiceAction) async throws -> String {
         let input: [String: String]
         if let message = plan.message, let offer = plan.pane.voiceOffer {
             input = ["voice": offer, "message": message]
