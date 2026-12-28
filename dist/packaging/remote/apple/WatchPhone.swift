@@ -3,6 +3,7 @@ import BackgroundTasks
 import CryptoKit
 import Foundation
 import OSLog
+import UIKit
 import WatchConnectivity
 
 @MainActor
@@ -19,6 +20,17 @@ final class WatchPhone: NSObject, WCSessionDelegate {
     private var localAlerts = [String]()
     private var localIDs = [String]()
     private var sending = false
+
+    private override init() {
+        super.init()
+        // Schedule once per app transition, even with multiple windows or no paired Watch.
+        NotificationCenter.default.addObserver(self, selector: #selector(enteredBackground(_:)),
+            name: UIApplication.didEnterBackgroundNotification, object: nil)
+    }
+
+    @objc private func enteredBackground(_ notification: Notification) {
+        schedule()
+    }
 
     func start() {
         guard WCSession.isSupported(), session == nil else { return }

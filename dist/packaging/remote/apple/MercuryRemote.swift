@@ -102,9 +102,6 @@ final class InterventionNotifications: NSObject, UNUserNotificationCenterDelegat
 
 @main
 struct MercuryRemoteApp: App {
-    #if os(iOS)
-    @Environment(\.scenePhase) private var phase
-    #endif
     @MainActor init() {
         InterventionNotifications.shared.start()
         #if os(iOS)
@@ -196,9 +193,6 @@ struct MercuryRemoteApp: App {
         #else
         WindowGroup("Mercury Remote") {
             WorkspaceView()
-        }
-        .onChange(of: phase) { state in
-            if state == .background { WatchPhone.shared.schedule() }
         }
         .backgroundTask(.appRefresh(WatchPhone.refreshID)) {
             await WatchPhone.shared.refresh()

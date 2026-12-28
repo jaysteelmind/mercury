@@ -21,8 +21,13 @@ final class CarVoiceAudio: NSObject, AVSpeechSynthesizerDelegate {
     private var utterance: AVSpeechUtterance?
 
     static func authorize() async throws -> String {
-        let mic = await withCheckedContinuation { continuation in
-            AVAudioSession.sharedInstance().requestRecordPermission { continuation.resume(returning: $0) }
+        let mic: Bool
+        if #available(iOS 17, *) {
+            mic = await AVAudioApplication.requestRecordPermission()
+        } else {
+            mic = await withCheckedContinuation { continuation in
+                AVAudioSession.sharedInstance().requestRecordPermission { continuation.resume(returning: $0) }
+            }
         }
         guard mic else { throw VoiceFailure("Allow microphone access in iPhone Settings.") }
         let permission = await withCheckedContinuation { continuation in
@@ -74,9 +79,10 @@ final class CarVoiceAudio: NSObject, AVSpeechSynthesizerDelegate {
         callback(result)
     }
 
+    @available(iOS 17, *)
     func listen(_ callback: @escaping (Result<String, Error>) -> Void) throws {
         stop()
-        guard session.recordPermission == .granted, SFSpeechRecognizer.authorizationStatus() == .authorized,
+        guard AVAudioApplication.shared.recordPermission == .granted, SFSpeechRecognizer.authorizationStatus() == .authorized,
               let recognizer, recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
             throw VoiceFailure("Voice unavailable. Check Mercury Remote voice setup when parked.")
         }
