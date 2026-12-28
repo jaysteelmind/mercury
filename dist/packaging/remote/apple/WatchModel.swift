@@ -67,7 +67,7 @@ struct WatchQuery {
     private let question: String?
     var prompt: String {
         if let question {
-            return "Watch \(id.prefix(8)): Answer in 40 words or fewer. No tools or actions. Question: \(question)"
+            return "WATCH \(id.prefix(8)): Be brief. Answer in at most 10 words. No tools or actions. Question: \(question)"
         }
         return "Watch \(id.prefix(8)): Reply with current task status only, at most 10 words. No tools or actions."
     }

@@ -76,7 +76,9 @@ enum WatchTests {
         precondition(noAssignment.watchEvents.isEmpty)
         let query = try WatchQuery(session: session, snapshot: snapshot([old]))
         let spoken = try WatchQuery(session: otherHost, snapshot: snapshot(), question: "What changed?")
-        precondition(spoken.prompt.hasSuffix("What changed?") && spoken.session == otherHost)
+        precondition(spoken.prompt.hasPrefix("WATCH ") && spoken.prompt.contains("at most 10 words"))
+        precondition(spoken.prompt.hasSuffix("Question: What changed?") && spoken.session == otherHost)
+        precondition(query.prompt.contains("current task status only, at most 10 words"))
         let full = String(repeating: "word ", count: 16) + "end"
         let spokenRows = [["direction": "prompt", "text": spoken.prompt], ["direction": "reply", "text": full]]
         let answer = try spoken.response(snapshot(spokenRows))
