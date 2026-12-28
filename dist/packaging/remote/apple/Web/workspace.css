@@ -292,7 +292,14 @@ html[data-theme="light"] .pane[data-role="codex"] {
   margin: 0; min-width: 0; flex: 1; white-space: pre-wrap; overflow-wrap: anywhere;
   font: inherit; font-family: var(--chosen-font, var(--monospace-font));
 }
-.composer { display: flex; gap: 6px; padding: 5px 7px; border-top: 1px solid var(--line); }
+.composer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 7px; border-top: 1px solid var(--line); }
+.attachments { display: flex; flex: 0 0 100%; min-width: 0; gap: 6px; align-items: center; }
+.attachment-list { display: flex; flex: 1; min-width: 0; overflow-x: auto; gap: 5px; }
+.attachment { display: flex; align-items: center; flex: none; max-width: 100%; padding-left: 8px;
+  border-radius: 8px; background: var(--raised); border: 1px solid var(--line); font-size: .85em; }
+.attachment > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.attachment .icon-button { flex: none; }
+@media (pointer: coarse) { .composer .icon-button { min-width: 40px; min-height: 44px; } }
 .composer textarea { flex: 1; min-width: 0; resize: none; }
 .composer textarea, #input-text { font-family: var(--pane-font); font-size: var(--pane-size); }
 .composer .button { align-self: end; }

@@ -2,6 +2,8 @@
 """Local HTTPS reverse-proxy backend for already-running Mercury tmux sessions."""
 
 import argparse
+import base64
+import binascii
 import difflib
 import errno
 import fcntl
@@ -21,7 +23,7 @@ import threading
 import time
 import uuid
 from bisect import bisect_right
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from socketserver import ThreadingMixIn, UnixStreamServer
@@ -73,6 +75,7 @@ KEYS = {
     *(f"C-{letter}" for letter in "abcdefghijklmnopqrstuvwxyz"),
 }
 MAX_FILE = 16 * 1024 * 1024
+MAX_UPLOAD_BODY = 4 * ((MAX_FILE + 2) // 3) + 128 * 1024
 MAX_DOWNLOAD = 64 * 1024 * 1024
 MAX_DIFF = 256 * 1024
 MAX_REVIEW_SOURCE = 1024 * 1024
@@ -231,6 +234,7 @@ class Mercury:
         self.prefix = ["tmux", "-u", "-S", socket] if socket else ["tmux", "-u"]
         self.exports = exports
         self.input_lock = threading.Lock()
+        self.upload_slot = threading.BoundedSemaphore(1)
         self.signal_lock = threading.Lock()
         self.interventions = {}
         self.published_notes = {}  # Same lock, one immutable snapshot per live session.
@@ -1093,7 +1097,74 @@ class Mercury:
                 self.voice_offers[pane["id"]] = (now + 60, token, state)
                 pane["voiceOffer"] = token
 
-    def send(self, session, pane_id, event):
+    def send_attachments(self, session, pane_id, body):
+        """Validate a single bounded message before writing any files.
+
+        Up to 8 files, 16 MiB combined. Linear time and memory in payload bytes.
+        Keep network reads and file writes outside the terminal input lock. A
+        failed send removes only this request's newly created files.
+        """
+        if (not isinstance(body, dict) or set(body) != {"text", "files", "role"}
+                or body["role"] not in AGENTS or not isinstance(body["text"], str)):
+            raise RelayError(400, "Expected a chat message and files")
+        files = body["files"]
+        if not isinstance(files, list) or not 1 <= len(files) <= 8:
+            raise RelayError(400, "Attach between one and eight files")
+        decoded = {}
+        remaining = MAX_FILE
+        for index, item in enumerate(files, 1):
+            if not isinstance(item, dict) or set(item) != {"name", "data"} or not isinstance(item["data"], str):
+                raise RelayError(400, "Invalid attachment")
+            name = item["name"]
+            if (not isinstance(name, str) or not name.strip() or not name.isprintable() or len(name) > 255
+                    or "/" in name or "\\" in name or name in (".", "..")):
+                raise RelayError(400, "Choose a plain filename")
+            try:
+                data = base64.b64decode(item["data"], validate=True)
+            except (ValueError, binascii.Error) as error:
+                raise RelayError(400, "Invalid attachment data") from error
+            if not data:
+                raise RelayError(400, "Empty attachment")
+            if len(data) > remaining:
+                raise RelayError(413, "Attach nonempty files totaling at most 16 MiB")
+            remaining -= len(data)
+            # Only literal filename characters go into the generated chat paths.
+            safe = re.sub(r"[^A-Za-z0-9._-]", "_", name)
+            decoded[f"{index}-{safe[-150:]}"] = data
+        collab = Path(self.environment(session["target"], "MERCURY_COLLAB"))
+        if not collab.is_absolute() or not str(collab).isprintable():
+            raise RelayError(409, "This session has no attachment directory")
+        folder = "upload-" + uuid.uuid4().hex
+        directory = collab / "artifacts" / folder
+        paths = "\n".join(str(directory / name) for name in decoded)
+        prompt = "Read the attached files on this host:\n" + paths
+        if body["text"].strip():
+            prompt += "\n\n" + body["text"]
+        if len(prompt) > 8192:
+            raise RelayError(413, "Shorten the message to leave space for attachment paths")
+        try:
+            with open_asset(collab, [], True) as root:
+                try:
+                    os.mkdir("artifacts", 0o700, dir_fd=root)
+                except FileExistsError:
+                    pass
+            with open_asset(collab, ["artifacts"], True) as parent:
+                with ExitStack() as rollback:
+                    os.mkdir(folder, 0o700, dir_fd=parent)
+                    rollback.callback(os.rmdir, folder, dir_fd=parent)
+                    with open_asset(folder, [], True, parent=parent) as dest, ExitStack() as files_on_error:
+                        for name, data in decoded.items():
+                            fd = os.open(name, os.O_WRONLY | os.O_EXCL | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=dest)
+                            files_on_error.callback(os.unlink, name, dir_fd=dest)
+                            with os.fdopen(fd, "wb") as output:
+                                output.write(data)
+                        self.send(session, pane_id, {"text": prompt, "paste": True, "enter": True}, attachment_role=body["role"])
+                        files_on_error.pop_all()
+                    rollback.pop_all()
+        except OSError as error:
+            raise RelayError(503, "Could not save attachments. Check the host’s disk and permissions.") from error
+
+    def send(self, session, pane_id, event, *, attachment_role=None):
         if not isinstance(event, dict):
             raise RelayError(400, "Expected a terminal input object")
         voice = event.get("voice")
@@ -1124,9 +1195,16 @@ class Mercury:
         elif not (text is None and enter is False and paste is False and isinstance(key, str) and key in KEYS):
             raise RelayError(400, "Unsupported terminal input")
         with self.input_lock:
+            if attachment_role:
+                self.get_session(session["id"])
             pane = next((pane for pane in self.panes(session) if pane["id"] == pane_id and not pane["dead"]), None)
             if pane is None:
                 raise RelayError(404, "Pane is no longer available")
+            if attachment_role:
+                report_wrapped_agents([pane])
+                if (pane["role"] != attachment_role or pane["status"] != "Running" or pane["inputOff"] or pane["mode"]
+                        or pane["command"] not in AGENT_PROCESSES[pane["role"]] | {"node", "bun"}):
+                    raise RelayError(409, "Choose a running agent in Conversation before sending files")
             offer = self.voice_offers.pop(pane_id, None)
             if voice and (not offer or offer[1] != voice or offer[0] <= time.monotonic()
                           or offer[2] != self.voice_state(session, pane)):
@@ -1288,11 +1366,11 @@ def components(path):
 
 
 @contextmanager
-def open_asset(root, parts, directory):
+def open_asset(root, parts, directory, *, parent=None):
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     descriptor = None
     try:
-        descriptor = os.open(root, flags | os.O_DIRECTORY)
+        descriptor = os.open(root, flags | os.O_DIRECTORY, dir_fd=parent)
         for index, part in enumerate(parts):
             want_dir = directory or index < len(parts) - 1
             child = os.open(part, flags | (os.O_DIRECTORY if want_dir else 0), dir_fd=descriptor)
@@ -1799,9 +1877,9 @@ class Handler(BaseHTTPRequestHandler):
             if not hmac.compare_digest(provided, expected):
                 raise RelayError(401, "Check the host access token")
 
-    def read_input(self):
+    def read_input(self, limit=65536):
         size = int(self.headers.get("Content-Length", "0"))
-        if not 0 < size <= 65536:
+        if not 0 < size <= limit:
             raise RelayError(400, "Invalid input size")
         return json.loads(self.rfile.read(size))
 
@@ -1823,7 +1901,7 @@ class Handler(BaseHTTPRequestHandler):
             if route not in {("GET", "/v1/snapshot"), ("POST", "/v1/input"), ("POST", "/v1/cutoff"),
                              ("GET", "/v1/assets"), ("GET", "/v1/file"), ("GET", "/v1/changes"),
                              ("POST", "/v1/review"), ("GET", "/v1/dashboard"), ("POST", "/v1/dashboard"),
-                             ("POST", "/v1/sync")}:
+                             ("POST", "/v1/sync"), ("POST", "/v1/attachments")}:
                 raise RelayError(404, "Mercury Remote endpoint is unavailable")
             if method == "POST" and self.server.tailscale_users is not None and (
                 self.headers.get("Origin") is not None or
@@ -1835,6 +1913,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(200, relay.snapshot(
                     session, value("history") == "1", value("pane"), value("reflow")
                 ))
+            elif route == ("POST", "/v1/attachments"):
+                if not relay.upload_slot.acquire(blocking=False):
+                    raise RelayError(429, "Another upload is in progress. Try again shortly.")
+                try:
+                    relay.send_attachments(session, value("pane"), self.read_input(MAX_UPLOAD_BODY))
+                finally:
+                    relay.upload_slot.release()
+                self.send_json(200, {"ok": True})
             elif route == ("POST", "/v1/input"):
                 event = self.read_input()
                 pane_id = value("pane")

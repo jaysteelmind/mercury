@@ -693,7 +693,7 @@ private struct WorkspaceWebView: UIViewRepresentable {
 #endif
 
 private enum RelayRoute: String {
-    case sessions, snapshot, input, assets, file, changes, review, dashboard, sync, cutoff
+    case sessions, snapshot, input, attachments, assets, file, changes, review, dashboard, sync, cutoff
 }
 
 #if os(macOS)
@@ -1025,6 +1025,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         view.navigationDelegate = self
         Self.views.add(view)
         #if os(macOS)
+        view.uiDelegate = self
         workspaceView = view
         #endif
         #if os(iOS) || os(visionOS)
@@ -1511,15 +1512,31 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
     #endif
 }
 
+#if os(macOS)
+extension RemoteBridge: WKUIDelegate {
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo) async -> [URL]? {
+        guard frame.isMainFrame, frame.request.url == entry, let window = webView.window else { return nil }
+        let picker = NSOpenPanel()
+        picker.canChooseDirectories = false
+        picker.allowsMultipleSelection = parameters.allowsMultipleSelection
+        guard await picker.beginSheetModal(for: window) == .OK else { return nil }
+        return picker.urls
+    }
+}
+#endif
+
 enum RelayClient {
     static let hostsKey = "mercury-remote.hosts"
-    private static let network: URLSession = {
+    private static let network = makeSession(timeout: 20)
+    private static let uploads = makeSession(timeout: 120)
+    private static func makeSession(timeout: TimeInterval) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.timeoutIntervalForRequest = 8
-        config.timeoutIntervalForResource = 20
+        config.timeoutIntervalForResource = timeout
         return URLSession(configuration: config, delegate: RefuseRedirects(), delegateQueue: nil)
-    }()
+    }
 
     static func request(_ name: String, _ host: String, _ payload: [String: Any]) async throws -> Data {
         guard let route = RelayRoute(rawValue: name) else {
@@ -1537,19 +1554,23 @@ enum RelayClient {
         guard let endpoint = url.url else { throw RemoteError("Invalid host address.") }
         var request = URLRequest(url: endpoint)
         let input = payload["input"]
-        if route == .input || route == .cutoff || (route == .dashboard && input != nil) {
+        if route == .input || route == .attachments || route == .cutoff || (route == .dashboard && input != nil) {
             guard let input else { throw RemoteError("Invalid Mercury Remote request body.") }
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONSerialization.data(withJSONObject: input)
+            request.httpBody = try JSONSerialization.data(withJSONObject: input, options: .withoutEscapingSlashes)
         } else if route == .review || route == .sync {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        let (data, response) = try await network.data(for: request)
+        let client = route == .attachments ? uploads : network
+        let (data, response) = try await client.data(for: request)
         guard let response = response as? HTTPURLResponse, response.statusCode == 200 else {
             if (response as? HTTPURLResponse)?.statusCode == 401 {
                 throw RemoteError("This host needs to be upgraded to Tailscale sign-in.")
+            }
+            if route == .attachments, (response as? HTTPURLResponse)?.statusCode == 404 {
+                throw RemoteError("Refresh the session and check that this host has the attachments relay update.")
             }
             let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: String]
             throw RemoteError(body?["error"] ?? "The relay did not accept the request. Check Tailscale Serve.")

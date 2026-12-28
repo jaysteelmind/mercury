@@ -10,7 +10,15 @@ Web addresses in conversation and terminal output are clickable and open in the 
 
 Conversation mode shows Claude's replies, your messages and peer handoffs. It hides internal skill instructions and unattributed Claude input. Claude's structured questions and option labels stay in the history when recorded. A question available only from the terminal screen appears temporarily.
 
-You can keep reading or selecting text as replies arrive. **New messages** jumps to the bottom. **Question waiting** takes you directly to the question, even if a peer note arrived later. Mercury checks the latest non-peer turn for a live Claude chooser or a reply containing a question mark at the end of a word, including Markdown emphasis. An answer or a later statement clears the indicator. Examples and rhetorical questions can also trigger it.
+You can keep reading or selecting text as replies arrive. **New messages** jumps to the bottom. **Question waiting** scrolls to the last question in the latest agent reply and briefly highlights its paragraph, even if a peer note arrived later. Mercury checks the latest non-peer turn for a live Claude chooser or a reply containing a question mark at the end of a word, including Markdown emphasis. An answer or a later statement clears the indicator. Examples and rhetorical questions can also trigger it.
+
+### Attach a file to a conversation
+
+Use the paperclip, drag files into the message box, or paste an image or file from the clipboard. The clipboard must provide a file or image, so export other objects to a file first. Plain text pastes into the draft as usual. You can remove individual attachments with the × beside the filename. The app holds your choices locally until you press **Send**, Enter, or the phone keyboard’s send key. Shift–Enter adds a line. Attachments do not transfer between windows.
+
+Each message can carry up to eight nonempty files totaling 16 MiB, with or without a written question. On Send, the updated relay saves them in a new private folder under the selected Mercury project's `artifacts` directory. It sends the agent the paths and your message in one turn. Filenames are numbered and special characters are replaced. The agent needs a reader for the format. No file bytes go into the terminal. A network interruption can leave delivery uncertain, so check the conversation before retrying.
+
+Update the relay on each host for this feature. Existing authorized relay users can upload files and access project artifacts. Uploads remain on the host until you delete them. Only attach content you intend to share with that project and its agents.
 
 Type `/model` and press Enter in Conversation or Terminal. A recognized live menu temporarily takes over just that agent's pane. Use the arrows to move, Enter to confirm or Esc to cancel. Claude also offers **Session only** when supported. The app keeps your draft and returns to your previous view. If a prompt uses unfamiliar instructions, open Terminal to check it directly. The relay rejects chat submissions while it detects a pending Claude question.
 

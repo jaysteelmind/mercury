@@ -5,6 +5,7 @@ if (["ios", "ipad", "vision"].includes(window.mercuryPlatform)) {
 }
 
 const paths = {
+  attach: "M20 11.5 11.4 20a6 6 0 0 1-8.5-8.5l9-9a4 4 0 0 1 5.7 5.7l-9 9a2 2 0 0 1-2.8-2.8L14 6",
   download: "M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4",
   server: "M4 5h16v6H4zM4 13h16v6H4zM7 8h1m-1 8h1m5-8h4m-4 8h4",
   terminal: "M3 5h18v14H3zM7 9l3 3-3 3m6 0h4",
@@ -341,7 +342,7 @@ function selectSession(session) {
 
 function pref(key = selected.key) {
   if (!preferences.has(key)) preferences.set(key, {
-    split: [66, 50, 50], history: new Map(), hidden: new Set(), detached: new Set(), paneState: new Map(),
+    split: [66, 50, 50], history: new Map(), hidden: new Set(), detached: new Set(), paneState: new Map(), uploads: new Map(),
   });
   return preferences.get(key);
 }
@@ -479,6 +480,7 @@ async function detachPane(pane) {
   const session = selected;
   const model = pref();
   const view = paneNodes.get(pane.id);
+  if (view.upload?.files.length) return notice("Send or remove attachments before detaching this pane.");
   model.detached.add(pane.id);
   arrangePanes();
   try {
@@ -774,7 +776,7 @@ function bindPrompt(form, draft, submit, reportError) {
   form.addEventListener("submit", async event => {
     event.preventDefault();
     const text = draft.value;
-    if (pending || !text.trim()) return;
+    if (pending || (!text.trim() && draft.required)) return;
     pending = true;
     try {
       const submitted = await submit(text);
@@ -785,6 +787,105 @@ function bindPrompt(form, draft, submit, reportError) {
     } catch (error) { reportError(error); }
     finally { pending = false; }
   });
+}
+
+// Hold File references locally per host/session/pane. Reading and transfer start
+// only on explicit submission. No attachments in saved state or clipboard polling.
+function setupAttachments(view, session) {
+  const {draft, composer, pane} = view;
+  const uploads = pref(session.key).uploads;
+  if (uploads.get(pane.id)?.role !== pane.role) uploads.set(pane.id, {role: pane.role, files: [], busy: false});
+  const upload = view.upload = uploads.get(pane.id);
+  const picker = create("input");
+  picker.type = "file";
+  picker.multiple = true;
+  picker.hidden = true;
+  const add = button("Attach files", "attach", () => picker.click());
+  const tray = create("div", "attachments");
+  const list = create("div", "attachment-list");
+  const submit = button("Send", null, () => composer.requestSubmit(), "button accent");
+  tray.append(list, submit);
+  composer.prepend(picker, tray, add);
+  let shown;
+  view.renderUploads = (conversation = display.mode === "conversation") => {
+    const attached = upload.files.length > 0;
+    tray.hidden = !attached || !conversation;
+    add.hidden = !conversation;
+    add.disabled = submit.disabled = draft.disabled || upload.busy;
+    draft.required = !attached || !conversation;
+    draft.readOnly = upload.busy;
+    if (shown === upload.files && submit.textContent === (upload.busy ? "Sending…" : "Send")) return;
+    shown = upload.files;
+    submit.textContent = upload.busy ? "Sending…" : "Send";
+    list.replaceChildren(...shown.map(file => {
+      const chip = create("span", "attachment");
+      const name = create("span", "", file.name);
+      name.title = file.name;
+      const remove = button("Remove " + file.name, "close", () => {
+        upload.files = upload.files.filter(item => item !== file);
+        view.renderUploads();
+      });
+      remove.disabled = upload.busy;
+      chip.append(name, remove);
+      return chip;
+    }));
+  };
+  function stage(files) {
+    if (upload.busy || draft.disabled || add.hidden || !files.length) return;
+    const next = upload.files.concat(Array.from(files));
+    if (next.length > 8 || next.reduce((size, file) => size + file.size, 0) > 16 * 1024 * 1024) {
+      return notice("Attach up to 8 files totaling 16 MiB per message.");
+    }
+    if (next.some(file => !file.size)) return notice("Choose nonempty files, not folders.");
+    upload.files = next;
+    view.renderUploads();
+    draft.focus({preventScroll: true});
+  }
+  picker.addEventListener("change", () => {
+    stage(picker.files);
+    picker.value = "";
+  });
+  draft.addEventListener("paste", event => {
+    if (!event.clipboardData?.files.length) return;
+    event.preventDefault();
+    stage(event.clipboardData.files);
+  });
+  composer.addEventListener("dragover", event => {
+    if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+  });
+  composer.addEventListener("drop", event => {
+    if (!event.dataTransfer.files.length) return;
+    event.preventDefault();
+    stage(event.dataTransfer.files);
+  });
+  view.renderUploads();
+}
+
+async function submitAttachments(view, session, text) {
+  const {upload, pane} = view;
+  upload.busy = true;
+  view.renderUploads();
+  try {
+    const files = await Promise.all(upload.files.map(file => new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve({name: file.name, data: reader.result.slice(reader.result.indexOf(",") + 1)});
+      reader.onerror = reader.onabort = () => reject(Error("Unable to read " + file.name + ". Reattach it and retry."));
+      reader.readAsDataURL(file);
+    })));
+    if (selected !== session || !view.composer.isConnected || view.draft.disabled || view.composer.hidden ||
+        display.mode !== "conversation") throw Error("Pane changed. Attachments were not sent.");
+    const result = await send(pane.id, {text, files, role: pane.role}, session);
+    if (!result?.ok) throw Error("Upload not acknowledged. Check the conversation before retrying.");
+    upload.files = [];
+    // A session switch can save this draft while the relay is accepting it.
+    const saved = pref(session.key).paneState.get(pane.id);
+    if (saved?.draft === text) saved.draft = "";
+    const current = paneNodes.get(pane.id);
+    if (current !== view && current?.upload === upload && current.draft.value === text) current.draft.value = "";
+  } finally {
+    upload.busy = false;
+    view.renderUploads();
+  }
 }
 
 async function stopPane(pane, role, session) {
@@ -1139,8 +1240,12 @@ function makePane(pane) {
   draft.required = true;
   draft.addEventListener("input", () => syncDetachedState(view));
   bindPrompt(composer, draft, async text => {
-    if (singlePane() && (draft.disabled || activePane !== pane.id || selected !== session)) return false;
-    await send(pane.id, { text, paste: true, enter: true }, session);
+    if (draft.disabled || selected !== session || !composer.isConnected || composer.hidden ||
+        (singlePane() && activePane !== pane.id)) return false;
+    if (view.upload?.files.length) {
+      if (display.mode !== "conversation" || view.upload.busy) return false;
+      await submitAttachments(view, session, text);
+    } else await send(pane.id, { text, paste: true, enter: true }, session);
     if (mobile && draft.value === text && document.activeElement === draft) draft.blur();
   }, notice);
   const stop = button("Stop", null, () => stopPane(pane.id, pane.role, session).catch(notice), "button stop-button");
@@ -1199,7 +1304,8 @@ function makePane(pane) {
     if (dashboard || icon === "agent") panel.append(keys);
   } else {
     if (detachedPanel) {
-      const returnPane = hidden => invoke("redockSelf", { state: { ...paneState(view), hidden } }).catch(notice);
+      const returnPane = hidden => view.upload?.files.length ? notice("Send or remove attachments before redocking.") :
+        invoke("redockSelf", { state: { ...paneState(view), hidden } }).catch(notice);
       header.append(button("Hide " + label, "hide", () => returnPane(true)),
         button("Redock " + label, "dock", () => returnPane(false)),
         button("Display settings", "font", showFontDialog));
@@ -1237,13 +1343,12 @@ function makePane(pane) {
     dashboard: dashboardView, usageButton, frozenNotice, resumeButton, cutoffError,
     conversationNotice, conversationStatus, viewScroll: new Map() };
   if (usageButton) {
+    setupAttachments(view, session);
     view.chooser = makeChooser(view, session, label);
     const jump = button("New messages", null, () => {
       const question = view.question && transcript.children[view.questionIndex];
-      if (question) {
-        const target = [...question.querySelectorAll("p, li, h1, h2, h3")].find(node => questionMark.test(node.textContent)) ?? question;
-        transcript.scrollTop += target.getBoundingClientRect().top - transcript.getBoundingClientRect().top - 8;
-      } else transcript.scrollTop = transcript.scrollHeight;
+      if (question) jumpToQuestion(transcript, question);
+      else transcript.scrollTop = transcript.scrollHeight;
       view.unread = false;
       updateJump(view);
     }, "conversation-jump");
@@ -1341,6 +1446,7 @@ function updatePaneMode(view, anchor) {
     return;
   }
   const conversation = !!view.usageButton && display.mode === "conversation";
+  if (view.upload) view.renderUploads(conversation);
   const previous = view.transcript.hidden ? view.screen : view.transcript;
   const next = conversation ? view.transcript : view.screen;
   if (previous !== next && previous.isConnected) {
@@ -1505,6 +1611,26 @@ function atLatest(transcript) {
 // Match the latest conversational turn, ignoring peer traffic. Recognize a
 // question mark at a word boundary, including trailing Markdown emphasis.
 const questionMark = /[?？][*_~]*(?:\s|$)/u;
+
+// Measure the final question mark itself, even in a long wrapped paragraph.
+// Walk only this reply on a tap. No selection changes or transcript rebuild.
+function jumpToQuestion(transcript, article) {
+  const walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
+  let target = article, line;
+  const marks = new RegExp(questionMark.source, "gu");
+  for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+    if (text.parentElement.closest("header, button, code, pre")) continue;
+    for (const match of text.data.matchAll(marks)) {
+      target = text.parentElement.closest("p, li, h1, h2, h3, h4, h5, h6, td, th, blockquote") ?? article;
+      line = document.createRange();
+      line.setStart(text, match.index);
+      line.setEnd(text, match.index + 1);
+    }
+  }
+  const top = (line ?? target).getBoundingClientRect().top;
+  transcript.scrollTop += top - transcript.getBoundingClientRect().top - Math.round(transcript.clientHeight * 0.28);
+  target.animate([{backgroundColor: "rgba(244, 177, 65, .36)"}, {backgroundColor: "transparent"}], 2200);
+}
 
 function updateJump(view) {
   if (!view.jump) return;
@@ -1983,7 +2109,7 @@ function send(pane, input, session = selected, view) {
   if (view) view.echoes = (view.echoes ?? 0) + 1;
   const request = predecessor.then(() => {
     if (typingBatches.get(key)?.request === request) typingBatches.delete(key);
-    return invoke("input", { host: session.host, session: session.id, pane, input: payload });
+    return invoke(input.files ? "attachments" : "input", { host: session.host, session: session.id, pane, input: payload });
   });
   if (typing) typingBatches.set(key, { view, input: payload, request });
   inputQueues.set(key, request);

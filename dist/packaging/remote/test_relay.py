@@ -228,6 +228,58 @@ class RelayTest(unittest.TestCase):
             self.request("snapshot", session=alpha)
         self.assertEqual(expired.exception.code, 404)
 
+    def test_attachment_delivery(self):
+        session = next(row["id"] for row in self.request("sessions")["sessions"] if row["name"] == "mercury-alpha")
+        artifacts = self.collab / "artifacts"
+        image = {"name": "photo 1.png", "data": "AP8D"}
+        body = {"role": "claude-code", "text": "Review both files", "files": [image, image]}
+
+        def submit(payload, pane=self.first, **options):
+            return self.request("attachments", session=session, pane=pane, input=payload, **options)
+
+        def reject(payload, status=400, **options):
+            with self.assertRaises(HTTPError) as failure:
+                submit(payload, **options)
+            self.assertEqual(failure.exception.code, status)
+            self.assertEqual(list(artifacts.glob("upload-*")), [])
+
+        reject(body, 401, token=False)
+        reject(body, 404, pane=self.second)
+        reject(body, 409)  # Plain cat is not an agent.
+        for bad in [None, [], [image] * 9, [dict(image, data="not base64")], [dict(image, data="")],
+                    [image, dict(image, name="../escape")], [dict(image, name="file\nname")]]:
+            reject(dict(body, files=bad))
+        reject(dict(body, text="a" * 8192), 413)
+        reject(dict(body, text="unsafe\x1b"))
+        reject(dict(body, key="Enter"))
+        artifacts.rename(self.collab / "old")
+        artifacts.symlink_to(self.collab / "old", target_is_directory=True)
+        reject(body, 404)
+        artifacts.unlink()
+        (self.collab / "old").rename(artifacts)
+        agent = self.root / "claude"
+        shutil.copy2(shutil.which("cat"), agent)
+        self.tmux("respawn-pane", "-k", "-t", self.first, str(agent))
+        self.tmux("select-pane", "-t", self.first, "-T", "claude-code")
+        for _ in range(30):
+            if self.tmux("display-message", "-p", "-t", self.first, "#{pane_current_command}") == "claude":
+                break
+            time.sleep(.02)
+        reject(dict(body, role="codex"), 409)
+        self.assertEqual(submit(body), {"ok": True})
+        folder, = artifacts.glob("upload-*")
+        self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
+        screen = self.tmux("capture-pane", "-p", "-J", "-t", self.first)
+        for index in (1, 2):
+            path = folder / f"{index}-photo_1.png"
+            self.assertEqual(path.read_bytes(), b"\x00\xff\x03")
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertIn(str(path), screen)
+        self.assertIn("Review both files", screen)
+        self.assertNotIn(image["data"], screen)
+        self.assertEqual(submit(dict(body, text="")), {"ok": True})
+        self.assertEqual(len(list(artifacts.glob("upload-*"))), 2)
+
     def test_running_agent_under_a_shell_is_available_to_mobile(self):
         session = next(record["id"] for record in self.request("sessions")["sessions"]
                        if record["name"] == "mercury-alpha")

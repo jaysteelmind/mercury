@@ -41,7 +41,7 @@ const { webkit } = require(process.argv[2] || "playwright");
                 pane: {host, session, name: "Example", pane: "%" + location.search.slice(6)}} : {}),
               ...(location.search === "?arc-review" ? {arcPanel: true, review: {host, session, name: "Example"},
                 display: {...display, reviewGlass: true}} : {}),
-              appInfo: {version: "0.3.44", build: "70"},
+              appInfo: {version: "0.3.45", build: "71"},
               immersiveWorkspace: platform === "vision", immersiveAutoLaunch: false};
             case "hosts": return [{address: host}];
             case "keyboardPrompt": case "voiceSelection": return true;
@@ -119,6 +119,9 @@ const { webkit } = require(process.argv[2] || "playwright");
             case "setDisplay": display = {...display, [request.setting]: request.value, revision: display.revision + 1}; return display;
             case "detachPane": detached.set(request.pane, request); return true;
             case "redockPane": window.mercuryPanelReturned(detached.get(request.pane), detached.get(request.pane).state); return true;
+            case "attachments":
+              if (window.rejectUpload) throw Error("Upload refused");
+              return {ok: true};
             case "input":
               if (request.input.scroll) {
                 window.scrollPage = (window.scrollPage ?? 0) + (request.input.scroll === "up" ? 1 : -1);
@@ -178,8 +181,8 @@ const { webkit } = require(process.argv[2] || "playwright");
         await page.locator("#voice-access").click();
         await page.getByText("Speech ready.").waitFor();
       }
-      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.44 (build 70)");
-      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.44");
+      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.45 (build 71)");
+      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.45");
       assert.ok(await page.locator("#help-version-message").isHidden());
       await page.getByRole("button", {name: "Close Help", exact: true}).click();
       const lead = page.locator('[data-pane="%0"]');
@@ -209,6 +212,7 @@ const { webkit } = require(process.argv[2] || "playwright");
       assert.equal(await page.evaluate(() => calls.filter(c => c.action === "openWebLink").length), opensBeforeSelection + 1);
       await page.evaluate(() => getSelection().removeAllRanges());
       await checkQuestionJump(page, lead);
+      await checkAttachments(page, lead);
       assert.match(await lead.locator(".usage-bar").innerText(), /last 6h/);
       await lead.locator(".usage-bar").click();
       assert.match(await page.locator("#usage-details").innerText(), /toolbar/);
@@ -736,6 +740,50 @@ async function checkReadingPosition(page, lead) {
 }
 
 
+async function checkAttachments(page, lead) {
+  const form = lead.locator(".composer");
+  const draft = form.locator("textarea");
+  const uploads = () => page.evaluate(() => calls.filter(c => c.action === "attachments"));
+  const before = await page.evaluate(() => calls.filter(c => c.action === "input").length);
+  const picker = form.locator('input[type="file"]');
+  await picker.setInputFiles({name: "remove me.md", mimeType: "text/markdown", buffer: Buffer.from("discard")});
+  await form.getByRole("button", {name: "Remove remove me.md"}).click();
+  assert.ok(await form.locator(".attachments").isHidden());
+  await draft.evaluate(node => {
+    const data = new DataTransfer();
+    data.items.add(new File([new Uint8Array([0, 255, 3])], "paste.png", {type: "image/png"}));
+    const event = new Event("paste", {cancelable: true, bubbles: true});
+    Object.defineProperty(event, "clipboardData", {value: data});
+    node.dispatchEvent(event);
+    if (!event.defaultPrevented) throw Error("Image paste was not handled");
+  });
+  await picker.setInputFiles({name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from("hello")});
+  await draft.fill("Compare these");
+  assert.equal(await form.locator(".attachment").count(), 2);
+  assert.equal((await uploads()).length, 0);
+  await page.evaluate(() => { window.rejectUpload = true; });
+  const submit = form.getByRole("button", {name: "Send", exact: true});
+  await submit.click();
+  await page.getByText("Upload refused", {exact: true}).waitFor();
+  assert.equal(await draft.inputValue(), "Compare these");
+  assert.equal(await form.locator(".attachment").count(), 2);
+  await page.evaluate(() => { window.rejectUpload = false; });
+  await submit.click();
+  await form.locator(".attachments").waitFor({state: "hidden"});
+  assert.equal(await draft.inputValue(), "");
+  const sent = await uploads();
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].pane, "%0");
+  assert.equal(sent[1].session, "$1:42:launch");
+  assert.deepEqual(sent[1].input, {role: "claude-code", text: "Compare these", files: [
+    {name: "paste.png", data: "AP8D"}, {name: "notes.md", data: "aGVsbG8="}]});
+  await picker.setInputFiles({name: "alone.txt", mimeType: "text/plain", buffer: Buffer.from("alone")});
+  await draft.press("Enter");
+  await form.locator(".attachments").waitFor({state: "hidden"});
+  assert.equal((await uploads()).length, 3);
+  assert.equal(await page.evaluate(() => calls.filter(c => c.action === "input").length), before);
+}
+
 async function checkQuestionJump(page, lead) {
   const chat = lead.locator(".transcript");
   const jump = lead.getByRole("button", {name: "Question waiting"});
@@ -758,7 +806,9 @@ async function checkQuestionJump(page, lead) {
   await jump.waitFor({state: "hidden"});
   const top = await chat.evaluate(node => {
     node.scrollTop = node.scrollHeight - node.clientHeight - 80;
-    added.push({id: "second", direction: "reply", text: "Which test should I run?"},
+    added.push({id: "second", direction: "reply", text: "First question?\n\n" +
+      "Earlier in this paragraph? " + "More text. ".repeat(450) + "**Which test should I run?**\n\n" +
+      "Some extra notes. ".repeat(250) + "\n\n`example?`"},
       {id: "peer", direction: "peer", from: "codex", to: "claude-code", text: "Peer note. ".repeat(300)});
     window.mercuryForeground();
     return node.scrollTop;
@@ -767,7 +817,7 @@ async function checkQuestionJump(page, lead) {
   assert.ok(top > 0 && Math.abs(await chat.evaluate(n => n.scrollTop) - top) < 2);
   await jump.click();
   assert.ok(await chat.evaluate(node => {
-    const target = node.querySelectorAll("article")[4].querySelector("p").getBoundingClientRect();
+    const target = node.querySelectorAll("article")[4].querySelector("p strong").getBoundingClientRect();
     const rect = node.getBoundingClientRect();
     return target.top >= rect.top && target.bottom <= rect.bottom;
   }), "Jump targets the question even after a peer handoff");
