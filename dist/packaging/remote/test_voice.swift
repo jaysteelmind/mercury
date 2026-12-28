@@ -4,6 +4,20 @@ import Foundation
 enum VoiceTests {
     static func main() throws {
         try carPages()
+        var pause = CarSpeechPause(.dictation)
+        precondition(!pause.isQuiet(at: 10))
+        pause.heardWords(at: 11)
+        precondition(!pause.isQuiet(at: 13))
+        pause.sample(rms: 0.05, at: 14)
+        precondition(!pause.isQuiet(at: 16))
+        precondition(pause.isQuiet(at: 17.6))
+        pause.heardWords(at: 18)
+        for i in 0..<300 { pause.sample(rms: 0.012, at: 18 + Double(i) / 50) }
+        precondition(pause.isQuiet(at: 24))
+        precondition(CarSpeechTurn.confirmation.vocabulary(for: nil).isEmpty)
+        precondition(VoiceCommand.wantsRetry("Try again."))
+        precondition(!VoiceCommand.wantsRetry("Don't try again"))
+        precondition(!VoiceCommand.confirmed("Try again"))
         let parse = VoiceCommand.parse
         let request = try parse("Codex message What changed?")
         let punctuated = try parse("Codex, message What changed?")
@@ -11,7 +25,8 @@ enum VoiceTests {
         precondition(request == .init(command: .message("What changed?"), role: "codex"))
         let commands: [(String, VoiceCommand)] = [
             ("status", .status), ("Next Session", .next), ("previous", .previous), ("Pause agent", .pause),
-            ("read last response", .latest), ("option two", .option(2)), ("Options?", .options)
+            ("read last response", .latest), ("option two", .option(2)), ("Options?", .options),
+            ("Claude Code, what's the status?", .status), ("read me the last reply", .latest)
         ]
         for (text, expected) in commands {
             let result = try parse(text)
@@ -34,6 +49,8 @@ enum VoiceTests {
             precondition(VoiceCommand.choices(text).isEmpty)
         }
         let session = VoiceSession(host: "https://example.ts.net:8444", id: "$1", name: "Demo")
+        let terms = CarSpeechTurn.dictation.vocabulary(for: session)
+        precondition(terms.contains("example") && terms.contains("Demo") && terms.contains("Codex"))
         let raw = #"{"taskAgent":"codex","lead":"claude-code","panes":[{"id":"%1","role":"codex","status":"Running","voiceOffer":"test","messages":[{"id":"1","direction":"reply","text":"1. Run tests\n2. Wait"}]},{"id":"%2","role":"claude-code","status":"Frozen"},{"id":"%3","role":"terminal","status":"Shell"}]}"#
         let view = try JSONDecoder().decode(VoiceSnapshot.self, from: Data(raw.utf8))
         let pane = try view.agent(nil)
@@ -75,9 +92,9 @@ enum VoiceTests {
         }
         let view = try decode(sample)
         let page = CarPage(session: a, sessions: [a, b], snapshot: view, signal: nil)
-        precondition(page.lead?.role == "claude-code" && page.agents.map(\.art) == ["Running", "Running"])
+        precondition(page.lead?.role == "claude-code" && page.agents.map(\.art) == ["Running", "Code"])
         precondition(page.title.contains("Demo on one") && page.title.contains("● ○"))
-        precondition(page.tokens == .init(title: "Tokens 74%", art: "Warn"))
+        precondition(page.tokens == .init(title: "Tokens 74%", art: "Warn", percent: 74))
         precondition(page.attention.art == "Question")
         precondition(view.playback(.attention, session: a).hasSuffix("Claude. Ready?"))
         precondition(view.playback(.latest, session: a).hasSuffix("Codex. Finished"))
@@ -98,7 +115,12 @@ enum VoiceTests {
         precondition(frozen.lead == nil && frozen.reviewer == nil && frozen.tokens.art == "Hot")
         precondition(frozen.tokens.title == "Tokens 100%")
         let offline = CarPage(session: a, sessions: [a], snapshot: nil, signal: nil)
-        precondition(offline.lead == nil && offline.attention.title == "Retry")
+        precondition(offline.lead == nil && offline.attention.title == "Offline")
+        precondition(offline.agents.count == 2 && offline.tokens.percent == nil)
+        let action = try VoiceAction(session: a, pane: view.panes[0], command: .pause)
+        precondition(action.newReply(in: view.panes[0]) == nil && action.newReply(in: view.panes[1]) == nil)
+        let updated = try decode(sample.replacingOccurrences(of: "Ready?", with: "Tests passed."))
+        precondition(action.newReply(in: updated.panes[0])?.text == "Tests passed.")
         precondition(VoiceSnapshot.Meters.Reading(value: 3, max: 0, level: nil).percent == nil)
     }
 }

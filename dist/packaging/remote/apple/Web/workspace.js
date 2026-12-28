@@ -2421,6 +2421,17 @@ el("hosts-toggle").onclick = showHosts;
 el("empty-hosts").onclick = showHosts;
 el("assets-toggle").onclick = () => setAssets(!assetsOpen);
 el("voice-setup").hidden = !ios();
+el("online-speech").onchange = async event => {
+  const control = event.currentTarget;
+  control.disabled = true;
+  try {
+    control.checked = await invoke("setOnlineSpeech", { enabled: control.checked });
+    displayError("voice-result", null);
+  } catch (error) {
+    control.checked = !control.checked;
+    displayError("voice-result", error);
+  } finally { control.disabled = false; }
+};
 el("voice-access").onclick = async event => {
   const control = event.currentTarget;
   control.disabled = true;
@@ -3257,6 +3268,7 @@ el("host-form").onsubmit = async event => {
 async function start() {
   try {
     const settings = await invoke("workspaceSettings");
+    el("online-speech").checked = settings.onlineSpeech === true;
     showNotifications(settings.notifications);
     const { version, build } = settings.appInfo ?? {};
     if (version) el("help-app-version").textContent = build ? version + " (build " + build + ")" : version;

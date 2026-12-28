@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="mercury-remote-interface" content="0.3.45">
+  <meta name="mercury-remote-interface" content="0.3.46">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
   <title>Mercury Remote</title>
   <link rel="stylesheet" href="workspace.css">
@@ -178,8 +178,10 @@
     <p id="help-version-message" class="field-hint" hidden></p>
     <section id="voice-setup" hidden>
       <strong>Siri and CarPlay</strong>
-      <p>Choose a session, then say “Siri, check Mercury Remote status” or “Siri, talk to Mercury Remote.” Try “Codex last reply” or “Claude message how are tests going?”</p>
-      <p>For an approved CarPlay build, enable on-device English (US) speech while parked.</p>
+      <p>Choose a session and say “Siri, ask the lead in Mercury Remote” or “Siri, ask the reviewer in Mercury Remote.” For commands such as “status” or “tokens,” say “Siri, talk to Mercury Remote.”</p>
+      <p>Set up English (US) speech while parked. Wait for Listening before speaking. After the readback, say “Confirm,” “Try again,” or “Cancel.”</p>
+      <label><input id="online-speech" type="checkbox"> Allow Apple online speech recognition</label>
+      <p class="field-hint">Apple may process CarPlay Talk audio on its servers. When off, dictation stays on this iPhone. Confirmation always stays on this iPhone.</p>
       <button type="button" class="button" id="voice-access">Set up CarPlay voice</button>
       <p id="voice-result" role="status" hidden></p>
     </section>

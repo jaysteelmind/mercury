@@ -1084,6 +1084,10 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         if action == "voicePermissions" {
             return try await CarVoiceAudio.authorize()
         }
+        if action == "setOnlineSpeech", let enabled = payload["enabled"] as? Bool {
+            CarVoiceAudio.allowOnline = enabled
+            return CarVoiceAudio.allowOnline
+        }
         if action == "voiceSelection" {
             guard let host = payload["host"] as? String, hosts.contains(host),
                   let id = payload["session"] as? String, let name = payload["name"] as? String else {
@@ -1120,6 +1124,9 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
             if let location {
                 settings[controlBar ? "controls" : location.pane.isEmpty ? "review" : "pane"] = location.fields
             }
+            #if os(iOS)
+            settings["onlineSpeech"] = CarVoiceAudio.allowOnline
+            #endif
             settings["notifications"] = InterventionNotifications.shared.enabled
             settings["arcPanel"] = arcPanel
             return settings

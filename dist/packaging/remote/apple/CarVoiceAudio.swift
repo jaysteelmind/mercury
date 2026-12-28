@@ -1,11 +1,17 @@
 #if os(iOS)
 import AVFoundation
+import Accelerate
 import Speech
 
 /// One push-to-talk turn. Only the audio tap runs off the main actor, appending
 /// buffers directly to Apple's recognition request. No recording is saved.
 @MainActor
 final class CarVoiceAudio: NSObject, AVSpeechSynthesizerDelegate {
+    static var allowOnline: Bool {
+        get { UserDefaults.standard.bool(forKey: "mercury-remote.allowAppleSpeechNetwork") }
+        set { UserDefaults.standard.set(newValue, forKey: "mercury-remote.allowAppleSpeechNetwork") }
+    }
+
     private let engine = AVAudioEngine()
     private let synthesizer = AVSpeechSynthesizer()
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
@@ -14,7 +20,7 @@ final class CarVoiceAudio: NSObject, AVSpeechSynthesizerDelegate {
     private var tapInstalled = false
     private var active = false
     private var timer: Timer?
-    private var silence: Timer?
+    private var pause = CarSpeechPause(.dictation)
     private var recognition: ((Result<String, Error>) -> Void)?
     private var listeningTurn: UUID?
     private var finished: (() -> Void)?
@@ -41,6 +47,7 @@ final class CarVoiceAudio: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     private func activate() throws {
+        guard !active else { return }
         #if compiler(>=6.2)
         try session.setCategory(.playAndRecord, mode: .default, options: [.duckOthers, .allowBluetoothHFP])
         #else
@@ -48,25 +55,32 @@ final class CarVoiceAudio: NSObject, AVSpeechSynthesizerDelegate {
         #endif
         try session.setActive(true)
         active = true
+        if let car = session.availableInputs?.first(where: { $0.portType == .carAudio }),
+           !session.currentRoute.inputs.contains(where: { $0.uid == car.uid }) {
+            do { try session.setPreferredInput(car) }
+            catch { NSLog("Mercury using the system microphone route (%ld)", (error as NSError).code) }
+        }
     }
 
-    func stop() {
+    private func stopCapture() {
+        guard tapInstalled else { return }
+        engine.stop()
+        engine.inputNode.removeTap(onBus: 0)
+        tapInstalled = false
+    }
+
+    func stop(keepingSession: Bool = false) {
         recognition = nil
         listeningTurn = nil
         currentRequest = nil
         finished = nil
         utterance = nil
         timer?.invalidate()
-        silence?.invalidate()
-        if tapInstalled {
-            engine.stop()
-            engine.inputNode.removeTap(onBus: 0)
-            tapInstalled = false
-        }
+        stopCapture()
         task?.cancel()
         task = nil
         if synthesizer.isSpeaking { synthesizer.stopSpeaking(at: .immediate) }
-        if active {
+        if active && !keepingSession {
             do { try session.setActive(false, options: .notifyOthersOnDeactivation) }
             catch { NSLog("Mercury could not release the car audio session (%ld)", (error as NSError).code) }
             active = false
@@ -80,10 +94,12 @@ final class CarVoiceAudio: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     @available(iOS 17, *)
-    func listen(_ callback: @escaping (Result<String, Error>) -> Void) throws {
-        stop()
+    func listen(_ purpose: CarSpeechTurn, session target: VoiceSession?,
+                _ callback: @escaping (Result<String, Error>) -> Void) throws {
+        stop(keepingSession: true)
         guard AVAudioApplication.shared.recordPermission == .granted, SFSpeechRecognizer.authorizationStatus() == .authorized,
               let recognizer, recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
+            stop()
             throw VoiceFailure("Voice unavailable. Check Mercury Remote voice setup when parked.")
         }
         try activate()
@@ -94,14 +110,28 @@ final class CarVoiceAudio: NSObject, AVSpeechSynthesizerDelegate {
             throw VoiceFailure("Car microphone unavailable.")
         }
         let request = SFSpeechAudioBufferRecognitionRequest()
-        request.requiresOnDeviceRecognition = true
+        request.requiresOnDeviceRecognition = purpose == .confirmation || !Self.allowOnline
         request.shouldReportPartialResults = true
-        node.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in request.append(buffer) }
+        // Online recognition must not add host or session names to the audio request.
+        request.contextualStrings = purpose.vocabulary(for: request.requiresOnDeviceRecognition ? target : nil)
+        request.taskHint = purpose == .dictation ? .dictation : .unspecified
+        let turn = UUID()
+        listeningTurn = turn
+        pause = CarSpeechPause(purpose)
+        node.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+            request.append(buffer)
+            guard buffer.frameLength > 0, let samples = buffer.floatChannelData?.pointee else { return }
+            var rms: Float = 0
+            vDSP_rmsqv(samples, vDSP_Stride(buffer.stride), &rms, vDSP_Length(buffer.frameLength))
+            let level = rms
+            Task { @MainActor [weak self] in
+                guard let self, self.listeningTurn == turn else { return }
+                self.pause.sample(rms: level, at: ProcessInfo.processInfo.systemUptime)
+            }
+        }
         tapInstalled = true
         do { try engine.start() } catch { stop(); throw error }
         recognition = callback
-        let turn = UUID()
-        listeningTurn = turn
         currentRequest = request
         task = recognizer.recognitionTask(with: request) { [weak self] result, error in
             Task { @MainActor in
@@ -110,24 +140,22 @@ final class CarVoiceAudio: NSObject, AVSpeechSynthesizerDelegate {
                     self.finishRecognition(.success(result.bestTranscription.formattedString))
                 } else if error != nil {
                     self.finishRecognition(.failure(VoiceFailure("Didn’t catch that. Please try again.")))
-                } else if result != nil {
-                    self.silence?.invalidate()
-                    self.silence = Timer.scheduledTimer(withTimeInterval: 1.6, repeats: false) { [weak self] _ in
-                        Task { @MainActor in
-                            guard let self, self.listeningTurn == turn, self.tapInstalled else { return }
-                            self.engine.stop()
-                            self.engine.inputNode.removeTap(onBus: 0)
-                            self.tapInstalled = false
-                            self.currentRequest?.endAudio()
-                        }
-                    }
+                } else if let result, !result.bestTranscription.formattedString.isEmpty {
+                    self.pause.heardWords(at: ProcessInfo.processInfo.systemUptime)
                 }
             }
         }
-        timer = Timer.scheduledTimer(withTimeInterval: 18, repeats: false) { [weak self] _ in
+        let deadline = ProcessInfo.processInfo.systemUptime + (purpose == .confirmation ? 15 : 45)
+        timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard self?.listeningTurn == turn else { return }
-                self?.finishRecognition(.failure(VoiceFailure("Listening timed out. Nothing sent.")))
+                guard let self, self.listeningTurn == turn else { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                if now >= deadline {
+                    self.finishRecognition(.failure(VoiceFailure("Listening timed out. Nothing sent.")))
+                } else if self.tapInstalled && self.pause.isQuiet(at: now) {
+                    self.stopCapture()
+                    self.currentRequest?.endAudio()
+                }
             }
         }
     }
@@ -169,8 +197,10 @@ final class CarVoiceAudio: NSObject, AVSpeechSynthesizerDelegate {
         Task { @MainActor [weak self] in
             guard let self, self.utterance === phrase else { return }
             let completion = self.finished
-            self.stop()
+            // Keep the car route warm when a spoken prompt leads directly to recording.
+            self.stop(keepingSession: true)
             completion?()
+            if self.listeningTurn == nil && self.utterance == nil { self.stop() }
         }
     }
 }

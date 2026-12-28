@@ -109,25 +109,39 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate {
         }
     }
 
-    private func button(_ labels: [String], _ art: String, action: (() -> Void)?) -> CPGridButton {
+    // CarPlay owns the grid geometry. Use the full image allowance for each
+    // control and render a needle from the relay's actual percentage.
+    private func button(_ labels: [String], _ art: String, percent: Int? = nil, action: (() -> Void)?) -> CPGridButton {
         let image = UIImage(named: "Drive" + art) ?? UIImage(systemName: "circle") ?? UIImage()
         let size = CPGridTemplate.maximumGridButtonImageSize
         let limit = min(size.width, size.height)
-        let side = limit > 0 ? min(limit, image.size.width) : image.size.width
-        let square = CGSize(width: side, height: side)
-        let icon = UIGraphicsImageRenderer(size: square).image { _ in
-            var box = CGRect(origin: .zero, size: square)
+        let side = limit > 0 ? limit : 64
+        let icon = UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { context in
+            let cg = context.cgContext
+            cg.scaleBy(x: side / 96, y: side / 96)
+            var box = CGRect(x: 0, y: 0, width: 96, height: 96)
             if art == "Mercury" {
-                // Align the app mark with the 66-point control faces on the 96-point SVG canvas.
-                let inset = side * 15 / 96
-                box = box.insetBy(dx: inset, dy: inset)
-                UIBezierPath(roundedRect: box, cornerRadius: side * 11 / 96).addClip()
+                box = box.insetBy(dx: 4, dy: 4)
+                UIBezierPath(roundedRect: box, cornerRadius: 21).addClip()
             }
             image.draw(in: box)
+            if let percent {
+                let angle = (150 + 2.4 * CGFloat(percent)) * .pi / 180
+                cg.translateBy(x: 48, y: 49)
+                cg.rotate(by: angle)
+                cg.setFillColor(UIColor.white.cgColor)
+                cg.move(to: CGPoint(x: 0, y: -3))
+                cg.addLine(to: CGPoint(x: 36, y: 0))
+                cg.addLine(to: CGPoint(x: 0, y: 3))
+                cg.fillPath()
+            }
+        }.withRenderingMode(.alwaysOriginal)
+        guard let action else {
+            let indicator = CPGridButton(titleVariants: labels, image: icon, handler: nil)
+            indicator.isEnabled = false
+            return indicator
         }
-        let button = CPGridButton(titleVariants: labels, image: icon.withRenderingMode(.alwaysOriginal)) { _ in action?() }
-        button.isEnabled = action != nil
-        return button
+        return CPGridButton(titleVariants: labels, image: icon) { _ in action() }
     }
 
     private func display(_ title: String, _ buttons: [CPGridButton]) {
@@ -139,30 +153,31 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate {
         }
         let root = CPGridTemplate(title: title, gridButtons: buttons)
         grid = root
-        let previous = CPBarButton(image: UIImage(systemName: "chevron.left") ?? UIImage()) { [weak self] _ in self?.move(false) }
-        let next = CPBarButton(image: UIImage(systemName: "chevron.right") ?? UIImage()) { [weak self] _ in self?.move(true) }
-        let voice = CPBarButton(image: UIImage(systemName: "waveform") ?? UIImage()) { [weak self] _ in self?.start(nil) }
-        root.leadingNavigationBarButtons = [previous, voice]
-        root.trailingNavigationBarButtons = [next]
+        root.leadingNavigationBarButtons = [CPBarButton(image: UIImage(systemName: "chevron.left") ?? UIImage()) {
+            [weak self] _ in self?.move(false)
+        }]
+        root.trailingNavigationBarButtons = [CPBarButton(image: UIImage(systemName: "chevron.right") ?? UIImage()) {
+            [weak self] _ in self?.move(true)
+        }]
         controller.setRootTemplate(root, animated: false) { [weak self] ok, _ in
             if !ok { self?.grid = nil; NSLog("Mercury could not display the session grid") }
         }
     }
 
     private func move(_ forward: Bool) {
-        guard let current = VoiceRemote.selected,
+        guard sessions.count > 1, let current = VoiceRemote.selected,
               let target = CarPage.neighbor(of: current, in: sessions, forward: forward) else { return }
         choose(target)
     }
 
     private func showUnavailable(_ title: String) {
         display(title, [button(["Sessions"], "Mercury") { [weak self] in self?.showSessions() },
-                        button(["Refresh"], "Idle") { [weak self] in self?.refresh() }])
+                        button(["Refresh"], "Refresh") { [weak self] in self?.refresh() }])
     }
 
     private func talk(_ label: String, art: String, to target: CarRecipient?) -> CPGridButton {
         guard let target else { return button([label], art, action: nil) }
-        return button([label, "Talk · " + MercurySignal.name(target.role)], art) { [weak self] in
+        return button(["Talk to " + MercurySignal.name(target.role), label], art) { [weak self] in
             self?.start(nil, target: target)
         }
     }
@@ -178,13 +193,9 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate {
             button(["Read last reply", "Read reply"], "Read") { [weak self] in self?.start(.latest) },
             button([listTitle, "Sessions"], "Mercury") { [weak self] in self?.showSessions() }
         ]
-        for agent in page.agents {
-            buttons.append(button([agent.title], agent.art) { [weak self] in self?.start(.status) })
+        for tile in page.agents + [page.tokens, page.attention] {
+            buttons.append(button([tile.title], tile.art, percent: tile.percent, action: nil))
         }
-        buttons.append(button([page.tokens.title], page.tokens.art) { [weak self] in self?.start(.tokens) })
-        buttons.append(button([page.attention.title], page.attention.art) { [weak self] in
-            if page.attention.art == "Idle" { self?.loadPage() } else { self?.start(.attention) }
-        })
         display(page.title, buttons)
     }
 
@@ -218,7 +229,7 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate {
         spokenSession = VoiceRemote.selected
         recipient = target
         playback = command
-        let states = ["Listening", "Checking", "Speaking", "Confirm"].map {
+        let states = ["Checking", "Listening", "Speaking", "Confirm", "Sent · Waiting…"].map {
             CPVoiceControlState(identifier: $0, titleVariants: [$0], image: nil, repeats: false)
         }
         let voice = CPVoiceControlTemplate(voiceControlStates: states)
@@ -261,19 +272,24 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate {
 
     private func listen(confirming plan: VoiceAction? = nil) {
         guard let template else { return }
-        template.activateVoiceControlState(withIdentifier: plan == nil ? "Listening" : "Confirm")
+        let purpose: CarSpeechTurn = plan == nil ? .dictation : .confirmation
         do {
-            try audio.listen { [weak self] result in
+            try audio.listen(purpose, session: spokenSession) { [weak self] result in
                 guard let self else { return }
                 switch result {
                 case let .failure(error): self.speak(error.localizedDescription)
                 case let .success(words):
                     if let plan {
+                        if VoiceCommand.wantsRetry(words) {
+                            self.speak("Say your message again.") { [weak self] in self?.listen() }
+                            return
+                        }
                         guard VoiceCommand.confirmed(words) else { self.speak("Cancelled."); return }
                         self.submit(plan)
                     } else { self.run(words) }
                 }
             }
+            template.activateVoiceControlState(withIdentifier: plan == nil ? "Listening" : "Confirm")
         } catch { speak(error.localizedDescription) }
     }
 
@@ -290,13 +306,13 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate {
                 } else if let command = self?.playback {
                     response = try await VoiceRemote.play(command, session: session)
                 } else {
-                    response = try await VoiceRemote.prepare(VoiceCommand.parse(words))
+                    throw VoiceFailure("Choose a recipient first.")
                 }
                 guard !Task.isCancelled else { return }
                 switch response {
                 case let .speak(text): self?.speak(text)
                 case let .confirm(plan):
-                    self?.speak(plan.confirmation + " Say confirm or cancel.") { [weak self] in
+                    self?.speak(plan.confirmation + " Say confirm, try again, or cancel.") { [weak self] in
                         self?.listen(confirming: plan)
                     }
                 }
@@ -312,30 +328,38 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate {
                 let result = try await VoiceRemote.submit(plan, target: target)
                 guard !Task.isCancelled else { return }
                 if plan.message == nil { self?.speak(result); return }
-                self?.speak(result) { [weak self] in self?.awaitReply(plan) }
+                self?.awaitReply(plan)
             } catch { if !Task.isCancelled { self?.speak(error.localizedDescription) } }
         }
     }
 
     // This only reads snapshots. Never retry a message after an ambiguous connection loss.
     private func awaitReply(_ plan: VoiceAction) {
-        template?.activateVoiceControlState(withIdentifier: "Checking")
+        guard let template else { return }
+        template.activateVoiceControlState(withIdentifier: "Sent · Waiting…")
         turn = Task { [weak self] in
             do {
-                let deadline = ContinuousClock.now + .seconds(30)
-                while ContinuousClock.now < deadline {
-                    try await Task.sleep(for: .seconds(3))
+                let slowAfter = ContinuousClock.now + .seconds(30)
+                while !Task.isCancelled {
+                    try await Task.sleep(for: .seconds(ContinuousClock.now < slowAfter ? 3 : 8))
+                    guard self?.template === template, VoiceRemote.selected == plan.session else {
+                        self?.close()
+                        return
+                    }
                     let view = try await VoiceRemote.snapshot(plan.session)
                     try Task.checkCancellation()
                     guard VoiceRemote.selected == plan.session,
                           let pane = view.panes.first(where: { $0.id == plan.pane.id && $0.role == plan.pane.role })
                     else { self?.close(); return }
-                    if let reply = pane.reply, reply != plan.pane.reply {
+                    if let reply = plan.newReply(in: pane) {
                         self?.speak(reply.spoken)
                         return
                     }
+                    if pane.status != "Running" || pane.inputOff == true {
+                        self?.speak(pane.summary)
+                        return
+                    }
                 }
-                self?.speak("No new reply yet. Ask for the last reply later.")
             } catch { if !Task.isCancelled { self?.speak("Unable to check the reply.") } }
         }
     }

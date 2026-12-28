@@ -78,10 +78,10 @@ enum VoiceRemote {
             let list = await inventory()
             try Task.checkCancellation()
             guard !list.sessions.isEmpty else { throw VoiceFailure("No sessions reachable. Check Tailscale.") }
-            let delta = request.command == .next ? 1 : -1
             let count = list.sessions.count
-            let index = selected.flatMap { list.sessions.firstIndex(of: $0) }.map { ($0 + count + delta) % count } ?? 0
-            let next = list.sessions[index]
+            let next = selected.flatMap { CarPage.neighbor(of: $0, in: list.sessions, forward: request.command == .next) }
+                ?? list.sessions[0]
+            let index = list.sessions.firstIndex(of: next) ?? 0
             select(next)
             let warning = list.unavailable > 0 ? " Some hosts are offline." : ""
             return .speak("Session \(index + 1) of \(count). \(next.label)." + warning)
@@ -98,8 +98,10 @@ enum VoiceRemote {
             throw VoiceFailure("Agent assignment changed. Nothing sent.")
         }
         if request.command == .status && request.role == nil {
-            return .speak("\(session.label). \(view.summary)")
+            return .speak(view.playback(.status, session: session))
         }
+        if request.command == .tokens { return .speak(view.playback(.tokens, session: session)) }
+        if request.command == .attention { return .speak(view.playback(.attention, session: session)) }
         let pane = try view.agent(request.role)
         let intro = "\(pane.name) in \(session.label). "
         switch request.command {
@@ -219,6 +221,44 @@ struct MercuryTalkIntent: AppIntent {
     }
 }
 
+enum MercuryVoiceRole: String, AppEnum {
+    case lead, reviewer
+    static var typeDisplayRepresentation: TypeDisplayRepresentation = "Mercury role"
+    static var caseDisplayRepresentations: [MercuryVoiceRole: DisplayRepresentation] = [
+        .lead: "lead", .reviewer: "reviewer"
+    ]
+}
+
+// Let Siri collect a free-form message without requiring a command prefix.
+// Bind the confirmed action to the original session, role and pane.
+struct MercuryAskIntent: AppIntent {
+    static var title: LocalizedStringResource = "Ask a Mercury agent"
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresAuthentication }
+
+    @Parameter(title: "Role") var role: MercuryVoiceRole
+    @Parameter(title: "Message", requestValueDialog: "What would you like to ask?") var message: String
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        guard let session = await VoiceRemote.selected else { throw VoiceFailure("Select a Mercury session first.") }
+        let view = try await VoiceRemote.snapshot(session, preparing: true)
+        guard await VoiceRemote.selected == session,
+              let target = view.recipient(role == .lead ? .lead : .reviewer),
+              let pane = view.panes.first(where: { $0.id == target.paneID && $0.role == target.role }) else {
+            throw VoiceFailure("Agent unavailable or session changed. Nothing sent.")
+        }
+        let plan = try VoiceAction(session: session, pane: pane, command: target.request(message).command)
+        if #available(iOS 18, *) {
+            try await requestConfirmation(dialog: "\(plan.confirmation)")
+        } else {
+            guard try await $message.requestConfirmation(for: message, dialog: "\(plan.confirmation)") else {
+                return .result(dialog: "Cancelled. Nothing sent.")
+            }
+        }
+        let result = try await VoiceRemote.submit(plan, target: target)
+        return .result(dialog: "\(result)")
+    }
+}
+
 struct MercuryShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: MercuryStatusIntent(), phrases: ["Check \(.applicationName) status"],
@@ -229,6 +269,8 @@ struct MercuryShortcuts: AppShortcutsProvider {
                     shortTitle: "Last reply", systemImageName: "text.bubble")
         AppShortcut(intent: MercuryTalkIntent(), phrases: ["Talk to \(.applicationName)"],
                     shortTitle: "Talk to Mercury", systemImageName: "mic")
+        AppShortcut(intent: MercuryAskIntent(), phrases: ["Ask the \(\.$role) in \(.applicationName)"],
+                    shortTitle: "Ask an agent", systemImageName: "bubble.left")
     }
 }
 #endif

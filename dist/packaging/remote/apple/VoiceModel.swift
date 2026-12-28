@@ -99,12 +99,65 @@ struct VoiceSnapshot: Decodable {
     }
 }
 
+enum CarSpeechTurn {
+    case dictation, confirmation
+
+    var pause: TimeInterval {
+        switch self {
+        case .dictation: return 3.5
+        case .confirmation: return 1.6
+        }
+    }
+
+    func vocabulary(for session: VoiceSession?) -> [String] {
+        // Don't bias a confirmation toward any answer.
+        guard self != .confirmation else { return [] }
+        var words = ["Mercury Remote", "Claude", "Claude Code", "Codex", "Symi", "Tailscale", "GitHub"]
+        if let session {
+            if !session.name.isEmpty { words.append(String(session.name.prefix(48))) }
+            if let device = URL(string: session.host)?.host?.split(separator: ".").first {
+                words.append(String(device))
+            }
+        }
+        return words
+    }
+}
+
+// Partial results can stall while the driver is still talking. Use microphone
+// energy only to extend a turn, never to infer words or authorize an action.
+struct CarSpeechPause {
+    let turn: CarSpeechTurn
+    private var lastWords: TimeInterval?
+    private var lastVoice: TimeInterval = 0
+    private var background: Float = 0.001
+
+    init(_ turn: CarSpeechTurn) { self.turn = turn }
+
+    mutating func heardWords(at time: TimeInterval) { lastWords = time }
+
+    mutating func sample(rms: Float, at time: TimeInterval) {
+        if rms > max(0.002, background * 2.5) { lastVoice = time }
+        // Track steady road noise more slowly on rising levels than on falling ones.
+        background += (rms - background) * (rms > background ? 0.025 : 0.25)
+    }
+
+    func isQuiet(at time: TimeInterval) -> Bool {
+        guard let lastWords else { return false }
+        return time - max(lastWords, lastVoice) >= turn.pause
+    }
+}
+
 enum VoiceCommand: Equatable {
+    static func wantsRetry(_ words: String) -> Bool {
+        ["try again", "retry", "start over"].contains(
+            words.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " .!")))
+    }
+
     static func confirmed(_ words: String) -> Bool {
         words.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " .!")) == "confirm"
     }
 
-    case status, next, previous, latest, options, pause
+    case status, next, previous, latest, options, pause, tokens, attention
     case message(String), option(Int)
 
     struct Request: Equatable {
@@ -120,7 +173,8 @@ enum VoiceCommand: Equatable {
             throw VoiceFailure("Use one short sentence.")
         }
         var role: String?
-        for (prefix, agent) in [("claude ", "claude-code"), ("codex ", "codex"), ("claude, ", "claude-code"),
+        for (prefix, agent) in [("claude code ", "claude-code"), ("claude code, ", "claude-code"),
+                                ("claude ", "claude-code"), ("codex ", "codex"), ("claude, ", "claude-code"),
                                 ("codex, ", "codex")] where text.lowercased().hasPrefix(prefix) {
             role = agent
             text = String(text.dropFirst(prefix.count))
@@ -129,11 +183,15 @@ enum VoiceCommand: Equatable {
         let words = text.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " .?!"))
         let command: VoiceCommand
         switch words {
-        case "status", "session status": command = .status
+        case "status", "session status", "what's the status", "what’s the status", "what is the status",
+             "check status", "check the status": command = .status
         case "next", "next session": command = .next
         case "previous", "previous session": command = .previous
-        case "last reply", "read last response", "read last reply", "repeat": command = .latest
+        case "last reply", "read last response", "read last reply", "read the last reply",
+             "read me the last reply", "repeat": command = .latest
         case "options", "what are my options", "read options": command = .options
+        case "tokens", "token usage": command = .tokens
+        case "question", "read the question", "alerts": command = .attention
         case "pause", "pause agent", "freeze agent": command = .pause
         default:
             if words.hasPrefix("option ") {
@@ -189,6 +247,16 @@ struct VoiceAction {
     let message: String?
     let confirmation: String
 
+    func newReply(in current: VoiceSnapshot.Pane) -> VoiceSnapshot.Message? {
+        guard current.id == pane.id, current.role == pane.role, let reply = current.reply else { return nil }
+        // Native history can replace an audit row with the same text and a new ID.
+        if let prior = pane.reply {
+            if let before = prior.at, let after = reply.at, after < before { return nil }
+            if reply.text == prior.text && reply.at == prior.at { return nil }
+        }
+        return reply
+    }
+
     init(session: VoiceSession, pane: VoiceSnapshot.Pane, command: VoiceCommand) throws {
         self.session = session
         self.pane = pane
@@ -226,6 +294,7 @@ struct CarPage: Equatable {
     struct Tile: Equatable {
         let title: String
         let art: String
+        var percent: Int? = nil
     }
 
     let session: VoiceSession
@@ -256,21 +325,24 @@ struct CarPage: Equatable {
         let panes = snapshot?.agents ?? []
         let active = snapshot?.taskAgent ?? snapshot?.lead
         let ordered = panes.filter { $0.role == active } + panes.filter { $0.role != active }
-        agents = ordered.prefix(2).map { pane in
+        var gauges = ordered.prefix(2).map { pane in
             let art: String
             switch pane.status {
-            case "Running": art = "Running"
+            case "Running": art = pane.role == "codex" ? "Code" : "Running"
             case "Frozen": art = "Frozen"
             case "Input locked": art = "Alarm"
             default: art = "Idle"
             }
             return Tile(title: "\(pane.name) \(pane.status.lowercased())", art: art)
         }
+        if gauges.isEmpty { gauges.append(Tile(title: "Lead offline", art: "Idle")) }
+        if gauges.count == 1 { gauges.append(Tile(title: "No reviewer", art: "Idle")) }
+        agents = gauges
         let readings = panes.flatMap { [$0.usageMeters?.total, $0.usageMeters?.rate].compactMap { $0 } }
         if let high = readings.compactMap(\.percent).max() {
             let levels = Set(readings.compactMap(\.level))
             tokens = Tile(title: "Tokens \(high)%", art: levels.contains("red") ? "Hot" :
-                          levels.contains("yellow") ? "Warn" : "Tokens")
+                          levels.contains("yellow") ? "Warn" : "Tokens", percent: high)
         } else {
             tokens = Tile(title: "Tokens —", art: "Idle")
         }
@@ -279,7 +351,7 @@ struct CarPage: Equatable {
         } else if panes.contains(where: { $0.question != nil }) {
             attention = Tile(title: "Question", art: "Question")
         } else if snapshot == nil {
-            attention = Tile(title: "Retry", art: "Idle")
+            attention = Tile(title: "Offline", art: "Idle")
         } else {
             attention = Tile(title: "All clear", art: "Clear")
         }
