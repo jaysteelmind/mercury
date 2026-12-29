@@ -41,7 +41,7 @@ const { webkit } = require(process.argv[2] || "playwright");
                 pane: {host, session, name: "Example", pane: "%" + location.search.slice(6)}} : {}),
               ...(location.search === "?arc-review" ? {arcPanel: true, review: {host, session, name: "Example"},
                 display: {...display, reviewGlass: true}} : {}),
-              appInfo: {version: "0.3.51", build: "77"},
+              appInfo: {version: "0.3.52", build: "78"},
               immersiveWorkspace: platform === "vision", immersiveAutoLaunch: false};
             case "hosts": return [{address: host}];
             case "keyboardPrompt": case "voiceSelection": return true;
@@ -181,6 +181,8 @@ const { webkit } = require(process.argv[2] || "playwright");
           c.session === "$1:42:launch" && c.host === "https://example.tailnet.ts.net:8444" &&
           c.name === "Research Notes")));
         const online = page.locator("#online-speech");
+        assert.equal(await page.locator("#voice-setup > strong").first().textContent(), "CarPlay voice");
+        assert.ok(await page.getByText("While parked, set up the Talk buttons", {exact: false}).isVisible());
         assert.equal(await online.isChecked(), false);
         await online.check();
         await page.locator("#voice-result").getByText("Online speech allowed for CarPlay messages and confirmations.").waitFor();
@@ -193,8 +195,8 @@ const { webkit } = require(process.argv[2] || "playwright");
         await page.locator("#voice-access").click();
         await page.getByText("Speech ready.", {exact: true}).waitFor();
       }
-      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.51 (build 77)");
-      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.51");
+      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.52 (build 78)");
+      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.52");
       assert.ok(await page.locator("#help-version-message").isHidden());
       await page.getByRole("button", {name: "Close Help", exact: true}).click();
       const lead = page.locator('[data-pane="%0"]');
@@ -622,6 +624,19 @@ async function checkDraftLayout(page) {
   await resize(18, 100);
   await resize(32, 101);
   assert.ok(await atEnd(), "follow end on font change");
+  const viewport = page.viewportSize();
+  await page.setViewportSize({...viewport, width: viewport.width + 170});
+  // Let WebKit display the wider pane before shrinking it back to the original width.
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await page.keyboard.insertText("More wrapped text ".repeat(10));
+  await page.setViewportSize(viewport);
+  await page.waitForFunction(() => {
+    const t = document.activeElement;
+    return t.scrollTop > 0 && t.scrollHeight - t.clientHeight - t.scrollTop <= 1;
+  });
+  await field.evaluate(t => { t.scrollTop = 0; });
+  await resize(28, 102);
+  assert.equal(await field.evaluate(t => t.scrollTop), 0, "manual scroll preserved");
   await field.evaluate(t => { t.scrollTop = 0; t.setSelectionRange(3, 3); });
   await field.press("Shift+Enter");
   assert.ok((await field.inputValue()).startsWith("One\n\nTwo"));

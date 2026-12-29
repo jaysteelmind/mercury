@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="mercury-remote-interface" content="0.3.51">
+  <meta name="mercury-remote-interface" content="0.3.52">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
   <title>Mercury Remote</title>
   <link rel="stylesheet" href="workspace.css">
@@ -177,17 +177,19 @@
     </dl>
     <p id="help-version-message" class="field-hint" hidden></p>
     <section id="voice-setup" hidden>
+      <strong>CarPlay voice</strong>
+      <p>While parked, set up the Talk buttons here on your iPhone. For online recognition, check the box below, then tap <strong>Set up CarPlay voice</strong>. If you enabled it before build 76, check it again to include spoken confirmations.</p>
+      <label><input id="online-speech" type="checkbox"> Allow Apple online speech recognition</label>
+      <p>Apple may process messages and confirmations on its servers. Leave this off for on-device recognition only. Siri and Watch settings stay unchanged.</p>
+      <button type="button" class="button" id="voice-access">Set up CarPlay voice</button>
+      <p id="voice-result" role="status" hidden></p>
+      <p>The Talk buttons use Apple Speech in English (US). Wait for Listening before speaking. After the readback, say “Confirm,” “Try again,” or “Cancel.”</p>
+      <strong>Siri in the car</strong>
+      <p>Choose a session. Hold the steering-wheel voice button until the Siri tone, then say “Ask the lead in Mercury Remote” or “Ask the reviewer in Mercury Remote.” Wait for Siri to ask for your message. For status or tokens, say “Talk to Mercury Remote.”</p>
       <strong>Apple Watch</strong>
       <p>Talk to lead uses the Watch microphone. This iPhone transcribes English (US) locally. Review the draft on the Watch before sending.</p>
       <button type="button" class="button" id="watch-voice-access">Set up Watch voice</button>
       <p id="watch-voice-result" role="status" hidden></p>
-      <strong>Siri and CarPlay</strong>
-      <p>Choose a session. Hold the steering-wheel voice button for Siri, then say “Ask the lead in Mercury Remote” or “Ask the reviewer in Mercury Remote.” Wait for Siri to ask for your message. For status or tokens, say “Talk to Mercury Remote.”</p>
-      <p>The CarPlay Talk buttons use Apple Speech separately from Siri. Set up English (US) while parked. Wait for Listening before speaking. After the readback, say “Confirm,” “Try again,” or “Cancel.”</p>
-      <label><input id="online-speech" type="checkbox"> Allow Apple online speech recognition</label>
-      <p class="field-hint">When enabled, Apple may process CarPlay messages and confirmations on its servers. When off, both require on-device dictation. This setting does not affect Siri or Watch voice.</p>
-      <button type="button" class="button" id="voice-access">Set up CarPlay voice</button>
-      <p id="voice-result" role="status" hidden></p>
     </section>
     <p><strong>App version</strong> identifies the app installed on this device. To update from Xcode, select this device as the destination and choose <strong>Run (⌘R)</strong>. Build (⌘B) only compiles; it does not install the update.</p>
     <p><strong>ALARM</strong> needs urgent intervention. <strong>ALERT</strong> needs your attention. Tap the banner to open the agent. The agent clears it after resolution. Enable standard notifications in <strong>Sessions</strong> on each device. Delivery depends on connectivity and app activity.</p>

@@ -1381,11 +1381,17 @@ function makePane(pane) {
     transcript.after(dock);
     view.jump = jump;
     transcript.addEventListener("scroll", () => updateJump(view));
-    let followDraft = true;
-    draft.addEventListener("scroll", () => { followDraft = atLatest(draft); });
+    // WebKit can deliver a queued scroll after rewrapping but before resize.
+    // Compare against the previous bottom to distinguish that from scrolling up.
+    let draftBottom = 0;
+    const measureDraft = () => { draftBottom = draft.scrollHeight - draft.clientHeight; };
+    draft.addEventListener("input", measureDraft);
     view.jumpResize = new ResizeObserver(entries => {
-      if (followDraft && draft.value && draft.selectionStart === draft.value.length &&
-          entries.some(entry => entry.target === draft)) draft.scrollTop = draft.scrollHeight;
+      if (entries.some(entry => entry.target === draft) && draft.clientHeight) {
+        const following = draft.scrollTop >= draftBottom - 1 && draft.selectionStart === draft.value.length;
+        measureDraft();
+        if (following) draft.scrollTop = draftBottom;
+      }
       updateJump(view);
     });
     view.jumpResize.observe(transcript);
