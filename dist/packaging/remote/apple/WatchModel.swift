@@ -57,7 +57,15 @@ extension VoiceSnapshot {
     // Only Status may use a snapshot in place of a new turn. Never pass off
     // a previous reply as the answer to a dictated question.
     var watchStatusFallback: String? {
-        guard let pane = watchLead else { return "Choose a lead on iPhone." }
+        guard let pane = watchLead else {
+            let state = summary + "\nNo lead assigned."
+            if let asking = agents.first(where: { $0.question != nil }), let question = asking.question {
+                return state + "\n\(asking.name) asks\n\(question.watchQuestion)"
+            }
+            guard let speaker = latestSpeaker, let reply = speaker.reply,
+                  let brief = WatchQuery.brief(reply.text) else { return state }
+            return state + "\nLast reply · \(speaker.name)\n\(brief)"
+        }
         if let signal = signals?.first(where: { $0.role == pane.role }) {
             return signal.title + "\n" + signal.text
         }

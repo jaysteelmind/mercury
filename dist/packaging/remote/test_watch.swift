@@ -72,6 +72,12 @@ enum WatchTests {
         }
         precondition((try? WatchQuery(session: session, snapshot: snapshot(ready: false))) == nil)
         precondition((try? WatchQuery(session: session, snapshot: snapshot(lead: ""))) == nil)
+        let unassigned = try snapshot([old], lead: "")
+        precondition(unassigned.watchStatusFallback ==
+            "Claude running. Codex running.\nNo lead assigned.\nLast reply · Claude\nPrevious answer")
+        let unassignedQuestion = try snapshot([question], lead: "")
+        precondition(unassignedQuestion.watchStatusFallback?.hasSuffix("Claude asks\nContinue?") == true)
+        precondition((try? WatchQuery(session: session, snapshot: unassigned, question: "Hello?")) == nil)
         let peer = ["direction": "peer", "text": "Agent handoff"]
         let review = try snapshot([["direction": "reply", "text": "**Should I continue?** I recommend yes."], peer], lead: "codex")
         precondition(review.watchEvents.map(\.text) == ["Claude asks\n**Should I continue?** I recommend yes."])

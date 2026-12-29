@@ -98,7 +98,7 @@ private struct SessionPage: View {
                 }
                 .tint(.mint)
                 .disabled(phone.waiting.contains(page.id))
-                Text("Asks the lead for 10 words").font(.caption2).foregroundStyle(.secondary)
+                Text("Asks the lead when ready, otherwise shows session status.").font(.caption2).foregroundStyle(.secondary)
                 Button { talking = true } label: {
                     Label(draft.isEmpty ? "Talk to lead" : "Dictate again", systemImage: "mic.fill")
                 }
