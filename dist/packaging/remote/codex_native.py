@@ -74,6 +74,9 @@ def public_messages(path, since=0):
 
 
 def normalized(text):
+    # Codex renders unordered list markers as bullets. Match only a line's
+    # first marker followed by horizontal space, preserving inline hyphens.
+    text = re.sub(r"(?m)^[ \t]*[-+*][ \t]+", "•", text)
     # tmux wraps words, and the TUI removes Markdown emphasis delimiters.
     return re.sub(r'\s+', '', text.translate(str.maketrans('', '', '`*_')))
 

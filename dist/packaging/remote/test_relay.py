@@ -1401,7 +1401,7 @@ class RelayTest(unittest.TestCase):
                 self.assertEqual(caught.exception.status, 503)
 
     def test_codex_shared_server_binding_and_public_replies(self):
-        from codex_native import public_messages, resolve_index
+        from codex_native import normalized, public_messages, resolve_index
         home = self.root / ".codex"
         (home / "sessions").mkdir(parents=True)
         now = time.time()
@@ -1464,6 +1464,23 @@ class RelayTest(unittest.TestCase):
         self.assertIsNone(resolve_index(home, self.root, ""))
         write_rollout("two", "Independent introduction\n" + section + "\nOther conclusion", 9900)
         self.assertIsNone(resolve_index(home, self.root, clipped))
+        # A wrapped Markdown list can break every sampled span of a long reply.
+        introduction = "The workspace is ready for you to choose the next task."
+        items = ["Review the changes from the latest revision.",
+                 "Check the distribution with the local test suite.",
+                 "Compare the two reports and save the findings."]
+        listed = introduction + "\n\n" + "\n".join("- " + item for item in items)
+        rendered = "• " + introduction + "\n" + "\n".join("  • " + item for item in items)
+        rendered = rendered.replace("the latest", "the\n    latest")
+        write_rollout("one", listed, 1200)
+        self.assertEqual(resolve_index(home, self.root, rendered), one)
+        self.assertIsNone(resolve_index(home, self.root, rendered.replace("distribution", "repository")))
+        for marker in "-+*":
+            self.assertEqual(normalized("\t" + marker + " item"), normalized("  • item"))
+        for literal in ["--flag", "-3", "left - right"]:
+            self.assertNotIn("•", normalized(literal))
+        write_rollout("two", listed.replace("- ", "• "), 9900)
+        self.assertIsNone(resolve_index(home, self.root, rendered))
         write_rollout("one", reply, 1200)
         self.assertEqual(resolve_index(home, self.root, screen), one)
         # A database path outside Codex's sessions is not an admissible source.
