@@ -504,6 +504,17 @@ html[data-platform="ios"] .composer textarea::placeholder { font-size: min(16px,
 html[data-platform="ios"] .message-route { flex-wrap: wrap; }
 html[data-platform="ios"] :is(.composer textarea, #input-text) { font-size: max(16px, var(--pane-size)); }
 html[data-platform="ios"] .composer .button { min-height: 44px; }
+/* Keep the focused draft at its normal three-row height when the keyboard
+   opens. Reclaim navigation space first, then padding in short landscape. */
+html[data-platform="ios"]:has(.composer textarea:focus) body {
+  position: absolute; top: var(--phone-top, 0px); height: var(--phone-height, 100%);
+}
+html[data-short-phone]:has(.composer textarea:focus) :is(.topbar, .session-bar, .panel-tabs, .keys) { display: none; }
+html[data-short-phone]:has(.composer textarea:focus) #workspace { display: flex; }
+html[data-short-phone] .composer textarea:focus { line-height: 1.4; padding-block: 8px; }
+html[data-tiny-phone]:has(.composer textarea:focus) :is(.pane-head, .conversation-notice) { display: none; }
+html[data-tiny-phone] .composer textarea:focus { line-height: 1.2; padding-block: 2px; }
+html[data-tiny-phone] .pane:has(.composer textarea:focus) :is(.terminal, .transcript) { padding-block: 0; }
 html[data-platform="ipad"] :is(.topbar .button, .panel-tabs .tab, #tablet-layout button, .composer .button) { min-height: 44px; }
 html[data-platform="ipad"] .composer textarea { min-height: 42px; font-size: max(16px, var(--pane-size)); }
 html[data-platform="ipad"][data-tablet-single] .panel-tabs { display: flex; padding: 4px 8px 0; }

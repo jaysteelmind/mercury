@@ -54,6 +54,21 @@ extension VoiceSnapshot {
         return try? agent(role)
     }
 
+    // Only Status may use a snapshot in place of a new turn. Never pass off
+    // a previous reply as the answer to a dictated question.
+    var watchStatusFallback: String? {
+        guard let pane = watchLead else { return "Choose a lead on iPhone." }
+        if let signal = signals?.first(where: { $0.role == pane.role }) {
+            return signal.title + "\n" + signal.text
+        }
+        if pane.cutoffReason != nil || pane.inputOff == true { return "\(pane.name) paused. Check iPhone." }
+        if pane.status != "Running" { return pane.summary }
+        if let question = pane.question { return "\(pane.name) asks\n\(question.watchQuestion)" }
+        guard pane.voiceOffer == nil else { return nil }
+        guard let reply = pane.reply, let brief = WatchQuery.brief(reply.text) else { return pane.summary }
+        return "\(pane.name) running.\nLast reply · \(brief)"
+    }
+
     // A selected session has two agents and about 100 recent rows per pane.
     // Scan once in O(rows + reply bytes), storing one event per affected pane.
     // Pair IDs and labels here so mixed cutoffs and questions cannot drift apart.
@@ -153,7 +168,11 @@ struct WatchQuery {
             guard !answer.isEmpty else { return nil }
             return String(answer.prefix(420)) + (answer.count > 420 ? "…" : "")
         }
-        let words = next.text.split(whereSeparator: \.isWhitespace)
+        return Self.brief(next.text)
+    }
+
+    static func brief(_ text: String) -> String? {
+        let words = text.split(maxSplits: 10, whereSeparator: \.isWhitespace)
         let brief = words.prefix(10).joined(separator: " ")
         guard !brief.isEmpty else { return nil }
         return String(brief.prefix(90)) + (brief.count > 90 || words.count > 10 ? "…" : "")

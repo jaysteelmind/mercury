@@ -41,7 +41,7 @@ const { webkit } = require(process.argv[2] || "playwright");
                 pane: {host, session, name: "Example", pane: "%" + location.search.slice(6)}} : {}),
               ...(location.search === "?arc-review" ? {arcPanel: true, review: {host, session, name: "Example"},
                 display: {...display, reviewGlass: true}} : {}),
-              appInfo: {version: "0.3.52", build: "78"},
+              appInfo: {version: "0.3.53", build: "79"},
               immersiveWorkspace: platform === "vision", immersiveAutoLaunch: false};
             case "hosts": return [{address: host}];
             case "keyboardPrompt": case "voiceSelection": return true;
@@ -195,8 +195,8 @@ const { webkit } = require(process.argv[2] || "playwright");
         await page.locator("#voice-access").click();
         await page.getByText("Speech ready.", {exact: true}).waitFor();
       }
-      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.52 (build 78)");
-      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.52");
+      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.53 (build 79)");
+      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.53");
       assert.ok(await page.locator("#help-version-message").isHidden());
       await page.getByRole("button", {name: "Close Help", exact: true}).click();
       const lead = page.locator('[data-pane="%0"]');
@@ -271,6 +271,7 @@ const { webkit } = require(process.argv[2] || "playwright");
         await page.waitForFunction(() => calls.some(c => c.pane === "%0" && c.input?.text === "Still editing" && c.input.enter));
         assert.equal(await page.evaluate(() => calls.filter(c => c.input?.text === "Still editing").length), 1);
         assert.equal(await draft.inputValue(), "");
+        await checkPhoneSend(page, draft);
       }
       const chooser = lead.locator(".chooser");
       const showScreen = text => page.evaluate(terminal => {
@@ -583,6 +584,7 @@ const { webkit } = require(process.argv[2] || "playwright");
       await page.goto(workspaceURL);
       await checkDraftLayout(page);
       if (platform === "ios") {
+        await checkPhoneKeyboard(page);
         await page.goto(workspaceURL);
         await checkPhoneLayout(page);
       }
@@ -642,6 +644,61 @@ async function checkDraftLayout(page) {
   assert.ok((await field.inputValue()).startsWith("One\n\nTwo"));
   assert.equal(await field.evaluate(t => t.scrollTop), 0, "editing earlier lines should stay in place");
   assert.equal(await page.evaluate(() => calls.filter(c => c.action === "input").length), 0);
+}
+
+async function checkPhoneSend(page, draft) {
+  for (const [type, cancelable] of [["insertLineBreak", true], ["insertParagraph", false],
+                                    ["insertParagraph", true], ["insertLineBreak", false]]) {
+    const text = "Keyboard " + type + " " + cancelable;
+    await draft.fill(text);
+    await draft.evaluate((t, {type, cancelable}) => {
+      const init = {inputType: type, bubbles: true, cancelable};
+      if (t.dispatchEvent(new InputEvent("beforeinput", init))) {
+        t.setRangeText("\n", t.value.length, t.value.length, "end");
+        t.dispatchEvent(new InputEvent("input", init));
+      }
+    }, {type, cancelable});
+    await page.waitForFunction(() => document.activeElement.tagName !== "TEXTAREA");
+    assert.deepEqual(await page.evaluate(value => calls.filter(c => c.input?.text?.startsWith(value))
+      .map(c => c.input.text), text), [text]);
+  }
+  await draft.fill("Keyboard Enter");
+  await draft.evaluate(t => {
+    const key = new KeyboardEvent("keydown", {key: "Enter", cancelable: true});
+    Object.defineProperty(key, "keyCode", {value: 229});
+    t.dispatchEvent(key);
+  });
+  await page.waitForFunction(() => calls.some(c => c.input?.text === "Keyboard Enter" && c.input.enter));
+  await draft.fill("Unsent");
+  await page.keyboard.insertText("\nPasted");
+  await draft.blur();
+  assert.equal(await draft.inputValue(), "Unsent\nPasted");
+  assert.ok(!await page.evaluate(() => calls.some(c => c.input?.text?.startsWith("Unsent"))));
+  await draft.fill("");
+  await draft.blur();
+}
+
+async function checkPhoneKeyboard(page) {
+  const field = page.locator(".composer textarea:visible").first();
+  const start = page.viewportSize();
+  await field.fill("One\nTwo\nThree");
+  for (const fontSize of [16, 24, 36]) {
+    await page.evaluate(size => window.mercuryDisplayChanged({revision: 200 + size, mode: "conversation",
+      theme: "dark", fontSize: size, font: "DejaVu Serif"}), fontSize);
+    const normal = await field.evaluate(t => t.clientHeight);
+    for (const [width, height] of [[390, 394], [320, 244], [667, 170]]) {
+      await page.setViewportSize({width, height});
+      await page.waitForFunction(h => document.documentElement.style.getPropertyValue("--phone-height") === h + "px", height);
+      const metrics = await field.evaluate(t => ({
+        height: t.clientHeight, scroll: t.scrollHeight, bottom: t.getBoundingClientRect().bottom
+      }));
+      if (height >= 224) assert.equal(metrics.height, normal);
+      assert.ok(metrics.scroll <= metrics.height + 1 && metrics.bottom <= height + 1);
+    }
+    await page.setViewportSize(start);
+    await page.locator(".topbar").waitFor();
+  }
+  await field.blur();
 }
 
 async function checkPhoneLayout(page) {

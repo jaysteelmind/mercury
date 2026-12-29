@@ -1064,6 +1064,22 @@ class Mercury:
                 return {**row, "text": QUESTION_HINT + "\n\n" + row["text"]}
         return self.transcripts.claude_question(self.tmux("capture-pane", "-p", "-J", "-t", pane["id"]))
 
+    def claude_suggestion(self, pane, rows):
+        """Only recognize Claude's dim suggestion between the two input rules."""
+        y = pane["y"]
+        if not 0 < y < len(rows) - 1 or not all(
+                re.fullmatch("─{4,}", rows[i].rstrip()) for i in (y - 1, y + 1)):
+            return False
+        # Claude may draw the cursor as the first suggestion character in reverse
+        # video. The remaining text must all be faint, with no typed prefix.
+        styled = self.tmux("capture-pane", "-p", "-e", "-t", pane["id"]).splitlines()
+        if y >= len(styled):
+            return False
+        match = re.fullmatch(
+            r"(?:\x1b\[39m)?❯\xa0(?:\x1b\[7m([^\x1b])\x1b\[0;2m|\x1b\[2m)([^\x1b]+)\x1b\[0m",
+            styled[y])
+        return match is not None and rows[y] == "❯\xa0" + (match[1] or "") + match[2]
+
     def voice_state(self, session, pane):
         """Require the agent's empty input line at the live cursor. Reject drafts and terminal menus."""
         report_wrapped_agents([pane])
@@ -1079,7 +1095,8 @@ class Mercury:
             return None
         line = rows[y].strip()
         if line != prompt and not (role == "codex" and line == "› Ask Codex to do anything"):
-            return None
+            if role != "claude-code" or not self.claude_suggestion(pane, rows):
+                return None
         if y + 1 < len(rows) and rows[y + 1].strip().strip("─━═-"):
             return None
         if any(marker in screen.lower() for marker in (

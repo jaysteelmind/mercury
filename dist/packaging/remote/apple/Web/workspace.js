@@ -738,17 +738,38 @@ function replaceOutput(container, content) {
   container.scrollTop = following ? container.scrollHeight : scroll;
 }
 
+// The software keyboard can resize either SwiftUI's frame or just WebKit's
+// visual viewport. Use the smaller visible height, never subtract it twice.
+function fitPhoneDraft() {
+  const root = document.documentElement;
+  const viewport = window.visualViewport;
+  const height = Math.min(innerHeight, viewport?.height ?? innerHeight);
+  root.style.setProperty("--phone-height", height + "px");
+  root.style.setProperty("--phone-top", (viewport?.offsetTop ?? 0) + "px");
+  root.toggleAttribute("data-short-phone", height < 480);
+  root.toggleAttribute("data-tiny-phone", height < 224);
+}
+if (ios()) {
+  window.addEventListener("resize", fitPhoneDraft);
+  window.visualViewport?.addEventListener("resize", fitPhoneDraft);
+  window.visualViewport?.addEventListener("scroll", fitPhoneDraft);
+}
+
 let promptSequence = 0;
 function bindPrompt(form, draft, submit, reportError) {
+  let composing = false, pending = false, returnEdit;
+  const requestSend = () => {
+    if (!pending && !composing && !returnEdit && document.activeElement === draft &&
+        !draft.disabled && draft.getClientRects().length) form.requestSubmit();
+  };
   if (ios()) {
-    let composing = false;
     draft.addEventListener("compositionstart", () => { composing = true; });
     draft.addEventListener("compositionend", () => { composing = false; });
     draft.addEventListener("focus", () => {
+      fitPhoneDraft();
       const id = ++promptSequence;
       window.mercuryKeyboardSend = tapped => {
-        if (tapped === id && !composing && document.activeElement === draft &&
-            !draft.disabled && draft.getClientRects().length) form.requestSubmit();
+        if (tapped === id) requestSend();
       };
       invoke("keyboardPrompt", {id}).catch(notice);
     });
@@ -764,24 +785,43 @@ function bindPrompt(form, draft, submit, reportError) {
   let softBreak = false;
   draft.addEventListener("keydown", event => {
     softBreak = event.key === "Enter" && event.shiftKey;
-    if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
+    if (event.key !== "Enter" || event.isComposing || composing || (!ios() && event.keyCode === 229)) return;
     if (softBreak) return;
     event.preventDefault();
-    if (!event.repeat) form.requestSubmit();
+    if (!event.repeat) requestSend();
   });
   draft.addEventListener("keyup", () => { softBreak = false; });
-  draft.addEventListener("blur", () => { softBreak = false; });
-  draft.addEventListener("input", () => {
+  // Some iPhone keyboards commit Return as an edit, without a usable
+  // keydown. Restore the draft only for that exact edit, never for a paste.
+  draft.addEventListener("blur", () => { softBreak = false; returnEdit = null; });
+  draft.addEventListener("input", event => {
+    if (event.isComposing || event.inputType !== returnEdit?.type) returnEdit = null;
     // Native caret reveal can leave the last line inside the bottom padding.
     if (draft.selectionStart === draft.value.length) draft.scrollTop = draft.scrollHeight;
   });
   draft.addEventListener("beforeinput", event => {
-    if (!["insertLineBreak", "insertParagraph"].includes(event.inputType) ||
-        softBreak || event.isComposing || !event.cancelable) return;
+    returnEdit = null;
+    if (softBreak || composing || event.isComposing ||
+        !["insertLineBreak", "insertParagraph"].includes(event.inputType)) return;
+    if (ios() && (!event.cancelable || event.inputType === "insertParagraph")) {
+      const edit = {type: event.inputType, text: draft.value, start: draft.selectionStart, end: draft.selectionEnd};
+      returnEdit = edit;
+      // WebKit can split a multiline insertion into paragraph and text events.
+      // Wait for the edit to finish, even if maxlength prevents insertion.
+      requestAnimationFrame(() => {
+        if (returnEdit !== edit) return;
+        returnEdit = null;
+        if (draft.value !== edit.text.slice(0, edit.start) + "\n" + edit.text.slice(edit.end)) return;
+        draft.value = edit.text;
+        draft.setSelectionRange(edit.start, edit.end);
+        requestSend();
+      });
+      return;
+    }
+    if (!event.cancelable) return;
     event.preventDefault();
-    form.requestSubmit();
+    requestSend();
   });
-  let pending = false;
   form.addEventListener("submit", async event => {
     event.preventDefault();
     const text = draft.value;

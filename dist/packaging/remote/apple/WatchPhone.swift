@@ -237,9 +237,12 @@ final class WatchPhone: NSObject, WCSessionDelegate {
         defer { sending.remove(item) }
         let snapshot = try await VoiceRemote.snapshot(item, preparing: true)
         guard destination(id) == item else { throw VoiceFailure("Session changed.") }
+        if action == "status", let brief = snapshot.watchStatusFallback {
+            return ["brief": brief]
+        }
         let query = try WatchQuery(session: item, snapshot: snapshot, question: question)
-        pending[item] = query
         try await VoiceRemote.submitWatch(query, snapshot: snapshot)
+        pending[item] = query
         return ["query": query.id]
     }
 

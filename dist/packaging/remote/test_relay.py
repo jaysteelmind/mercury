@@ -2150,6 +2150,31 @@ class RelayTest(unittest.TestCase):
                 reject(event)
                 tmux.return_value = screen
 
+    def test_voice_claude_suggestion_requires_styled_empty_composer(self):
+        mercury = relay.Mercury(str(self.root / "tmux"), {}, self.audit, self.root / "limits.json")
+        session = {"id": "sample"}
+        pane = dict(id=self.first, role="claude-code", command="claude", pid="123", mode="",
+                    inputOff=False, cutoffReason=None, status="Running", dead=False, x=2, y=1)
+        screen = "─────\n❯\xa0review this\n─────\n"
+        dim = "\x1b[39m❯\xa0\x1b[2mreview this\x1b[0m"
+        cursor = "\x1b[39m❯\xa0\x1b[7mr\x1b[0;2meview this\x1b[0m"
+
+        def state(styled, plain=screen):
+            with mock.patch.object(mercury, "tmux", side_effect=[plain, "─────\n" + styled + "\n─────\n"]):
+                return mercury.voice_state(session, pane)
+
+        self.assertIsNotNone(state(dim))
+        self.assertEqual(state(dim), state(cursor))
+        for draft in ("❯\xa0review this", "❯\xa0r\x1b[2meview this\x1b[0m",
+                      dim.replace("review", "change"), dim.replace("2m", "1m"), dim + " draft"):
+            self.assertIsNone(state(draft))
+        for blocked in ("esc to interrupt", "enter to confirm", "esc to cancel"):
+            self.assertIsNone(state(dim, screen + blocked))
+        self.assertIsNone(state(dim, screen.replace("─────", "menu", 1)))
+        self.assertIsNone(state(dim, screen.replace("this\n", "this\ncontinued\n")))
+        pane["x"] = 3
+        self.assertIsNone(state(dim))
+
     def test_asset_scope(self):
         sessions = {record["name"]: record["id"] for record in self.request("sessions")["sessions"]}
         alpha = sessions["mercury-alpha"]
