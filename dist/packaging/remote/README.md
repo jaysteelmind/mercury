@@ -10,7 +10,7 @@ Web addresses in conversation and terminal output are clickable and open in the 
 
 Conversation mode shows Claude's replies, your messages and peer handoffs. It hides internal skill instructions and unattributed Claude input. Claude's structured questions and option labels stay in the history when recorded. A question available only from the terminal screen appears temporarily.
 
-You can keep reading or selecting text as replies arrive. **New messages** jumps to the bottom. **Question waiting** scrolls to the last question in the latest agent reply and briefly highlights its paragraph, even if a peer note arrived later. Mercury checks the latest non-peer turn for a live Claude chooser or a reply containing a question mark at the end of a word, including Markdown emphasis. An answer or a later statement clears the indicator. Examples and rhetorical questions can also trigger it.
+When you scroll back, **New messages ↓** takes you to the latest reply. **Question waiting ↓** takes you to the last pending question below your view and briefly highlights it. Both disappear at the bottom. Live Claude **Ask** menus appear with their choices and keys inside Conversation, even before the transcript catches up. You can scroll back to earlier messages without leaving the question.
 
 ### Attach a file to a conversation
 

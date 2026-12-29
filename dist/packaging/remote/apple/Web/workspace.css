@@ -231,9 +231,11 @@ html[data-theme="light"] .pane[data-role="codex"] {
 .transcript {
   padding: 3px 13px 12px; overscroll-behavior: contain;
 }
+.conversation-jump-dock { position: relative; flex: none; height: 0; }
 .conversation-jump {
-  flex: none; width: 100%; padding: 7px; font: inherit; font-weight: 600; cursor: pointer;
-  color: var(--accent-text); background: var(--accent-bg); border: 0; border-top: 1px solid var(--accent-line);
+  position: absolute; bottom: 6px; left: 50%; transform: translateX(-50%);
+  max-width: 96%; width: max-content; padding: 7px 13px; font: inherit; font-weight: 600; cursor: pointer;
+  color: var(--accent-text); background: var(--accent-bg); border: 1px solid var(--accent-line); border-radius: 20px;
 }
 .conversation-jump.question { color: var(--amber); background: var(--raised); border-color: var(--amber); }
 .conversation-jump::after { content: " ↓"; }
@@ -307,6 +309,8 @@ html[data-theme="light"] .pane[data-role="codex"] {
 .keys { display: flex; flex-shrink: 0; padding: 4px 7px; gap: 4px; border-top: 1px solid var(--line); overflow-x: auto; }
 .keys button { min-width: 30px; min-height: 25px; padding: 1px 6px; font-size: 11px; color: var(--muted); }
 .chooser { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.transcript > .chooser { border: 1px solid var(--amber); border-radius: 8px; margin-top: 8px; }
+.transcript > .chooser .chooser-body { flex: none; overflow: visible; font-family: inherit; }
 .chooser-body {
   flex: 1; overflow: auto; padding: 10px; font: var(--pane-size)/1.45 var(--pane-font);
   white-space: pre-wrap; overflow-wrap: anywhere;

@@ -316,6 +316,7 @@ function selectSession(session) {
   showInterventions([]);
   metadata = undefined;
   layoutSignature = undefined;
+  for (const view of paneNodes.values()) view.jumpResize?.disconnect();
   paneNodes.clear();
   el("grid").replaceChildren();
   el("panels").replaceChildren();
@@ -582,10 +583,14 @@ function adjustable(parent, before, after, axis, index, label) {
 }
 function drawPanes(panes) {
   const grid = el("grid");
-  const ids = new Set(panes.map(pane => pane.id));
-  for (const [id] of paneNodes) if (!ids.has(id)) paneNodes.delete(id);
+  const roles = new Map(panes.map(pane => [pane.id, pane.role]));
+  for (const [id, view] of paneNodes) {
+    if (roles.get(id) === view.pane.role) continue;
+    view.jumpResize?.disconnect();
+    paneNodes.delete(id);
+  }
   for (const pane of panes) {
-    if (paneNodes.get(pane.id)?.pane.role !== pane.role) {
+    if (!paneNodes.has(pane.id)) {
       makePane(pane);
       const state = pref().paneState.get(pane.id);
       if (state) restorePaneState(paneNodes.get(pane.id), state);
@@ -1096,13 +1101,16 @@ function makeChooser(view, session, label) {
   });
   box.append(body, keys);
   view.screen.before(box);
-  return {box, body, keys, once};
+  return {box, body, keys, once, inline: false};
 }
 
 function updateChooser(view, text) {
   const menu = view.chooser;
   if (!menu || menu.text === text) return;
+  const following = !selectedText(view.transcript) && atLatest(view.transcript);
   menu.text = text;
+  menu.ask = view.pane.role === "claude-code" && /^ask\s*·/i.test(text);
+  menu.location = null;
   if (!text) {
     const restore = menu.box.contains(document.activeElement);
     menu.box.hidden = true;
@@ -1117,9 +1125,20 @@ function updateChooser(view, text) {
   menu.once.hidden = !/s to use this session only/i.test(text);
   const rows = text.split("\n").map(line => create("div", /^\s*[❯›]/.test(line) ? "chosen" : "", line));
   menu.body.replaceChildren(...rows);
-  if (focus) menu.body.focus({preventScroll: true});
+  if (menu.inline) menu.location = questionLocation(menu.body);
+  if (focus && (!menu.inline || following)) menu.body.focus({preventScroll: true});
   const chosen = menu.body.querySelector(".chosen");
-  if (chosen) chosen.scrollIntoView({block: "nearest"});
+  if (menu.inline) {
+    if (following) {
+      const chat = view.transcript;
+      chat.scrollTop = chat.scrollHeight;
+      // A long set of options can push the question above a phone viewport.
+      if (menu.location.line.getBoundingClientRect().top < chat.getBoundingClientRect().top) {
+        jumpToQuestion(chat, menu.location);
+      }
+    }
+    updateJump(view);
+  } else if (chosen) chosen.scrollIntoView({block: "nearest"});
 }
 
 function makePane(pane) {
@@ -1346,22 +1365,20 @@ function makePane(pane) {
     setupAttachments(view, session);
     view.chooser = makeChooser(view, session, label);
     const jump = button("New messages", null, () => {
-      const question = view.question && transcript.children[view.questionIndex];
-      if (question) jumpToQuestion(transcript, question);
+      if (view.jumpTarget) jumpToQuestion(transcript, view.jumpTarget);
       else transcript.scrollTop = transcript.scrollHeight;
       view.unread = false;
       updateJump(view);
     }, "conversation-jump");
     jump.hidden = true;
     jump.setAttribute("aria-live", "polite");
-    transcript.after(jump);
+    const dock = create("div", "conversation-jump-dock");
+    dock.append(jump);
+    transcript.after(dock);
     view.jump = jump;
-    transcript.addEventListener("scroll", () => {
-      if (!transcript.hidden && view.unread && atLatest(transcript)) {
-        view.unread = false;
-        updateJump(view);
-      }
-    });
+    transcript.addEventListener("scroll", () => updateJump(view));
+    view.jumpResize = new ResizeObserver(() => updateJump(view));
+    view.jumpResize.observe(transcript);
   }
   paneNodes.set(pane.id, view);
   bindHostScroll(view, pane.id, session);
@@ -1439,27 +1456,40 @@ function readingAnchor(view) {
 }
 
 function updatePaneMode(view, anchor) {
-  if ((view.dashboard && !view.dashboard.root.hidden) || (view.chooser && !view.chooser.box.hidden)) {
+  const conversation = !!view.usageButton && display.mode === "conversation";
+  const menu = view.chooser;
+  // Keep an active Claude question and its existing keys after the conversation.
+  // Other terminal menus still need the whole pane.
+  const inline = conversation && !!menu?.ask;
+  if (menu && menu.inline !== inline) {
+    menu.inline = inline;
+    if (inline) {
+      view.transcript.append(menu.box);
+      // Moving the chooser between modes collapses ranges in its former parent.
+      menu.location = questionLocation(menu.body);
+    } else {
+      view.screen.before(menu.box);
+      menu.location = null;
+    }
+  }
+  if ((view.dashboard && !view.dashboard.root.hidden) || (menu && !menu.inline && !menu.box.hidden)) {
     view.transcript.hidden = view.screen.hidden = view.keys.hidden = view.composer.hidden =
       view.conversationNotice.hidden = true;
     if (view.jump) view.jump.hidden = true;
     return;
   }
-  const conversation = !!view.usageButton && display.mode === "conversation";
   if (view.upload) view.renderUploads(conversation);
   const previous = view.transcript.hidden ? view.screen : view.transcript;
   const next = conversation ? view.transcript : view.screen;
   if (previous !== next && previous.isConnected) {
-    const following = previous.scrollHeight - previous.scrollTop - previous.clientHeight <= 12;
-    view.viewScroll.set(previous, following ? null : previous.scrollTop);
+    view.viewScroll.set(previous, atLatest(previous) ? null : previous.scrollTop);
   }
   view.transcript.hidden = !conversation;
-  updateJump(view);
-  view.conversationNotice.hidden = !conversation || (view.hasMessages && !view.approval);
+  view.conversationNotice.hidden = !conversation || inline || (view.hasMessages && !view.approval);
   view.conversationStatus.textContent = view.approval ? "Codex is waiting for approval." :
     "No conversation messages available.";
   const touchAgent = (ipad() || spatial()) && !!view.usageButton;
-  view.composer.hidden = (conversation && view.approval) ||
+  view.composer.hidden = inline || (conversation && view.approval) ||
     (!singlePane() && !touchAgent && (!conversation || view.draft.disabled));
   view.screen.hidden = !!conversation;
   view.keys.hidden = !!conversation || ((ios() || ipad() || spatial()) && !view.mouseScroll && !view.dashboard);
@@ -1470,6 +1500,7 @@ function updatePaneMode(view, anchor) {
       next.scrollTop = anchor?.bottom ? next.scrollHeight : view.viewScroll.get(next) ?? next.scrollHeight;
     }
   }
+  updateJump(view);
 }
 
 function renderWorkspace(snapshot, read) {
@@ -1577,15 +1608,19 @@ function renderWorkspace(snapshot, read) {
     const history = usesScrollback(pane);
     const lines = pane.screen.replace(/\n$/, "").split("\n");
     const output = pane.reflow || history ? lines : lines.slice(-pane.height);
-    view.messages = pane.messages ?? view.messages ?? [];
+    // The relay can omit messages when its only row was a temporary question.
+    view.messages = pane.messages ?? view.messages?.filter(row => row.id !== "claude-current-question") ?? [];
     view.hasMessages = view.messages.length > 0;
     if (pane.role === "codex") {
       const screenText = pane.screen.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
       view.approval = screenText.includes("Yes, proceed (y)") && screenText.includes("confirm or esc to cancel");
     }
     updatePaneMode(view);
-    if (view.hasMessages || view.messageEntries?.size) renderConversation(view, view.messages, output);
     if (!view.fastEcho || !view.echoes || liveSync) renderTerminal(view, pane, output, read);
+    if (view.hasMessages || view.messageEntries?.size) {
+      const messages = view.chooser?.ask ? view.messages.filter(row => row.id !== "claude-current-question") : view.messages;
+      renderConversation(view, messages, output);
+    }
   }
 }
 
@@ -1612,9 +1647,9 @@ function atLatest(transcript) {
 // question mark at a word boundary, including trailing Markdown emphasis.
 const questionMark = /[?？][*_~]*(?:\s|$)/u;
 
-// Measure the final question mark itself, even in a long wrapped paragraph.
-// Walk only this reply on a tap. No selection changes or transcript rebuild.
-function jumpToQuestion(transcript, article) {
+// Locate the last question once per changed reply. Only measure its range
+// while scrolling, even in a long wrapped message or after a peer handoff.
+function questionLocation(article) {
   const walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
   let target = article, line;
   const marks = new RegExp(questionMark.source, "gu");
@@ -1627,20 +1662,30 @@ function jumpToQuestion(transcript, article) {
       line.setEnd(text, match.index + 1);
     }
   }
-  const top = (line ?? target).getBoundingClientRect().top;
+  return {target, line: line ?? target};
+}
+
+function jumpToQuestion(transcript, {target, line}) {
+  const top = line.getBoundingClientRect().top;
   transcript.scrollTop += top - transcript.getBoundingClientRect().top - Math.round(transcript.clientHeight * 0.28);
   target.animate([{backgroundColor: "rgba(244, 177, 65, .36)"}, {backgroundColor: "transparent"}], 2200);
 }
 
 function updateJump(view) {
   if (!view.jump) return;
-  const jump = view.jump;
-  jump.hidden = view.transcript.hidden || !(view.question || view.unread);
-  const title = view.question ? "Question waiting" : "New messages";
+  const {jump, transcript} = view;
+  const visible = !transcript.hidden && transcript.clientHeight > 0;
+  const latest = visible && atLatest(transcript);
+  if (latest) view.unread = false;
+  const location = view.chooser?.inline ? view.chooser.location : view.question;
+  view.jumpTarget = visible && !latest && location &&
+    location.line.getBoundingClientRect().bottom > transcript.getBoundingClientRect().bottom ? location : null;
+  jump.hidden = !visible || latest || !(view.jumpTarget || view.unread);
+  const title = view.jumpTarget ? "Question waiting" : "New messages";
   if (jump.title !== title) {
     jump.title = jump.textContent = title;
     jump.setAttribute("aria-label", title);
-    jump.classList.toggle("question", !!view.question);
+    jump.classList.toggle("question", !!view.jumpTarget);
   }
 }
 
@@ -1660,10 +1705,6 @@ function renderConversation(view, messages, output) {
   if (following || !tail) view.unread = false;
   else if (view.tail && (view.tail.text !== tail.text || view.tail.at !== tail.at)) view.unread = true;
   view.tail = tail;
-  view.questionIndex = messages.findLastIndex(message => message.direction !== "peer");
-  const turn = messages[view.questionIndex];
-  view.question = turn?.direction === "reply" && (turn.id === "claude-current-question" || questionMark.test(turn.text));
-  updateJump(view);
   const viewportTop = transcript.getBoundingClientRect().top;
   const keys = new Set(messages.map((message, index) => message.id ?? index));
   const anchor = following ? undefined : [...previous].find(([key, entry]) =>
@@ -1696,12 +1737,17 @@ function renderConversation(view, messages, output) {
     entries.set(key, { signature: entrySignature, node, text: message.text });
   }
   view.messageEntries = entries;
+  const index = messages.findLastIndex(message => message.direction !== "peer");
+  const turn = messages[index];
+  view.question = turn?.direction === "reply" && (turn.id === "claude-current-question" || questionMark.test(turn.text))
+    ? questionLocation(transcript.children[index]) : null;
 
   if (following) transcript.scrollTop = transcript.scrollHeight;
   else if (anchor) {
     const delta = entries.get(anchor[0]).node.getBoundingClientRect().top - anchorTop;
     if (delta) transcript.scrollTop += delta;
   } else if (transcript.scrollTop !== scroll) transcript.scrollTop = scroll;
+  updateJump(view);
 }
 
 function updateMessageEntry(entry, message, role, colors) {
