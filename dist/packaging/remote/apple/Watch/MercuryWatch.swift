@@ -67,7 +67,11 @@ private struct SessionPage: View {
     let page: WatchPage
     @State private var draft = ""
 
-    private var question: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private static let version: String = {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        return "\(version) (\(build))"
+    }()
 
     var body: some View {
         ScrollView {
@@ -83,21 +87,33 @@ private struct SessionPage: View {
                 .tint(.mint)
                 .disabled(phone.waiting.contains(page.id))
                 Text("Asks the lead for 10 words").font(.caption2).foregroundStyle(.secondary)
-                TextField("Ask the lead", text: $draft).privacySensitive()
-                if !question.isEmpty {
-                    Text(question).privacySensitive()
-                    if question.unicodeScalars.count > 400 {
+                // watchOS chooses the input method. Dictation returns a draft
+                // to this session, and only Send to lead contacts the phone.
+                TextFieldLink(prompt: Text("Ask the lead")) {
+                    Label(draft.isEmpty ? "Talk to lead" : "Dictate again", systemImage: "mic.fill")
+                } onSubmit: { text in
+                    let spoken = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !spoken.isEmpty { draft = spoken }
+                }
+                .tint(.mint)
+                .accessibilityHint("Dictate or type a question, then review it before sending.")
+                if draft.isEmpty {
+                    Text("If the keyboard opens, tap the microphone.")
+                        .font(.caption2).foregroundStyle(.secondary)
+                } else {
+                    Text(draft).privacySensitive()
+                    if draft.unicodeScalars.count > 400 {
                         Text("Limit to 400 characters.").font(.caption2).foregroundStyle(.orange)
                     }
                     Text("To the lead in " + page.label).font(.caption2).privacySensitive()
                     Button {
-                        phone.ask(page.id, question: question)
+                        phone.ask(page.id, question: draft)
                         draft = ""
                     } label: {
                         Label("Send to lead", systemImage: "paperplane.fill")
                     }
                     .tint(.mint)
-                    .disabled(phone.waiting.contains(page.id) || question.unicodeScalars.count > 400)
+                    .disabled(phone.selection != page.id || phone.waiting.contains(page.id) || draft.unicodeScalars.count > 400)
                     Button("Cancel") { draft = "" }
                 }
                 if !phone.authorized {
@@ -107,7 +123,7 @@ private struct SessionPage: View {
                 if !phone.connection.isEmpty { Text(phone.connection).font(.caption2) }
                 Button("Refresh sessions") { Task { await phone.refresh() } }
                     .disabled(phone.loading)
-                Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
+                Text(Self.version)
                     .font(.caption2).foregroundStyle(.secondary)
             }
             .padding(.bottom, 18)
