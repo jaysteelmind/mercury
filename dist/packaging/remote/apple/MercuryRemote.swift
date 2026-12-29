@@ -1084,6 +1084,9 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
         if action == "voicePermissions" {
             return try await CarVoiceAudio.authorize()
         }
+        if action == "watchSpeechPermission" {
+            return try await CarVoiceAudio.authorizeSpeech()
+        }
         if action == "setOnlineSpeech", let enabled = payload["enabled"] as? Bool {
             CarVoiceAudio.allowOnline = enabled
             return CarVoiceAudio.allowOnline

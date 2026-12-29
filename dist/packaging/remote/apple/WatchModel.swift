@@ -23,6 +23,30 @@ struct WatchDirectory {
     }
 }
 
+extension VoiceSnapshot.Message {
+    // Scan one bounded reply in O(bytes) time and space. Skip preceding
+    // status lines, keep the question and following choices, and bound the
+    // Watch payload by Unicode scalar count even for long tool prompts.
+    var watchQuestion: String {
+        var body = text[...]
+        if id == "claude-current-question" {
+            let hint = "Waiting for your answer — switch to Terminal to select or submit.\n\n"
+            if body.hasPrefix(hint) { body = body.dropFirst(hint.count) }
+        } else {
+            for line in body.split(whereSeparator: \.isNewline).reversed() {
+                guard let mark = line.range(of: Self.questionMark, options: .regularExpression) else { continue }
+                let start = line[..<mark.lowerBound].suffix(180).startIndex
+                body = body[start...]
+                break
+            }
+        }
+        let question = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty else { return "Open the prompt on iPhone." }
+        let excerpt = question.unicodeScalars.prefix(1200)
+        return String(excerpt) + (excerpt.endIndex == question.endIndex ? "" : "…")
+    }
+}
+
 extension VoiceSnapshot {
     var watchLead: Pane? {
         // A preferred tab is a display fallback, not an assignment.
@@ -49,12 +73,27 @@ extension VoiceSnapshot {
             case "rate", "raw-rate": events.append(WatchEvent(text: "\(pane.name) reached the token rate limit."))
             case nil where assigned:
                 if let turn = pane.question {
-                    events.append(WatchEvent(text: "\(pane.name) has a question.", question: turn, role: pane.role))
+                    events.append(WatchEvent(text: "\(pane.name) asks\n\(turn.watchQuestion)", question: turn, role: pane.role))
                 }
             default: break
             }
         }
         return events
+    }
+}
+
+// Dictation carries no session token or command. Reject extra fields so an
+// audio message can never be interpreted as an agent submission.
+struct WatchDictation {
+    let clip: Data
+
+    init?(_ message: [String: Any]) throws {
+        guard message["action"] as? String == "transcribe" else { return nil }
+        guard message.count == 2, let audio = message["clip"] as? Data,
+              !audio.isEmpty, audio.count <= 60 * 1024 else {
+            throw VoiceFailure("Try a shorter recording.")
+        }
+        clip = audio
     }
 }
 

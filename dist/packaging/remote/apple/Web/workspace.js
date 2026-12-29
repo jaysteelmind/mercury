@@ -2478,13 +2478,15 @@ el("online-speech").onchange = async event => {
     displayError("voice-result", error);
   } finally { control.disabled = false; }
 };
-el("voice-access").onclick = async event => {
+async function requestVoiceAccess(event, action, result) {
   const control = event.currentTarget;
   control.disabled = true;
-  try { displayError("voice-result", await invoke("voicePermissions")); }
-  catch (error) { displayError("voice-result", error); }
+  try { displayError(result, await invoke(action)); }
+  catch (error) { displayError(result, error); }
   finally { control.disabled = false; }
-};
+}
+el("voice-access").onclick = event => requestVoiceAccess(event, "voicePermissions", "voice-result");
+el("watch-voice-access").onclick = event => requestVoiceAccess(event, "watchSpeechPermission", "watch-voice-result");
 el("assets-close").onclick = () => setAssets(false);
 el("assets-refresh").onclick = () => loadAssets();
 const sizeSelect = el("font-size");

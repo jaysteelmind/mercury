@@ -3,6 +3,22 @@ import Foundation
 @main
 enum WatchTests {
     static func main() throws {
+        let clip = Data(repeating: 1, count: 60 * 1024)
+        let audio = try WatchDictation(["action": "transcribe", "clip": clip])
+        precondition(audio?.clip == clip)
+        let submit = try WatchDictation(["action": "ask", "question": "Status?"])
+        precondition(submit == nil)
+        for invalid: [String: Any] in [
+            ["action": "transcribe", "clip": Data()],
+            ["action": "transcribe", "clip": clip + Data([0])],
+            ["action": "transcribe", "clip": "text"],
+            ["action": "transcribe", "clip": clip, "token": "session"]
+        ] {
+            do {
+                _ = try WatchDictation(invalid)
+                preconditionFailure("Invalid Watch audio accepted")
+            } catch is VoiceFailure {}
+        }
         let session = VoiceSession(host: "https://example.org", id: "$2", name: "Sample")
         let otherHost = VoiceSession(host: "https://other.org", id: "$2", name: "Sample")
         let sameHost = VoiceSession(host: session.host, id: "$3", name: "Second")
@@ -39,7 +55,7 @@ enum WatchTests {
         let otherQuestion = #"{"id":"%2","role":"codex","status":"Running","messages":[{"direction":"reply","text":"Ready?"}]}"#
         let mixed = try JSONDecoder().decode(VoiceSnapshot.self,
             from: Data("{\"lead\":\"codex\",\"panes\":[\(otherQuestion)],\"signals\":[\(event)]}".utf8))
-        precondition(mixed.watchEvents.map(\.text) == ["ALARM · Codex · Confirm recovery.", "Codex has a question."])
+        precondition(mixed.watchEvents.map(\.text) == ["ALARM · Codex · Confirm recovery.", "Codex asks\nReady?"])
         precondition(mixed.watchEvents.last?.question?.text == "Ready?")
         let old = ["direction": "reply", "text": "Previous answer"]
         let question = ["direction": "reply", "text": "Continue?"]
@@ -51,14 +67,22 @@ enum WatchTests {
         }
         for row in [question, chooser] {
             let view = try snapshot([row])
-            precondition(view.watchEvents.map(\.text) == ["Claude has a question."])
+            precondition(view.watchEvents.map(\.text) == ["Claude asks\n" + row["text"]!])
             precondition((try? WatchQuery(session: session, snapshot: view)) == nil)
         }
         precondition((try? WatchQuery(session: session, snapshot: snapshot(ready: false))) == nil)
         precondition((try? WatchQuery(session: session, snapshot: snapshot(lead: ""))) == nil)
         let peer = ["direction": "peer", "text": "Agent handoff"]
         let review = try snapshot([["direction": "reply", "text": "**Should I continue?** I recommend yes."], peer], lead: "codex")
-        precondition(review.watchEvents.map(\.text) == ["Claude has a question."])
+        precondition(review.watchEvents.map(\.text) == ["Claude asks\n**Should I continue?** I recommend yes."])
+        let choices = "Which scope?\n1. Changed files\n2. Everything"
+        let prompt = try snapshot([["direction": "reply", "id": "claude-current-question",
+            "text": "Waiting for your answer — switch to Terminal to select or submit.\n\n" + choices]])
+        precondition(prompt.watchEvents.first?.text == "Claude asks\n" + choices)
+        let longQuestion = try snapshot([["direction": "reply", "text": "Private progress\n" + choices + String(repeating: "x", count: 1500)]])
+        let excerpt = longQuestion.watchEvents.first?.text ?? ""
+        precondition(excerpt.hasPrefix("Claude asks\n" + choices) && excerpt.hasSuffix("…"))
+        precondition(excerpt.count == "Claude asks\n".count + 1201)
         precondition(review.watchEvents.first?.role == "claude-code")
         precondition(review.watchEvents.first?.question?.text.contains("continue?") == true)
         precondition(review.summary.contains("Claude has a question."))

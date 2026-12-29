@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import WatchConnectivity
 import UserNotifications
@@ -54,9 +55,19 @@ private struct PhoneAlerts: View {
         if !phone.alerts.isEmpty {
             Text("iPhone alerts · " + phone.label).font(.caption.bold())
             ForEach(Array(phone.alerts.enumerated()), id: \.offset) { _, alert in
-                Label(alert, systemImage: "exclamationmark.circle.fill")
-                    .foregroundColor(alert.hasPrefix("ALARM ·") ? .red : .orange).font(.caption)
-                    .privacySensitive()
+                if let line = alert.firstIndex(of: "\n"), alert[..<line].hasSuffix(" asks") {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(String(alert[..<line]), systemImage: "questionmark.bubble.fill")
+                            .font(.caption.bold()).foregroundStyle(.mint)
+                        Text(verbatim: String(alert[alert.index(after: line)...]))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("Answer on iPhone").font(.caption2).foregroundStyle(.secondary)
+                    }.privacySensitive()
+                } else {
+                    Label(alert, systemImage: "exclamationmark.circle.fill")
+                        .foregroundColor(alert.hasPrefix("ALARM ·") ? .red : .orange).font(.caption)
+                        .privacySensitive()
+                }
             }
         }
     }
@@ -66,6 +77,7 @@ private struct SessionPage: View {
     @ObservedObject var phone: PhoneLink
     let page: WatchPage
     @State private var draft = ""
+    @State private var talking = false
 
     private static let version: String = {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
@@ -87,20 +99,20 @@ private struct SessionPage: View {
                 .tint(.mint)
                 .disabled(phone.waiting.contains(page.id))
                 Text("Asks the lead for 10 words").font(.caption2).foregroundStyle(.secondary)
-                // watchOS chooses the input method. Dictation returns a draft
-                // to this session, and only Send to lead contacts the phone.
-                TextFieldLink(prompt: Text("Ask the lead")) {
+                Button { talking = true } label: {
                     Label(draft.isEmpty ? "Talk to lead" : "Dictate again", systemImage: "mic.fill")
+                }
+                .tint(.mint)
+                .sheet(isPresented: $talking) {
+                    WatchMicrophone(phone: phone, page: page, draft: $draft)
+                }
+                TextFieldLink(prompt: Text("Ask the lead")) {
+                    Label("Type instead", systemImage: "keyboard")
                 } onSubmit: { text in
                     let spoken = text.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !spoken.isEmpty { draft = spoken }
                 }
-                .tint(.mint)
-                .accessibilityHint("Dictate or type a question, then review it before sending.")
-                if draft.isEmpty {
-                    Text("If the keyboard opens, tap the microphone.")
-                        .font(.caption2).foregroundStyle(.secondary)
-                } else {
+                if !draft.isEmpty {
                     Text(draft).privacySensitive()
                     if draft.unicodeScalars.count > 400 {
                         Text("Limit to 400 characters.").font(.caption2).foregroundStyle(.orange)
@@ -128,6 +140,92 @@ private struct SessionPage: View {
             }
             .padding(.bottom, 18)
         }
+    }
+}
+
+// Only the visible sheet owns the microphone. A short mono AAC clip fits
+// one immediate Watch message. Transcription returns a draft, never a send.
+private struct WatchMicrophone: View {
+    @ObservedObject var phone: PhoneLink
+    let page: WatchPage
+    @Binding var draft: String
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @State private var recorder: AVAudioRecorder?
+    @State private var cancelled = false
+    @State private var done = false
+    @State private var status = "Starting microphone…"
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 8) {
+                Image(systemName: recorder == nil ? "mic" : "waveform")
+                    .font(.title).foregroundStyle(.mint)
+                Text(status).fixedSize(horizontal: false, vertical: true)
+                if recorder != nil {
+                    Button("Done") { done = true; recorder?.stop() }.tint(.mint)
+                }
+                Button("Cancel") { cancel() }
+            }
+        }
+        .task { await listen() }
+        .onDisappear { cancelled = true; recorder?.stop() }
+        .task(id: phase) {
+            if phase == .background || (phase != .active && recorder != nil) { cancel() }
+        }
+    }
+
+    private func cancel() {
+        cancelled = true
+        recorder?.stop()
+        dismiss()
+    }
+
+    @MainActor private func listen() async {
+        let session = AVAudioSession.sharedInstance()
+        let allowed: Bool
+        if #available(watchOS 10, *) {
+            allowed = await AVAudioApplication.requestRecordPermission()
+        } else {
+            allowed = await withCheckedContinuation { continuation in
+                session.requestRecordPermission { continuation.resume(returning: $0) }
+            }
+        }
+        guard allowed else { status = "Allow Mercury microphone access in Watch settings."; return }
+        guard !cancelled, !Task.isCancelled, phone.selection == page.id else { return }
+        let audio: Data
+        do {
+            try session.setCategory(.record)
+            try session.setActive(true)
+            defer { try? session.setActive(false) }
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
+            defer { try? FileManager.default.removeItem(at: url) }
+            let mic = try AVAudioRecorder(url: url, settings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 16000,
+                AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 20000
+            ])
+            let started = ContinuousClock.now
+            guard mic.record(forDuration: 18) else { status = "Microphone unavailable."; return }
+            recorder = mic
+            defer { mic.stop(); recorder = nil }
+            while mic.isRecording {
+                status = "Listening · \(max(1, 18 - Int(mic.currentTime)))s"
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            guard !cancelled, !Task.isCancelled, phone.selection == page.id else { return }
+            guard done || started.duration(to: .now) >= .seconds(17) else { status = "Recording interrupted."; return }
+            audio = try Data(contentsOf: url)
+        } catch {
+            status = "Couldn’t record. Try again or type instead."
+            return
+        }
+        status = "Transcribing on iPhone…"
+        do {
+            let words = try await phone.transcribe(audio)
+            guard !cancelled, !Task.isCancelled, phone.selection == page.id else { return }
+            draft = words
+            dismiss()
+        } catch { status = error.localizedDescription }
     }
 }
 
@@ -183,13 +281,12 @@ private final class PhoneLink: NSObject, ObservableObject, WCSessionDelegate {
     private func receive(_ context: [String: Any]) async {
         guard let id = context["token"] as? String, let name = context["label"] as? String,
               let events = context["alerts"] as? [String], let date = context["date"] as? Double else { return }
+        guard let ids = context["eventIDs"] as? [String], ids.count == events.count else { return }
         token = id
         label = name
         alerts = events
         let key = "mercury.watch.seen"
         let previous = UserDefaults.standard.stringArray(forKey: key) ?? []
-        let ids = context["eventIDs"] as? [String] ?? events.map { id + $0 }
-        guard ids.count == events.count else { return }
         let known = Set(previous)
         let unseen = zip(ids, events).filter { !known.contains($0.0) }
         UserDefaults.standard.set(ids, forKey: key)
@@ -207,20 +304,24 @@ private final class PhoneLink: NSObject, ObservableObject, WCSessionDelegate {
         let fresh = unseen.map { $0.1 }
         let urgent = fresh.contains { $0.hasPrefix("ALARM ·") }
         let attention = fresh.contains { $0.hasPrefix("ALERT ·") }
+        let questions = unseen.filter { $0.0.hasPrefix("question.") }.map { event in
+            let text = event.1
+            return text.count > 240 ? String(text.prefix(239)) + "…" : text
+        }
         if urgent || attention {
             content.title = urgent ? "Mercury ALARM" : "Mercury ALERT"
-            let question = unseen.contains { $0.0.hasPrefix("question.") }
-            content.body = question ? "An agent also has a question. Open Mercury." : "Open Mercury to review the request."
+            content.body = (["Open Mercury to review the request."] + questions).joined(separator: "\n")
         } else {
             content.title = first.0.hasPrefix("question.") ? "Mercury question" : "Mercury needs attention"
-            content.body = fresh.joined(separator: " ")
+            let cutoffs = unseen.filter { !$0.0.hasPrefix("question.") }.map { $0.1 }
+            content.body = (cutoffs + questions).joined(separator: "\n")
         }
         content.sound = .default
         do { try await notifications.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil)) }
         catch { note = "Alert delivery unavailable." }
     }
 
-    private func exchange(_ payload: [String: String]) async throws -> [String: Any] {
+    private func exchange(_ payload: [String: Any]) async throws -> [String: Any] {
         guard link.activationState == .activated else { throw LinkError.disconnected }
         return try await withCheckedThrowingContinuation { continuation in
             link.sendMessage(payload, replyHandler: { continuation.resume(returning: $0) },
@@ -228,7 +329,25 @@ private final class PhoneLink: NSObject, ObservableObject, WCSessionDelegate {
         }
     }
 
-    private enum LinkError: Error { case disconnected }
+    func transcribe(_ clip: Data) async throws -> String {
+        guard !clip.isEmpty, clip.count <= 60 * 1024 else { throw LinkError.invalidClip }
+        let result = try await exchange(["action": "transcribe", "clip": clip])
+        guard let text = result["draft"] as? String, !text.isEmpty else {
+            throw LinkError.speech(result["error"] as? String ?? "Update Mercury on iPhone.")
+        }
+        return text
+    }
+
+    private enum LinkError: LocalizedError {
+        case disconnected, invalidClip, speech(String)
+        var errorDescription: String? {
+            switch self {
+            case .disconnected: return "Open Mercury on your iPhone."
+            case .invalidClip: return "Try a shorter recording."
+            case .speech(let message): return message
+            }
+        }
+    }
 
     func refresh() async {
         guard link.activationState == .activated, !loading else { return }

@@ -22,6 +22,7 @@ struct VoiceSnapshot: Decodable {
         let direction: String
         let text: String
         let at: Double?
+        static let questionMark = #"[?？][*_~]*(?:\s|$)"#
 
         // Native and audit sources can assign different IDs to one reply.
         // Hash this in memory on the phone before sharing or persisting it.
@@ -68,7 +69,7 @@ struct VoiceSnapshot: Decodable {
             guard let turn = messages?.last(where: { $0.direction != "peer" }),
                   turn.direction == "reply" else { return nil }
             if turn.id == "claude-current-question" { return turn }
-            return turn.text.range(of: #"[?？][*_~]*(?:\s|$)"#, options: .regularExpression) == nil ? nil : turn
+            return turn.text.range(of: Message.questionMark, options: .regularExpression) == nil ? nil : turn
         }
         var summary: String {
             if inputOff == true || status != "Running" { return "\(name) \(status)." }

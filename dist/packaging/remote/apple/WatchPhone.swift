@@ -3,6 +3,7 @@ import BackgroundTasks
 import CryptoKit
 import Foundation
 import OSLog
+import Speech
 import UIKit
 import WatchConnectivity
 
@@ -21,6 +22,7 @@ final class WatchPhone: NSObject, WCSessionDelegate {
     private var localAlerts = [String]()
     private var localIDs = [String]()
     private var sending = Set<VoiceSession>()
+    private var transcribing = false
 
     private override init() {
         super.init()
@@ -117,7 +119,7 @@ final class WatchPhone: NSObject, WCSessionDelegate {
         localAlerts = events.map(\.text)
         localIDs = events.map { event in
             guard let turn = event.question, let role = event.role else { return event.signalID ?? (token + event.text) }
-            // Neither Watch context nor notification history carries question text.
+            // Keep the excerpt on the Watch. Store only its digest for deduplication.
             let digest = SHA256.hash(data: Data(turn.notificationKey(session: item, role: role).utf8))
             let id = "question." + Data(digest).base64EncodedString()
             InterventionNotifications.shared.question(id: id, role: role)
@@ -155,10 +157,55 @@ final class WatchPhone: NSObject, WCSessionDelegate {
         return directory.sessions[id]
     }
 
+    // One immediate, bounded clip per Watch. Never use CarPlay's online
+    // preference. This path cannot submit a prompt or start a relay request.
+    private func transcribe(_ clip: Data) async throws -> String {
+        guard !transcribing else { throw VoiceFailure("Still transcribing. Try again shortly.") }
+        guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
+            throw VoiceFailure("On iPhone, open Mercury → Help & version → Set up Watch voice.")
+        }
+        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US")),
+              recognizer.supportsOnDeviceRecognition, recognizer.isAvailable else {
+            throw VoiceFailure("Check English (US) dictation on iPhone.")
+        }
+        transcribing = true
+        defer { transcribing = false }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
+        defer { try? FileManager.default.removeItem(at: url) }
+        // The paired phone may be locked when the Watch requests dictation.
+        try clip.write(to: url, options: .completeFileProtectionUntilFirstUserAuthentication)
+        let request = SFSpeechURLRecognitionRequest(url: url)
+        request.requiresOnDeviceRecognition = true
+        request.shouldReportPartialResults = false
+        request.taskHint = .dictation
+        request.contextualStrings = ["Mercury", "Claude", "Codex", "Symi"]
+        let (results, output) = AsyncStream<String>.makeStream()
+        let task = recognizer.recognitionTask(with: request) { result, error in
+            if let result, result.isFinal {
+                output.yield(result.bestTranscription.formattedString)
+                output.finish()
+            } else if error != nil { output.finish() }
+        }
+        let deadline = Task {
+            try await Task.sleep(nanoseconds: 12_000_000_000)
+            output.finish()
+        }
+        defer { deadline.cancel(); task.cancel() }
+        for await result in results {
+            let words = result.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !words.isEmpty { return words }
+        }
+        throw VoiceFailure("Couldn’t hear a question. Try again or type instead.")
+    }
+
     private func reply(_ message: [String: Any]) async throws -> [String: Any] {
+        if let dictation = try WatchDictation(message) {
+            return ["draft": try await transcribe(dictation.clip)]
+        }
         selected()
         guard let action = message["action"] as? String else { throw VoiceFailure("Unknown Watch request.") }
         if action == "sessions", message.count == 1 {
+            Task { await self.refreshSelection() }
             let list = await VoiceRemote.inventory()
             let pages = directory.pages(for: list.sessions, selected: VoiceRemote.selected)
             return ["pages": pages, "offline": list.unavailable]

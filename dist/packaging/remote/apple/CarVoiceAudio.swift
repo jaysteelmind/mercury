@@ -36,14 +36,19 @@ final class CarVoiceAudio: NSObject, AVSpeechSynthesizerDelegate {
             }
         }
         guard mic else { throw VoiceFailure("Allow microphone access in iPhone Settings.") }
+        _ = try await authorizeSpeech()
+        return "Microphone and on-device English speech recognition are ready."
+    }
+
+    static func authorizeSpeech() async throws -> String {
         let permission = await withCheckedContinuation { continuation in
             SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
         }
         guard permission == .authorized else { throw VoiceFailure("Allow speech recognition in iPhone Settings.") }
         guard SFSpeechRecognizer(locale: Locale(identifier: "en-US"))?.supportsOnDeviceRecognition == true else {
-            throw VoiceFailure("Download English (US) dictation in iPhone Settings before using CarPlay voice.")
+            throw VoiceFailure("Download English (US) dictation in iPhone Settings.")
         }
-        return "Microphone and on-device English speech recognition are ready."
+        return "Watch voice is ready. Allow microphone access on the Watch when prompted."
     }
 
     private func activate() throws {

@@ -142,6 +142,7 @@ jobs:
           test -s "$app/Metadata.appintents/extract.actionsdata"
           watch="$app/Watch/Mercury Watch.app"
           test -x "$watch/Mercury Watch"
+          test -n "$(plutil -extract NSMicrophoneUsageDescription raw -expect string "$watch/Info.plist")"
           test "$(plutil -extract WKCompanionAppBundleIdentifier raw "$watch/Info.plist")" = com.4minds.mercuryremote
           test "$(plutil -extract CFBundleVersion raw "$watch/Info.plist")" = @BUILD@
           test "$(plutil -extract BGTaskSchedulerPermittedIdentifiers.0 raw "$app/Info.plist")" = com.4minds.mercuryremote.watch-refresh
