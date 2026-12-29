@@ -4,14 +4,15 @@ import Foundation
 enum VoiceTests {
     static func main() throws {
         try carPages()
+        try speechCapture()
         var pause = CarSpeechPause(.dictation)
         precondition(!pause.isQuiet(at: 10))
-        pause.heardWords(at: 11)
+        _ = try pause.transcript("check", final: false, at: 11)
         precondition(!pause.isQuiet(at: 13))
         pause.sample(rms: 0.05, at: 14)
         precondition(!pause.isQuiet(at: 16))
         precondition(pause.isQuiet(at: 17.6))
-        pause.heardWords(at: 18)
+        _ = try pause.transcript("check the branch", final: false, at: 18)
         for i in 0..<300 { pause.sample(rms: 0.012, at: 18 + Double(i) / 50) }
         precondition(pause.isQuiet(at: 24))
         precondition(CarSpeechTurn.confirmation.vocabulary(for: nil).isEmpty)
@@ -67,6 +68,57 @@ enum VoiceTests {
         precondition((try? VoiceAction(session: session, pane: old, command: .option(1))) == nil)
         let paused = try VoiceAction(session: session, pane: old, command: .pause)
         precondition(paused.message == nil)
+    }
+
+    static func speechCapture() throws {
+        let session = VoiceSession(host: "https://private.example", id: "$2", name: "Project")
+        let online = CarSpeechMode(allowOnline: true)
+        let offline = CarSpeechMode(allowOnline: false)
+        try online.validate(supportsLocal: false)
+        try online.validate(supportsLocal: true)
+        try offline.validate(supportsLocal: true)
+        do {
+            try offline.validate(supportsLocal: false)
+            preconditionFailure("Local speech was required")
+        } catch is VoiceFailure {}
+        precondition(offline.vocabulary(for: .dictation, session: session).contains("Project"))
+        for purpose in [CarSpeechTurn.dictation, .confirmation] {
+            let hints = online.vocabulary(for: purpose, session: session)
+            precondition(!hints.contains("Project") && !hints.contains("private"))
+            if purpose == .confirmation { precondition(hints.isEmpty) }
+            var pending = CarSpeechPause(purpose, at: 100)
+            pending.sample(rms: .nan, at: 100)
+            precondition(pending.failure.contains("No microphone"))
+            var missingMic = pending
+            precondition(missingMic.step(at: 105) == .listen)
+            precondition(missingMic.step(at: 106) == .timeout)
+            pending.sample(rms: 0, at: 101)
+            precondition(pending.failure.contains("quiet"))
+            pending.sample(rms: 0.05, at: 102)
+            precondition(pending.failure.contains("no words"))
+            precondition(pending.step(at: 105) == .listen)
+            pending.sample(rms: 0.06, at: 105)
+            precondition(pending.step(at: 106) == .listen)
+            precondition(pending.step(at: 109) == .finishAudio)
+            let partial = try pending.transcript("Confirm", final: false, at: 110)
+            precondition(partial == nil)
+            var completed = pending
+            let cancelled = try completed.transcript(" Cancel. ", final: true, at: 111)
+            precondition(cancelled == "Cancel." && !VoiceCommand.confirmed(cancelled ?? ""))
+            do {
+                _ = try pending.transcript("  ", final: true, at: 111)
+                preconditionFailure("Empty final transcript accepted")
+            } catch is VoiceFailure {}
+            precondition(pending.step(at: 114) == .listen)
+            precondition(pending.step(at: 115) == .timeout)
+            precondition(pending.failure.contains("didn’t finish"))
+            let limit: TimeInterval = purpose == .confirmation ? 15 : 45
+            var silent = CarSpeechPause(purpose, at: 10)
+            silent.sample(rms: 0, at: 11)
+            precondition(silent.step(at: 10 + limit - 1) == .listen)
+            precondition(silent.step(at: 10 + limit) == .finishAudio)
+            precondition(silent.step(at: 10 + limit + 6) == .timeout)
+        }
     }
 
     static func carPages() throws {

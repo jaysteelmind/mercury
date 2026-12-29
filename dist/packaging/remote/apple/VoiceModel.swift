@@ -100,6 +100,22 @@ struct VoiceSnapshot: Decodable {
     }
 }
 
+// Applies to both CarPlay turns. Watch dictation has a separate local-only path.
+struct CarSpeechMode {
+    let allowOnline: Bool
+
+    func validate(supportsLocal: Bool) throws {
+        guard allowOnline || supportsLocal else {
+            throw VoiceFailure("Enable Apple online speech in Mercury Help or download English US dictation when parked.")
+        }
+    }
+
+    func vocabulary(for turn: CarSpeechTurn, session: VoiceSession?) -> [String] {
+        // Never supply session names or host hints to a network-capable request.
+        turn.vocabulary(for: allowOnline ? nil : session)
+    }
+}
+
 enum CarSpeechTurn {
     case dictation, confirmation
 
@@ -124,27 +140,66 @@ enum CarSpeechTurn {
     }
 }
 
-// Partial results can stall while the driver is still talking. Use microphone
-// energy only to extend a turn, never to infer words or authorize an action.
+// One turn (45 seconds or less). O(1) time and space per audio level or tick.
+// A recognizer may withhold all words until endAudio. Use energy for timing
+// only. Flush once at silence or the limit, then wait for a final transcript.
 struct CarSpeechPause {
     let turn: CarSpeechTurn
     private var lastWords: TimeInterval?
-    private var lastVoice: TimeInterval = 0
+    private var lastVoice: TimeInterval?
     private var background: Float = 0.001
+    private var receivedAudio = false
+    private var finalizing: TimeInterval?
+    private let started: TimeInterval
 
-    init(_ turn: CarSpeechTurn) { self.turn = turn }
+    init(_ turn: CarSpeechTurn, at start: TimeInterval = 0) {
+        self.turn = turn
+        started = start
+    }
 
-    mutating func heardWords(at time: TimeInterval) { lastWords = time }
+    // Only complete, successful transcripts may reach the command parser.
+    mutating func transcript(_ text: String, final: Bool, at time: TimeInterval) throws -> String? {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if final {
+            guard !words.isEmpty else { throw VoiceFailure(failure) }
+            return words
+        }
+        if !words.isEmpty { lastWords = time }
+        return nil
+    }
 
     mutating func sample(rms: Float, at time: TimeInterval) {
+        guard rms.isFinite, rms >= 0 else { return }
+        receivedAudio = true
         if rms > max(0.002, background * 2.5) { lastVoice = time }
         // Track steady road noise more slowly on rising levels than on falling ones.
         background += (rms - background) * (rms > background ? 0.025 : 0.25)
     }
 
     func isQuiet(at time: TimeInterval) -> Bool {
-        guard let lastWords else { return false }
-        return time - max(lastWords, lastVoice) >= turn.pause
+        guard let lastWords else {
+            guard let lastVoice else { return false }
+            // Allow extra time for a delayed first transcript or a route startup click.
+            return time - lastVoice >= turn.pause && time - started >= 6
+        }
+        return time - max(lastWords, lastVoice ?? lastWords) >= turn.pause
+    }
+
+    enum Step { case listen, finishAudio, timeout }
+
+    mutating func step(at now: TimeInterval) -> Step {
+        if let finalizing { return now - finalizing >= 6 ? .timeout : .listen }
+        if !receivedAudio && lastWords == nil && now - started >= 6 { return .timeout }
+        guard isQuiet(at: now) || now - started >= (turn == .confirmation ? 15 : 45) else { return .listen }
+        finalizing = now
+        return .finishAudio
+    }
+
+    var failure: String {
+        if lastWords != nil { return "Speech recognition didn’t finish. Nothing sent." }
+        if !receivedAudio { return "No microphone audio reached Mercury. Nothing sent." }
+        if lastVoice == nil { return "The microphone was quiet. Nothing sent." }
+        return "Audio received, but no words recognized. Nothing sent."
     }
 }
 

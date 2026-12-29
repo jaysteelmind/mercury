@@ -1,4 +1,7 @@
 import Darwin
+#if os(iOS)
+import AppIntents
+#endif
 import Foundation
 #if !os(visionOS)
 import QuickLook
@@ -105,6 +108,7 @@ struct MercuryRemoteApp: App {
     @MainActor init() {
         InterventionNotifications.shared.start()
         #if os(iOS)
+        MercuryShortcuts.updateAppShortcutParameters()
         WatchPhone.shared.start()
         #endif
     }

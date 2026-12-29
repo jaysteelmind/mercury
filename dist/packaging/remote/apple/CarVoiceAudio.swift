@@ -7,17 +7,19 @@ import Speech
 /// buffers directly to Apple's recognition request. No recording is saved.
 @MainActor
 final class CarVoiceAudio: NSObject, AVSpeechSynthesizerDelegate {
+    // Earlier consent covered dictation only. Require an explicit opt-in
+    // before confirmations can also go to Apple.
+    private static let onlineKey = "mercury-remote.carPlayOnlineMessagesAndConfirmations"
     static var allowOnline: Bool {
-        get { UserDefaults.standard.bool(forKey: "mercury-remote.allowAppleSpeechNetwork") }
-        set { UserDefaults.standard.set(newValue, forKey: "mercury-remote.allowAppleSpeechNetwork") }
+        get { UserDefaults.standard.bool(forKey: onlineKey) }
+        set { UserDefaults.standard.set(newValue, forKey: onlineKey) }
     }
 
-    private let engine = AVAudioEngine()
+    private var engine: AVAudioEngine?
     private let synthesizer = AVSpeechSynthesizer()
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     private let session = AVAudioSession.sharedInstance()
     private var task: SFSpeechRecognitionTask?
-    private var tapInstalled = false
     private var active = false
     private var timer: Timer?
     private var pause = CarSpeechPause(.dictation)
@@ -36,19 +38,30 @@ final class CarVoiceAudio: NSObject, AVSpeechSynthesizerDelegate {
             }
         }
         guard mic else { throw VoiceFailure("Allow microphone access in iPhone Settings.") }
-        _ = try await authorizeSpeech()
-        return "Microphone and on-device English speech recognition are ready."
+        let mode = CarSpeechMode(allowOnline: allowOnline)
+        let local = try await authorizeRecognition()
+        try mode.validate(supportsLocal: local)
+        return mode.allowOnline
+            ? "CarPlay microphone and speech access granted. Apple may process messages and confirmations online."
+            : "CarPlay microphone and on-device English speech recognition are ready."
     }
 
     static func authorizeSpeech() async throws -> String {
+        guard try await authorizeRecognition() else {
+            throw VoiceFailure("Download English (US) dictation in iPhone Settings.")
+        }
+        return "Watch voice is ready. Allow microphone access on the Watch when prompted."
+    }
+
+    private static func authorizeRecognition() async throws -> Bool {
         let permission = await withCheckedContinuation { continuation in
             SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
         }
         guard permission == .authorized else { throw VoiceFailure("Allow speech recognition in iPhone Settings.") }
-        guard SFSpeechRecognizer(locale: Locale(identifier: "en-US"))?.supportsOnDeviceRecognition == true else {
-            throw VoiceFailure("Download English (US) dictation in iPhone Settings.")
+        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US")) else {
+            throw VoiceFailure("English US speech recognition is unavailable.")
         }
-        return "Watch voice is ready. Allow microphone access on the Watch when prompted."
+        return recognizer.supportsOnDeviceRecognition
     }
 
     private func activate() throws {
@@ -68,10 +81,10 @@ final class CarVoiceAudio: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     private func stopCapture() {
-        guard tapInstalled else { return }
+        guard let engine else { return }
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)
-        tapInstalled = false
+        self.engine = nil
     }
 
     func stop(keepingSession: Bool = false) {
@@ -102,28 +115,33 @@ final class CarVoiceAudio: NSObject, AVSpeechSynthesizerDelegate {
     func listen(_ purpose: CarSpeechTurn, session target: VoiceSession?,
                 _ callback: @escaping (Result<String, Error>) -> Void) throws {
         stop(keepingSession: true)
+        let mode = CarSpeechMode(allowOnline: Self.allowOnline)
+        // On any setup failure release the session retained after the spoken prompt.
+        defer { if listeningTurn == nil { stop() } }
         guard AVAudioApplication.shared.recordPermission == .granted, SFSpeechRecognizer.authorizationStatus() == .authorized,
-              let recognizer, recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
-            stop()
+              let recognizer else {
             throw VoiceFailure("Voice unavailable. Check Mercury Remote voice setup when parked.")
         }
+        try mode.validate(supportsLocal: recognizer.supportsOnDeviceRecognition)
+        guard recognizer.isAvailable else { throw VoiceFailure("Apple speech recognition is unavailable.") }
         try activate()
+        // Resolve hardware after the prompt and route selection. A previous
+        // engine can still have the format of a different input route.
+        let engine = AVAudioEngine()
         let node = engine.inputNode
-        let format = node.outputFormat(forBus: 0)
-        guard format.channelCount > 0, format.sampleRate > 0 else {
-            stop()
+        let format = node.inputFormat(forBus: 0)
+        guard session.isInputAvailable, format.channelCount > 0, format.sampleRate > 0 else {
             throw VoiceFailure("Car microphone unavailable.")
         }
         let request = SFSpeechAudioBufferRecognitionRequest()
-        request.requiresOnDeviceRecognition = purpose == .confirmation || !Self.allowOnline
+        request.requiresOnDeviceRecognition = !mode.allowOnline
         request.shouldReportPartialResults = true
-        // Online recognition must not add host or session names to the audio request.
-        request.contextualStrings = purpose.vocabulary(for: request.requiresOnDeviceRecognition ? target : nil)
+        request.contextualStrings = mode.vocabulary(for: purpose, session: target)
         request.taskHint = purpose == .dictation ? .dictation : .unspecified
         let turn = UUID()
         listeningTurn = turn
-        pause = CarSpeechPause(purpose)
-        node.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+        pause = CarSpeechPause(purpose, at: ProcessInfo.processInfo.systemUptime)
+        node.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
             request.append(buffer)
             guard buffer.frameLength > 0, let samples = buffer.floatChannelData?.pointee else { return }
             var rms: Float = 0
@@ -134,30 +152,33 @@ final class CarVoiceAudio: NSObject, AVSpeechSynthesizerDelegate {
                 self.pause.sample(rms: level, at: ProcessInfo.processInfo.systemUptime)
             }
         }
-        tapInstalled = true
-        do { try engine.start() } catch { stop(); throw error }
+        self.engine = engine
+        do { try engine.start() } catch { listeningTurn = nil; throw VoiceFailure("Car microphone could not start.") }
         recognition = callback
         currentRequest = request
         task = recognizer.recognitionTask(with: request) { [weak self] result, error in
             Task { @MainActor in
                 guard let self, self.listeningTurn == turn else { return }
-                if let result, result.isFinal {
-                    self.finishRecognition(.success(result.bestTranscription.formattedString))
-                } else if error != nil {
-                    self.finishRecognition(.failure(VoiceFailure("Didn’t catch that. Please try again.")))
-                } else if let result, !result.bestTranscription.formattedString.isEmpty {
-                    self.pause.heardWords(at: ProcessInfo.processInfo.systemUptime)
+                if error != nil {
+                    self.finishRecognition(.failure(VoiceFailure(self.pause.failure)))
+                    return
                 }
+                guard let result else { return }
+                do {
+                    if let words = try self.pause.transcript(result.bestTranscription.formattedString,
+                        final: result.isFinal, at: ProcessInfo.processInfo.systemUptime) {
+                        self.finishRecognition(.success(words))
+                    }
+                } catch { self.finishRecognition(.failure(error)) }
             }
         }
-        let deadline = ProcessInfo.processInfo.systemUptime + (purpose == .confirmation ? 15 : 45)
         timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.listeningTurn == turn else { return }
-                let now = ProcessInfo.processInfo.systemUptime
-                if now >= deadline {
-                    self.finishRecognition(.failure(VoiceFailure("Listening timed out. Nothing sent.")))
-                } else if self.tapInstalled && self.pause.isQuiet(at: now) {
+                switch self.pause.step(at: ProcessInfo.processInfo.systemUptime) {
+                case .listen: break
+                case .timeout: self.finishRecognition(.failure(VoiceFailure(self.pause.failure)))
+                case .finishAudio:
                     self.stopCapture()
                     self.currentRequest?.endAudio()
                 }

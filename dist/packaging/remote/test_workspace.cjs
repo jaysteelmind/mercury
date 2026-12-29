@@ -41,7 +41,7 @@ const { webkit } = require(process.argv[2] || "playwright");
                 pane: {host, session, name: "Example", pane: "%" + location.search.slice(6)}} : {}),
               ...(location.search === "?arc-review" ? {arcPanel: true, review: {host, session, name: "Example"},
                 display: {...display, reviewGlass: true}} : {}),
-              appInfo: {version: "0.3.49", build: "75"},
+              appInfo: {version: "0.3.50", build: "76"},
               immersiveWorkspace: platform === "vision", immersiveAutoLaunch: false};
             case "hosts": return [{address: host}];
             case "keyboardPrompt": case "voiceSelection": return true;
@@ -183,7 +183,9 @@ const { webkit } = require(process.argv[2] || "playwright");
         const online = page.locator("#online-speech");
         assert.equal(await online.isChecked(), false);
         await online.check();
+        await page.locator("#voice-result").getByText("Online speech allowed for CarPlay messages and confirmations.").waitFor();
         await online.uncheck();
+        await page.locator("#voice-result").getByText("CarPlay messages and confirmations now require on-device dictation.").waitFor();
         assert.deepEqual(await page.evaluate(() => calls.filter(c => c.action === "setOnlineSpeech").map(c => c.enabled)), [true, false]);
         await page.locator("#watch-voice-access").click();
         await page.getByText("Watch speech ready.", {exact: true}).waitFor();
@@ -191,8 +193,8 @@ const { webkit } = require(process.argv[2] || "playwright");
         await page.locator("#voice-access").click();
         await page.getByText("Speech ready.", {exact: true}).waitFor();
       }
-      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.49 (build 75)");
-      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.49");
+      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.50 (build 76)");
+      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.50");
       assert.ok(await page.locator("#help-version-message").isHidden());
       await page.getByRole("button", {name: "Close Help", exact: true}).click();
       const lead = page.locator('[data-pane="%0"]');

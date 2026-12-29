@@ -269,7 +269,8 @@ struct MercuryShortcuts: AppShortcutsProvider {
                     shortTitle: "Last reply", systemImageName: "text.bubble")
         AppShortcut(intent: MercuryTalkIntent(), phrases: ["Talk to \(.applicationName)"],
                     shortTitle: "Talk to Mercury", systemImageName: "mic")
-        AppShortcut(intent: MercuryAskIntent(), phrases: ["Ask the \(\.$role) in \(.applicationName)"],
+        AppShortcut(intent: MercuryAskIntent(), phrases: ["Ask the \(\.$role) in \(.applicationName)",
+                                                          "Talk to the \(\.$role) in \(.applicationName)"],
                     shortTitle: "Ask an agent", systemImageName: "bubble.left")
     }
 }

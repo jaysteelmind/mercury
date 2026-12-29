@@ -2472,7 +2472,9 @@ el("online-speech").onchange = async event => {
   control.disabled = true;
   try {
     control.checked = await invoke("setOnlineSpeech", { enabled: control.checked });
-    displayError("voice-result", null);
+    displayError("voice-result", control.checked
+      ? "Online speech allowed for CarPlay messages and confirmations."
+      : "CarPlay messages and confirmations now require on-device dictation.");
   } catch (error) {
     control.checked = !control.checked;
     displayError("voice-result", error);

@@ -273,11 +273,13 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate {
     private func listen(confirming plan: VoiceAction? = nil) {
         guard let template else { return }
         let purpose: CarSpeechTurn = plan == nil ? .dictation : .confirmation
+        let role = recipient?.position == .reviewer ? "reviewer" : "lead"
+        let tip = " Hold the voice button and say, ask the \(role) in Mercury Remote."
         do {
             try audio.listen(purpose, session: spokenSession) { [weak self] result in
                 guard let self else { return }
                 switch result {
-                case let .failure(error): self.speak(error.localizedDescription)
+                case let .failure(error): self.speak(error.localizedDescription + tip)
                 case let .success(words):
                     if let plan {
                         if VoiceCommand.wantsRetry(words) {
@@ -290,7 +292,7 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate {
                 }
             }
             template.activateVoiceControlState(withIdentifier: plan == nil ? "Listening" : "Confirm")
-        } catch { speak(error.localizedDescription) }
+        } catch { speak(error.localizedDescription + tip) }
     }
 
     private func run(_ words: String) {
