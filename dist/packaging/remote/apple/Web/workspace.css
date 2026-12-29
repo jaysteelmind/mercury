@@ -130,6 +130,11 @@ main, #workspace { flex: 1; min-height: 0; display: flex; flex-direction: column
 }
 .collapsed-pane .icon-button { height: 25px; width: 26px; }
 .pane-row { display: flex; min-height: 0; min-width: 0; }
+/* Reserve the header and draft when dragging the divider. Only the history shrinks. */
+.pane-row:has(.composer:not([hidden])) { min-height: min-content; }
+.pane-row :is(.transcript, .terminal) { contain: size; }
+.pane-grid:has(.composer:not([hidden])) { overflow-y: auto; }
+.pane:has(.composer:not([hidden])) { overflow-y: auto; }
 .split { flex: 0 0 8px; background: transparent; position: relative; touch-action: none; border: 0; border-radius: 4px; padding: 0; }
 .split[aria-orientation="vertical"] { cursor: col-resize; }
 .split[aria-orientation="horizontal"] { cursor: row-resize; }
@@ -294,7 +299,7 @@ html[data-theme="light"] .pane[data-role="codex"] {
   margin: 0; min-width: 0; flex: 1; white-space: pre-wrap; overflow-wrap: anywhere;
   font: inherit; font-family: var(--chosen-font, var(--monospace-font));
 }
-.composer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 7px; border-top: 1px solid var(--line); }
+.composer { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 7px; border-top: 1px solid var(--line); }
 .attachments { display: flex; flex: 0 0 100%; min-width: 0; gap: 6px; align-items: center; }
 .attachment-list { display: flex; flex: 1; min-width: 0; overflow-x: auto; gap: 5px; }
 .attachment { display: flex; align-items: center; flex: none; max-width: 100%; padding-left: 8px;
@@ -303,8 +308,10 @@ html[data-theme="light"] .pane[data-role="codex"] {
 .attachment .icon-button { flex: none; }
 @media (pointer: coarse) { .composer .icon-button { min-width: 40px; min-height: 44px; } }
 .composer textarea { flex: 1; min-width: 0; resize: none; }
-.composer textarea, #input-text { font-family: var(--pane-font); font-size: var(--pane-size); }
-.composer .button { align-self: end; }
+.composer textarea, #input-text {
+  font-family: var(--pane-font); font-size: var(--pane-size); line-height: 1.4;
+  overflow-y: auto; overscroll-behavior-y: contain;
+}
 .stop-button, .keys .stop-button { color: var(--danger); }
 .keys { display: flex; flex-shrink: 0; padding: 4px 7px; gap: 4px; border-top: 1px solid var(--line); overflow-x: auto; }
 .keys button { min-width: 30px; min-height: 25px; padding: 1px 6px; font-size: 11px; color: var(--muted); }
@@ -480,8 +487,19 @@ html[data-platform="ios"] .pane { flex: 1; border-width: 1px 0 0; border-radius:
 html[data-platform="ios"] .pane-head { min-height: 30px; }
 html[data-platform="ios"] .pane-name strong { white-space: normal; }
 html[data-platform="ios"] .terminal { cursor: auto; }
-html[data-platform="ios"] .composer { align-items: center; padding: 6px 8px; }
-html[data-platform="ios"] .composer textarea { min-height: max(44px, 1.3em + 18px); }
+html[data-platform="ios"] .composer { padding: 6px 8px; }
+@media (max-height: 420px) {
+  .composer { padding-block: 2px; }
+  .composer textarea { line-height: 1.2; padding-block: 2px; }
+}
+@media (max-height: 360px) {
+  html[data-platform="ios"] :is(.topbar, .session-bar, .panel-tabs) { padding-block: 0; }
+  html[data-platform="ios"] #session-title { -webkit-line-clamp: 1; }
+  html[data-platform="ios"] #interventions { max-height: 30px; }
+  html[data-platform="ios"] #interventions button { padding-block: 5px; }
+  html[data-platform="ios"] .pane-head { padding-block: 1px; min-height: 26px; }
+  html[data-platform="ios"] .composer { padding-block: 0; }
+}
 html[data-platform="ios"] .composer textarea::placeholder { font-size: min(16px, 4.5vw); }
 html[data-platform="ios"] .message-route { flex-wrap: wrap; }
 html[data-platform="ios"] :is(.composer textarea, #input-text) { font-size: max(16px, var(--pane-size)); }
@@ -508,7 +526,7 @@ html[data-platform="vision"] .pane-name strong { font-size: 15px; }
 html[data-platform="vision"] .status,
 html[data-platform="vision"] .pane-context { color: var(--muted); font-size: 13px; }
 html[data-platform="vision"] .pane-context { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-html[data-platform="vision"] .composer { padding: 8px; align-items: end; }
+html[data-platform="vision"] .composer { padding: 8px; }
 html[data-platform="vision"] .terminal,
 html[data-platform="vision"] .transcript { padding-inline: 15px; }
 html[data-main-spatial] .panel-tabs { display: none; }

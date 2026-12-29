@@ -41,7 +41,7 @@ const { webkit } = require(process.argv[2] || "playwright");
                 pane: {host, session, name: "Example", pane: "%" + location.search.slice(6)}} : {}),
               ...(location.search === "?arc-review" ? {arcPanel: true, review: {host, session, name: "Example"},
                 display: {...display, reviewGlass: true}} : {}),
-              appInfo: {version: "0.3.50", build: "76"},
+              appInfo: {version: "0.3.51", build: "77"},
               immersiveWorkspace: platform === "vision", immersiveAutoLaunch: false};
             case "hosts": return [{address: host}];
             case "keyboardPrompt": case "voiceSelection": return true;
@@ -193,8 +193,8 @@ const { webkit } = require(process.argv[2] || "playwright");
         await page.locator("#voice-access").click();
         await page.getByText("Speech ready.", {exact: true}).waitFor();
       }
-      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.50 (build 76)");
-      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.50");
+      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.51 (build 77)");
+      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.51");
       assert.ok(await page.locator("#help-version-message").isHidden());
       await page.getByRole("button", {name: "Close Help", exact: true}).click();
       const lead = page.locator('[data-pane="%0"]');
@@ -578,6 +578,8 @@ const { webkit } = require(process.argv[2] || "playwright");
           fontSize: 14, font: "", mode: "conversation"}));
         assert.equal(await page.locator("body").evaluate(el => getComputedStyle(el).backgroundColor), "rgb(246, 248, 248)");
       }
+      await page.goto(workspaceURL);
+      await checkDraftLayout(page);
       if (platform === "ios") {
         await page.goto(workspaceURL);
         await checkPhoneLayout(page);
@@ -588,6 +590,44 @@ const { webkit } = require(process.argv[2] || "playwright");
     }
   } finally { await browser.close(); }
 })().catch(error => {console.error(error); process.exitCode = 1;});
+
+async function checkDraftLayout(page) {
+  const field = page.locator(".composer textarea:visible").first();
+  await field.fill("One\nTwo\nThree");
+  const problems = await field.evaluate(draft => {
+    const errors = [];
+    let revision = 1;
+    for (const font of ["", "DejaVu Serif", "DejaVu Sans Mono"]) {
+      for (let fontSize = 10; fontSize <= 36; fontSize++) {
+        window.mercuryDisplayChanged({revision: ++revision, mode: "conversation", theme: "dark",
+          tabletLayout: "grid", font, fontSize});
+        const r = draft.getBoundingClientRect();
+        const stop = draft.form.querySelector(".stop-button").getBoundingClientRect();
+        if (draft.scrollHeight > draft.clientHeight + 1 ||
+            r.bottom > draft.closest(".pane").getBoundingClientRect().bottom ||
+            Math.abs(r.y + r.height / 2 - stop.y - stop.height / 2) > 1) errors.push([font, fontSize]);
+      }
+    }
+    return errors;
+  });
+  assert.deepEqual(problems, []);
+  const atEnd = () => field.evaluate(t => t.scrollTop > 0 && t.scrollHeight - t.clientHeight - t.scrollTop <= 1);
+  await field.press("Shift+Enter");
+  assert.equal(await field.inputValue(), "One\nTwo\nThree\n");
+  assert.ok(await atEnd(), "fourth line fully visible");
+  await page.keyboard.insertText("Long wrapped message ".repeat(12));
+  assert.ok(await atEnd(), "wrapped paste fully scrolled");
+  const resize = (fontSize, revision) => page.evaluate(settings => window.mercuryDisplayChanged(settings),
+    {revision, mode: "conversation", theme: "dark", tabletLayout: "grid", font: "", fontSize});
+  await resize(18, 100);
+  await resize(32, 101);
+  assert.ok(await atEnd(), "follow end on font change");
+  await field.evaluate(t => { t.scrollTop = 0; t.setSelectionRange(3, 3); });
+  await field.press("Shift+Enter");
+  assert.ok((await field.inputValue()).startsWith("One\n\nTwo"));
+  assert.equal(await field.evaluate(t => t.scrollTop), 0, "editing earlier lines should stay in place");
+  assert.equal(await page.evaluate(() => calls.filter(c => c.action === "input").length), 0);
+}
 
 async function checkPhoneLayout(page) {
   await page.locator("#grid .pane:visible").waitFor();
@@ -612,6 +652,11 @@ async function checkPhoneLayout(page) {
           (settings.mode === "conversation" ? ".transcript" : ".terminal"));
         if (getComputedStyle(output).fontSize !== settings.fontSize + "px" || output.clientHeight < settings.fontSize) {
           problems.push(settings.mode + " area");
+        }
+        const pane = output.closest(".pane");
+        const field = pane.querySelector(".composer textarea");
+        if (field.offsetHeight && field.getBoundingClientRect().bottom > pane.getBoundingClientRect().bottom + 1) {
+          problems.push("clipped message field");
         }
         for (const selector of ["body", ".topbar", ".session-bar", "#panels", ".pane-head", ".composer"]) {
           const node = document.querySelector(selector);

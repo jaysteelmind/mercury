@@ -760,20 +760,24 @@ function bindPrompt(form, draft, submit, reportError) {
   }
   draft.setAttribute("enterkeyhint", "send");
   draft.title = "Enter to send · Shift–Enter for a newline";
+  // Let WebKit insert Shift–Enter so it scrolls the caret into view even mid-draft.
+  let softBreak = false;
   draft.addEventListener("keydown", event => {
+    softBreak = event.key === "Enter" && event.shiftKey;
     if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
+    if (softBreak) return;
     event.preventDefault();
-    if (event.shiftKey) {
-      const start = draft.selectionStart, end = draft.selectionEnd;
-      if (draft.value.length - (end - start) < draft.maxLength) {
-        draft.setRangeText("\n", start, end, "end");
-        draft.dispatchEvent(new Event("input"));
-      }
-    } else if (!event.repeat) form.requestSubmit();
+    if (!event.repeat) form.requestSubmit();
+  });
+  draft.addEventListener("keyup", () => { softBreak = false; });
+  draft.addEventListener("blur", () => { softBreak = false; });
+  draft.addEventListener("input", () => {
+    // Native caret reveal can leave the last line inside the bottom padding.
+    if (draft.selectionStart === draft.value.length) draft.scrollTop = draft.scrollHeight;
   });
   draft.addEventListener("beforeinput", event => {
     if (!["insertLineBreak", "insertParagraph"].includes(event.inputType) ||
-        event.isComposing || !event.cancelable) return;
+        softBreak || event.isComposing || !event.cancelable) return;
     event.preventDefault();
     form.requestSubmit();
   });
@@ -1254,7 +1258,7 @@ function makePane(pane) {
   const draft = create("textarea");
   draft.setAttribute("aria-label", "Message " + label);
   draft.placeholder = "Message " + label;
-  draft.rows = mobile ? 1 : 2;
+  draft.rows = 3;
   draft.maxLength = 8192;
   draft.required = true;
   draft.addEventListener("input", () => syncDetachedState(view));
@@ -1377,8 +1381,15 @@ function makePane(pane) {
     transcript.after(dock);
     view.jump = jump;
     transcript.addEventListener("scroll", () => updateJump(view));
-    view.jumpResize = new ResizeObserver(() => updateJump(view));
+    let followDraft = true;
+    draft.addEventListener("scroll", () => { followDraft = atLatest(draft); });
+    view.jumpResize = new ResizeObserver(entries => {
+      if (followDraft && draft.value && draft.selectionStart === draft.value.length &&
+          entries.some(entry => entry.target === draft)) draft.scrollTop = draft.scrollHeight;
+      updateJump(view);
+    });
     view.jumpResize.observe(transcript);
+    view.jumpResize.observe(draft);
   }
   paneNodes.set(pane.id, view);
   bindHostScroll(view, pane.id, session);
@@ -2707,9 +2718,9 @@ window.mercuryDisplayChanged = settings => {
   } else {
     for (const pane of paneNodes.values()) {
       const output = pane.transcript.hidden ? pane.screen : pane.transcript;
-      if (output.isConnected && output.scrollHeight - output.scrollTop - output.clientHeight <= 12) {
-        following.push(output);
-      }
+      if (output.isConnected && atLatest(output)) following.push(output);
+      const draft = pane.draft;
+      if (draft.value && draft.selectionStart === draft.value.length && atLatest(draft)) following.push(draft);
     }
   }
   display = settings;
