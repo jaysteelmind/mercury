@@ -179,7 +179,7 @@ final class CarVoiceAudio: NSObject, AVSpeechSynthesizerDelegate {
                     switch self.startup.step(at: now, routed: self.routed, running: running, lastBuffer: self.pause.lastBuffer) {
                     case .start, .restart:
                         self.stopCapture()
-                        self.startCapture(mode, target: target, recognizer: recognizer, ready: ready)
+                        self.startCapture(mode, target: target, ready: ready)
                     case .unavailable:
                         let issue = self.routed ? "No microphone audio reached Mercury." : "Requested microphone unavailable."
                         self.finishRecognition(.failure(VoiceFailure(issue + " Nothing sent.")))
@@ -205,8 +205,7 @@ final class CarVoiceAudio: NSObject, AVSpeechSynthesizerDelegate {
         return preferredID == nil || port.uid == preferredID
     }
 
-    private func startCapture(_ mode: CarSpeechMode, target: VoiceSession?, recognizer: SFSpeechRecognizer,
-                              ready: @escaping () -> Void) {
+    private func startCapture(_ mode: CarSpeechMode, target: VoiceSession?, ready: @escaping () -> Void) {
         currentRequest = nil
         inputID = session.currentRoute.inputs.first?.uid
         let engine = AVAudioEngine()
@@ -226,7 +225,8 @@ final class CarVoiceAudio: NSObject, AVSpeechSynthesizerDelegate {
                 guard let self, self.currentRequest === request, self.engine != nil else { return }
                 let now = ProcessInfo.processInfo.systemUptime
                 if self.task == nil {
-                    guard self.routed, self.inputID == self.session.currentRoute.inputs.first?.uid else { return }
+                    guard let recognizer = self.recognizer, self.routed,
+                          self.inputID == self.session.currentRoute.inputs.first?.uid else { return }
                     self.pause = CarSpeechPause(self.pause.turn, at: now)
                     self.recognize(request, with: recognizer)
                     ready()
