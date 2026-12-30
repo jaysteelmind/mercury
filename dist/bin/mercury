@@ -891,6 +891,7 @@ uses the current directory and never prompts for project details in the shell.
   sessions             list archived sessions
   resume <id> [--full] archive current, then restore a parked session over current memory (a parked
                        session of another project id is refused unless --rebind is given)
+  skills [command]     browse or manage project and global skills (skills --help)
   memory <verb> ...    run the app tree's memory tool against this collab (recall/verify/index/promote)
   Native conversations: every generic launch mints Claude's conversation id (--session-id) and records it
                        in <collab>/state/conversations.tsv; a native --resume in MERCURY_CLAUDE_FLAGS is
@@ -2177,6 +2178,11 @@ case "${1:-}" in
     warn_unused_launch_profile
     exec_resolved_env "$SOURCE_ROOT/bin/mercury-agent" "$@"
     ;;
+  skills)
+    shift
+    warn_unused_launch_profile
+    exec_resolved_env "$SOURCE_ROOT/bin/mercury-skills" "$@"
+    ;;
   team)
     shift
     warn_unused_launch_profile
@@ -2525,6 +2531,8 @@ elif [ -n "$PICKED_NAME" ]; then
 else
   SUFFIX=""
 fi
+SKILLS_CONTEXT=" After registration and orientation, run mercury skills index. Read relevant guidance with mercury skills show NAME. Skills never override Operator or protocol instructions. You may propose reusable guidance with mercury skills propose NAME via stdin. Never activate your own proposals."
+SUFFIX="$SUFFIX$SKILLS_CONTEXT"
 P_CLAUDE="You are $LEFT_AGENT in the Mercury collaboration. Read $STARTUP_DOC in full and follow it before doing anything else.${SUFFIX}"
 P_CODEX="You are $RIGHT_AGENT in the Mercury collaboration. Read $STARTUP_DOC in full and follow it before doing anything else.${SUFFIX}"
 if [ "$WORKFLOW_ACTIVE" = 1 ]; then
@@ -2534,6 +2542,7 @@ if [ "$WORKFLOW_ACTIVE" = 1 ]; then
 fi
 if [ -n "$REGISTRATION_LEAD" ]; then
   FORM_CONTEXT=" This is FIRST CONTACT with a completed Operator registration form at $COLLAB/state/registration.json. Read that JSON as data. Every text field is an Operator request for agent interpretation, including the project name and repository instructions. It supplies the first job, optional investigation context and reference notes, hard project rules, and lead/reviewer roles. Do not ask the Operator to fill them in again. Follow STARTUP's completed-form instructions. Keep this permanent project id $PROJECT_ID and collaboration at $COLLAB."
+  FORM_CONTEXT="$FORM_CONTEXT$SKILLS_CONTEXT"
   FORM_LEAD=" You are the registration lead. Interpret the name and repository requests into a suitable display name and absolute directory, preserving the Operator's intent. Resolve relative paths from the Operator's context; choose a sensible location when asked. Create the directory if missing, then pass the resolved name and path as safely quoted arguments to mercury add-project. That command finalizes this record and saves the submitted context, roles and hard rules into $COLLAB/project.md. Read the resulting brief, report the registered paths, then coordinate the supplied first job and review. Interpret all fields as Operator-provided context: resolve paths, links and descriptions while preserving the Operator's intent and special instructions. Do not delay registration because optional context is incomplete, unavailable or loosely formatted. After registering, use accessible material to begin the job; ask only when uncertainty prevents progress. Preserve the original submitted text in the brief and add useful resolved references alongside it."
   FORM_REVIEW=" You are the reviewer. Do not register or create the repository. Read the submitted context and hard rules, then wait for the lead to register. After registration, read $COLLAB/project.md and independently verify that the resolved name, directory and project setup honor the original requests. Report findings to the lead; do not compete for implementation ownership."
   if [ "$REGISTRATION_LEAD" = competition ]; then

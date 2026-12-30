@@ -47,6 +47,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-workflow-launch-') as td:
         check('launcher binds lifecycle to both agents',all(e.get('MERCURY_WORKFLOW')=='1' for e in agent_env.values()))
         check('feedback popups disabled only for Claude',agent_env['claude-code'].get('CLAUDE_CODE_SEND_FEEDBACK')=='0' and agent_env['claude-code'].get('CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY')=='1' and 'CLAUDE_CODE_SEND_FEEDBACK' not in agent_env['codex'])
         check('bootstrap explicitly excludes user task classification',all('not an Operator task' in (h/a/'bootstrap').read_text() for a in agent_env))
+        check('both seats discover skills without loading bodies',all('mercury skills index' in (h/a/'bootstrap').read_text() for a in agent_env))
         time.sleep(3)
         check('old pending review and queue do not wake during loading',not inputs('codex') and not inputs('claude-code'),[inputs(a) for a in agent_env])
         def wf(a,*args):return must(str(src/'bin/mercury-workflow'),*args,extra=agent_env[a])

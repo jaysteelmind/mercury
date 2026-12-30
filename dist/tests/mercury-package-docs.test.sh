@@ -19,12 +19,16 @@ mkdir -p "$WORK/source/locks" "$WORK/source/tasks"
 for d in locks tasks; do
   printf 'PRIVATE workspace instructions for %s\n' "$d" > "$WORK/source/$d/README.md"
 done
+mkdir -p "$WORK/source/skills/example"
+printf 'private global instructions\n' >"$WORK/source/skills/example/SKILL.md"
 cp -pR "$WORK/source" "$WORK/migrated"
 mkdir -p "$WORK/migrated/projects/mercury"
 mv "$WORK/migrated/locks" "$WORK/migrated/tasks" "$WORK/migrated/projects/mercury/"
 
 out="$(run "$ROOT/bin/mercury-package" classify --source "$WORK/source" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && ok classification-complete || no classification-complete "$out"
+printf '%s\n' "$out" | awk -F '\t' '$1=="local-state" && $2=="skills/example/SKILL.md" {found=1} END {exit !found}' \
+  && ok global-skills-stay-private || no global-skills-stay-private ""
 for d in locks tasks; do
   if printf '%s\n' "$out" | awk -F '\t' -v p="$d/README.md" '$1=="ship" && $2==p {found=1} END {exit !found}'; then
     no "workspace-$d-readme-is-private"

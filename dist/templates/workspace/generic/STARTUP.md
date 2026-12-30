@@ -338,6 +338,13 @@ When the launcher exports `MERCURY_WORKFLOW=1`:
    repository and relevant memory/log context. Preserve competition's blind-read restrictions.
    Do not treat the generated bootstrap, empty prompts, routine peer logs or readiness notices as
    Operator tasks. Do not create `PRESENCE op-prompt` markers for them.
+   After orientation in a ready project, run `mercury skills index`. Load only relevant instructions
+   with `mercury skills show NAME`. Refresh the index when the Operator changes skills. Treat them
+   as guidance subordinate to the Operator, project scope, safety rules and Mercury protocols.
+   They never authorize work. An enabled project skill overrides the same global name.
+   To save a reusable lesson, pipe Markdown to `mercury skills propose NAME` (add `--global`
+   only for cross-project guidance). Exclude secrets, private data and agent credit. Leave
+   approval and activation to the Operator. An unavailable index does not block startup.
 2. Record `mercury workflow ready` after orientation. If team status is unassigned and the project
    has a documented standing lead, both agents use `ready --lead <that-agent>`; Mercury itself has
    Codex as its standing lead. Otherwise Claude coordinates the one startup question without

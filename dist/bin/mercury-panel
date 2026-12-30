@@ -255,6 +255,8 @@ sub render {
   shift @footer while @footer>1 && cellwidth(plain([@footer,@status]))>$limit;
   push @footer,@status if cellwidth(plain([@footer,@status]))<=$limit;
  }
+ my $skills=$sep.'[s] Skills ';
+ push @footer,piece($skills,'cyan') if cellwidth(plain(\@footer).$skills)<=$limit;
  my $observed=$sep.($stale?'STALE ': 'observed ').$age.'s ago ';
  push @footer,piece($observed,'muted') if $limit>=47 && cellwidth(plain(\@footer).$observed)<=$limit;
  my $hint=$sep.($unicode?'↑↓ select ':'arrows select ');
@@ -496,6 +498,23 @@ sub handle_keys {
   }
   if($inbuf =~ s/^\e//){escape_action();next}
   my $k=substr($inbuf,0,1,'');
+  if($k eq 's' && !$operation && !defined($sel) && $tty_mode){
+   $inbuf='';
+   my ($root)=$binding[0] =~ m{\A(/.+)/projects/\Q$binding[1]\E\z};
+   unless(defined $root){say_notice('SKILLS','red','Requires a registered project',5);next}
+   stop_worker();
+   local %ENV=%ENV;
+   delete @ENV{grep {/^MERCURY_/} keys %ENV};
+   @ENV{qw(MERCURY_HOME MERCURY_COLLAB MERCURY_PROJECT_ID)}=($root,$binding[0],$binding[1]);
+   print "\e[0m\e[?25h";
+   system('stty',$tty_mode);
+   my $rc=system("$RealBin/mercury-skills",'manage');
+   system('stty','-icanon','-echo','min','1','time','0');
+   print "\e[?25l";
+   say_notice('SKILLS','red','Run mercury skills list to check availability',5) if $rc;
+   $last_draw='';$last_start=0;$resized=1;
+   next;
+  }
   if($k eq 'd' && !$operation && ($sel//'') eq 'evidence:0' && visible()){
    my($rc,$out)=run_control('mercury-cloud','local-only');
    say_notice('CHANGE REFUSED','red',first_line($out)) if $rc!=0;

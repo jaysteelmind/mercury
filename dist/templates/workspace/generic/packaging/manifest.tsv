@@ -31,6 +31,7 @@ ship	prefix	templates/	generic workspace templates
 ship	prefix	tests/	generic Mercury tooling tests
 collaboration-history	prefix	tasks/	live per-agent task boards
 local-state	prefix	locks/	active edit locks
+local-state	prefix	skills/	private global skills, proposals and history
 local-state	prefix	state/	generated live coordinator state
 local-state	prefix	plans/	live plan instances (coordinator/Operator; never shipped)
 local-state	prefix	projects/	project records (v2 home layout) and, in legacy collabs, archived local sessions

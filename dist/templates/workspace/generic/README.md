@@ -50,6 +50,46 @@ machines keep their worker current when a Mercury update activates. Enrollment, 
 and upload checkpoints survive updates. Ordinary updates do not enroll machines. See the
 application's `packaging/cloud/README.md` for setup, data scope and verified restore.
 
+## Skills
+
+Press **s** in the management pane with no row selected (Esc clears selection).
+Use **p** for project skills, **g** for global skills and **q** to return. Browse includes
+pending proposals. Review shows the draft before approval. Create and Edit accept full
+Markdown ending with a single dot on its own line. Skills require Python 3 and a ready v2 project.
+
+In a terminal, `mercury skills manage` opens the same menu. Outside a session, commands
+default to the Mercury project. Choose another with `mercury skills --project-id orchard list`.
+Within a session the active binding is fixed. Writes default to project scope. For example,
+
+```sh
+printf '%s\n' 'Run the build before a release' 'Use make check.' | mercury skills propose release-check
+mercury skills review release-check
+mercury skills approve release-check CODE
+mercury skills index
+mercury skills show release-check
+mercury skills promote release-check
+mercury skills disable release-check --global
+mercury skills history release-check
+mercury skills rollback release-check 1
+```
+
+Replace CODE with the code displayed by review. Reject a proposal with
+`mercury skills reject NAME`. Stale proposals must be rejected and resubmitted.
+Operators may also create and edit directly using `create NAME` or `edit NAME` with Markdown
+on standard input (up to 64 KiB UTF-8). Use lowercase letters, digits and hyphens for names,
+begin with a letter, and keep to 48 characters. The first line summarizes the skill.
+Use `enable` to reactivate a disabled entry. Promotion copies to a new global name matching
+the project skill and keeps the original project override. It cannot overwrite global history.
+
+Global skills live under `$MERCURY_HOME/skills/NAME/SKILL.md` and project skills under
+`$MERCURY_COLLAB/skills/NAME/SKILL.md`. The index shows enabled skills and favors the
+project on name conflicts. Disabling or deleting the override reveals any enabled global.
+Use an explicit scope for inspecting an inactive entry. Delete retires a skill and retains
+its history for rollback. Never include secrets. Use the commands to preserve revision
+metadata. Agent approval restrictions use the Mercury session identity and rely on
+cooperative agents sharing your account. Review proposals for sensitive project information
+before making them global. Skills are local to this home and excluded from application exports.
+
 ## Human-only credit
 
 Mercury serves human authors. Both agents receive a human-only credit rule on each launch:

@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# 2026-12-29 — protocol_version: 1
+set -euo pipefail
+SCRIPT="$(perl -MCwd=realpath -e 'print realpath($ARGV[0])' -- "${BASH_SOURCE[0]}")"
+APP="$(cd "$(dirname "$SCRIPT")/.." && pwd -P)"
+. "$APP/bin/mercury-resolve.sh"
+mercury_resolve
+fail() { printf 'mercury skills: %s\n' "$*" >&2; exit 2; }
+mercury_home_marker_supported "$MERCURY_HOME_RESOLVED" || fail 'requires a supported v2 home'
+ROOT="$(cd "$MERCURY_HOME_RESOLVED" && pwd -P)"
+if [ "$COLLAB" = "$ROOT" ] && [ -z "${MERCURY_AGENT:-}${MERCURY_PROJECT_ID:-}" ]; then
+  selected=mercury
+  if [ "${1:-}" = --project-id ]; then
+    [ "$#" -ge 2 ] || fail 'supply a project ID'
+    selected=$2
+    shift 2
+  fi
+  [[ "$selected" =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]] || fail 'invalid project ID'
+  COLLAB="$ROOT/projects/$selected"
+  export MERCURY_COLLAB="$COLLAB" MERCURY_PROJECT_ID="$selected"
+fi
+[ -d "$COLLAB" ] && [ ! -L "$COLLAB" ] || fail 'missing or linked collaboration'
+COLLAB="$(cd "$COLLAB" && pwd -P)"
+ID="$(mercury_record_raw_field "$COLLAB/project.md" project_id)"
+ID="$(mercury_selected_project_id "$ID")"
+[ -n "$ID" ] && [ "$COLLAB" = "$ROOT/projects/$ID" ] && [ ! -L "$ROOT/projects" ] || fail 'run in the selected project binding (MERCURY_COLLAB)'
+[ -z "${MERCURY_PROJECT_ID:-}" ] || [ "$ID" = "$MERCURY_PROJECT_ID" ] || fail 'project identity conflict'
+mercury_project_validate "$COLLAB" "$ID" "$ROOT" allow-missing-repo || fail 'invalid project record'
+[ "$(mercury_record_raw_field "$COLLAB/project.md" state)" = ready ] || fail 'finish registration before using skills'
+# Empty homes need no Python process during startup (including the macOS stub).
+if [ "$#" = 1 ] && [ "$1" = index ] && [ ! -e "$ROOT/skills" ] && [ ! -L "$ROOT/skills" ] &&
+   [ ! -e "$COLLAB/skills" ] && [ ! -L "$COLLAB/skills" ]; then
+  exit 0
+fi
+exec python3 -IB "$APP/packaging/skills.py" "$ROOT" "$COLLAB" "$@"
