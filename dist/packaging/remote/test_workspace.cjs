@@ -41,11 +41,13 @@ const { webkit } = require(process.argv[2] || "playwright");
                 pane: {host, session, name: "Example", pane: "%" + location.search.slice(6)}} : {}),
               ...(location.search === "?arc-review" ? {arcPanel: true, review: {host, session, name: "Example"},
                 display: {...display, reviewGlass: true}} : {}),
-              appInfo: {version: "0.3.55", build: "81"},
+              appInfo: {version: "0.3.56", build: "82"},
               immersiveWorkspace: platform === "vision", immersiveAutoLaunch: false};
             case "hosts": return [{address: host}];
             case "keyboardPrompt": case "voiceSelection": return true;
             case "voicePermissions": return "Speech ready.";
+            case "carMicStatus": return "CarAudio · 0 buffers · silent";
+            case "setPhoneMic": return request.enabled;
             case "watchSpeechPermission": return "Watch speech ready.";
             case "setOnlineSpeech": return request.enabled;
             case "assets": {
@@ -184,6 +186,13 @@ const { webkit } = require(process.argv[2] || "playwright");
         assert.equal(await page.locator("#voice-setup > strong").first().textContent(), "CarPlay voice");
         assert.ok(await page.getByText("While parked, set up the Talk buttons", {exact: false}).isVisible());
         assert.equal(await online.isChecked(), false);
+        await page.getByText("CarAudio · 0 buffers · silent", {exact:true}).waitFor();
+        const phone = page.locator("#phone-mic");
+        assert.equal(await phone.isChecked(), false);
+        await phone.check();
+        await page.getByText("iPhone microphone requested for the next turn.", {exact:true}).waitFor();
+        await phone.uncheck();
+        await page.getByText("Car microphone preferred.", {exact:true}).waitFor();
         await online.check();
         await page.locator("#voice-result").getByText("Online speech allowed for CarPlay messages and confirmations.").waitFor();
         await online.uncheck();
@@ -195,8 +204,8 @@ const { webkit } = require(process.argv[2] || "playwright");
         await page.locator("#voice-access").click();
         await page.getByText("Speech ready.", {exact: true}).waitFor();
       }
-      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.55 (build 81)");
-      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.55");
+      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.56 (build 82)");
+      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.56");
       assert.ok(await page.locator("#help-version-message").isHidden());
       await page.getByRole("button", {name: "Close Help", exact: true}).click();
       const lead = page.locator('[data-pane="%0"]');

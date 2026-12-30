@@ -140,6 +140,33 @@ enum CarSpeechTurn {
     }
 }
 
+// Never restart once the user has been invited to speak. A new capture
+// before the first buffer is safe because no words have been accepted.
+struct CarMicStartup {
+    enum Decision { case wait, start, restart, unavailable, interrupted }
+    let began: TimeInterval
+    private var attempted: TimeInterval?
+    private var retried = false
+
+    init(at now: TimeInterval) { began = now }
+
+    mutating func step(at now: TimeInterval, routed: Bool, running: Bool, lastBuffer: TimeInterval?) -> Decision {
+        if let lastBuffer {
+            return routed && running && now - lastBuffer < 2 ? .wait : .interrupted
+        }
+        if now - began >= 5 { return .unavailable }
+        guard routed else { return .wait }
+        if let attempted {
+            guard !retried, !running || now - attempted >= 2 else { return .wait }
+            retried = true
+            self.attempted = now
+            return .restart
+        }
+        attempted = now
+        return .start
+    }
+}
+
 // One turn (45 seconds or less). O(1) time and space per audio level or tick.
 // A recognizer may withhold all words until endAudio. Use energy for timing
 // only. Flush once at silence or the limit, then wait for a final transcript.
@@ -148,7 +175,10 @@ struct CarSpeechPause {
     private var lastWords: TimeInterval?
     private var lastVoice: TimeInterval?
     private var background: Float = 0.001
-    private var receivedAudio = false
+    private(set) var buffers = 0
+    private(set) var peak: Float = 0
+    private(set) var lastBuffer: TimeInterval?
+    private var receivedAudio: Bool { buffers > 0 }
     private var finalizing: TimeInterval?
     private let started: TimeInterval
 
@@ -170,7 +200,9 @@ struct CarSpeechPause {
 
     mutating func sample(rms: Float, at time: TimeInterval) {
         guard rms.isFinite, rms >= 0 else { return }
-        receivedAudio = true
+        buffers += 1
+        lastBuffer = time
+        peak = max(peak, rms)
         if rms > max(0.002, background * 2.5) { lastVoice = time }
         // Track steady road noise more slowly on rising levels than on falling ones.
         background += (rms - background) * (rms > background ? 0.025 : 0.25)
@@ -189,7 +221,11 @@ struct CarSpeechPause {
 
     mutating func step(at now: TimeInterval) -> Step {
         if let finalizing { return now - finalizing >= 6 ? .timeout : .listen }
-        if !receivedAudio && lastWords == nil && now - started >= 6 { return .timeout }
+        if lastWords == nil && now - started >= 6 {
+            // A route can deliver continuous digital silence. A single empty
+            // buffer or low-level speech is insufficient evidence of that.
+            if !receivedAudio || (peak == 0 && (lastBuffer ?? started) - started >= 5) { return .timeout }
+        }
         guard isQuiet(at: now) || now - started >= (turn == .confirmation ? 15 : 45) else { return .listen }
         finalizing = now
         return .finishAudio
@@ -298,6 +334,7 @@ enum VoiceCommand: Equatable {
 }
 
 struct VoiceAction {
+    static let carPrefix = "CARPLAY. Reply in one or two short plain-text sentences for spoken playback. No Markdown, code or links. "
     let session: VoiceSession
     let pane: VoiceSnapshot.Pane
     let message: String?
@@ -313,11 +350,12 @@ struct VoiceAction {
         return reply
     }
 
-    init(session: VoiceSession, pane: VoiceSnapshot.Pane, command: VoiceCommand) throws {
+    init(session: VoiceSession, pane: VoiceSnapshot.Pane, command: VoiceCommand, carPlay: Bool = false) throws {
         self.session = session
         self.pane = pane
         let target = "\(pane.name) in \(session.label)"
         guard pane.status == "Running", pane.inputOff != true else { throw VoiceFailure(pane.summary) }
+        let content: String
         switch command {
         case .pause:
             message = nil
@@ -329,10 +367,10 @@ struct VoiceAction {
             }
             let choices = VoiceCommand.choices(last.text)
             guard number >= 1, number <= choices.count else { throw VoiceFailure("That choice is unavailable.") }
-            message = "Option \(number)"
+            content = "Option \(number)"
             confirmation = "Tell \(target) option \(number), \(choices[number - 1])?"
         case let .message(body):
-            message = body
+            content = body
             confirmation = "Send to \(target)? \(body)"
         default:
             throw VoiceFailure("This command does not send a message.")
@@ -340,6 +378,16 @@ struct VoiceAction {
         guard pane.voiceOffer != nil else {
             throw VoiceFailure("No safe chat input. Check the agent prompt and relay version when parked.")
         }
+        // Preserve the original readback and the relay's single-line message
+        // checks. A prefix must never turn a rejected command into valid input.
+        if carPlay {
+            guard let first = content.trimmingCharacters(in: .whitespaces).first, !"/!$".contains(first),
+                  !content.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+                  Self.carPrefix.unicodeScalars.count + content.unicodeScalars.count <= 500 else {
+                throw VoiceFailure("Use a shorter spoken question without terminal commands.")
+            }
+            message = Self.carPrefix + content
+        } else { message = content }
     }
 }
 

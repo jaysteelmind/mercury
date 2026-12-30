@@ -43,7 +43,12 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate {
         close()
     }
     func sceneDidBecomeActive(_ scene: UIScene) { if attached { refresh() } }
-    @objc private func interrupted(_ notification: Notification) { close() }
+    @objc private func interrupted(_ notification: Notification) {
+        guard let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              type == AVAudioSession.InterruptionType.began.rawValue else { return }
+        audio.noteInterruption()
+        close()
+    }
 
     private var grid: CPGridTemplate?
     private var page: CarPage?
@@ -229,7 +234,7 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate {
         spokenSession = VoiceRemote.selected
         recipient = target
         playback = command
-        let states = ["Checking", "Listening", "Speaking", "Confirm", "Sent · Waiting…"].map {
+        let states = ["Checking", "Starting mic", "Listening", "Speaking", "Confirm", "Sent · Waiting…"].map {
             CPVoiceControlState(identifier: $0, titleVariants: [$0], image: nil, repeats: false)
         }
         let voice = CPVoiceControlTemplate(voiceControlStates: states)
@@ -276,7 +281,10 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate {
         let role = recipient?.position == .reviewer ? "reviewer" : "lead"
         let tip = " Hold the voice button and say, ask the \(role) in Mercury Remote."
         do {
-            try audio.listen(purpose, session: spokenSession) { [weak self] result in
+            template.activateVoiceControlState(withIdentifier: "Starting mic")
+            try audio.listen(purpose, session: spokenSession, ready: { [weak template] in
+                template?.activateVoiceControlState(withIdentifier: plan == nil ? "Listening" : "Confirm")
+            }) { [weak self] result in
                 guard let self else { return }
                 switch result {
                 case let .failure(error): self.speak(error.localizedDescription + tip)
@@ -291,7 +299,6 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate {
                     } else { self.run(words) }
                 }
             }
-            template.activateVoiceControlState(withIdentifier: plan == nil ? "Listening" : "Confirm")
         } catch { speak(error.localizedDescription + tip) }
     }
 

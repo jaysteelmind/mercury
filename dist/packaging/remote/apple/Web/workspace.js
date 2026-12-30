@@ -2599,9 +2599,21 @@ el("online-speech").onchange = async event => {
     displayError("voice-result", error);
   } finally { control.disabled = false; }
 };
+el("phone-mic").onchange = async event => {
+  const control = event.currentTarget;
+  control.disabled = true;
+  try {
+    control.checked = await invoke("setPhoneMic", { enabled: control.checked });
+    displayError("voice-result", control.checked ? "iPhone microphone requested for the next turn." : "Car microphone preferred.");
+  } catch (error) {
+    control.checked = !control.checked;
+    displayError("voice-result", error);
+  } finally { control.disabled = false; }
+};
 async function requestVoiceAccess(event, action, result) {
   const control = event.currentTarget;
   control.disabled = true;
+  displayError(result, "Checking permissions…");
   try { displayError(result, await invoke(action)); }
   catch (error) { displayError(result, error); }
   finally { control.disabled = false; }
@@ -3392,6 +3404,9 @@ window.mercuryShowHelp = () => {
     sessionPicker.querySelector("summary").focus();
   }
   if (!helpDialog.open) helpDialog.showModal();
+  if (ios()) invoke("carMicStatus").then(value => {
+    el("car-mic-status").textContent = value;
+  }).catch(error => displayError("car-mic-status", error));
   return true;
 };
 el("workspace-help").onclick = el("review-help").onclick = window.mercuryShowHelp;
@@ -3438,6 +3453,7 @@ async function start() {
   try {
     const settings = await invoke("workspaceSettings");
     el("online-speech").checked = settings.onlineSpeech === true;
+    el("phone-mic").checked = settings.phoneMic === true;
     showNotifications(settings.notifications);
     const { version, build } = settings.appInfo ?? {};
     if (version) el("help-app-version").textContent = build ? version + " (build " + build + ")" : version;

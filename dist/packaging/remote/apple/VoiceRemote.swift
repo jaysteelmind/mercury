@@ -1,9 +1,16 @@
 #if os(iOS)
 import AppIntents
+import CarPlay
 import Foundation
+import UIKit
 
 @MainActor
 enum VoiceRemote {
+    // Siri doesn't provide the button that invoked it. Use the connected
+    // CarPlay scene for Siri and the explicit recipient for grid dictation.
+    static var carConnected: Bool {
+        UIApplication.shared.connectedScenes.contains { $0 is CPTemplateApplicationScene }
+    }
     private static let selectionKey = "mercury-remote.voice-session"
     private static var hosts: [String] { UserDefaults.standard.stringArray(forKey: RelayClient.hostsKey) ?? [] }
     static var selected: VoiceSession? {
@@ -117,7 +124,8 @@ enum VoiceRemote {
             guard !options.isEmpty else { return .speak(intro + "No numbered chat choices.") }
             return .speak(intro + options.enumerated().map { "\($0.offset + 1). \($0.element)." }.joined(separator: " "))
         default:
-            return .confirm(try VoiceAction(session: session, pane: pane, command: request.command))
+            return .confirm(try VoiceAction(session: session, pane: pane, command: request.command,
+                                            carPlay: target != nil || carConnected))
         }
     }
 
@@ -239,6 +247,13 @@ struct MercuryAskIntent: AppIntent {
     @Parameter(title: "Message", requestValueDialog: "What would you like to ask?") var message: String
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        try await askAgent(role, message, parameter: $message)
+    }
+}
+
+private extension AppIntent {
+    func askAgent(_ role: MercuryVoiceRole, _ message: String,
+                  parameter: IntentParameter<String>) async throws -> some IntentResult & ProvidesDialog {
         guard let session = await VoiceRemote.selected else { throw VoiceFailure("Select a Mercury session first.") }
         let view = try await VoiceRemote.snapshot(session, preparing: true)
         guard await VoiceRemote.selected == session,
@@ -246,16 +261,37 @@ struct MercuryAskIntent: AppIntent {
               let pane = view.panes.first(where: { $0.id == target.paneID && $0.role == target.role }) else {
             throw VoiceFailure("Agent unavailable or session changed. Nothing sent.")
         }
-        let plan = try VoiceAction(session: session, pane: pane, command: target.request(message).command)
+        let inCar = await VoiceRemote.carConnected
+        let plan = try VoiceAction(session: session, pane: pane, command: target.request(message).command, carPlay: inCar)
         if #available(iOS 18, *) {
             try await requestConfirmation(dialog: "\(plan.confirmation)")
         } else {
-            guard try await $message.requestConfirmation(for: message, dialog: "\(plan.confirmation)") else {
+            guard try await parameter.requestConfirmation(for: message, dialog: "\(plan.confirmation)") else {
                 return .result(dialog: "Cancelled. Nothing sent.")
             }
         }
         let result = try await VoiceRemote.submit(plan, target: target)
         return .result(dialog: "\(result)")
+    }
+}
+
+// Fixed phrases let Siri invoke the right recipient without resolving an
+// AppEnum in the spoken phrase. Keep the existing Ask action for saved shortcuts.
+struct MercuryLeadIntent: AppIntent {
+    static var title: LocalizedStringResource = "Ask the lead"
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresAuthentication }
+    @Parameter(title: "Message", requestValueDialog: "What should I ask the lead?") var message: String
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        try await askAgent(.lead, message, parameter: $message)
+    }
+}
+
+struct MercuryReviewerIntent: AppIntent {
+    static var title: LocalizedStringResource = "Ask the reviewer"
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresAuthentication }
+    @Parameter(title: "Message", requestValueDialog: "What should I ask the reviewer?") var message: String
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        try await askAgent(.reviewer, message, parameter: $message)
     }
 }
 
@@ -269,9 +305,12 @@ struct MercuryShortcuts: AppShortcutsProvider {
                     shortTitle: "Last reply", systemImageName: "text.bubble")
         AppShortcut(intent: MercuryTalkIntent(), phrases: ["Talk to \(.applicationName)"],
                     shortTitle: "Talk to Mercury", systemImageName: "mic")
-        AppShortcut(intent: MercuryAskIntent(), phrases: ["Ask the \(\.$role) in \(.applicationName)",
-                                                          "Talk to the \(\.$role) in \(.applicationName)"],
-                    shortTitle: "Ask an agent", systemImageName: "bubble.left")
+        AppShortcut(intent: MercuryLeadIntent(), phrases: ["\(.applicationName) lead",
+                    "Ask the lead in \(.applicationName)", "Talk to the lead in \(.applicationName)"],
+                    shortTitle: "Ask the lead", systemImageName: "bubble.left")
+        AppShortcut(intent: MercuryReviewerIntent(), phrases: ["\(.applicationName) reviewer",
+                    "Ask the reviewer in \(.applicationName)", "Talk to the reviewer in \(.applicationName)"],
+                    shortTitle: "Ask the reviewer", systemImageName: "bubble.right")
     }
 }
 #endif

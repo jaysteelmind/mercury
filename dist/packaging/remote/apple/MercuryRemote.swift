@@ -1086,7 +1086,13 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
     private func handle(_ action: String, _ payload: [String: Any]) async throws -> Any {
         #if os(iOS)
         if action == "voicePermissions" {
+            MercuryShortcuts.updateAppShortcutParameters()
             return try await CarVoiceAudio.authorize()
+        }
+        if action == "carMicStatus" { return CarVoiceAudio.lastDiagnostic }
+        if action == "setPhoneMic", let enabled = payload["enabled"] as? Bool {
+            CarVoiceAudio.phoneMic = enabled
+            return CarVoiceAudio.phoneMic
         }
         if action == "watchSpeechPermission" {
             return try await CarVoiceAudio.authorizeSpeech()
@@ -1133,6 +1139,7 @@ private final class RemoteBridge: NSObject, ObservableObject, WKNavigationDelega
             }
             #if os(iOS)
             settings["onlineSpeech"] = CarVoiceAudio.allowOnline
+            settings["phoneMic"] = CarVoiceAudio.phoneMic
             #endif
             settings["notifications"] = InterventionNotifications.shared.enabled
             settings["arcPanel"] = arcPanel

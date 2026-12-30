@@ -59,6 +59,16 @@ enum VoiceTests {
         precondition(view.summary.contains("Frozen"))
         precondition((try? view.agent("terminal")) == nil)
         let choice = try VoiceAction(session: session, pane: pane, command: .option(2))
+        precondition(choice.message == "Option 2")
+        let carChoice = try VoiceAction(session: session, pane: pane, command: .option(2), carPlay: true)
+        precondition(carChoice.message == VoiceAction.carPrefix + "Option 2" && carChoice.confirmation == choice.confirmation)
+        let limit = String(repeating: "x", count: 500 - VoiceAction.carPrefix.unicodeScalars.count)
+        let car = try VoiceAction(session: session, pane: pane, command: .message(limit), carPlay: true)
+        precondition(car.message?.hasPrefix("CARPLAY.") == true && car.message?.count == 500)
+        precondition(!car.confirmation.contains("CARPLAY.") && car.confirmation.contains(limit))
+        for invalid in ["", " /model", "!test", "$test", "a\nb", limit + "x"] {
+            precondition((try? VoiceAction(session: session, pane: pane, command: .message(invalid), carPlay: true)) == nil)
+        }
         precondition(choice.confirmation.contains("Wait") && choice.confirmation.contains("Demo on example"))
         precondition((try? VoiceAction(session: session, pane: pane, command: .option(3))) == nil)
         let frozen = try view.agent("claude-code")
@@ -71,6 +81,17 @@ enum VoiceTests {
     }
 
     static func speechCapture() throws {
+        var mic = CarMicStartup(at: 100)
+        precondition(mic.step(at: 100, routed: false, running: false, lastBuffer: nil) == .wait)
+        precondition(mic.step(at: 101, routed: true, running: false, lastBuffer: nil) == .start)
+        precondition(mic.step(at: 102, routed: true, running: true, lastBuffer: nil) == .wait)
+        precondition(mic.step(at: 103, routed: true, running: true, lastBuffer: nil) == .restart)
+        precondition(mic.step(at: 104, routed: true, running: false, lastBuffer: nil) == .wait)
+        precondition(mic.step(at: 105, routed: true, running: false, lastBuffer: nil) == .unavailable)
+        precondition(mic.step(at: 106, routed: true, running: true, lastBuffer: 105.9) == .wait)
+        precondition(mic.step(at: 106, routed: false, running: true, lastBuffer: 105.9) == .interrupted)
+        precondition(mic.step(at: 106, routed: true, running: false, lastBuffer: 105.9) == .interrupted)
+        precondition(mic.step(at: 108, routed: true, running: true, lastBuffer: 105.9) == .interrupted)
         let session = VoiceSession(host: "https://private.example", id: "$2", name: "Project")
         let online = CarSpeechMode(allowOnline: true)
         let offline = CarSpeechMode(allowOnline: false)
@@ -95,6 +116,7 @@ enum VoiceTests {
             pending.sample(rms: 0, at: 101)
             precondition(pending.failure.contains("quiet"))
             pending.sample(rms: 0.05, at: 102)
+            precondition(pending.buffers == 2 && pending.peak == 0.05 && pending.lastBuffer == 102)
             precondition(pending.failure.contains("no words"))
             precondition(pending.step(at: 105) == .listen)
             pending.sample(rms: 0.06, at: 105)
@@ -115,6 +137,12 @@ enum VoiceTests {
             let limit: TimeInterval = purpose == .confirmation ? 15 : 45
             var silent = CarSpeechPause(purpose, at: 10)
             silent.sample(rms: 0, at: 11)
+            var muted = silent
+            muted.sample(rms: 0, at: 15.9)
+            precondition(muted.step(at: 16) == .timeout)
+            var faint = silent
+            faint.sample(rms: 0.00001, at: 15.9)
+            precondition(faint.step(at: 16) == .listen)
             precondition(silent.step(at: 10 + limit - 1) == .listen)
             precondition(silent.step(at: 10 + limit) == .finishAudio)
             precondition(silent.step(at: 10 + limit + 6) == .timeout)

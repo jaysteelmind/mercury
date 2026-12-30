@@ -140,6 +140,9 @@ jobs:
         run: |
           app="$RUNNER_TEMP/mercury-platform-build/Build/Products/Release-iphonesimulator/Mercury Remote.app"
           test -s "$app/Metadata.appintents/extract.actionsdata"
+          for intent in MercuryLeadIntent MercuryReviewerIntent; do
+            grep -aFq "$intent" "$app/Metadata.appintents/extract.actionsdata"
+          done
           watch="$app/Watch/Mercury Watch.app"
           test -x "$watch/Mercury Watch"
           test -n "$(plutil -extract NSMicrophoneUsageDescription raw -expect string "$watch/Info.plist")"
