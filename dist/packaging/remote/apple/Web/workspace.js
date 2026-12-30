@@ -1151,6 +1151,8 @@ function makeChooser(view, session, label) {
 function updateChooser(view, text) {
   const menu = view.chooser;
   if (!menu || menu.text === text) return;
+  if (!chatResized(view)) rememberReadingPosition(view);
+  const wasAsking = menu.ask;
   const following = !selectedText(view.transcript) && atLatest(view.transcript);
   menu.text = text;
   menu.ask = view.pane.role === "claude-code" && /^ask\s*·/i.test(text);
@@ -1173,6 +1175,7 @@ function updateChooser(view, text) {
   if (focus && (!menu.inline || following)) menu.body.focus({preventScroll: true});
   const chosen = menu.body.querySelector(".chosen");
   if (menu.inline) {
+    if (!following && !wasAsking) view.unread = "ask";
     if (following) {
       const chat = view.transcript;
       chat.scrollTop = chat.scrollHeight;
@@ -1301,10 +1304,14 @@ function makePane(pane) {
   draft.rows = 3;
   draft.maxLength = 8192;
   draft.required = true;
-  draft.addEventListener("input", () => syncDetachedState(view));
+  draft.addEventListener("input", () => {
+    followConversation(view);
+    syncDetachedState(view);
+  });
   bindPrompt(composer, draft, async text => {
     if (draft.disabled || selected !== session || !composer.isConnected || composer.hidden ||
         (singlePane() && activePane !== pane.id)) return false;
+    followConversation(view);
     if (view.upload?.files.length) {
       if (display.mode !== "conversation" || view.upload.busy) return false;
       await submitAttachments(view, session, text);
@@ -1420,7 +1427,11 @@ function makePane(pane) {
     dock.append(jump);
     transcript.after(dock);
     view.jump = jump;
-    transcript.addEventListener("scroll", () => updateJump(view));
+    transcript.addEventListener("scroll", () => {
+      if (chatResized(view)) return; // WebKit can clamp scrollTop before ResizeObserver.
+      rememberReadingPosition(view);
+      updateJump(view);
+    });
     // WebKit can deliver a queued scroll after rewrapping but before resize.
     // Compare against the previous bottom to distinguish that from scrolling up.
     let draftBottom = 0;
@@ -1432,6 +1443,7 @@ function makePane(pane) {
         measureDraft();
         if (following) draft.scrollTop = draftBottom;
       }
+      restoreReadingPosition(view);
       updateJump(view);
     });
     view.jumpResize.observe(transcript);
@@ -1556,6 +1568,7 @@ function updatePaneMode(view, anchor) {
     } else {
       next.scrollTop = anchor?.bottom ? next.scrollHeight : view.viewScroll.get(next) ?? next.scrollHeight;
     }
+    if (conversation) rememberReadingPosition(view);
   }
   updateJump(view);
 }
@@ -1700,6 +1713,47 @@ function atLatest(transcript) {
   return transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight <= 12;
 }
 
+function followConversation(view) {
+  const chat = view.transcript;
+  if (chat.hidden || !chat.clientHeight) return;
+  chat.scrollTop = chat.scrollHeight;
+  rememberReadingPosition(view);
+  updateJump(view);
+}
+
+function chatResized({transcript, reading}) {
+  return reading && (reading.width !== transcript.clientWidth || reading.height !== transcript.clientHeight);
+}
+
+// Keep one visible character per pane. Pixel scroll offsets are invalid after
+// rotation because every earlier message can wrap to a different line count.
+function rememberReadingPosition(view) {
+  const chat = view.transcript;
+  if (!chat.clientHeight) return;
+  const reading = {width: chat.clientWidth, height: chat.clientHeight, bottom: atLatest(chat)};
+  view.reading = reading;
+  if (reading.bottom) return;
+  const rect = chat.getBoundingClientRect();
+  const x = rect.left + rect.width / 2, y = rect.top + Math.min(24, rect.height / 2);
+  const caret = document.caretRangeFromPoint?.(x, y);
+  const point = caret && chat.contains(caret.startContainer) ? caret :
+    document.elementFromPoint(x, y)?.closest("article");
+  if (point && chat.contains(point.startContainer ?? point)) {
+    reading.point = point;
+    reading.offset = point.getBoundingClientRect().top - rect.top;
+  }
+}
+
+function restoreReadingPosition(view) {
+  const {transcript: chat, reading} = view;
+  if (!chat.clientHeight || !chatResized(view)) return;
+  if (reading.bottom) chat.scrollTop = chat.scrollHeight;
+  else if (reading.point && chat.contains(reading.point.startContainer ?? reading.point)) {
+    chat.scrollTop += reading.point.getBoundingClientRect().top - chat.getBoundingClientRect().top - reading.offset;
+  }
+  rememberReadingPosition(view);
+}
+
 // Match the latest conversational turn, ignoring peer traffic. Recognize a
 // question mark at a word boundary, including trailing Markdown emphasis.
 const questionMark = /[?？][*_~]*(?:\s|$)/u;
@@ -1734,10 +1788,11 @@ function updateJump(view) {
   const visible = !transcript.hidden && transcript.clientHeight > 0;
   const latest = visible && atLatest(transcript);
   if (latest) view.unread = false;
-  const location = view.chooser?.inline ? view.chooser.location : view.question;
+  const location = view.unread === "ask" && view.chooser?.inline ? view.chooser.location :
+    view.unread === "question" ? view.question : null;
   view.jumpTarget = visible && !latest && location &&
     location.line.getBoundingClientRect().bottom > transcript.getBoundingClientRect().bottom ? location : null;
-  jump.hidden = !visible || latest || !(view.jumpTarget || view.unread);
+  jump.hidden = !visible || latest || !view.unread;
   const title = view.jumpTarget ? "Question waiting" : "New messages";
   if (jump.title !== title) {
     jump.title = jump.textContent = title;
@@ -1747,6 +1802,7 @@ function updateJump(view) {
 }
 
 function renderConversation(view, messages, output) {
+  restoreReadingPosition(view);
   const colors = messageColors(view, messages, output);
   const signature = JSON.stringify([messages, [...colors]]);
   const transcript = view.transcript;
@@ -1759,8 +1815,8 @@ function renderConversation(view, messages, output) {
   const scroll = transcript.scrollTop;
   const following = !selection && atLatest(transcript);
   const tail = messages.at(-1);
-  if (following || !tail) view.unread = false;
-  else if (view.tail && (view.tail.text !== tail.text || view.tail.at !== tail.at)) view.unread = true;
+  const arrived = view.tail && tail && (view.tail.text !== tail.text || view.tail.at !== tail.at) &&
+    previous.get(tail.id)?.text !== tail.text;
   view.tail = tail;
   const viewportTop = transcript.getBoundingClientRect().top;
   const keys = new Set(messages.map((message, index) => message.id ?? index));
@@ -1798,12 +1854,18 @@ function renderConversation(view, messages, output) {
   const turn = messages[index];
   view.question = turn?.direction === "reply" && (turn.id === "claude-current-question" || questionMark.test(turn.text))
     ? questionLocation(transcript.children[index]) : null;
+  if (following || (!tail && !view.chooser?.inline)) view.unread = false;
+  else if (arrived && view.unread !== "ask") {
+    const newQuestion = view.question && (view.unread === "question" || previous.get(turn.id)?.text !== turn.text);
+    view.unread = newQuestion ? "question" : "message";
+  }
 
   if (following) transcript.scrollTop = transcript.scrollHeight;
   else if (anchor) {
     const delta = entries.get(anchor[0]).node.getBoundingClientRect().top - anchorTop;
     if (delta) transcript.scrollTop += delta;
   } else if (transcript.scrollTop !== scroll) transcript.scrollTop = scroll;
+  rememberReadingPosition(view);
   updateJump(view);
 }
 

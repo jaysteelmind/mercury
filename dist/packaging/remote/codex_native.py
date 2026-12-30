@@ -70,6 +70,8 @@ def public_messages(path, since=0):
         encoded = text.encode('utf-8')
         visible = encoded[:65536].decode(errors='replace') + ('\n[…]' if len(encoded) > 65536 else '')
         messages[key] = {'id': key, 'direction': 'reply', 'text': visible, 'at': at}
+        if payload.get('phase') == 'commentary' or payload.get('channel') == 'commentary':
+            messages[key]['progress'] = True
     return list(messages.values())[-80:]
 
 

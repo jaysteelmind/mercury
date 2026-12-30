@@ -584,12 +584,13 @@ class Mercury:
                     if handoff and role in (handoff["from"], handoff["to"]):
                         messages = self.transcripts.add_recent_messages(messages, (handoff,))
                     messages = self.transcripts.with_sent_prompts(messages, session["id"], pane["id"])
+                    messages = self.transcripts.conversation_view(messages, pane, session["id"], since)
                     if role == "claude-code" and since is not None:
                         question = self.current_claude_question(pane, native)
                         if question:
                             messages = [row for row in messages if row.get("id") != CURRENT_QUESTION]
                             messages.append(question)
-                    if messages:
+                    if messages or native:
                         pane["messages"] = [
                             {**message, **assignments[bisect_right(assignment_times, message["at"])]}
                             if type(message.get("at")) in (float, int) else message

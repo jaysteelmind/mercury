@@ -41,7 +41,7 @@ const { webkit } = require(process.argv[2] || "playwright");
                 pane: {host, session, name: "Example", pane: "%" + location.search.slice(6)}} : {}),
               ...(location.search === "?arc-review" ? {arcPanel: true, review: {host, session, name: "Example"},
                 display: {...display, reviewGlass: true}} : {}),
-              appInfo: {version: "0.3.54", build: "80"},
+              appInfo: {version: "0.3.55", build: "81"},
               immersiveWorkspace: platform === "vision", immersiveAutoLaunch: false};
             case "hosts": return [{address: host}];
             case "keyboardPrompt": case "voiceSelection": return true;
@@ -195,8 +195,8 @@ const { webkit } = require(process.argv[2] || "playwright");
         await page.locator("#voice-access").click();
         await page.getByText("Speech ready.", {exact: true}).waitFor();
       }
-      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.54 (build 80)");
-      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.54");
+      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.55 (build 81)");
+      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.55");
       assert.ok(await page.locator("#help-version-message").isHidden());
       await page.getByRole("button", {name: "Close Help", exact: true}).click();
       const lead = page.locator('[data-pane="%0"]');
@@ -225,7 +225,7 @@ const { webkit } = require(process.argv[2] || "playwright");
       await lead.locator(".transcript a").nth(1).dispatchEvent("click", {detail: 1});
       assert.equal(await page.evaluate(() => calls.filter(c => c.action === "openWebLink").length), opensBeforeSelection + 1);
       await page.evaluate(() => getSelection().removeAllRanges());
-      await checkQuestionJump(page, lead);
+      await checkQuestionJump(page, lead, platform);
       await checkAttachments(page, lead);
       assert.match(await lead.locator(".usage-bar").innerText(), /last 6h/);
       await lead.locator(".usage-bar").click();
@@ -913,7 +913,7 @@ async function checkAttachments(page, lead) {
   assert.equal(await page.evaluate(() => calls.filter(c => c.action === "input").length), before);
 }
 
-async function checkQuestionJump(page, lead) {
+async function checkQuestionJump(page, lead, platform) {
   const chat = lead.locator(".transcript");
   const jump = lead.getByRole("button", {name: "Question waiting"});
   assert.ok(await jump.isHidden(), "URL parameters are not questions");
@@ -942,9 +942,43 @@ async function checkQuestionJump(page, lead) {
   });
   await chat.getByText("Is this visible?").waitFor();
   assert.ok(await control.isHidden(), "No banner while following a question at the bottom");
+  if (platform === "ios") {
+    const portrait = page.viewportSize();
+    const landscape = {width: portrait.height, height: portrait.width};
+    const rotate = async size => {
+      await page.setViewportSize(size);
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    };
+    for (const size of [landscape, portrait]) {
+      await rotate(size);
+      assert.ok(await chat.evaluate(n => n.scrollHeight - n.scrollTop - n.clientHeight < 2), "Follow after rotation");
+      assert.ok(await control.isHidden());
+    }
+    await chat.evaluate(node => { node.scrollTop = node.scrollHeight / 2; });
+    const position = () => chat.evaluate(node => {
+      const rect = node.getBoundingClientRect();
+      return document.caretRangeFromPoint(rect.left + rect.width / 2, rect.top + 24).startOffset;
+    });
+    const original = await position();
+    assert.ok(original > 100);
+    for (const size of [landscape, portrait]) {
+      await rotate(size);
+      assert.ok(Math.abs(await position() - original) < 100, "Keep the same passage in a long reply");
+    }
+  }
   await chat.evaluate(node => { node.scrollTop = 0; });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.ok(await control.isHidden(), "Reading history alone does not announce an old question");
+  await page.evaluate(() => {
+    added.push({id: "incoming", direction: "reply", text: "Another question?"});
+    window.mercuryForeground();
+  });
   await jump.waitFor();
-  await chat.evaluate(node => { node.scrollTop = node.scrollHeight; });
+  const draft = lead.locator(".composer textarea");
+  await draft.fill("Typing brings me back");
+  assert.ok(await chat.evaluate(n => n.scrollHeight - n.scrollTop - n.clientHeight < 2));
+  await draft.fill("");
+  await draft.blur();
   await control.waitFor({state: "hidden"});
   const top = await chat.evaluate(node => {
     node.scrollTop = node.scrollHeight - node.clientHeight - 80;
@@ -959,7 +993,7 @@ async function checkQuestionJump(page, lead) {
   assert.ok(top > 0 && Math.abs(await chat.evaluate(n => n.scrollTop) - top) < 2);
   await jump.click();
   assert.ok(await chat.evaluate(node => {
-    const target = node.querySelectorAll("article")[5].querySelector("p strong").getBoundingClientRect();
+    const target = [...node.querySelectorAll("article p strong")].find(n => n.textContent === "Which test should I run?").getBoundingClientRect();
     const rect = node.getBoundingClientRect();
     return target.top >= rect.top && target.bottom <= rect.bottom;
   }), "Jump targets the question even after a peer handoff");
@@ -991,6 +1025,13 @@ async function checkQuestionJump(page, lead) {
   assert.ok(await control.isHidden());
   await chat.evaluate(node => {
     node.scrollTop = 0;
+    window.sample = undefined;
+    window.mercuryForeground();
+  });
+  await menu.waitFor({state: "detached"});
+  await page.evaluate(() => {
+    window.sample = [{terminal: " Ask · Tests\n │ Which suite?\n ❯ 1. Unit\n  2. All\n" +
+      " ↑/↓ to navigate · enter to confirm · esc to cancel\n"}];
     added.push({id: "claude-current-question", direction: "reply", text: "Which suite?"});
     window.mercuryForeground();
   });

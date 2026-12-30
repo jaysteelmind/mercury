@@ -21,7 +21,10 @@ TEXT_BYTES = 64 * 1024
 RECENT_MESSAGES = 80
 RECENT_PEER_MESSAGES = 24
 PEER_DISPATCH_SECONDS = 10
-CLAUDE_TAIL_BYTES = 1024 * 1024
+CLAUDE_TAIL_BYTES = 4 * 1024 * 1024
+SWITCH_TAIL_BYTES = 4 * 1024 * 1024
+# tmux SGR color changes, never arbitrary control strings.
+SGR = re.compile(r"\x1b\[[0-9;]*m")
 CURRENT_QUESTION = "claude-current-question"
 QUESTION_HINT = "Waiting for your answer — switch to Terminal to select or submit."
 
@@ -112,6 +115,34 @@ def _echo_keys(message):
         yield repaired, wrapped
 
 
+def _visible_answer(lines: list[str], start: int) -> str:
+    """Read a completed white reply immediately below a highlighted prompt."""
+    if start < len(lines) and not lines[start].strip():
+        start += 1
+    if start >= len(lines) or not lines[start].startswith(("\x1b[38;5;231m\x1b[49m● ", "\x1b[38;5;231m● ")):
+        return ""
+    parts = []
+    for index in range(start, len(lines)):
+        row = lines[index]
+        if not row.strip():
+            # A clipped continuation line can end at the bottom of the pane.
+            return " ".join(parts) if index + 1 < len(lines) else ""
+        if parts and not row.startswith("  "):
+            break
+        # A dim suffix is the terminal's expand hint.
+        part = SGR.sub("", row.partition("\x1b[38;5;248m")[0]).strip()
+        if not part or "\x1b" in part:
+            break
+        parts.append(part if parts else part.removeprefix("● "))
+    return ""
+
+
+def _matches_prompt(shown: str, prompt: str) -> bool:
+    # Claude truncates queued prompts at the right edge. Require 32 visible
+    # characters before accepting a prefix in place of a full match.
+    return shown == prompt or (shown.endswith("…") and len(shown) >= 33 and prompt.startswith(shown[:-1]))
+
+
 class Transcript:
     def __init__(self, store):
         self.store = Path(store)
@@ -119,6 +150,7 @@ class Transcript:
         self.files = {}
         self.prompt_lock = threading.Lock()
         self.prompts = OrderedDict()
+        self.visible_answers = OrderedDict()
 
     def remember_prompt(self, session, pane, text, sent_at):
         key = (session, pane)
@@ -162,6 +194,62 @@ class Transcript:
         merged.extend(available.values())
         return recent_messages(merged)
 
+    def _screen_answers(self, messages, pane, scope):
+        prompts = [(row["id"], row["text"].strip()) for row in reversed(messages)
+                   if row["direction"] == "prompt" and row.get("operator")
+                   and isinstance(row.get("id"), str) and (row.get("at") or 0) >= scope[2]]
+        if not prompts:
+            return {}
+        # Only the rendered viewport can supply a missing reply. Never inspect
+        # reasoning blocks, scrape tool rows or turn screen text into alerts.
+        frame = pane["screen"].splitlines()[-pane["height"]:]
+        found = {}
+        # Consume matches newest first, once each, even for identical questions.
+        for index in reversed(range(len(frame))):
+            if "\x1b[48;5;236m❯ " not in frame[index]:
+                continue
+            shown = SGR.sub("", frame[index]).strip().removeprefix("❯ ")
+            match = next((i for i, (_, text) in enumerate(prompts) if _matches_prompt(shown, text)), None)
+            if match is not None:
+                mid, _ = prompts[match]
+                prompts = prompts[match + 1:]
+                excerpt = _visible_answer(frame, index + 1)
+                if excerpt and len(excerpt.encode("utf-8")) <= TEXT_BYTES:
+                    found[scope, mid] = excerpt
+        with self.prompt_lock:
+            self.visible_answers.update(found)
+            while len(self.visible_answers) > RECENT_MESSAGES:
+                self.visible_answers.popitem(last=False)
+            return {mid: text for (key, mid), text in self.visible_answers.items() if key == scope}
+
+    def conversation_view(self, messages, pane, session, since):
+        """Filter after audit/native deduplication, leaving signals and asset discovery intact.
+
+        At most 80 prompt comparisons per visible row and one reverse pass over
+        the bounded transcript. Memory is linear in the frame and recent text.
+        Keep at most 80 prompt-bound excerpts across panes, scoped by launch and
+        audit boundary. A matching public transcript always replaces its excerpt.
+        """
+        answers = {}
+        if since is not None and pane["role"] == "claude-code":
+            answers = self._screen_answers(messages, pane, (session, pane["id"], since))
+        # Walk backward so each prompt sees just the replies in its own turn.
+        result = []
+        replies = []
+        for row in reversed(messages):
+            text = row["text"]
+            if answers and row["direction"] == "reply":
+                replies.append(" ".join(text.split()))
+            if row["direction"] == "prompt":
+                excerpt = answers.get(row.get("id"))
+                if excerpt and not any(reply.startswith(excerpt) for reply in replies):
+                    result.append({"id": "terminal-" + row["id"], "direction": "reply", "text": excerpt, "at": None})
+                replies.clear()
+            if row.get("progress") and not (text.startswith("[[MERCURY:") or "?" in text or "？" in text):
+                continue
+            result.append(row)
+        return result[::-1]
+
     def native_since(self, created):
         """Use the recorded enable boundary, skipping any interval with audit disabled."""
         if os.environ.get("MERCURY_AUDIT") == "0" or any(
@@ -177,11 +265,11 @@ class Transcript:
                 if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
                     return None
                 end = handle.seek(0, os.SEEK_END)
-                offset = max(0, end - 4 * CLAUDE_TAIL_BYTES)
+                offset = max(0, end - SWITCH_TAIL_BYTES)
                 handle.seek(offset)
                 if offset:
-                    handle.readline(4 * CLAUDE_TAIL_BYTES)
-                data = handle.read(4 * CLAUDE_TAIL_BYTES)
+                    handle.readline(SWITCH_TAIL_BYTES)
+                data = handle.read(SWITCH_TAIL_BYTES)
                 if not data.endswith(b"\n"):
                     return None
                 line = data.splitlines()[-1]
@@ -271,6 +359,9 @@ class Transcript:
                 if len(encoded) > TEXT_BYTES:
                     text = encoded[:TEXT_BYTES].decode(errors="replace") + "\n[…]"
                 messages[key] = {"id": key, "direction": direction, "operator": direction == "prompt", "text": text, "at": at}
+                if (direction == "reply" and content[index].get("type") == "text"
+                        and message.get("stop_reason") == "tool_use"):
+                    messages[key]["progress"] = True
                 if direction == "reply" and (not first_visible or content[index].get("type") != "text"):
                     messages[key]["embedded"] = True
                 first_visible = False

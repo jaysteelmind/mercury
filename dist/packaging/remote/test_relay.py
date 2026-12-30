@@ -1099,6 +1099,69 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(tr.with_native_messages([echo], [native]), [native])
         self.assertEqual(len(tr.with_native_messages([{**echo, "at": 2}], [native])), 2)
 
+    def test_conversation_filters_progress_after_merging_sources(self):
+        import io
+        from codex_native import public_messages
+        from transcript import Transcript
+        tr = Transcript(self.audit)
+        now = datetime.now(timezone.utc).isoformat()
+        for role in ("claude-code", "codex"):
+            rows = []
+            for index, text in enumerate(["Checking files", "Which file?", "[[MERCURY:ALERT]] Review", "Done"]):
+                if role == "claude-code":
+                    message = {"content": [{"type": "text", "text": text}],
+                               "stop_reason": "end_turn" if index == 3 else "tool_use"}
+                    rows.append({"type": "assistant", "sessionId": "bound", "uuid": str(index),
+                                 "message": message, "timestamp": now})
+                else:
+                    payload = {"type": "message", "role": "assistant", "id": str(index),
+                               "phase": "final_answer" if index == 3 else "commentary",
+                               "content": [{"type": "output_text", "text": text}]}
+                    rows.append({"type": "response_item", "payload": payload, "timestamp": now})
+            data = ("\n".join(map(json.dumps, rows)) + "\n").encode()
+            if role == "claude-code":
+                native = tr.claude_messages(io.BytesIO(data), "bound", 0, set())
+            else:
+                path = self.root / "codex.jsonl"
+                path.write_bytes(data)
+                native = public_messages(path)
+            audit = [{"id": "audit", "direction": "reply", "text": "Checking files", "at": native[0]["at"]}]
+            merged = tr.with_native_messages(audit, native)
+            pane = {"role": role, "id": "%0"}
+            self.assertEqual([m["text"] for m in tr.conversation_view(merged, pane, "session", 0)],
+                             ["Which file?", "[[MERCURY:ALERT]] Review", "Done"])
+            self.assertEqual(len(merged), 4)
+            self.assertEqual(tr.conversation_view([], pane, "session", 0), [])
+
+    def test_claude_visible_answer_requires_matching_turn(self):
+        from transcript import Transcript
+        tr = Transcript(self.audit)
+        prompt = {"id": "p", "direction": "prompt", "operator": True, "at": 10,
+                  "text": "Did the concurrent requests improve the result?"}
+        screen = ("\x1b[38;5;231m\x1b[48;5;236m❯ Did the concurrent requests improve…\x1b[39m \n\n"
+                  "\x1b[38;5;231m\x1b[49m● \x1b[39mYes, for the\n  larger runs.\x1b[38;5;248m expand\x1b[39m\n\n"
+                  "\x1b[38;5;114m● Tool output\n")
+        pane = {"id": "%0", "role": "claude-code", "height": 10, "screen": screen}
+        for bad in ("", screen.replace("concurrent", "single"), screen.replace("231m\x1b[49m", "114m\x1b[49m"),
+                    screen.split("larger")[0], screen.replace("❯", "›")):
+            self.assertEqual(tr.conversation_view([prompt], dict(pane, screen=bad), "s", 1), [prompt])
+        self.assertEqual(tr.conversation_view([prompt], pane, "s", None), [prompt])
+        self.assertEqual(tr.conversation_view([prompt], dict(pane, height=3), "s", 1), [prompt])
+        messages = tr.conversation_view([prompt], pane, "s", 1)
+        self.assertEqual([m["text"] for m in messages], [prompt["text"], "Yes, for the larger runs."])
+        pane["screen"] = ""
+        self.assertEqual(tr.conversation_view([prompt], pane, "s", 1), messages)
+        self.assertEqual(tr.conversation_view([prompt], pane, "other", 1), [prompt])
+        self.assertEqual(tr.conversation_view([prompt], pane, "s", 2), [prompt])
+        reply = {**messages[1], "id": "native", "at": 11, "text": "Yes, for the larger runs.\nMore details."}
+        self.assertEqual(tr.conversation_view([prompt, reply], pane, "s", 1), [prompt, reply])
+        repeated = dict(prompt, id="again", at=20)
+        pane["screen"] = screen + screen.replace("Yes, for the", "Also for the")
+        pane["height"] = 20
+        both = tr.conversation_view([prompt, repeated], pane, "repeated", 1)
+        self.assertEqual([row["text"] for row in both],
+                         [prompt["text"], "Yes, for the larger runs.", prompt["text"], "Also for the larger runs."])
+
     def test_claude_mid_turn_prompts_and_pending_question(self):
         import io
         from transcript import Transcript
