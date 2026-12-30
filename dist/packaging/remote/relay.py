@@ -701,11 +701,12 @@ class Mercury:
                       key=lambda event: event["level"] != "ALARM")
 
     def sample_signals(self, session):
-        """Sample all panes without a connected UI. Never parse terminal or handoff text."""
+        """Use only provider records for interventions and asset access."""
         collab = self.environment(session["target"], "MERCURY_COLLAB")
         since = self.live_transcript_since(session, collab)
         current = {}
         notes = {}
+        claude = None
         if since is not None:
             with self.signal_lock:
                 prior = self.interventions.get(session["id"], {})
@@ -721,9 +722,18 @@ class Mercury:
                 latest = latest_intervention(session["id"], role, messages, since, prior.get(role))
                 if latest:
                     current[role] = latest
+                if role == "claude-code" and not pane["dead"] and not pane["mode"] and native:
+                    claude = pane, messages
         with self.signal_lock:
             self.interventions[session["id"]] = current
             self.published_notes[session["id"]] = notes
+        # A rendered summary may scroll away between client refreshes. Keep
+        # it display-only and sample after publishing signals and asset grants.
+        if claude:
+            pane, messages = claude
+            messages = self.transcripts.with_sent_prompts(messages, session["id"], pane["id"])
+            screen = self.tmux("capture-pane", "-peJ", "-t", pane["id"])
+            self.transcripts.screen_answers(messages, {**pane, "screen": screen}, (session["id"], pane["id"], since))
 
     def watch_signals(self, done):
         # Independent of cutoff enforcement. Retain only the active launch IDs.

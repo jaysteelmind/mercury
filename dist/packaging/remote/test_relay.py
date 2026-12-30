@@ -1162,6 +1162,56 @@ class RelayTest(unittest.TestCase):
         self.assertEqual([row["text"] for row in both],
                          [prompt["text"], "Yes, for the larger runs.", prompt["text"], "Also for the larger runs."])
 
+    def test_claude_wrapped_prompt_and_count_before_summary(self):
+        from transcript import Transcript
+        tr = Transcript(self.audit)
+        prompt = {"id": "p", "direction": "prompt", "operator": True, "at": 10,
+                  "text": "Please check our guidelines.  Include the speed limits\nand quality trade-offs in the report."}
+        wrapped = ("\x1b[48;5;236m❯ \x1b[38;5;231mPlease check our guidelines. \x1b[39m  \n"
+                   "  \x1b[38;5;231mInclude the speed limits\n  and quality trade-offs\n  in the report.\n\n")
+        count = "\x1b[49m  \x1b[38;5;248mRan \x1b[1m5 \x1b[0m\x1b[38;5;248mshell commands\x1b[39m\n\n"
+        summary = "\x1b[38;5;231m● \x1b[39mThe rule is already\n  in the report. \x1b[38;5;248m·\xa0summary\n\n"
+        later = "\x1b[38;5;231m● \x1b[39mThe next test is running.\n\n"
+        reply = {"id": "r", "direction": "reply", "at": 14, "text": "The next test is running."}
+        pane = {"id": "%0", "role": "claude-code", "height": 42}
+        def display(screen, rows, session):
+            return [row["text"] for row in tr.conversation_view(rows, dict(pane, screen=screen), session, 1)]
+        frame = wrapped + count + summary + count + later
+        expected = [prompt["text"], "The rule is already in the report.", reply["text"]]
+        for bad in (frame.replace("quality", "other"), frame.replace("commands", "commands with output"),
+                    frame.replace("248mRan", "114mRan"), frame.replace("231m●", "114m●")):
+            self.assertEqual(display(bad, [prompt], "bad"), [prompt["text"]])
+        self.assertEqual(display(frame, [prompt, reply], "s"), expected)
+        clipped = summary + count + later
+        self.assertEqual(display(clipped, [prompt, reply], "clipped"), expected)
+        self.assertEqual(display(clipped, [prompt], "missing"), [prompt["text"]])
+        self.assertEqual(display(clipped, [prompt, reply, reply], "ambiguous"),
+                         [prompt["text"], reply["text"], reply["text"]])
+        self.assertEqual(display(clipped.replace("summary", "tool"), [prompt, reply], "unmarked"),
+                         [prompt["text"], reply["text"]])
+        tr.screen_answers([prompt], dict(pane, screen=frame), ("offline", "%0", 1))
+        self.assertEqual(display("", [prompt, reply], "offline"), expected)
+
+    def test_claude_main_text_before_tool_is_not_background(self):
+        import io
+        from transcript import Transcript
+        row = {"type": "assistant", "uuid": "primary", "timestamp": "2026-12-30T11:00:00Z", "sessionId": "bound",
+               "isSidechain": False, "message": {"stop_reason": "tool_use", "content": [
+                   {"type": "text", "text": "The rule is already in the report."},
+                   {"type": "tool_use", "name": "Bash", "input": {"command": "hidden"}}]}}
+        records = [row, dict(row, isSidechain=True, uuid="worker"), dict(row, isMeta=True, uuid="meta")]
+        data = io.BytesIO(("\n".join(map(json.dumps, records)) + "\n").encode())
+        rows = Transcript.claude_messages(data, "bound", 0, set())
+        pane = {"role": "claude-code", "id": "%1"}
+        visible = Transcript(self.audit).conversation_view(rows, pane, "s", 0)
+        self.assertEqual([r["text"] for r in visible], ["The rule is already in the report."])
+        prompt = dict(row, type="user", uuid="p", origin={"kind": "human"}, promptSource="typed",
+                      message={"content": "Is it included?"})
+        del row["isSidechain"]
+        data = io.BytesIO(("\n".join(map(json.dumps, [prompt, row])) + "\n").encode())
+        rows = Transcript.claude_messages(data, "bound", 0, set())
+        self.assertFalse(rows[1].get("progress"), "Keep ambiguous replies to a human prompt")
+
     def test_claude_mid_turn_prompts_and_pending_question(self):
         import io
         from transcript import Transcript

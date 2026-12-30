@@ -25,6 +25,8 @@ CLAUDE_TAIL_BYTES = 4 * 1024 * 1024
 SWITCH_TAIL_BYTES = 4 * 1024 * 1024
 # tmux SGR color changes, never arbitrary control strings.
 SGR = re.compile(r"\x1b\[[0-9;]*m")
+# Claude's dim, collapsed command count. Never skip arbitrary command output.
+COMMAND_COUNT = re.compile(r"Ran [0-9]+ shell commands?")
 CURRENT_QUESTION = "claude-current-question"
 QUESTION_HINT = "Waiting for your answer — switch to Terminal to select or submit."
 
@@ -115,10 +117,20 @@ def _echo_keys(message):
         yield repaired, wrapped
 
 
+def _next_block(lines: list[str], start: int) -> int:
+    """Skip only whitespace and Claude's collapsed shell counts."""
+    for index in range(start, len(lines)):
+        line = lines[index]
+        if not line.strip():
+            continue
+        if "\x1b[38;5;248mRan " in line and COMMAND_COUNT.fullmatch(SGR.sub("", line).strip()):
+            continue
+        return index
+    return len(lines)
+
+
 def _visible_answer(lines: list[str], start: int) -> str:
-    """Read a completed white reply immediately below a highlighted prompt."""
-    if start < len(lines) and not lines[start].strip():
-        start += 1
+    """Read a completed white reply without the dim summary label."""
     if start >= len(lines) or not lines[start].startswith(("\x1b[38;5;231m\x1b[49m● ", "\x1b[38;5;231m● ")):
         return ""
     parts = []
@@ -126,7 +138,7 @@ def _visible_answer(lines: list[str], start: int) -> str:
         row = lines[index]
         if not row.strip():
             # A clipped continuation line can end at the bottom of the pane.
-            return " ".join(parts) if index + 1 < len(lines) else ""
+            return " ".join(parts) if not row or index + 1 < len(lines) else ""
         if parts and not row.startswith("  "):
             break
         # A dim suffix is the terminal's expand hint.
@@ -134,6 +146,38 @@ def _visible_answer(lines: list[str], start: int) -> str:
         if not part or "\x1b" in part:
             break
         parts.append(part if parts else part.removeprefix("● "))
+    return ""
+
+
+def _prompt_block(frame: list[str], index: int) -> tuple[str, int]:
+    """Join highlighted prompt rows until Claude clears the background."""
+    parts = [SGR.sub("", frame[index]).strip().removeprefix("❯ ")]
+    end = index + 1
+    for pos in range(end, len(frame)):
+        row = frame[pos]
+        if not row.startswith("  ") or "\x1b[49m" in row or "\x1b[38;5;248m" in row:
+            break
+        parts.append(SGR.sub("", row))
+        end += 1
+    return " ".join(" ".join(parts).split()), _next_block(frame, end)
+
+
+def _leading_summary(frame: list[str], messages: list[dict], prompt_id: str) -> str:
+    """When the prompt scrolled off, require the next complete, unique public
+    reply to be the first recorded answer to the latest operator prompt."""
+    if not frame or not (text := _visible_answer(frame, 0)):
+        return ""
+    end = next((i for i, line in enumerate(frame) if not line.strip()), len(frame))
+    if not " ".join(SGR.sub("", frame[end - 1]).split()).endswith("· summary"):
+        return ""
+    following = _visible_answer(frame, _next_block(frame, end))
+    if not following:
+        return ""
+    turns = [row for row in messages if row["direction"] != "peer"]
+    matches = [i for i, row in enumerate(turns) if row["direction"] == "reply"
+               and " ".join(row["text"].split()) == following]
+    if len(matches) == 1 and matches[0] > 0 and turns[matches[0] - 1].get("id") == prompt_id:
+        return text
     return ""
 
 
@@ -194,8 +238,9 @@ class Transcript:
         merged.extend(available.values())
         return recent_messages(merged)
 
-    def _screen_answers(self, messages, pane, scope):
-        prompts = [(row["id"], row["text"].strip()) for row in reversed(messages)
+    def screen_answers(self, messages, pane, scope):
+        """Remember only rendered excerpts tied to operator turns in this launch and audit interval."""
+        prompts = [(row["id"], " ".join(row["text"].split())) for row in reversed(messages)
                    if row["direction"] == "prompt" and row.get("operator")
                    and isinstance(row.get("id"), str) and (row.get("at") or 0) >= scope[2]]
         if not prompts:
@@ -204,16 +249,19 @@ class Transcript:
         # reasoning blocks, scrape tool rows or turn screen text into alerts.
         frame = pane["screen"].splitlines()[-pane["height"]:]
         found = {}
+        markers = [i for i, line in enumerate(frame) if "\x1b[48;5;236m❯ " in line]
+        if not markers:
+            excerpt = _leading_summary(frame, messages, prompts[0][0])
+            if excerpt and len(excerpt.encode("utf-8")) <= TEXT_BYTES:
+                found[scope, prompts[0][0]] = excerpt
         # Consume matches newest first, once each, even for identical questions.
-        for index in reversed(range(len(frame))):
-            if "\x1b[48;5;236m❯ " not in frame[index]:
-                continue
-            shown = SGR.sub("", frame[index]).strip().removeprefix("❯ ")
+        for index in reversed(markers):
+            shown, start = _prompt_block(frame, index)
             match = next((i for i, (_, text) in enumerate(prompts) if _matches_prompt(shown, text)), None)
             if match is not None:
                 mid, _ = prompts[match]
                 prompts = prompts[match + 1:]
-                excerpt = _visible_answer(frame, index + 1)
+                excerpt = _visible_answer(frame, start)
                 if excerpt and len(excerpt.encode("utf-8")) <= TEXT_BYTES:
                     found[scope, mid] = excerpt
         with self.prompt_lock:
@@ -232,7 +280,7 @@ class Transcript:
         """
         answers = {}
         if since is not None and pane["role"] == "claude-code":
-            answers = self._screen_answers(messages, pane, (session, pane["id"], since))
+            answers = self.screen_answers(messages, pane, (session, pane["id"], since))
         # Walk backward so each prompt sees just the replies in its own turn.
         result = []
         replies = []
@@ -297,6 +345,7 @@ class Transcript:
             data = data.rpartition(b"\n")[0]
         messages = OrderedDict()
         pending = None
+        operator_turn = False
         for record in json_lines(data):
             if (record.get("sessionId") != native_id or record.get("isSidechain") or record.get("isMeta")
                     or record.get("isApiErrorMessage")):
@@ -351,6 +400,8 @@ class Transcript:
             else:
                 continue
             first_visible = True
+            if direction == "prompt" and blocks:
+                operator_turn = True
             for index, text in enumerate(blocks):
                 if not isinstance(text, str) or not text.strip():
                     continue
@@ -359,7 +410,10 @@ class Transcript:
                 if len(encoded) > TEXT_BYTES:
                     text = encoded[:TEXT_BYTES].decode(errors="replace") + "\n[…]"
                 messages[key] = {"id": key, "direction": direction, "operator": direction == "prompt", "text": text, "at": at}
-                if (direction == "reply" and content[index].get("type") == "text"
+                # Claude may start another tool immediately after addressing
+                # the operator. Keep text explicitly attributed to the main thread.
+                if (direction == "reply" and not operator_turn and record.get("isSidechain") is not False
+                        and content[index].get("type") == "text"
                         and message.get("stop_reason") == "tool_use"):
                     messages[key]["progress"] = True
                 if direction == "reply" and (not first_visible or content[index].get("type") != "text"):
@@ -367,6 +421,8 @@ class Transcript:
                 first_visible = False
                 if asked_at is not None:
                     messages[key]["askedAt"] = asked_at
+            if message.get("stop_reason") == "end_turn":
+                operator_turn = False
         if pending:
             messages[pending[2]]["id"] = CURRENT_QUESTION
         return list(messages.values())[-RECENT_MESSAGES:]
