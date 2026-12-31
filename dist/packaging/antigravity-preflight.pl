@@ -48,6 +48,11 @@ sub ident {   # PATH -> [dev, ino, size, mode, mtime, ctime, sha256] of the regu
 sub out { print "$_[0]\n"; exit($_[0] =~ /\Aok / ? 0 : 1) }
 
 my $cmd = shift(@ARGV) // '';
+# Reuse bounded executable probing and revalidation, never the other CLI's flags.
+if ($cmd eq 'symi') {
+    %qualified = ('2026.12.101'=>1);
+    $cmd = shift(@ARGV) // '';
+}
 if ($cmd eq 'check') {
     my $line = <STDIN> // ''; chomp $line;
     my @f = split /\t/, $line, -1;

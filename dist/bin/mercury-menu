@@ -94,14 +94,15 @@ sub wrap_cells {
  push @out,$cur if length $cur;
  return @out ? @out : ('');
 }
-my @pairs=('claude,codex','antigravity,codex','claude,antigravity');
-my @pair_labels=('Claude         Codex','Antigravity    Codex','Claude         Antigravity');
+my @pairs=('claude,codex','antigravity,codex','claude,antigravity','symi,codex','claude,symi','symi,antigravity');
+my %names=(claude=>'Claude',codex=>'Codex',antigravity=>'Antigravity',symi=>'Symi');
+my @pair_labels=map {sprintf '%-15s%s',map {$names{$_}} split /,/} @pairs;
 my %missing=map {$_=>1} split ' ',($ENV{MERCURY_MENU_MISSING}//'');
 my ($pair,$project);
 # Agent rows are focusable but never consume a project number. Zero keeps
 # the project's own launch policy. An override lives only in this menu.
 my $inline=$mode eq 'manage' && !$ENV{MERCURY_MENU_FIXED};
-my @choices=('Project setting (saved or default)','Claude + Codex','Antigravity + Codex','Claude + Antigravity');
+my @choices=('Project setting (saved or default)',map {join ' + ',map {$names{$_}} split /,/} @pairs);
 my $chosen=0;
 my $last=$top+($inline?scalar(@choices):0);
 sub render {
@@ -115,9 +116,9 @@ sub render {
    push @view,line(($pair==$i?'  > ':'    ').($i+1).'. '.$pair_labels[$i].'    '.$status,$pair==$i?$orange:'');
   }
   push @view,line('  Saves this pair for the project.',$muted),
-             line('  Runs without permission prompts.',$orange),
-             line('  1-3 or arrows   Enter select   Esc back',$muted);
-  @view=(line('  Enlarge terminal. Esc goes back.')) if $width<36 || $height<8;
+             line('  Default permission prompts off · Symi uses Host settings',$orange),
+             line('  1-6 or arrows   Enter select   Esc back',$muted);
+  @view=(line('  Enlarge terminal. Esc goes back.')) if $width<36 || $height<@pairs+5;
   print STDERR "\e[H\e[2J",join("\n",@view); $dirty=0; return;
  }
  if ($pager) {
@@ -185,7 +186,7 @@ sub render {
  $offset=$selected_row-$available+1 if $selected_row >= $offset+$available;
  my $end=$offset+$available-1; $end=$#rows if $end>$#rows;
  my $summary=$chosen?'  Agents: '.$choices[$chosen]:$rule;
- my $hint=$focus>$top?'  Enter sets agents · Up to projects · Runs without permission prompts':
+ my $hint=$focus>$top?'  Enter sets agents · Default permission prompts off · Symi uses Host settings':
            '  '.($unicode?'↑/↓':'Up/Down').' move · '.($ENV{MERCURY_MENU_FIXED}?'':'A agents · ').'Enter select · type number';
  my @footer=(line($summary,$chosen?$orange:$muted),line($hint,$muted),line("  Number [0-$top] > $number"),(@notice ? @notice : line('  '.(($mode eq 'manage'?'R rename · D delete · Esc exit':'Esc / Ctrl+C exit').(@rows>$available?' · Home/End jump':'')),$muted)));   # a notice stands out in full; hints stay muted
  # For extremely short terminals keep the focused row and the input visible.
@@ -258,9 +259,9 @@ while (1) {
  if (defined $pair) {
   exit 130 if $key eq "\x03" || $key eq "\x04";
   if ($key eq 'cancel' || $key eq 'q') { undef $pair; }
-  elsif ($key =~ /^[123]$/) { $pair=$key-1; }
-  elsif ($key eq 'up' || $key eq 'down') { $pair=($pair+($key eq 'up'?2:1))%3; }
-  elsif (($key eq "\r" || $key eq "\n") && $width>=36 && $height>=8) {
+  elsif ($key =~ /^[1-6]$/) { $pair=$key-1; }
+  elsif ($key eq 'up' || $key eq 'down') { $pair=($pair+($key eq 'up'?$#pairs:1))%@pairs; }
+  elsif (($key eq "\r" || $key eq "\n") && $width>=36 && $height>=@pairs+5) {
    restore(); print "agents\t$project\t$pairs[$pair]\n"; exit 0;
   }
   $dirty=1; next;

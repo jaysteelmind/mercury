@@ -48,14 +48,26 @@ sub default_roster {
 }
 
 # An initial choice has no outgoing participant or replacement receipt.
-sub initial_antigravity {
-    my ($k,$side)=@_; $side //= "left";
-    $side =~ /\A(?:left|right)\z/ or die "invalid initial seat";
+sub pair_ok {
+    my ($left,$right)=@_;
+    return defined($left) && defined($right) && !ref($left) && !ref($right)
+        && $left =~ /\A(?:claude|antigravity|symi)\z/ && $right =~ /\A(?:codex|antigravity|symi)\z/
+        && $left ne $right && !($left eq 'antigravity' && $right eq 'symi');
+}
+
+sub initial_pair {
+    my ($k,$pair)=@_;
+    my ($left,$right)=split /,/, $pair, 2;
+    pair_ok($left,$right) or die "invalid initial pair";
     my $r=default_roster($k);
-    my $p={kind=>'antigravity',participant=>$k->{antigravity}{participant}};
-    $r->{"initial_$side"}='antigravity';
-    $r->{known}[$side eq 'left'?0:1]=$p;
-    $r->{seats}{$side}={%$p,incarnation=>0};
+    for my $side (@SEATS) {
+        my $kind=$side eq 'left' ? $left : $right;
+        next if $kind eq $DEFAULT_SEAT_KIND{$side};
+        my $p={kind=>$kind,participant=>$k->{$kind}{participant}};
+        $r->{"initial_$side"}=$kind;
+        $r->{known}[$side eq 'left'?0:1]=$p;
+        $r->{seats}{$side}={%$p,incarnation=>0};
+    }
     return $r;
 }
 
@@ -121,7 +133,8 @@ sub validate {
     }
     my @initial=grep {exists $r->{$_}} qw(initial_left initial_right);
     if (@initial) {
-        @initial==1 && $strict && ($r->{$initial[0]}//'') eq 'antigravity' && $known{antigravity}
+        $strict && pair_ok($r->{initial_left}//'claude',$r->{initial_right}//'codex')
+          && !(grep {my $v=$r->{$_}; !defined($v) || ref($v) || $v !~ /\A(?:symi|antigravity)\z/ || ($known{$v}//'') ne $v} @initial)
           && $r->{binding}{since_roster_revision} == 1 && $r->{binding}{since_launch} eq $r->{launches}[0]
           or return 'invalid initial participant';
     }

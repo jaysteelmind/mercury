@@ -268,6 +268,9 @@ codex	process	codex
 antigravity	participant	antigravity
 antigravity	glyph	>
 antigravity	process	agy
+symi	participant	symi
+symi	glyph	∷
+symi	process	symi
 '
 # END agent-kind registry
 AGENT_KINDS_STATE=unloaded

@@ -40,7 +40,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-nav-') as tmp:
  def choose(name,keys,want,**kw):
   rc,out,raw,restored=exercise(keys,**kw);check(name,rc==0 and out==str(want)+'\n',raw+out);check(name+' restores terminal',restored and '\x1b[?1049l' in raw,raw);return raw
  down,up=b'\x1b[B',b'\x1b[A'
- for n,pair in enumerate(('claude,codex','antigravity,codex','claude,antigravity'),2):
+ for n,pair in enumerate(('claude,codex','antigravity,codex','claude,antigravity','symi,codex','claude,symi','symi,antigravity'),2):
   raw=choose('inline '+pair,down*n+b'\r'+up*(n+1)+b'\r','agents\t4\t'+pair,manage=True,default=5)
   frames=ansi.sub('',raw.replace('\x1b[H\x1b[2J','\f')).split('\f')
   check('one screen with selected pair', 'YOUR PROJECTS' in frames[-1] and 'AGENTS' in frames[-1] and '[x]' in frames[-1] and 'AGENTS   /' not in raw,raw)
@@ -53,9 +53,9 @@ with tempfile.TemporaryDirectory(prefix='mercury-nav-') as tmp:
  check('missing inline tool shown','Missing antigravity' in raw,raw)
  raw=choose('explicit launch stays fixed',b'\r',3,manage=True,extra={'MERCURY_MENU_FIXED':'left'})
  check('no conflicting agent controls','AGENTS' not in raw and 'A agents' not in raw,raw)
- for i,pair in enumerate(('claude,codex','antigravity,codex','claude,antigravity'),1):
+ for i,pair in enumerate(('claude,codex','antigravity,codex','claude,antigravity','symi,codex','claude,symi','symi,antigravity'),1):
   raw=choose('agent pair '+pair,b'0a'+str(i).encode()+b'\r','agents\t0\t'+pair)
-  check('shows pair and permission notice','Antigravity' in raw and 'permission prompts' in raw,raw)
+  check('shows pair and permission notice','Antigravity' in raw and 'permission prompts off' in raw and 'Symi uses Host settings' in raw,raw)
  raw=choose('show unavailable tools',b'a1\r','agents\t3\tclaude,codex',extra={'MERCURY_MENU_MISSING':'claude codex'})
  check('missing pair labeled', 'Missing claude, codex' in raw,raw)
  choose('arrow agent selection',b'a\x1b[B\r','agents\t3\tantigravity,codex')

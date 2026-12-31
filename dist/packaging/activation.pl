@@ -27,7 +27,7 @@ sub refuse { print STDERR "$_[0]\n"; exit 2 }
 my $mode = shift // '';
 
 if ($mode eq 'scope' || $mode eq 'restart-scope') {
-    my $target='none';
+    my @pair;
     my ($app, $pre) = @ARGV; $pre = defined($pre) && $pre eq '--pre';   # --pre: the roster before begin-launch (no incarnation yet)
     my ($kinds, $kerr) = MercuryRoster::kinds(abs_path("$RealBin/.."));
     $kinds or refuse("agent-kind registry: $kerr");
@@ -38,13 +38,13 @@ if ($mode eq 'scope' || $mode eq 'restart-scope') {
     my @inc;
     for my $seat (qw(left right)) {
         my ($a, $b) = ($r->{seats}{$seat} // {}, $d->{seats}{$seat});
-        if ($mode eq 'restart-scope' && ($a->{kind}//'') eq 'antigravity' &&
-            ($a->{participant}//'') eq 'antigravity' && $target eq 'none' && exists $r->{binding}) {
+        my $kind=$a->{kind}//'';
+        push @pair,$kind;
+        if ($mode eq 'restart-scope' && $kind =~ /\A(?:antigravity|symi)\z/ &&
+            ($a->{participant}//'') eq $kind && exists $r->{binding}) {
             my @pub=grep {$_->{type} eq 'publication' && $_->{seat} eq $seat} @{$r->{receipts}};
-            my $initial=($r->{"initial_$seat"}//'') eq 'antigravity';
-            (@pub ? $pub[-1]{target_tuple}{participant} eq 'antigravity' : $initial)
+            (@pub ? $pub[-1]{target_tuple}{participant} : $r->{"initial_$seat"}//'') eq $kind
               or refuse('missing restart receipt');
-            $target=$seat;
         } else {
         ($a->{participant} // '') eq $b->{participant} && ($a->{kind} // '') eq $b->{kind}
           or refuse("this launcher runs the default pair (claude-code left, codex right); the roster puts '"
@@ -54,7 +54,8 @@ if ($mode eq 'scope' || $mode eq 'restart-scope') {
         ($a->{incarnation} // '') =~ /\A[1-9][0-9]{0,15}\z/ or refuse("the launch roster has no incarnation for the $seat seat");
         push @inc, $a->{incarnation};
     }
-    if ($mode eq 'restart-scope' && $pre) {print "$target\n";exit 0}
+    MercuryRoster::pair_ok(@pair) or refuse("invalid agent pair");
+    if ($mode eq 'restart-scope' && $pre) {print join(',',@pair),"\n";exit 0}
     print $pre ? "ok\n" : "@inc\n"; exit 0;
 }
 

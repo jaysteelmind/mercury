@@ -44,7 +44,7 @@ sub prepare {
     for my $side (qw(left right)) {
         my $s=$r->{seats}{$side};
         matches($s->{participant},$k->{$s->{kind}}{participant}) &&
-          ($s->{kind} eq 'antigravity' || $s->{kind} eq $defaults->{seats}{$side}{kind})
+          ($s->{kind} eq 'antigravity' || $s->{kind} eq 'symi' || $s->{kind} eq $defaults->{seats}{$side}{kind})
           or die "unsupported seat configuration\n";
         for (qw(participant incarnation)) {
             matches($s->{$_},$d->{seats}{$side}{$_}) or die "shutdown seat mismatch\n";
@@ -52,17 +52,26 @@ sub prepare {
     }
     matches($seat,'left') || matches($seat,'right') or die "invalid seat\n";
     my $old=$r->{seats}{$seat};
-    my $target=$old->{kind} eq 'antigravity' ? $defaults->{seats}{$seat}{kind} : 'antigravity';
-    matches($kind,$target) or die "choose Antigravity or restore the original agent\n";
-    # Moving Antigravity restores its original seat first. Both transitions
-    # happen on this private copy, with one launch and one durable publication.
+    my $other=$seat eq 'left'?'right':'left';
+    my %desired=map {$_=>$r->{seats}{$_}{kind}} qw(left right);
+    !matches($kind,$old->{kind}) or die "unchanged seat\n";
+    $desired{$seat}=$kind;
     my @changes=([$seat,$kind,$launch]);
     if (defined(my $to=$a->{move_to})) {
-        $old->{kind} eq 'antigravity' && matches($to,$seat eq 'left'?'right':'left')
-          && $r->{seats}{$to}{kind} eq $defaults->{seats}{$to}{kind}
-          or die "invalid Antigravity move\n";
-        push @changes,[$to,'antigravity',"$launch-move"];
+        my ($second,$next)=split /:/,$to,2;
+        matches($second,$other) or die "invalid second seat\n";
+        if (!defined $next) {
+            matches($old->{kind},'antigravity') && matches($kind,$defaults->{seats}{$seat}{kind})
+                or die "invalid Antigravity move\n";
+            $next='antigravity';
+        }
+        !matches($next,$desired{$other}) or die "unchanged second seat\n";
+        $desired{$other}=$next;
+        push @changes,[$other,$next,"$launch-move"];
     }
+    MercuryRoster::pair_ok(@desired{qw(left right)}) or die "invalid agent pair\n";
+    # Restore a seat before reusing its participant. Never expose an intermediate roster.
+    matches($kind,$r->{seats}{$other}{kind}) and die "outgoing participant still active\n";
     MercuryRoster::begin_launch($r,$launch);
     for my $step (@changes) {
         my ($seat,$kind,$change)=@$step;

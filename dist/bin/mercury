@@ -69,7 +69,7 @@ audit_observe_project() {
 # The launch id this process INHERITED (empty in a plain shell); `whoami` reports this, never the id
 # minted below for the launcher's own forensic events.
 PAIR_ARG=""; PAIR_TARGET=""; PAIR_MOVE=""; PAIR_FROM=""
-INITIAL_PAIR=""; PLANNED_AGY_SEAT=none; REPLACE_SEAT=""; REPLACE_KIND=""; INBOUND_ACTOR="${MERCURY_AGENT:-}"
+INITIAL_PAIR=""; PLANNED_PAIR=claude,codex; REPLACE_SEAT=""; REPLACE_KIND=""; INBOUND_ACTOR="${MERCURY_AGENT:-}"
 INBOUND_LAUNCH_ID="${MERCURY_LAUNCH_ID:-}"
 MERCURY_LAUNCH_ID="${MERCURY_LAUNCH_ID:-l-$(date -u '+%Y%m%dT%H%M%SZ' 2>/dev/null || printf 'now')-$$}"
 export MERCURY_LAUNCH_ID
@@ -123,6 +123,11 @@ GENERIC_CODEX_BIN="${MERCURY_CODEX_BIN:-codex}"
 TRUSTED_CLAUDE_BIN="${MERCURY_TRUSTED_CLAUDE_BIN:-}"
 TRUSTED_CODEX_BIN="${MERCURY_TRUSTED_CODEX_BIN:-}"
 GENERIC_ANTIGRAVITY_BIN="${MERCURY_ANTIGRAVITY_BIN:-agy}"
+GENERIC_SYMI_BIN="${MERCURY_SYMI_BIN:-symi}"
+if [ -z "${MERCURY_SYMI_BIN:-}" ] && ! type -P symi >/dev/null 2>&1 && [ -x "$HOME/.local/share/symi/native/bin/symi" ]; then
+  GENERIC_SYMI_BIN="$HOME/.local/share/symi/native/bin/symi"
+fi
+TRUSTED_SYMI_BIN="${MERCURY_TRUSTED_SYMI_BIN:-}"
 TRUSTED_ANTIGRAVITY_BIN="${MERCURY_TRUSTED_ANTIGRAVITY_BIN:-}"
 # Every subcommand and the live coordinator run from the launcher's OWN tree (the installed snapshot when
 # invoked from PATH; the source tree in tests/dev) — never from a copy inside the collab, so one host runs
@@ -452,12 +457,13 @@ launcher_available() {
 }
 
 menu_missing_agents() {
-  local claude="$GENERIC_CLAUDE_BIN" codex="$GENERIC_CODEX_BIN" agy="$GENERIC_ANTIGRAVITY_BIN"
+  local claude="$GENERIC_CLAUDE_BIN" codex="$GENERIC_CODEX_BIN" agy="$GENERIC_ANTIGRAVITY_BIN" symi="$GENERIC_SYMI_BIN"
   if [ "$LAUNCH_PROFILE_RAW" = trusted ]; then
-    claude="$TRUSTED_CLAUDE_BIN"; codex="$TRUSTED_CODEX_BIN"; agy="$TRUSTED_ANTIGRAVITY_BIN"
+    claude="$TRUSTED_CLAUDE_BIN"; codex="$TRUSTED_CODEX_BIN"; agy="$TRUSTED_ANTIGRAVITY_BIN"; symi="$TRUSTED_SYMI_BIN"
   fi
   launcher_available "$claude" || printf 'claude '
   launcher_available "$codex" || printf 'codex '
+  launcher_available "$symi" || printf 'symi '
   launcher_available "$agy" || printf 'antigravity '
 }
 
@@ -465,10 +471,8 @@ choose_pair() {
   [ -z "$REPLACE_SEAT" ] && [ -z "$PAIR_TARGET" ] || die_usage "choose one agent pair or one replacement"
   [ -z "$INBOUND_ACTOR" ] || die_usage "only the Operator can choose agents"
   case "$1" in
-    claude,codex) PAIR_TARGET=none ;;
-    antigravity,codex) PAIR_TARGET=left ;;
-    claude,antigravity) PAIR_TARGET=right ;;
-    *) die_usage "choose claude,codex or antigravity,codex or claude,antigravity" ;;
+    claude,codex|antigravity,codex|claude,antigravity|symi,codex|claude,symi|symi,antigravity) PAIR_TARGET="$1" ;;
+    *) die_usage "choose a supported pair from the Agents menu" ;;
   esac
 }
 
@@ -929,6 +933,9 @@ uses the current directory and never prompts for project details in the shell.
 
 Launches a tmux session with claude-code and codex above management and live logs by default.
 Scroll below projects and press Enter to set agents, then select a project. A opens quick selection.
+Symi: --agents symi,codex or --agents claude,symi or --agents symi,antigravity.
+Use --replace left symi or --replace right symi after shutdown.
+Symi uses Host permissions. After setup paste its named tmux buffer with Prefix =, then Enter.
 Use --agents claude,codex or --agents antigravity,codex or --agents claude,antigravity.
 Changing a saved pair requires a completed shutdown. Selected agents run without permission prompts.
 New generic projects use Antigravity on the left when Claude is absent and agy is available.
@@ -1783,13 +1790,13 @@ mercury_bind_flags() {   # PREPARE (before the runtime claim): the slow or file-
   [ "$LAUNCH_PROFILE_KIND" = generic ] || return 0
   BIND_PREPARED=1
   local settings res
-  if [ "$PLANNED_AGY_SEAT" = left ]; then :
+  if [ "${PLANNED_PAIR%,*}" != claude ]; then :
   elif settings="$(mercury_claude_credit_settings)"; then
     BIND_CLAUDE_SETTINGS="$settings"
   else
     printf 'mercury: notice: Claude attribution settings could not be composed; preserving existing settings and continuing with the human-only credit instructions\n' >&2
   fi
-  [ "$PLANNED_AGY_SEAT" != right ] || return 0
+  [ "${PLANNED_PAIR#*,}" = codex ] || return 0
   res="$(mercury_codex_configured_instructions)"
   BIND_CODEX_STATUS="${res%%$'\n'*}"; case "$res" in *$'\n'*) BIND_CODEX_TEXT="${res#*$'\n'}" ;; esac
   [ "$BIND_CODEX_STATUS" = configured ] && [ -z "$BIND_CODEX_TEXT" ] && BIND_CODEX_STATUS=none   # an empty effective value composes to the line alone
@@ -1994,31 +2001,39 @@ mercury_record_conversation() {
 # explicit Claude launcher and trusted profiles keep their original contract.
 plan_initial_pair() {
   INITIAL_PAIR=""
-  case "$PAIR_TARGET" in
-    none) return 0 ;;
-    left) INITIAL_PAIR=--initial-antigravity; return 0 ;;
-    right) INITIAL_PAIR=--initial-antigravity-right; return 0 ;;
-  esac
-  [ "${LAUNCH_PROFILE_RAW:-generic}" = generic ] && [ -z "$INBOUND_ACTOR" ] &&
-    [ -z "${MERCURY_CLAUDE_BIN:-}" ] && ! command -v claude >/dev/null 2>&1 &&
-    command -v "$GENERIC_ANTIGRAVITY_BIN" >/dev/null 2>&1 &&
-    INITIAL_PAIR=--initial-antigravity
-  return 0
+  local pair="$PAIR_TARGET"
+  if [ -z "$pair" ] && [ "${LAUNCH_PROFILE_RAW:-generic}" = generic ] && [ -z "$INBOUND_ACTOR" ] &&
+     [ -z "${MERCURY_CLAUDE_BIN:-}" ] && ! command -v claude >/dev/null 2>&1; then
+    if launcher_available "$GENERIC_ANTIGRAVITY_BIN"; then pair=antigravity,codex
+    elif launcher_available "$GENERIC_SYMI_BIN"; then pair=symi,codex
+    fi
+  fi
+  PLANNED_PAIR="${pair:-claude,codex}"
+  if [ "$PLANNED_PAIR" != claude,codex ]; then INITIAL_PAIR="--initial-pair=$PLANNED_PAIR"; fi
 }
+
 plan_saved_pair() {
-  PLANNED_AGY_SEAT="$1"
+  local left="${1%,*}" right="${1#*,}" next_left next_right
+  PLANNED_PAIR="$1"
+  if [ -n "$REPLACE_SEAT" ]; then
+    if [ "$REPLACE_SEAT" = left ]; then PAIR_TARGET="$REPLACE_KIND,$right"
+    else PAIR_TARGET="$left,$REPLACE_KIND"; fi
+    [ "$PAIR_TARGET" != "$1" ] || die_usage "unchanged agent"
+  fi
   [ -n "$PAIR_TARGET" ] && [ "$1" != "$PAIR_TARGET" ] || return 0
   [ "$2" = ready ] && [ "$FIRST_CONTACT" = 0 ] && [ "$IMPORT_MODE" = 0 ] &&
     [ "$LIVE_DIR" = "$COLLAB/state/live" ] || die_usage "finish registration before changing agents"
   PAIR_FROM="$1"
-  if [ "$1" = none ]; then
-    REPLACE_SEAT="$PAIR_TARGET"; REPLACE_KIND=antigravity
+  next_left="${PAIR_TARGET%,*}"; next_right="${PAIR_TARGET#*,}"
+  # Free a moving participant first. Both changes share one durable publication.
+  if [ "$left" != "$next_left" ] && [ "$next_left" != "$right" ]; then
+    REPLACE_SEAT=left; REPLACE_KIND="$next_left"
+    if [ "$right" != "$next_right" ]; then PAIR_MOVE="right:$next_right"; fi
   else
-    REPLACE_SEAT="$1"
-    if [ "$1" = left ]; then REPLACE_KIND=claude; else REPLACE_KIND=codex; fi
-    if [ "$PAIR_TARGET" != none ]; then PAIR_MOVE="$PAIR_TARGET"; fi
+    REPLACE_SEAT=right; REPLACE_KIND="$next_right"
+    if [ "$left" != "$next_left" ]; then PAIR_MOVE="left:$next_left"; fi
   fi
-  PLANNED_AGY_SEAT="$PAIR_TARGET"
+  PLANNED_PAIR="$PAIR_TARGET"
 }
 
 plan_project_pair() {
@@ -2049,25 +2064,30 @@ plan_project_pair() {
     done
   fi
   plan_initial_pair
-  case "$INITIAL_PAIR" in
-    --initial-antigravity) PLANNED_AGY_SEAT=left ;;
-    --initial-antigravity-right) PLANNED_AGY_SEAT=right ;;
-  esac
 }
-
 check_pair_launchers() {
-  local side="$1" agy_bin
-  if [ "$side" != none ]; then
+  local pair="$1" agy_bin
+  case "$pair" in
+    claude,codex|antigravity,codex|claude,antigravity|symi,codex|claude,symi|symi,antigravity) ;;
+    *) die_usage "unsupported or duplicate agent pair" ;;
+  esac
+  if [[ "$pair" = *antigravity* ]]; then
     mercury_antigravity_bin_into agy_bin "$LAUNCH_PROFILE" || exit 1
     require_command_or_executable "antigravity" "$agy_bin"
   fi
-  [ "$side" = left ] || require_command_or_executable "claude" "$CLAUDE_BIN"
-  [ "$side" = right ] || require_command_or_executable "codex" "$CODEX_BIN"
+  if [[ "$pair" = *symi* ]]; then
+    SYMI_BIN="$GENERIC_SYMI_BIN"
+    if [ "$LAUNCH_PROFILE" = trusted ]; then SYMI_BIN="$TRUSTED_SYMI_BIN"; fi
+    [ -n "$SYMI_BIN" ] || die_usage "trusted symi launcher not configured"
+    require_command_or_executable "symi" "$SYMI_BIN"
+  fi
+  [ "${pair%,*}" != claude ] || require_command_or_executable "claude" "$CLAUDE_BIN"
+  [ "${pair#*,}" != codex ] || require_command_or_executable "codex" "$CODEX_BIN"
 }
 
 check_prereqs() {
   command -v tmux >/dev/null 2>&1 || { echo "mercury: tmux not found on PATH." >&2; exit 1; }
-  check_pair_launchers "$PLANNED_AGY_SEAT"
+  check_pair_launchers "$PLANNED_PAIR"
   [ -x "$LIVE_BIN" ] || { echo "mercury: live coordinator missing: $LIVE_BIN" >&2; exit 1; }
   # S4: a planned provisional collab does not exist yet (it is allocated after every side-effect-free refusal); its
   # directory checks run again once it has been published
@@ -2105,7 +2125,7 @@ while [ $# -gt 0 ]; do
       PAIR_ARG="$2"; shift 2 ;;
     --replace|--replace-seat)
       [ "$#" -ge 3 ] && [ -z "$REPLACE_SEAT" ] || die_usage "supply --replace SEAT KIND once"
-      case "$2:$3" in left:antigravity|right:antigravity|left:claude|right:codex) ;; *) die_usage "unsupported seat or kind" ;; esac
+      case "$2:$3" in left:symi|right:symi|left:antigravity|right:antigravity|left:claude|right:codex) ;; *) die_usage "unsupported seat or kind" ;; esac
       REPLACE_SEAT="$2"; REPLACE_KIND="$3"; shift 3 ;;
     --select)
       [ $# -ge 2 ] || die_usage "--select requires a menu number (0=register, 1=import, 2=Mercury)"
@@ -2383,16 +2403,16 @@ resolve_launch_profile
 # under the launch claim and fences concurrent changes by roster revision.
 if [ -n "$REPLACE_SEAT" ]; then
   [ -z "$INBOUND_ACTOR" ] && [ "$FIRST_CONTACT" = 0 ] && [ "$IMPORT_MODE" = 0 ] && [ "$LIVE_DIR" = "$COLLAB/state/live" ] || die_usage "replacement requires an Operator launch of a registered project"
-  if [ "$REPLACE_KIND" = antigravity ]; then PLANNED_AGY_SEAT="$REPLACE_SEAT"; fi
-else
-  plan_project_pair
-  [ -z "$PAIR_TARGET" ] || [ "$PAIR_TARGET" = "$PLANNED_AGY_SEAT" ] || die_usage "cannot apply that pair to this project"
 fi
+plan_project_pair
+[ -z "$REPLACE_SEAT" ] || [ -n "$PAIR_FROM" ] || die_usage "replacement requires an existing saved team"
+[ -z "$PAIR_TARGET" ] || [ "$PAIR_TARGET" = "$PLANNED_PAIR" ] || die_usage "cannot apply that pair to this project"
 check_prereqs
 # S2: the pane flags are parsed ONCE (refusing before any side effect); provenance and identity are computed
 # BEFORE any runtime reservation or tmux work (a slow renderer can never hold a claim; a refused native resume
 # never touches tmux).
-case "$PLANNED_AGY_SEAT" in left) CLAUDE_FLAGS="" ;; right) CODEX_FLAGS="" ;; esac
+[ "${PLANNED_PAIR%,*}" = claude ] || CLAUDE_FLAGS=""
+[ "${PLANNED_PAIR#*,}" = codex ] || CODEX_FLAGS=""
 mercury_parse_flags
 mercury_native_conversation_guard
 # S4: the permanent record is published now (v2 first contact / import): after the flag parse and the resume guard
@@ -2406,7 +2426,7 @@ fi
 if [ "$FIRST_CONTACT" = 1 ] && [ -f "$COLLAB/state/registration.json" ]; then
   REGISTRATION_LEAD="$(perl "$SOURCE_ROOT/bin/mercury-register-form" field "$COLLAB/state/registration.json" lead)" || exit 2
 fi
-[ "$PLANNED_AGY_SEAT" = left ] || mercury_record_conversation
+[ "${PLANNED_PAIR%,*}" != claude ] || mercury_record_conversation
 IDENTITY_LINE=""; [ "${MERCURY_IDENTITY_FLAGS:-1}" != "0" ] && IDENTITY_LINE="$(mercury_identity_line)"
 mercury_bind_flags
 case "$SESSION" in ''|-*|*[!A-Za-z0-9._-]*) echo "mercury: invalid session name '$SESSION'" >&2; exit 2 ;; esac
@@ -2458,22 +2478,21 @@ Run mercury audit verify to check the store. This check is required even when au
   local current bin probe
   current="$(printf '%s' "$roster" | perl "$SOURCE_ROOT/packaging/activation.pl" restart-scope "$SOURCE_ROOT" --pre 2>&1)" || mercury_activation_refuse "mercury: $current"
   [ -z "$PAIR_FROM" ] || [ "$PAIR_FROM" = "$current" ] || mercury_activation_refuse "Roster changed during launch. Retry."
-  AGY_SEAT="$current"
   if [ -n "$INITIAL_PAIR" ]; then
-    [ "$current" = none ] || mercury_activation_refuse "Roster changed during launch. Retry."
-    AGY_SEAT="$PLANNED_AGY_SEAT"
+    [ "$current" = claude,codex ] || mercury_activation_refuse "Roster changed during launch. Retry."
+  elif [ -z "$REPLACE_SEAT" ]; then
+    [ "$current" = "$PLANNED_PAIR" ] || mercury_activation_refuse "Roster changed during launch. Retry."
   fi
-  if [ -n "$REPLACE_SEAT" ]; then
-    [ -z "$INBOUND_ACTOR" ] && [ "$FIRST_CONTACT" = 0 ] && [ "$IMPORT_MODE" = 0 ] && [ "$LIVE_DIR" = "$COLLAB/state/live" ] || mercury_activation_refuse "mercury: replacement requires an Operator launch of a registered project"
-    if [ -n "$PAIR_MOVE" ]; then
-      AGY_SEAT="$PAIR_MOVE"
-    elif [ "$REPLACE_KIND" = antigravity ]; then
-      AGY_SEAT="$REPLACE_SEAT"
-    else
-      AGY_SEAT=none
-    fi
+  if [[ "$PLANNED_PAIR" = *symi* ]]; then
+    probe="$(perl "$SOURCE_ROOT/packaging/antigravity-preflight.pl" symi preflight "$SYMI_BIN" 15)" ||
+      mercury_activation_refuse "symi preflight failed: $probe"
+    SYMI_IDENTITY="${probe#*$'\n'}"
+    IFS=$'\t' read -r _ SYMI_PATH _ <<< "$SYMI_IDENTITY"
+    printf '%s\n' "$SYMI_IDENTITY" | perl "$SOURCE_ROOT/packaging/antigravity-preflight.pl" symi check >/dev/null ||
+      mercury_activation_refuse 'Symi executable changed'
   fi
-  [ "$AGY_SEAT" = "$PLANNED_AGY_SEAT" ] || mercury_activation_refuse "Roster changed during launch. Retry."
+  AGY_SEAT=none
+  case "$PLANNED_PAIR" in antigravity,*) AGY_SEAT=left ;; *,antigravity) AGY_SEAT=right ;; esac
   if [ "$AGY_SEAT" != none ]; then
     mercury_antigravity_bin_into bin "$LAUNCH_PROFILE" || mercury_activation_refuse 'Antigravity launcher unavailable'
     probe="$(mercury_antigravity_preflight "$bin")" || mercury_activation_refuse "Antigravity preflight failed: $probe"
@@ -2496,8 +2515,8 @@ Run mercury audit verify to check the store. This check is required even when au
 }
 SEAT_LEFT_INC=""; SEAT_RIGHT_INC=""
 mercury_activate
-LEFT_AGENT=claude-code; RIGHT_AGENT=codex
-case "$AGY_SEAT" in left) LEFT_AGENT=antigravity ;; right) RIGHT_AGENT=antigravity ;; esac
+LEFT_AGENT="${PLANNED_PAIR%,*}"; RIGHT_AGENT="${PLANNED_PAIR#*,}"
+[ "$LEFT_AGENT" != claude ] || LEFT_AGENT=claude-code
 mercury_bind_compose "MERCURY binding: participant=$LEFT_AGENT incarnation=$SEAT_LEFT_INC" "MERCURY binding: participant=$RIGHT_AGENT incarnation=$SEAT_RIGHT_INC"
 
 # 2026-09-24 — protocol_version: 1: returning projects load before asking/resuming.
@@ -2738,6 +2757,23 @@ fi
 CODEX_PANE="$(tmux split-window -h -t "$CLAUDE_PANE" -c "$CODEX_DIR" -P -F '#{pane_id}')"
 PANEL_PANE="$LIVE_PANE"
 LIVE_PANE="$(tmux split-window -h -t "$PANEL_PANE" -c "$COLLAB" -P -F '#{pane_id}')"
+launch_symi_pane() {
+  local pane="$1" dir="$2" seat="$3" inc="$4" prompt="$5" note buffer binding
+  printf '%s\n' "$SYMI_IDENTITY" | perl "$SOURCE_ROOT/packaging/antigravity-preflight.pl" symi check >/dev/null || return 1
+  binding="MERCURY_AGENT=symi MERCURY_SEAT=$seat MERCURY_INCARNATION=$(quote "$inc") $AGENT_ENV"
+  # The local Host may predate this session. Supply the binding per command.
+  # Never send keys to setup, a draft or an unqualified input screen.
+  note="$(mktemp "$LIVE_DIR/symi-start.XXXXXXXX")" || return 1
+  {
+    printf '%s\n' "$prompt"
+    printf 'MERCURY binding: participant=symi incarnation=%s. Use the following exact command prefix for Mercury calls from this Host session only. Verify with whoami before work. Do not change Host settings.\n' "$inc"
+    printf 'env %s %s\n' "$binding" "$(quote "$SOURCE_ROOT/bin/mercury")"
+  } >"$note" || return 1
+  buffer="mercury-symi-$PROJECT_ID"
+  tmux set-buffer -b "$buffer" "Read $(quote "$note") for this Mercury launch and follow its startup instructions." || return 1
+  printf 'mercury: Symi uses Host permissions. After setup, use tmux Prefix = to paste %s into the empty chat, then press Enter.\n' "$buffer" >&2
+  submit_pane_command "$pane" "cd $(quote "$dir") && exec env $SCRUB_ENV $binding $(quote "$SYMI_PATH") cli --cwd $(quote "$dir")" agent
+}
 launch_agy_pane() {
   local pane="$1" dir="$2" seat="$3" inc="$4" prompt="$5"
   mercury_antigravity_identity_check "$AGY_IDENTITY" >/dev/null || return 1
@@ -2751,12 +2787,16 @@ tmux select-pane -t "$LIVE_PANE" -T mercury-live 2>/dev/null || true
 # the launch prompts are Mercury's deliveries: journaled, so a transcript collector never mistakes them for the Operator's
 audit_journal "$COLLAB" mercury-wake --content "$P_CLAUDE" outcome=launch-prompt wake_target="$LEFT_AGENT"
 audit_journal "$COLLAB" mercury-wake --content "$P_CODEX" outcome=launch-prompt wake_target="$RIGHT_AGENT"
-if [ "$AGY_SEAT" = left ]; then
+if [ "$LEFT_AGENT" = symi ]; then
+  launch_symi_pane "$CLAUDE_PANE" "$CLAUDE_DIR" left "$SEAT_LEFT_INC" "$P_CLAUDE"
+elif [ "$AGY_SEAT" = left ]; then
   launch_agy_pane "$CLAUDE_PANE" "$CLAUDE_DIR" left "$SEAT_LEFT_INC" "$P_CLAUDE"
 else
   submit_pane_command "$CLAUDE_PANE" "cd $(quote "$CLAUDE_DIR") && exec env $SCRUB_ENV MERCURY_AGENT=claude-code MERCURY_SEAT=left MERCURY_INCARNATION=$(quote "$SEAT_LEFT_INC") $AGENT_ENV$SETTINGS_ENV CLAUDE_CODE_SEND_FEEDBACK=0 CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1 $(quote "$CLAUDE_BIN")$CLAUDE_FLAGS_Q${BIND_CLAUDE_SESSION:+ $BIND_CLAUDE_SESSION}${BIND_FLAGS_CLAUDE:+ $BIND_FLAGS_CLAUDE} $(quote "$P_CLAUDE")" agent
 fi
-if [ "$AGY_SEAT" = right ]; then
+if [ "$RIGHT_AGENT" = symi ]; then
+  launch_symi_pane "$CODEX_PANE" "$CODEX_DIR" right "$SEAT_RIGHT_INC" "$P_CODEX"
+elif [ "$AGY_SEAT" = right ]; then
   launch_agy_pane "$CODEX_PANE" "$CODEX_DIR" right "$SEAT_RIGHT_INC" "$P_CODEX"
 else
   submit_pane_command "$CODEX_PANE" "cd $(quote "$CODEX_DIR") && exec env $SCRUB_ENV MERCURY_AGENT=codex MERCURY_SEAT=right MERCURY_INCARNATION=$(quote "$SEAT_RIGHT_INC") $AGENT_ENV$SETTINGS_ENV $(quote "$CODEX_BIN")$CODEX_FLAGS_Q${BIND_FLAGS_CODEX:+ $BIND_FLAGS_CODEX} $(quote "$P_CODEX")" agent

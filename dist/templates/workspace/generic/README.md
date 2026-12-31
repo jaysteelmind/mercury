@@ -27,6 +27,30 @@
 <!-- 2026-09-11T14:14:18-0500 — protocol_version: 1: S2 project identity + location legend -->
 # Mercury Workspace
 
+## Start a project with Symi
+
+Install [Symi](https://jaysteelmind.github.io/symi-install/install.sh) separately.
+Check `symi --version` before launch. Mercury currently accepts 2026.12.101.
+It checks PATH and then `~/.local/share/symi/native/bin/symi`. To select
+a specific executable set `MERCURY_SYMI_BIN`. Trusted launches require
+`MERCURY_TRUSTED_SYMI_BIN`.
+
+Choose Symi with Codex, Claude or Antigravity under **Agents**. For example,
+run `mercury --agents symi,codex` and select your project. Mercury opens a
+new chat in the project directory. Complete Symi setup and sign in if needed.
+Symi controls its own permissions. For unattended tool access, review
+`/permission` in Symi and confirm Full access only for a project you trust.
+
+In the empty Symi chat, press the tmux prefix (normally Ctrl+b), then
+`=`. Select `mercury-symi-<project-id>`, check the startup file path and
+press Enter to submit. Repeat on each new launch. The file in the project's
+`state/live` directory supplies the current launch identity for Mercury
+commands when the Symi Host is already running. Never reuse an older note.
+Without that command prefix, Mercury may treat a Host command as an Operator action.
+Mercury does not type into Symi or submit wake messages automatically.
+Check the live feed for pending work.
+
+
 Generic local workspace for Mercury collaboration tooling.
 
 Locations (the binding every launch exports into the agent panes and the coordinator): REPO = `$MERCURY_REPO`

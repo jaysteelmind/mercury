@@ -46,8 +46,8 @@ pmatch() { perl -e 'require $ARGV[0]; my ($k)=MercuryAgentKinds::load_live($ARGV
 
 # ---- A: registry ----
 out="$(run_live "$FUNCS" 'agent_kinds_load && printf "list=%s\n" "$AGENT_KINDS_LIST"; kind_get g antigravity glyph && printf "glyph=%s\n" "$g"; kind_get p antigravity process && printf "process=%s\n" "$p"; kind_get q antigravity participant && printf "participant=%s\n" "$q"')"
-t A1-shell-registry-has-antigravity '[ "$out" = "$(printf "list=claude codex antigravity\nglyph=>\nprocess=agy\nparticipant=antigravity")" ]' "$out"
-t A1-perl-registry-has-antigravity '[ "$(perl_load "$LIVE_SRC")" = "antigravity=antigravity,claude=claude,codex=codex" ]' "$(perl_load "$LIVE_SRC")"
+t A1-shell-registry-has-antigravity '[ "$out" = "$(printf "list=claude codex antigravity symi\nglyph=>\nprocess=agy\nparticipant=antigravity")" ]' "$out"
+t A1-perl-registry-has-antigravity '[ "$(perl_load "$LIVE_SRC")" = "antigravity=antigravity,claude=claude,codex=codex,symi=symi" ]' "$(perl_load "$LIVE_SRC")"
 r=""; for c in "/home/u/.local/bin/agy --dangerously-skip-permissions -i hi" "agy" "/usr/local/bin/agy"; do r="$r$(pmatch antigravity "$c")"; done
 for c in "node agy.js" "/usr/bin/bagy" "/usr/bin/agyx" "claude --resume x" "codex" "bash -c agy"; do r="$r$(pmatch antigravity "$c")"; done
 t A2-process-match-agy '[ "$r" = "yesyesyesnononononono" ]' "$r"

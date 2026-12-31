@@ -7,10 +7,11 @@ socket=T/'socket'
 atexit.register(shutil.rmtree,T)
 atexit.register(lambda:run('/usr/bin/tmux','-S',socket,'kill-server'))
 (SHIM/'tmux').write_text(f'#!/bin/sh\nexec /usr/bin/tmux -f /dev/null -S {socket} "$@"\n')
-for name in ['agy','claude','codex']:
+for name in ['agy','claude','codex','symi']:
     f=SHIM/name
     f.write_text('''#!/bin/sh
-if [ "$1" = --version ]; then echo 1.5.29; exit; fi
+if [ "$1" = --version ]; then
+  if [ "${0##*/}" = symi ]; then echo 2026.12.101; else echo 1.5.29; fi; exit; fi
 case " $* " in *" debug prompt-input "*) exit 1 ;; esac
 out="$MERCURY_COLLAB/$MERCURY_LAUNCH_ID.$MERCURY_SEAT"
 echo "$0 $MERCURY_AGENT $MERCURY_INCARNATION" > "$out"
@@ -43,6 +44,8 @@ if '--without-claude' in sys.argv:
     steps[1]=[]
 if '--pairs' in sys.argv:
     steps=[['--agents',pair] for pair in ('claude,antigravity','antigravity,codex','claude,antigravity','claude,codex')]
+if '--symi' in sys.argv:
+    steps=[['--agents',pair] for pair in ('symi,antigravity','claude,symi','symi,codex','claude,codex')]
 for step,opts in enumerate(steps):
     if step==1 and (SHIM/'inactive').exists():
         (SHIM/'inactive').rename(SHIM/'claude')
@@ -84,7 +87,13 @@ for step,opts in enumerate(steps):
         print(s[:170],flush=True)
         seat=t['seats'][side]
         assert 'READY' in s and f" {seat['participant']} {seat['incarnation']}" in s
-        if '--pairs' in sys.argv:
+        if seat['kind']=='symi':
+            note=next(p for p in live.glob('symi-start.*') if lid in p.read_text())
+            text=note.read_text()
+            assert 'You are symi' in text and 'MERCURY_AGENT=symi' in text and 'mercury skills index' in text
+            assert str(note) in run('tmux','show-buffer','-b','mercury-symi-alpha').stdout
+            assert note.stat().st_mode & 0o077 == 0
+        if '--pairs' in sys.argv or '--symi' in sys.argv:
             assert seat['kind']==opts[1].split(',')[int(side=='right')]
         else:
             assert seat['kind']==('codex' if side=='right' else 'antigravity' if step in (1,2) or (step==0 and '--without-claude' in sys.argv) else 'claude')

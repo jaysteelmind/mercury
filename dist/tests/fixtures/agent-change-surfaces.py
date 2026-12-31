@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-agent-surfaces-') as td:
     c=home/'.mercury/projects/fixture'
     env.update(MERCURY_HOME=str(home/'.mercury'),MERCURY_COLLAB=str(c),MERCURY_PROJECT_ID='fixture')
     sentinel=home/'never-execute';sentinel.write_text('#!/bin/sh\necho invoked >> "$HOME/provider-was-run"\nexit 77\n');sentinel.chmod(0o755)
-    env.update(MERCURY_CLAUDE_BIN=str(sentinel),MERCURY_CODEX_BIN=str(sentinel),MERCURY_ANTIGRAVITY_BIN=str(sentinel))
+    env.update(MERCURY_SYMI_BIN=str(sentinel),MERCURY_CLAUDE_BIN=str(sentinel),MERCURY_CODEX_BIN=str(sentinel),MERCURY_ANTIGRAVITY_BIN=str(sentinel))
     def cmd(*a,extra=None):return run('bash',str(ROOT/'bin/mercury-agent'),*a,extra=extra)
     def files():return {str(p.relative_to(c)):(p.read_bytes(),p.stat().st_mode&0o777) for p in c.rglob('*') if p.is_file() and not p.is_symlink()}
     def value(p):
@@ -29,11 +29,18 @@ with tempfile.TemporaryDirectory(prefix='mercury-agent-surfaces-') as td:
     check('S1-empty-status',p.returncode==0 and value(p)==dict(project_id='fixture',status='none',change=None),p.stdout+p.stderr)
     check('S2-status-observation-allocates-nothing',files()==before)
     p=cmd('list','--json');rows=value(p)
-    check('S3-list-stable-kind-order',p.returncode==0 and isinstance(rows,list) and [r['kind'] for r in rows]==['antigravity','claude','codex'],p.stdout+p.stderr)
+    check('S3-list-stable-kind-order',p.returncode==0 and isinstance(rows,list) and [r['kind'] for r in rows]==['antigravity','claude','codex','symi'],p.stdout+p.stderr)
     rows=rows if isinstance(rows,list) else []
     by={r['kind']:r for r in rows}
     check('S4-list-identifies-active-seats',by.get('claude',{}).get('active_seat')=='left' and by.get('codex',{}).get('active_seat')=='right' and by.get('antigravity',{}).get('active_seat') is None,rows)
-    check('S5-list-shows-presence-without-execution',len(rows)==3 and all(r.get('executable_present') is True for r in rows) and not (home/'provider-was-run').exists(),rows)
+    check('S5-list-shows-presence-without-execution',len(rows)==4 and all(r.get('executable_present') is True for r in rows) and not (home/'provider-was-run').exists(),rows)
+    native=home/'.local/share/symi/native/bin/symi'
+    native.parent.mkdir(parents=True)
+    native.symlink_to(sentinel)
+    del env['MERCURY_SYMI_BIN']
+    row=next(r for r in value(cmd('list','--json')) if r['kind']=='symi')
+    check('native Symi detected without running it',row['executable']==str(sentinel) and row['support_reason']=='manual-onboarding' and not (home/'provider-was-run').exists(),row)
+    env['MERCURY_SYMI_BIN']=str(sentinel)
     check('S6-antigravity-unqualified-explicit',by.get('antigravity',{}).get('support_reason')=='unqualified-screen-set',rows)
     check('S7-list-observation-allocates-nothing',files()==before)
     p=cmd('list');check('S8-readable-text-list',p.returncode==0 and 'antigravity' in p.stdout and 'unqualified-screen-set' in p.stdout,p.stdout+p.stderr)

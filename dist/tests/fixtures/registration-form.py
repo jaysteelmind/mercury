@@ -56,6 +56,14 @@ with tempfile.TemporaryDirectory(prefix='mercury-form-') as tmp:
     left = 'antigravity' if '--without-claude' in sys.argv else 'claude-code'
     right = 'antigravity' if '--choose-right' in sys.argv else 'codex'
     select_new = b'0a3\r' if right=='antigravity' else b'0\r'
+    if '--symi' in sys.argv:
+        left, right, select_new = 'symi','antigravity',b'0a6\r'
+    def prompt_for(bindings, argv):
+        if bindings.get('MERCURY_AGENT') != 'symi':
+            return argv[-1]
+        live = Path(bindings['MERCURY_LIVE_DIR'])
+        return next(note.read_text() for note in live.glob('symi-start.*')
+                    if bindings['MERCURY_LAUNCH_ID'] in note.read_text())
     def bootstrap(c, panes):
         # agentchange S2d-4: the activated launcher created this launch's provisional bootstrap roster and gave each pane
         # its seat and incarnation; verify both (the fixture no longer performs begin-launch itself).
@@ -214,6 +222,11 @@ if sys.argv[1] == '-V': print('tmux 3.4')
 ''')
     (shim/'tmux').chmod(0o755)
     env['PATH'] = str(shim) + ':' + env['PATH']
+    if left == 'symi':
+        (shim/'symi').write_text('#!/bin/sh\necho 2026.12.101\n')
+        (shim/'symi').chmod(0o755)
+        env['MERCURY_CLAUDE_BIN']='/missing/claude'
+        request.update(initial_left=left, reviewer=left)
     if left == 'antigravity':
         del env['MERCURY_CLAUDE_BIN']
         (shim/'agy').write_text('#!/bin/sh\necho 1.6.1\n')
@@ -269,7 +282,7 @@ if sys.argv[1] == '-V': print('tmux 3.4')
             raise AssertionError("launch command parsing failed: " + repr(cmd)) from error
         if not any(x.startswith('MERCURY_AGENT=') for x in argv): continue
         bindings = dict(x.split('=',1) for x in argv if x.startswith('MERCURY_') and '=' in x)
-        panes[bindings['MERCURY_AGENT']] = (bindings, argv[-1])
+        panes[bindings['MERCURY_AGENT']] = (bindings, prompt_for(bindings,argv))
     check('lead and reviewer have matched prompts', 'registration lead' in panes[right][1] and
           'reviewer' in panes[left][1] and 'Do not register' in panes[left][1])
     check('lead instructed to interpret all context without blocking registration', 'Interpret all fields' in panes[right][1] and 'Do not delay registration' in panes[right][1])
@@ -304,7 +317,7 @@ if sys.argv[1] == '-V': print('tmux 3.4')
                    investigation_dir='~/sparkqwen38.md', reference_url='', special_instructions='', lead=left, reviewer=right,
                    cybersecurity='yes', cybersecurity_name="Example company ' $(touch SHOULD_NOT_EXIST)",
                    cybersecurity_intent='Review and patch our own application.')
-    if left == 'antigravity': minimal.update(initial_left=left)
+    if left in ('antigravity','symi'): minimal.update(initial_left=left)
     if right == 'antigravity': minimal.update(initial_right=right)
     (h/'tmux.jsonl').unlink()
     baseline = sorted(x.name for x in projects.iterdir())
@@ -332,7 +345,7 @@ if sys.argv[1] == '-V': print('tmux 3.4')
         if x[0] != 'respawn-pane': continue
         argv = shlex.split(x[-1].splitlines()[1])
         bindings = dict(x.split('=',1) for x in argv if x.startswith('MERCURY_') and '=' in x)
-        if 'MERCURY_AGENT' in bindings: panes[bindings['MERCURY_AGENT']] = (bindings, argv[-1])
+        if 'MERCURY_AGENT' in bindings: panes[bindings['MERCURY_AGENT']] = (bindings, prompt_for(bindings,argv))
     bootstrap(second, panes)
     check('Left lead and Codex reviewer prompts swapped', 'registration lead' in panes[left][1] and 'Do not register' in panes[right][1])
     check('both agents receive cybersecurity purpose literally', all(minimal['cybersecurity_intent'] in pane[1] and 'Example company' in pane[1] and 'not authorization' in pane[1] for pane in panes.values()))
@@ -368,7 +381,7 @@ if sys.argv[1] == '-V': print('tmux 3.4')
     for x in calls:
         if x[0]!='respawn-pane': continue
         argv=shlex.split(x[-1].splitlines()[1]); bindings=dict(x.split('=',1) for x in argv if x.startswith('MERCURY_') and '=' in x)
-        if 'MERCURY_AGENT' in bindings: panes[bindings['MERCURY_AGENT']]=(bindings,argv[-1])
+        if 'MERCURY_AGENT' in bindings: panes[bindings['MERCURY_AGENT']]=(bindings,prompt_for(bindings,argv))
     bootstrap(third, panes)
     check('both prompts require competition without assigning lead',all('Neither agent is lead or reviewer' in p[1] and 'mercury team guide' in p[1] for p in panes.values()))
     check('Competition passes purpose to both agents', all('not cybersecurity-related' in p[1] for p in panes.values()))
@@ -385,5 +398,9 @@ if sys.argv[1] == '-V': print('tmux 3.4')
     check('returning launch reads saved brief rather than replaying registration', p.returncode == 0 and str(second/'project.md') in commands and 'registration lead' not in commands, p.stderr)
     returning_calls = [json.loads(line) for line in commands.splitlines()]
     returning_prompts = [call[-1].replace('\\ ', ' ') for call in returning_calls if call[0] == 'respawn-pane' and 'MERCURY_AGENT=' in call[-1]]
+    if left == 'symi':
+        returning_prompts = [next(note.read_text() for note in (second/'state/live').glob('symi-start.*')
+                             if 'later Operator clarifications' in note.read_text())
+                             if 'MERCURY_AGENT=symi' in prompt else prompt for prompt in returning_prompts]
     check('returning agents read current purpose rather than stale registration', len(returning_prompts) == 2 and all('Project Purpose' in prompt and 'later Operator clarifications' in prompt and minimal['cybersecurity_intent'] not in prompt for prompt in returning_prompts))
 print(f'{passed} passed, 0 failed')

@@ -31,15 +31,18 @@ eval {
         } or do{my $err=$@;alarm 0;if($pid){kill 'TERM',$pid;close($fh)}die $err};
         my $r=MercuryChange::decode($raw);
         my %active=map {$r->{seats}{$_}{kind}=>{seat=>$_,participant=>$r->{seats}{$_}{participant}}} qw(left right);
-        my %bin=(claude=>$ENV{MERCURY_CLAUDE_BIN}//'claude',codex=>$ENV{MERCURY_CODEX_BIN}//'codex',antigravity=>$ENV{MERCURY_ANTIGRAVITY_BIN}//'agy');
+        my %bin=(symi=>$ENV{MERCURY_SYMI_BIN}//'symi',claude=>$ENV{MERCURY_CLAUDE_BIN}//'claude',codex=>$ENV{MERCURY_CODEX_BIN}//'codex',antigravity=>$ENV{MERCURY_ANTIGRAVITY_BIN}//'agy');
         my $ag_support=antigravity_support();
         $out=[];
         for my $kind(sort keys %$k) {
             my $path=executable($bin{$kind}//$k->{$kind}{process});
+            if ($kind eq 'symi' && !$path && !length($ENV{MERCURY_SYMI_BIN}//'') && ($ENV{HOME}//'') =~ m{^/}) {
+                $path=executable("$ENV{HOME}/.local/share/symi/native/bin/symi");
+            }
             push @$out,{kind=>$kind,participant=>$active{$kind}?$active{$kind}{participant}:$k->{$kind}{participant},
                 executable=>$path,executable_present=>defined($path)?JSON::PP::true:JSON::PP::false,
                 active_seat=>$active{$kind}?$active{$kind}{seat}:undef,
-                support_reason=>$kind eq 'antigravity'?$ag_support:($kind eq 'claude'||$kind eq 'codex')?'supported-adapter':'unsupported-adapter'};
+                support_reason=>$kind eq 'symi'?'manual-onboarding':$kind eq 'antigravity'?$ag_support:($kind eq 'claude'||$kind eq 'codex')?'supported-adapter':'unsupported-adapter'};
         }
     }
     1;

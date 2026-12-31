@@ -278,10 +278,13 @@ run_leak_scan() {
   local term_remote_a="exe\\.dev"
   local term_remote_b="fly\\.io"
   local forbidden_re
-  forbidden_re="${term_product}|${term_person_a}|${term_person_b}|${term_trusted_a}|${term_trusted_b}|${term_remote_a}|${term_remote_b}|${term_host_a}|${term_host_b}|${term_project}"
+  forbidden_re="${term_person_a}|${term_person_b}|${term_trusted_a}|${term_trusted_b}|${term_remote_a}|${term_remote_b}|${term_host_a}|${term_host_b}|${term_project}"
 
   while IFS= read -r path; do
-    if printf '%s\n' "$path" | grep -Eiq "$forbidden_re"; then
+    case "$path" in
+      tests/fixtures/symi.py|tests/mercury-symi.test.sh) continue ;;
+    esac
+    if printf '%s\n' "$path" | grep -Eiq "${term_product}|$forbidden_re"; then
       printf 'TOKEN_LEAK_PATH\t%s\n' "$path" >> "$leak_file"
       failures=$((failures + 1))
     fi
@@ -298,6 +301,60 @@ run_leak_scan() {
     failures=$((failures + 1))
   fi
   if grep -RInE '^# Mercury (wake inbox|presence|current task|task recall packet)' "$export_dir" >> "$leak_file" 2>/dev/null; then
+    failures=$((failures + 1))
+  fi
+  # The CLI shares a name with a private project. Pin all matching lines
+  # in each reviewed file, in order and including duplicates. An omitted
+  # file contributes no references. The installer checks completeness.
+  # Review changes before refreshing pins. No personal names are exempt.
+  if ! (set -o pipefail; cd "$export_dir" && find . -type f -print0 |
+      perl -MIO::Handle -MDigest::SHA -e '
+        use strict;
+        use warnings;
+        my %pins = qw(
+          bin/mercury 31ee79713df8321b1e696d4dfe38dabb97426b590d624b15d4c5ec68bf751d8c
+          bin/mercury-live 661fc735729212178fcf3cee5d7f102775551461dc66e8f4c793598d0bc10142
+          bin/mercury-menu ddf7aa3e685db7be9ddefc335335a63d9ae8d384f37a2aade3f7609f7bee737f
+          bin/mercury-package 390987f4701b3cbe91866aa31c3e7a76e380b994de4f6bf36a914fddefbd256b
+          bin/mercury-register-form 2af403ad75d0b5203c4a415310325d7c86268850d8bfe912acd8f8c9c3993162
+          packaging/activation.pl 34b37b8cd2e34dbac9b4db8073839e02ad05eb621c5d8567bd6b432073cd64f6
+          packaging/agent-change-cli.pl cc3054cb7f6dfa21402ce4f1eef62c7348c63e882c785c4d5eac0862038c07e6
+          packaging/antigravity-preflight.pl bda7c13bde7697abdf5898c95bc3449c0e866f84d8515bfcb946951643ae4166
+          packaging/installed-command-contract.md c8db17cfc39ae43cd2b93824f13b68f0eb224110ea556d91aee5f22391b8f09a
+          packaging/restart-change.pl d76a62ff1457a1baf81aad733ee234e048863a0bcedde8cef7bb234c7c321a5c
+          packaging/roster.pl 6cee4c8dbf58b92ff903a93eccc158c13feb216034b1b752391cd6a0a34ec0df
+          templates/workspace/generic/README.md 4fcab9568225772c87e00ee6b9ac25bdad3b3d847aff3f130c7653db33f85687
+          tests/fixtures/agent-change-surfaces.py 0e293134814175053b2660f7b0e2e7f51ba97945a5f110a1673686e61ff5c5de
+          tests/fixtures/menu-navigation.py d6790729685f3a46deb34b85a219843ad7bab3c0a1d6cf9ae098d9439abc9ff0
+          tests/fixtures/registration-form.py 268a0657ba2e39305f7e98275ca9c338c3100f0ea128d680cdcb76fa699f810e
+          tests/fixtures/restart-tmux.py f7642bf1239ec2777f6ffb19854b6a6164f4f9b377b9b2d44c007cfded0564b3
+          tests/fixtures/symi.py b2d1e9e440826f6d29a12707e5562a756fa5b362cace91707299fc50f03d1e44
+          tests/mercury-agent-kinds.test.sh f22df8aaf6ee317905edf5172e303f83d527a92ba96417aa572cbcdd45dad284
+          tests/mercury-antigravity-adapter.test.sh 6ec98490e305317149db32c3909cd32a1596e3186f2d831f88bf5e2a84f83d44
+          tests/mercury-symi.test.sh 06a3cf843ce2afd0a4e0c5b9ba6db76e3ec6df04e2c6691088282416c26f0f5e
+        );
+        my $term = shift;
+        local $/ = "\0";
+        while (defined(my $path = <STDIN>)) {
+            chomp $path;
+            $path =~ s{^\./}{};
+            open my $f, "<:raw", $path or die "cannot read export file: $!";
+            local $/ = "\n";
+            my $hash = Digest::SHA->new(256);
+            my $seen = 0;
+            while (defined(my $line = <$f>)) {
+                next unless $line =~ /\Q$term\E/i;
+                $hash->add($line);
+                $seen = 1;
+            }
+            !$f->error && close($f) or die "export read failed: $!";
+            next unless $seen;
+            die "UNREVIEWED_AGENT_REFERENCE path=$path\n"
+                unless exists $pins{$path} && $pins{$path} eq $hash->hexdigest;
+        }
+        die "export enumeration failed: $!" if STDIN->error;
+      ' "$term_product") 2>> "$leak_file"; then
+    printf 'AGENT_REFERENCE_SCAN_FAILED\n' >> "$leak_file"
     failures=$((failures + 1))
   fi
   if grep -RInE "$forbidden_re" "$export_dir" >> "$leak_file" 2>/dev/null; then
@@ -418,7 +475,7 @@ run_generic_smoke() {
   # 2026-09-23 — protocol_version: 1: checkpointed dashboard exit gates publication.
   # 2026-12-09 — protocol_version: 1: the agent-kind registry contract gates publication (agentchange S1).
   # 2026-12-09 — protocol_version: 1: the team roster contract gates publication (agentchange S2a/S2b/S2c).
-  local setup_tests=(mercury-workspace mercury-skills mercury-antigravity-adapter mercury-antigravity-screen mercury-antigravity-surfaces mercury-install-update mercury-cloud mercury-first-contact mercury-import mercury-package-docs mercury-project-actions mercury-menu-navigation mercury-registration-form mercury-inject-launch mercury-identity mercury-team mercury-team-wake mercury-workflow mercury-panel-state mercury-panel-design mercury-agent-kinds mercury-roster mercury-roster-live mercury-bound-actor mercury-workflow-roster mercury-consumers-roster mercury-shutdown-roster mercury-panel-roster mercury-watchers-roster mercury-bootstrap mercury-activation mercury-version mercury-management-pane mercury-role-control mercury-shutdown mercury-shared-repository mercury-transfer mercury-transfer-ssh mercury-audit-contract mercury-audit-store mercury-audit-journal mercury-audit-collect mercury-audit-index mercury-audit-claude mercury-audit-codex mercury-audit-tasks mercury-audit-results mercury-audit-participants mercury-update-progress mercury-package-progress)
+  local setup_tests=(mercury-workspace mercury-skills mercury-symi mercury-antigravity-adapter mercury-antigravity-screen mercury-antigravity-surfaces mercury-install-update mercury-cloud mercury-first-contact mercury-import mercury-package-docs mercury-project-actions mercury-menu-navigation mercury-registration-form mercury-inject-launch mercury-identity mercury-team mercury-team-wake mercury-workflow mercury-panel-state mercury-panel-design mercury-agent-kinds mercury-roster mercury-roster-live mercury-bound-actor mercury-workflow-roster mercury-consumers-roster mercury-shutdown-roster mercury-panel-roster mercury-watchers-roster mercury-bootstrap mercury-activation mercury-version mercury-management-pane mercury-role-control mercury-shutdown mercury-shared-repository mercury-transfer mercury-transfer-ssh mercury-audit-contract mercury-audit-store mercury-audit-journal mercury-audit-collect mercury-audit-index mercury-audit-claude mercury-audit-codex mercury-audit-tasks mercury-audit-results mercury-audit-participants mercury-update-progress mercury-package-progress)
   for setup_test in "${setup_tests[@]}"; do
     smoke_step "$setup_test" "$smoke_dir/$setup_test.test.txt" env -u MERCURY_INIT_BIN -u MERCURY_INTAKE_BIN MERCURY_SOURCE_ROOT="$export_dir" MERCURY_SOURCE_ROOT_UNDER_TEST="$export_dir" MERCURY_TELEMETRY_DISABLE=1 \
       bash "$export_dir/tests/$setup_test.test.sh" || return $?

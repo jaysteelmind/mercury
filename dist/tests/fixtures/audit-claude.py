@@ -1,7 +1,7 @@
 # 2026-10-05 — protocol_version: 1
 # Audit phase 2: the Claude Code transcript collector (packaging/audit/collect.pl, parser "claude"). Synthetic
 # transcripts in a private CLAUDE_CONFIG_DIR; private homes and stores; no agent CLIs.
-import gzip, hashlib, json, os, shutil, subprocess, sys, tempfile, time
+import gzip, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 src = Path(sys.argv[1]); audit_bin = src / 'bin/mercury-audit'; store_pl = src / 'packaging/audit/store.pl'; lib = src / 'bin/mercury-audit-journal.sh'
@@ -133,8 +133,14 @@ check('a transcript written while audit is off is never collected; what follows 
 rc, v = verify(S); check('the store verifies at the end', rc == 0, v)
 # the launcher journals both launch prompts before handing them to the agents
 launcher = (src / 'bin/mercury').read_text()
-i = launcher.index('submit_pane_command "$CLAUDE_PANE"')
-check('the launcher journals both launch prompts before submitting them', 'audit_journal "$COLLAB" mercury-wake --content "$P_CLAUDE" outcome=launch-prompt' in launcher[i - 400:i] and 'audit_journal "$COLLAB" mercury-wake --content "$P_CODEX" outcome=launch-prompt' in launcher[i - 400:i])
+# Check actual ordering on both seats, independent of branch length.
+dispatches = list(re.finditer(r'(?m)^[ \t]*(?:launch_\w+_pane|submit_pane_command) "\$(CLAUDE|CODEX)_PANE"', launcher))
+check('all three dispatch paths per seat are covered',
+      sorted(m[1] for m in dispatches) == ['CLAUDE'] * 3 + ['CODEX'] * 3)
+before_dispatch = launcher[launcher.index('tmux select-pane -t "$LIVE_PANE" -T mercury-live'):dispatches[0].start()]
+for prompt, target in [('P_CLAUDE', 'LEFT_AGENT'), ('P_CODEX', 'RIGHT_AGENT')]:
+    expected = f'audit_journal "$COLLAB" mercury-wake --content "${prompt}" outcome=launch-prompt wake_target="${target}"'
+    check(f'journal {prompt} before any agent dispatch', expected in before_dispatch.splitlines())
 wd = (C / 'state/audit/wake-digests').read_text().split()
 check('a journaled delivery is listed by its content digest for the collector', hashlib.sha256(delivered.encode()).hexdigest() in wd, wd)
 print(str(passed) + ' passed, 0 failed')

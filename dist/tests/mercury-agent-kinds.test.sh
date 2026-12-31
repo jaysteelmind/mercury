@@ -62,12 +62,12 @@ out="$(run_live "$REGISTRY" '
   kind_get g claude glyph && printf "claude-glyph=%s\n" "$g"
   kind_get g codex glyph && printf "codex-glyph=%s\n" "$g"
   kind_get g nokind glyph || printf "nokind=none\n"')"
-{ printf '%s\n' "$out" | grep -qx 'list=claude codex antigravity' && printf '%s\n' "$out" | grep -qx 'claude-code=claude' &&
+{ printf '%s\n' "$out" | grep -qx 'list=claude codex antigravity symi' && printf '%s\n' "$out" | grep -qx 'claude-code=claude' &&
   printf '%s\n' "$out" | grep -qx 'codex=codex' && printf '%s\n' "$out" | grep -qx 'gemini=none' &&
   printf '%s\n' "$out" | grep -qx 'claude=claude-code' && printf '%s\n' "$out" | grep -qx 'claude-glyph=❯' &&
   printf '%s\n' "$out" | grep -qx 'codex-glyph=›' && printf '%s\n' "$out" | grep -qx 'nokind=none'; } \
   && ok K1-shell-registry-maps-existing-pair || no K1-shell-registry-maps-existing-pair "$(printf '%s' "$out" | tr '\n' ' ')"
-[ "$(perl_load "$LIVE_SRC")" = "antigravity=antigravity,claude=claude,codex=codex" ] && ok K1-perl-registry-maps-existing-pair \
+[ "$(perl_load "$LIVE_SRC")" = "antigravity=antigravity,claude=claude,codex=codex,symi=symi" ] && ok K1-perl-registry-maps-existing-pair \
   || no K1-perl-registry-maps-existing-pair "$(perl_load "$LIVE_SRC")"
 
 # ---- K2: an invalid registry is refused as a whole by both readers ----

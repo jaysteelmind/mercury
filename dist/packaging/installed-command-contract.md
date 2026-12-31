@@ -23,20 +23,46 @@ launchers and stops at launch if either selected executable is missing.
 | 1 | Claude | Codex | `--agents claude,codex` |
 | 2 | Antigravity | Codex | `--agents antigravity,codex` |
 | 3 | Claude | Antigravity | `--agents claude,antigravity` |
+| 4 | Symi | Codex | `--agents symi,codex` |
+| 5 | Claude | Symi | `--agents claude,symi` |
+| 6 | Symi | Antigravity | `--agents symi,antigravity` |
 
 For example, `mercury --agents claude,antigravity --select 3` chooses the third
 pair for project number 3. The registration form lists the selected agents for
-lead and reviewer. The generic profile runs agents without permission prompts
+lead and reviewer. The generic profile runs Claude, Codex and Antigravity without permission prompts
 by default. Mercury checks Antigravity CLI 1.5.29 or 1.6.1 and launches it with
 `--dangerously-skip-permissions` and `-i`.
 
 With no override, Enter keeps the saved pair. A fresh generic project defaults
 to Claude and Codex, with Antigravity on the left if Claude is absent and agy
-is available. An explicit `MERCURY_CLAUDE_BIN` takes precedence over detection.
+is available. Symi is the next fallback if both are absent. An explicit `MERCURY_CLAUDE_BIN` takes precedence over detection.
 To change an existing pair, finish outstanding work and complete Mercury shutdown
 first. Roles follow the left and right seats. Mercury saves both seats together
 before starting tmux. If tmux fails, retry with Enter. The single-seat
 `--replace` commands remain available.
+
+## Start a project with Symi
+
+Install [Symi](https://jaysteelmind.github.io/symi-install/install.sh) separately.
+Check `symi --version` before launch. Mercury currently accepts 2026.12.101.
+It checks PATH and then `~/.local/share/symi/native/bin/symi`. To select
+a specific executable set `MERCURY_SYMI_BIN`. Trusted launches require
+`MERCURY_TRUSTED_SYMI_BIN`.
+
+Choose Symi with Codex, Claude or Antigravity under **Agents**. For example,
+run `mercury --agents symi,codex` and select your project. Mercury opens a
+new chat in the project directory. Complete Symi setup and sign in if needed.
+Symi controls its own permissions. For unattended tool access, review
+`/permission` in Symi and confirm Full access only for a project you trust.
+
+In the empty Symi chat, press the tmux prefix (normally Ctrl+b), then
+`=`. Select `mercury-symi-<project-id>`, check the startup file path and
+press Enter to submit. Repeat on each new launch. The file in the project's
+`state/live` directory supplies the current launch identity for Mercury
+commands when the Symi Host is already running. Never reuse an older note.
+Without that command prefix, Mercury may treat a Host command as an Operator action.
+Mercury does not type into Symi or submit wake messages automatically.
+Check the live feed for pending work.
 
 # Current migration continuity boundary
 
