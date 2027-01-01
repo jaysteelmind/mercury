@@ -72,13 +72,18 @@ if (($kind//'') eq 'symi') {
         splice @raw,-2-$rows,$rows,'';
         $all=join "\n",@raw;
     }
+    # Symi replaces the initial context label with used / capacity after
+    # the first turn. Narrow layouts compact both the label and the meter.
+    my $tokens=qr/[0-9]+(?:\.[0-9])?[KM]?/;
+    my $empty_context=qr/(?:context|ctx) —|—(?: \/ |\/)$tokens/;
+    my $meter=qr/(?:$empty_context|context [0-9]+%|~$tokens \/ $tokens|~[0-9]+% ctx)/;
     say_('unknown','-') unless @raw>=4 && $raw[-4] =~ $rule && $raw[-2] eq $raw[-4]
-        && $raw[-1] =~ /\A.+ · .+ · context [^·]+ · Ready\z/;
+        && $raw[-1] =~ /\A.+ · $meter · Ready\z/;
     say_('draft','-') if length $raw[-3];
     my $fresh=$all =~ /^Welcome to SYMI CLI$/m && $all =~ /^New session · Local workspace$/m;
     say_('unknown','-') if $purpose eq 'startup' && (!$fresh ||
         $all !~ /^New session · Local workspace\n(?:\n|\/models change model · \/work view activity\n)*\x{2500}{20,}\n\n\x{2500}{20,}\n[^\n]+\z/m);
-    say_('unknown','-') if $purpose eq 'wake' && $fresh && $all =~ / · context — · Ready\z/;
+    say_('unknown','-') if $purpose eq 'wake' && $fresh && $all =~ / · (?:$empty_context) · Ready\z/;
     say_(defined($expected)?'owned':'idle','auto');
 }
 say_('unknown','-') if defined($kind) && ($kind ne 'antigravity' || $purpose ne 'wake'

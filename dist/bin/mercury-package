@@ -312,9 +312,9 @@ run_leak_scan() {
         use strict;
         use warnings;
         my %pins = qw(
-          tests/fixtures/onboard.py 6ec5eb45d773d6fca4bede420212a2ec92ab3c56950d5c312ab91c03fe33b612
+          tests/fixtures/onboard.py f2436b97591b85129f67b8f086cd04bb47b3ca12d717900b127baca29df90533
           packaging/live-input.pl 3e1e1a4a8cf9873efc85b9a3fcbdc93acf4514432b897d840fe9f9c411c7c9ca
-          packaging/antigravity-screen.pl 97578c31cc92013e4a577b256c2dc334957721ea43ec873cc21c9454490c7335
+          packaging/antigravity-screen.pl 803499271a28464eb258cc0ffbebdbe499f06d69a120b0ec23f441f6f41f86bf
           bin/mercury d19d7bc464ca4207f0f8fc03022615dce5f757c40db9ff9436174df639647413
           bin/mercury-live e4e39adcd899d4e0d2cf5d1f7977db9012343f349c1877dcbda72b9bdc821def
           bin/mercury-menu ccf5d5298eca63a40c21c49535617a9652c9f2de393ea5d5d0c8b6e111edd2f5
@@ -330,7 +330,7 @@ run_leak_scan() {
           tests/fixtures/agent-change-surfaces.py 52fff8e3d6bdc7efa33f26e91cdcee92b0d3450a8a764566ec8ba44957804bec
           tests/fixtures/menu-navigation.py d6790729685f3a46deb34b85a219843ad7bab3c0a1d6cf9ae098d9439abc9ff0
           tests/fixtures/registration-form.py 268a0657ba2e39305f7e98275ca9c338c3100f0ea128d680cdcb76fa699f810e
-          tests/fixtures/restart-tmux.py 3446021ccc15c07b4c50617cddd7f9abab920edf19b5005370618154fce7bd77
+          tests/fixtures/restart-tmux.py 4b397a4f6a6b5c6b47b8ae0653d674b6a38cf38f4cfb7d4ac46948c5f4e48a12
           tests/fixtures/restart-work.py f651ae5c751bd551b257832ff116b1130f50825dd5fbb6b7a3d6ca90c79fb949
           tests/fixtures/symi.py b2d1e9e440826f6d29a12707e5562a756fa5b362cace91707299fc50f03d1e44
           tests/mercury-agent-kinds.test.sh f22df8aaf6ee317905edf5172e303f83d527a92ba96417aa572cbcdd45dad284

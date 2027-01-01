@@ -24,3 +24,13 @@ assert owned('Read and follow /ex\nample/path',line)
 for other in ('',line+' edited','prefix '+line,line+'\n','\n'+line,'follow /example/path'):
     assert not owned(other,line)
 print('PASS exact Symi editor confirmation')
+# Once the first turn has completed the context label becomes a token meter.
+chat=screen.replace('Welcome to SYMI CLI\nNew session · Local workspace','Reply').replace('context —','~110K / 1M')
+for meter in ('~110K / 1M','~1.5K / 128K','~342 / 32K','— / 1M','—/128K','~11% ctx','ctx —'):
+    assert ready(chat.replace('~110K / 1M',meter),'symi','wake'),meter
+for bad in ('~110K /', 'Processing', '~11% ctx · Busy','~110K / 1M · Confirm','~110K / 1M extra'):
+    assert not ready(chat.replace('~110K / 1M',bad),'symi','wake'),bad
+for bad in (chat.replace('Ready','Thinking'),chat.replace('─\n\n─','─\ndraft\n─'),chat+'Sign in'):
+    assert not ready(bad,'symi','wake')
+assert not ready(chat)
+print('PASS post-turn Symi status, drafts and dialogs')

@@ -53,7 +53,7 @@ def edit(fresh):
     def draw(draft):
         rows=[draft[i:i+width] for i in range(0,len(draft),width)] or ['']
         lines=['Welcome to SYMI CLI','New session · Local workspace'] if fresh else []
-        print('\033[2J\033[H'+'\r\n'.join(lines+[rule,*rows[-2:],rule,'Model · /repo · context 1% · Ready']),end='',flush=True)
+        print('\033[2J\033[H'+'\r\n'.join(lines+[rule,*rows[-2:],rule,'Model · /repo · '+('context —' if fresh else '~110K / 1M')+' · Ready']),end='',flush=True)
     draw('')
     data=os.read(0,4096)
     while select.select([0],[],[],.04)[0]: data+=os.read(0,4096)
@@ -63,10 +63,18 @@ def edit(fresh):
     draw(data.decode())
     assert os.read(0,4096)==b'\r'
     print(data.decode(),file=out)
+    return data.decode()
 edit(True)
 subprocess.run([e['MERCURY_APP']+'/bin/mercury-workflow','ready'],stdout=out,stderr=out,check=True)
 print('READY',file=out)
-edit(False)
+notice=edit(False)
+if notice.startswith('Follow if current: '):
+    import re
+    message=open(notice.split(': ',1)[1]).read()
+    assert 'lead=symi reviewer=codex' in message and 'you (symi) are now the LEAD' in message
+    assignment=re.search(r'--expect-assignment ([0-9a-f]{64})',message)[1]
+    subprocess.run([e['MERCURY_APP']+'/bin/mercury-workflow','ready','--expect-assignment',assignment],stdout=out,stderr=out,check=True)
+    print('ROLE ACK '+assignment,file=out)
 os.execlp('sleep','sleep','180')
 ''')
 BASE.update(MERCURY_CLAUDE_BIN=str(SHIM/'claude'),MERCURY_CODEX_BIN=str(SHIM/'codex'),MERCURY_ANTIGRAVITY_BIN=str(SHIM/'agy'),
@@ -167,6 +175,21 @@ for step,opts in enumerate(steps):
             time.sleep(.1)
             assert (A/(lid+('.left','.right')[i])).read_text().splitlines().count(args[-1])==1
             print('PASS guarded wake',agent,flush=True)
+    if '--symi' in sys.argv and step==2:
+        # Change the actual team while the coordinator is running. No direct key helper.
+        left=A/(lid+'.left')
+        for _ in range(100):
+            if (live/'team-watch-launch').read_text().strip()==lid and (live/'last-team-symi').exists(): break
+            time.sleep(.1)
+        revision=str(jread(A/'state/team.json')['revision'])
+        change=run('perl',TEAM,A,'alpha','set','symi','--expect-revision',revision,'--operator-request','Symi leads and Codex reviews.',env=dict(MERCURY_LAUNCH_ID=lid))
+        assert change.returncode==0,change.stderr
+        for _ in range(200):
+            if 'ROLE ACK ' in left.read_text(): break
+            time.sleep(.1)
+        receipt=jread(A/'state/workflow.json')['ready'].get('symi','missing')
+        assert 'ROLE ACK '+receipt in left.read_text(),(left.read_text()[-300:],(live/'dispatch.log').read_text()[-400:])
+        print('PASS coordinator delivered Symi lead assignment and recorded acknowledgement',flush=True)
     p=run(src/'bin/mercury-shutdown' ,'start',A,'alpha',session,top[0][1],top[1][1],live,lid,env=dict(TMUX=f'{socket},1,0',MERCURY_SHUTDOWN_TIMEOUT='12'))
     assert p.returncode==0,p.stderr
     for _ in range(160):
