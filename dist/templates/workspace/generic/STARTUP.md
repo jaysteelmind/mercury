@@ -353,9 +353,12 @@ When the launcher exports `MERCURY_WORKFLOW=1`:
    When the notice says `ask`, only its named agent runs `mercury workflow ask`. Only on success
    ask the Operator once: what is next, or summarize unfinished work and ask whether to finish it.
    The reviewer waits. The coordinator delivers this notice if the lead became idle first.
+   If status includes `restart_hold`, use the paused workflow task ID and request
+   when asking. A prior HANDOFF can describe a different job. Keep both private
+   checkpoint files under state/ intact. Do not act on the old handoff.
 4. A real Operator task or resume instruction authorizes the lead/active agent to record
    `mercury workflow start <task-id> --operator-request '<actual instruction>'` and proceed.
-   Use the HANDOFF task ID (or the parent plan ID for a review plan). Do not invent consent or
+   For a restart hold use the confirmed workflow task ID. Otherwise use the HANDOFF task ID (or the parent plan ID for a review plan). Do not invent consent or
    ask again for a task already assigned in this session. If a different task is still active,
    pause or complete it first. An ordinary reply such as a status question does not start work.
 5. For ordinary tasks use the managed handoff commands below. The coordinator delivers the

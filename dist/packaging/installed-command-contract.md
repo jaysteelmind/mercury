@@ -36,8 +36,13 @@ by default. Mercury checks Antigravity CLI 1.5.29 or 1.6.1 and launches it with
 With no override, Enter keeps the saved pair. A fresh generic project defaults
 to Claude and Codex, with Antigravity on the left if Claude is absent and agy
 is available. Symi is the next fallback if both are absent. An explicit `MERCURY_CLAUDE_BIN` takes precedence over detection.
-To change an existing pair, finish outstanding work and complete Mercury shutdown
-first. Roles follow the left and right seats. Mercury saves both seats together
+Use Mercury shutdown before changing an existing pair. Mercury pauses unfinished
+tasks on a switch and retains the original workflow and handoff in private
+`state/restart-<digest>` files. The new lead or single active agent asks which
+work to resume. The saved task and older handoff can refer to different jobs.
+The old handoff stays intact until an explicit task decision. Finish pending
+reviews, plans and edit claims with the saved pair before switching.
+Roles follow the left and right seats, including the active seat in single mode. Mercury saves both seats together
 before starting tmux. If tmux fails, retry with Enter. The single-seat
 `--replace` commands remain available.
 

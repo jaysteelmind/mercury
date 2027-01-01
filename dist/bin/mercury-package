@@ -328,6 +328,7 @@ run_leak_scan() {
           tests/fixtures/menu-navigation.py d6790729685f3a46deb34b85a219843ad7bab3c0a1d6cf9ae098d9439abc9ff0
           tests/fixtures/registration-form.py 268a0657ba2e39305f7e98275ca9c338c3100f0ea128d680cdcb76fa699f810e
           tests/fixtures/restart-tmux.py f7642bf1239ec2777f6ffb19854b6a6164f4f9b377b9b2d44c007cfded0564b3
+          tests/fixtures/restart-work.py ab37be2f0cd8277d9cea11d2bfa44125e8798e1029c060877870138cb86b1ef4
           tests/fixtures/symi.py b2d1e9e440826f6d29a12707e5562a756fa5b362cace91707299fc50f03d1e44
           tests/mercury-agent-kinds.test.sh f22df8aaf6ee317905edf5172e303f83d527a92ba96417aa572cbcdd45dad284
           tests/mercury-antigravity-adapter.test.sh 6ec98490e305317149db32c3909cd32a1596e3186f2d831f88bf5e2a84f83d44

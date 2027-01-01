@@ -44,8 +44,16 @@ sub check_state {
      # The task author (written by start: the bound participant or 'operator') follows the task's lifecycle:
      # a live (active/paused) task needs an ACTIVE author, a complete one may keep a KNOWN retired author. Every
      # shipped writer records it, so a missing author is invalid (no legacy form to accept).
+     # A stopped restart keeps the historic author while work is held.
+     my $hold=$s->{restart_hold};
+     if ($hold) {
+         ref($hold) eq 'HASH' && $t->{status} eq 'paused' && $t->{resume_policy} eq 'ask' &&
+           !$s->{delivery} && !$s->{projection} &&
+           !grep { !matches($hold->{$_},qr/\A[a-f0-9]{64}\z/) } qw(workflow handoff)
+           or fail('invalid restart checkpoint');
+     }
      my $au=$t->{author};
-     defined($au) && !ref($au) && ($au eq 'operator' || ($t->{status} eq 'complete' ? $known->($au) : $agent->($au))) or fail('invalid task author')}
+     defined($au) && !ref($au) && ($au eq 'operator' || ($t->{status} eq 'complete' || $hold ? $known->($au) : $agent->($au))) or fail('invalid task author')}
 }
 # Derivations consume current validated state, team projection, roster and launch.
 # HANDOFF is an observation: {body => original bytes, mtime => observed wall time}

@@ -33,18 +33,33 @@ sub check_budget {
           : 'validation exceeded its shared time budget; no admission was granted. Inspect the busy state component before retrying.'));
 }
 sub workflow_quiescent {
-    my ($input,$r,$id,$raw)=@_;
+    my ($input,$r,$id,$raw,$restart)=@_;
     ref($input) eq 'HASH' && ref($r) eq 'HASH' or fail('missing-workflow-authority');
     my $w=MercuryChange::copy($input);
     MercuryWorkflowModel::check_state($w,$id,$r);
     exists($r->{binding}) && ($w->{launch}//'') eq ($r->{launch_id}//'') or fail('workflow-launch-conflict');
     !$w->{projection} or fail('pending-projection');
-    !$w->{task} || $w->{task}{status} eq 'complete' or fail('unfinished-task');
     my $d=$w->{delivery};
-    !$d || $d->{kind} eq 'legacy' || $d->{stage} eq 'accepted' or fail('unfinished-delivery');
+    my $hold=$w->{task} && $w->{task}{status} ne 'complete';
+    !$hold || $restart or fail('unfinished-task');
+    if ($hold && $d && $d->{kind} ne 'legacy') {
+        $d->{kind} eq 'transfer' && $d->{id} eq sha256_hex($raw)
+            or fail('Finish the pending review or reconcile its handoff with the saved pair before changing agents.');
+    }
+    $hold || !$d || $d->{kind} eq 'legacy' || $d->{stage} eq 'accepted' or fail('unfinished-delivery');
     defined($raw) && !ref($raw) && length($raw)<=2097152 && $raw !~ /[\x00-\x08\x0b-\x1f\x7f]/ or fail('invalid-handoff');
     my %h;
     for(split /\n/,$raw){if(/^([a-z_]+):\s*(.*?)\s*$/){!exists($h{$1}) or fail('duplicate-handoff-field');$h{$1}=$2}}
+    if ($hold) {
+        !$w->{restart_hold} || $w->{restart_hold}{handoff} eq sha256_hex($raw)
+            or fail('Handoff changed after an earlier switch. Reconcile it with the saved pair first.');
+        !exists($h{plan_id}) or fail('Finish the plan with the saved pair before changing agents.');
+        ($h{protocol_version}//'') eq '1' && MercuryWorkflowModel::token($h{task_id})
+            && ($h{status}//'') =~ /\A(?:ready|in-progress|blocked|done|needs-validation|needs-revision)\z/
+            && MercuryWorkflowModel::token($h{from}) && MercuryWorkflowModel::token($h{to})
+            or fail('invalid-handoff');
+        return {hold=>1};
+    }
     my $plan=exists($h{plan_id});
     if($plan){
         MercuryPlanState::plan_id($h{plan_id}) && ($h{protocol_version}//'') eq '1'
@@ -86,7 +101,7 @@ sub workflow_quiescent {
 # provider qualification and process proof are deliberately NOT supplied by this
 # snapshot; a callback must not mistake it for permission to stop or spawn.
 sub with_durable_state {
-    my ($store,$app,$args,$next)=@_;
+    my ($store,$app,$args,$next,$restart)=@_;
     local $deadline=admission_deadline();
     check_budget();
     MercuryChange::locked($store,1);
@@ -125,7 +140,8 @@ sub with_durable_state {
         my $wraw=observe($store,'state/workflow.json',\%files);
         my $w=MercuryChange::decode($wraw);
         my $hraw=observe($store,'HANDOFF.md',\%files);
-        workflow_quiescent($w,$r,$id,$hraw);
+        my $status=workflow_quiescent($w,$r,$id,$hraw,$restart && !length($ENV{MERCURY_AGENT}//''));
+        my $hold=$status->{hold} ? {workflow=>sha256_hex($wraw),handoff=>sha256_hex($hraw)} : undef;
         my ($bound,$why)=MercuryBootstrap::bound_target($c,$id);$bound or fail($why);
         my $actor=$ENV{MERCURY_AGENT}//'';
         if(length $actor) {
@@ -171,7 +187,7 @@ sub with_durable_state {
                 handoff=>sha256_hex($hraw),claims=>digest($claims),plan=>digest($plan),lifecycle=>digest($life)},
             claims=>$claims,evidence=>\%files};
         check_budget();
-        $out=$next->($snapshot);1;
+        $out=$next->($snapshot,$hold);1;
     } or do {
         my $e=$@;my $cleanup='';eval {release_plans(\@plans);1} or $cleanup=$@;
         die $e.($cleanup ne ''?"cleanup: $cleanup":'');

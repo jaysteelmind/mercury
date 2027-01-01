@@ -26,13 +26,31 @@ sub prepare {
       matches($a->{expect},$r->{roster_revision}) or die "stale or unbound launch\n";
     MercuryRoster::launch_ok($launch) && !MercuryRoster::launch_used($r,$launch)
       or die "fresh launch required\n";
-    $t->{work_mode} eq 'dual' && $t->{phase} =~ /\A(?:formed|unassigned)\z/
-      or die "finish team selection and use dual mode\n";
-    (!defined($w->{task}) || $w->{task}{status} eq 'complete') &&
+    $t->{phase} =~ /\A(?:formed|unassigned)\z/ or die "finish team selection\n";
+    if (my $hold=$a->{hold}) {
+        $w->{task} && $w->{task}{status} ne 'complete' && !$w->{projection}
+            && (!$w->{delivery} || $w->{delivery}{kind} =~ /\A(?:legacy|transfer)\z/)
+            or die "cannot checkpoint this workflow\n";
+        $w->{restart_hold}=$hold;
+        $w->{task}{status}='paused';
+        $w->{task}{resume_policy}='ask';
+        delete @$w{qw(delivery last_transition)};
+    }
+    (!defined($w->{task}) || $a->{hold} || $w->{task}{status} eq 'complete') &&
       (!exists($w->{delivery}) || matches($w->{delivery}{stage},'accepted')) && !exists($w->{projection})
       or die "finish outstanding work before changing agents\n";
     my %expected=(protocol_version=>1,schema=>2,purpose=>'shutdown',phase=>'complete',
       project_id=>$id,collab=>$a->{collab},launch_id=>$r->{launch_id},team_revision=>$t->{revision});
+    # A regular relaunch can leave the prior shutdown receipt behind. Accept
+    # only a recorded predecessor, with the same assignment and uninterrupted
+    # seat incarnations. The launcher also checks the last runtime snapshot.
+    my $elapsed=0;
+    if ($a->{stopped_snapshot} && ref($d) eq 'HASH' && !matches($d->{launch_id},$r->{launch_id})) {
+        my @history=@{$r->{launches}};
+        while (@history && !matches($history[-1],$d->{launch_id})) { pop @history; ++$elapsed }
+        @history or die "shutdown launch is not in this project history\n";
+        $expected{launch_id}=$history[-1];
+    }
     ref($d) eq 'HASH' && !grep {!matches($d->{$_},$expected{$_})} keys %expected
       or die "matching completed shutdown required\n";
     ($d->{completed_at}//'') =~ /\A[1-9][0-9]*(?:\.[0-9]+)?\z/ && !exists($d->{worker_pid})
@@ -46,9 +64,9 @@ sub prepare {
         matches($s->{participant},$k->{$s->{kind}}{participant}) &&
           ($s->{kind} eq 'antigravity' || $s->{kind} eq 'symi' || $s->{kind} eq $defaults->{seats}{$side}{kind})
           or die "unsupported seat configuration\n";
-        for (qw(participant incarnation)) {
-            matches($s->{$_},$d->{seats}{$side}{$_}) or die "shutdown seat mismatch\n";
-        }
+        my $prior=$d->{seats}{$side};
+        matches($s->{participant},$prior->{participant}) && $s->{incarnation}>$elapsed &&
+            matches($s->{incarnation}-$elapsed,$prior->{incarnation}) or die "shutdown seat mismatch\n";
     }
     matches($seat,'left') || matches($seat,'right') or die "invalid seat\n";
     my $old=$r->{seats}{$seat};
@@ -84,7 +102,8 @@ sub prepare {
         $r=$t->{roster}=MercuryRoster::publish_change_attempt($reservation->{roster},$k,{
             attempt_id=>$reservation->{receipt}{attempt_id},expect_revision=>$reservation->{roster}{roster_revision}})->{roster};
         $t->{protocol_version}=2;
-        for (qw(lead reviewer)) { $t->{$_}=$incoming if $t->{$_} eq $outgoing }
+        $t->{mode_revision}=$t->{revision}+1 if $t->{active_agent} eq $outgoing;
+        for (qw(lead reviewer active_agent)) { $t->{$_}=$incoming if $t->{$_} eq $outgoing }
         $t->{assignment_revision}=$t->{revision}=$t->{revision}+1;
         push @{$t->{history}}, {action=>'restart-change',author=>'operator',
             updated=>strftime('%Y-%m-%dT%H:%M:%SZ',gmtime), reason=>"Restart $launch replaces $outgoing with $incoming in $seat",

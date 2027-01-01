@@ -191,6 +191,25 @@ sub sync_projection {
     publish("$collab/HANDOFF.md",$p->{body}) unless $rid eq $p->{after};
     delete $s->{projection};save_state();
 }
+# A pair change never grants authority. Only a subsequent explicit task
+# decision may replace the old handoff, through the normal projection journal.
+sub resolve_restart {
+    my ($task,$status)=@_;
+    my $hold=$s->{restart_hold} or return;
+    my $before=sha256_hex(read_file("$collab/HANDOFF.md"));
+    $before eq $hold->{handoff} or fail('handoff changed after the switch; reconcile the saved checkpoint before continuing');
+    for my $field (qw(workflow handoff)) {
+        my $digest=$hold->{$field};
+        sha256_hex(read_file("$dir/restart-$digest")) eq $digest or fail('restart checkpoint changed');
+    }
+    my $target=leader();
+    my $body="protocol_version: 1\ntask_id: $task\nfrom: operator\nto: $target\nstatus: $status\n".
+        "claimed_files: none\nartifacts: state/restart-$hold->{workflow}, state/restart-$hold->{handoff}\n".
+        "next: Read the current workflow request. Prior records are context only.\n".
+        "updated: ".strftime('%Y-%m-%dT%H:%M:%SZ',gmtime)."\n";
+    $s->{projection}={before=>$before,after=>sha256_hex($body),body=>$body};
+    delete $s->{restart_hold};
+}
 sub blocker {return MercuryWorkflowModel::blocker(decision_context(1))}
 sub notice {return MercuryWorkflowModel::notice(decision_context(1))}
 sub transport_blocks {
@@ -243,11 +262,13 @@ elsif($cmd eq 'boot'){
         my $policy=$opts{'--resume-policy'}//'ask';$policy=~/\A(?:ask|automatic)\z/ or fail('invalid resume policy');
         !$s->{task} || $s->{task}{status} ne 'active' || $s->{task}{id} eq $task or fail('pause or complete the current task before replacing it');
         if($s->{task} && $s->{task}{id} ne $task){delete $s->{delivery};delete $s->{last_transition}}
+        resolve_restart($task,'in-progress');
         $s->{task}={id=>$task,request=>$opts{'--operator-request'},resume_policy=>$policy,status=>'active',launch=>$launch,author=>$actor||'operator'};
         $s->{receipts}={};$s->{receipt_assignments}={};$s->{asked}=1;$s->{continued}=all_ready()?1:0;
     }elsif($cmd eq 'pause' || $cmd eq 'complete'){
         @args==0 or fail('unexpected arguments');owner();$s->{task} or fail('no task');
         $cmd ne 'complete' || !$s->{delivery} || $s->{delivery}{kind} eq 'legacy' || $s->{delivery}{stage} eq 'accepted' or fail('managed review requires workflow accept after its result');
+        resolve_restart($s->{task}{id},'done') if $cmd eq 'complete';
         $s->{task}{status}=$cmd eq 'pause'?'paused':'complete';$s->{asked}=1;
     }elsif($cmd eq 'ack'){
         @args==1 && $args[0]=~/\A[a-f0-9]{64}\z/ && agent($actor) or fail('ack requires a request ID and bound agent');

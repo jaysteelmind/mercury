@@ -2556,6 +2556,7 @@ P_CLAUDE="You are $LEFT_AGENT in the Mercury collaboration. Read $STARTUP_DOC in
 P_CODEX="You are $RIGHT_AGENT in the Mercury collaboration. Read $STARTUP_DOC in full and follow it before doing anything else.${SUFFIX}"
 if [ "$WORKFLOW_ACTIVE" = 1 ]; then
   BOOT_CONTEXT=" This is a Mercury-generated bootstrap, not an Operator task. Both agents must load project context and current roles, then record readiness with mercury workflow ready (use --lead AGENT only for a documented standing assignment when team status is unassigned). Do not log this bootstrap as PRESENCE op-prompt or start an old handoff. Follow STARTUP's returning-project workflow: the lead alone asks what is next or whether to finish the pending task; a saved authorized automatic task may resume."
+  BOOT_CONTEXT="$BOOT_CONTEXT If workflow status includes restart_hold, the saved workflow task takes precedence over any older handoff. The named questioner asks whether to resume that task. Only after an explicit answer run mercury workflow start with the confirmed task ID and actual instruction. Preserve the checkpoint files."
   P_CLAUDE="$P_CLAUDE$BOOT_CONTEXT"
   P_CODEX="$P_CODEX$BOOT_CONTEXT"
 fi

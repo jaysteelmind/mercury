@@ -382,7 +382,12 @@ if ($cmd eq 'restart-change') {
     MercuryAdmission::with_durable_state($store,Cwd::abs_path("$RealBin/.."),{
         seat=>$seat,kind=>$kind,expect_roster_revision=>$expect,operator_request=>defined($move_to)?"set $seat to $kind and $move_to":"--replace-seat $seat $kind"
     },sub {
-        my ($snapshot)=@_;
+        my ($snapshot,$hold)=@_;
+        if (defined $move_to) {
+            my $other=$snapshot->{staying_tuple}{participant};
+            !grep {$_->{owner} eq $other} @{$snapshot->{claims}}
+                or fail('Release edit claims on both seats before changing the pair.');
+        }
         my $checked=sub {
             my ($name)=@_;
             my %seen;
@@ -390,9 +395,26 @@ if ($cmd eq 'restart-change') {
             MercuryChange::same($seen{$name},$snapshot->{evidence}{$name}) or fail("changed evidence: $name");
             return MercuryChange::decode($bytes);
         };
+        my $shutdown=$checked->('state/live/shutdown.json');
+        my $stopped=0;
+        if (($shutdown->{launch_id}//'') ne $R->{launch_id}) {
+            my $snapshot="roster $R->{roster_revision}\n";
+            for my $side (qw(left right)) {
+                my $seat=$R->{seats}{$side};
+                $snapshot.=join(' ',$side,@$seat{qw(participant kind incarnation)})."\n";
+            }
+            my $watch=MercuryAdmission::observe_optional($store,'state/live/team-watch-launch',{});
+            my $last=MercuryAdmission::observe_optional($store,'state/live/roster.snapshot',{});
+            my $session=MercuryAdmission::observe($store,'state/live/session',{});
+            my $owner=MercuryAdmission::observe($store,'state/live/launch.claim/claim',{});
+            ($watch//'') eq "$R->{launch_id}\n" && ($last//'') eq $snapshot &&
+              $session =~ /\A([A-Za-z0-9_.-]+)\n\z/ && $owner =~ /^session: \Q$1\E$/m
+                or fail('Cannot confirm the last launch stopped. Open the saved pair and use Mercury shutdown before switching.');
+            $stopped=1;
+        }
         my $pair=MercuryRestart::prepare({
             team=>$checked->('state/team.json'),workflow=>$checked->('state/workflow.json'),
-            shutdown=>$checked->('state/live/shutdown.json'),collab=>$collab,id=>$id,
+            shutdown=>$shutdown,stopped_snapshot=>$stopped,hold=>$hold,collab=>$collab,id=>$id,
             launch=>$launch,expect=>$expect,seat=>$seat,kind=>$kind,move_to=>$move_to
         },$KINDS);
         my $claim=MercuryAdmission::observe($store,'state/live/launch.claim/claim',{});
@@ -410,10 +432,27 @@ if ($cmd eq 'restart-change') {
         my $bytes=$json->encode($bridge);
         length($bytes)<=2097152 && length($json->encode($pair->{team}))<=2097152 or fail('state size limit');
         MercuryAdmission::check_budget();
+        if ($hold) {
+            # Never overwrite an existing checkpoint. A retry reuses identical bytes.
+            for my $field (qw(workflow handoff)) {
+                my $name=$field eq 'workflow'?'state/workflow.json':'HANDOFF.md';
+                my $raw=MercuryAdmission::observe($store,$name,{});
+                sha256_hex($raw) eq $hold->{$field} or fail("changed evidence: $name");
+                my $dest="$dir/restart-$hold->{$field}";
+                my ($out,$tmp)=tempfile('.restart.XXXXXX',DIR=>$dir,UNLINK=>1);
+                binmode $out;
+                print {$out} $raw or fail('checkpoint write failed');
+                $out->flush && $out->sync && close($out) or fail('checkpoint sync failed');
+                link($tmp,$dest) || (!-l $dest && -f $dest && MercuryChange::read_file($store,$dest) eq $raw)
+                    or fail('checkpoint collision');
+                unlink($tmp) or fail('cannot finish checkpoint');
+                sync_dir();
+            }
+        }
         write_durable("$dir/workflow.json",$bytes);
         $R=$pair->{team}{roster};
         publish($pair->{team});
-    });
+    },1);
     print $json->encode($R); exit;
 }
 if ($cmd eq 'begin-launch') {
