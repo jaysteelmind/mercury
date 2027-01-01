@@ -14,3 +14,13 @@ for f in (root/'tests/fixtures/antigravity').glob('*.txt'):
     if 'idle-after-reply' in f.name: assert result
     if f.name.startswith(('draft','busy','trust','signin','exit','slash','transient')): assert not result,f
 print('PASS onboarding screen checks')
+def owned(rows,text):
+    rendered=screen.replace(rule+'\n\n'+rule,rule+'\n'+rows+'\n'+rule)
+    return subprocess.run(['perl',root/'packaging/antigravity-screen.pl','symi','startup','',text],input=rendered,text=True,capture_output=True).stdout.strip()=='owned auto'
+line='Read and follow /example/path'
+assert owned(line,line)
+assert owned('Read and follow\n/example/path',line)
+assert owned('Read and follow /ex\nample/path',line)
+for other in ('',line+' edited','prefix '+line,line+'\n','\n'+line,'follow /example/path'):
+    assert not owned(other,line)
+print('PASS exact Symi editor confirmation')

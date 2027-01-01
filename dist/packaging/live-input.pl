@@ -54,8 +54,8 @@ sub send_key {
     close $read;$rc==0 or fail('key client failed');
 }
 
-my $rc=0;
-eval {
+sub deliver {
+    my ($confirm)=@_;
     my ($collab,$id,$token,$actor,$pane,$action,@values)=@ARGV;
     @ARGV>=7 && defined($action) or fail('usage: live-input.pl COLLAB ID TOKEN PARTICIPANT PANE text TEXT | keys C-m|C-u|C-e C-u');
     ($ENV{MERCURY_AGENT}//'') eq '' or fail('coordinator input is not a bound-agent route');
@@ -67,13 +67,22 @@ eval {
         ($actor eq 'symi' || ($actor eq 'antigravity' && $action eq 'wake')) &&
           @values==1 && length($values[0]) && length($values[0])<=65536 && $values[0]!~/[\x00-\x1f\x7f]/
           or fail('invalid chat line');
-        # Re-observe immediately before admission. No C-u, interrupt, or
-        # separate delayed Enter that could submit an unrelated draft.
-        open my $screen,'-|',$^X,"$RealBin/antigravity-screen.pl",$actor,$action,$pane or fail('screen unavailable');
-        my $state=<$screen>//'';
-        close($screen) && $state eq "idle auto\n" or fail('waiting for empty chat');
+        # A paste containing CR becomes a newline in Symi. Wait outside
+        # team.lock for the complete draft, then admit the recipient again.
+        my $until=clock_gettime(CLOCK_MONOTONIC)+2;
+        while (1) {
+            open my $screen,'-|',$^X,"$RealBin/antigravity-screen.pl",$actor,$action,$pane,
+                ($confirm ? @values : ()) or fail('screen unavailable');
+            my $state=<$screen>//'';
+            close($screen) or fail('screen unavailable');
+            last if $state eq ($confirm ? "owned auto\n" : "idle auto\n");
+            fail('waiting for empty chat') unless $confirm;
+            fail('startup or wake text not confirmed; Enter withheld')
+                unless $state eq "pending -\n" && clock_gettime(CLOCK_MONOTONIC)<$until;
+            sleep .08;
+        }
         $observed=clock_gettime(CLOCK_MONOTONIC);
-        @key=('-l','--',$values[0]."\r");
+        @key=$confirm ? ('C-m') : ('-l','--',$values[0].($actor eq 'symi' ? '' : "\r"));
     } elsif($action eq 'text') {
         @values==1 && length($values[0])>0 && length($values[0])<=65536 && $values[0]!~/\x00/
           or fail('invalid literal text');
@@ -103,6 +112,14 @@ eval {
     MercuryChange::locked($store,0);
     fail('stale chat observation') if $chat && clock_gettime(CLOCK_MONOTONIC)-$observed > .25;
     send_key($store->{lock},'tmux','send-keys','-t',$pane,@key);
+}
+my $rc=0;
+eval {
+    deliver(0);
+    if ($ARGV[3] eq 'symi' && $ARGV[5] =~ /^(?:startup|wake)$/) {
+        sleep .15;
+        deliver(1);
+    }
     1;
 } or do {my $error=$@;$rc=$error=~/\A(?:delivery\[5\]:|mercury project (?:identity|format):)/ ? 5 : 2;print STDERR $error};
 exit $rc;

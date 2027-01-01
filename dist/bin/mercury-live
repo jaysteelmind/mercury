@@ -2200,6 +2200,9 @@ send_prompt_to_agent_locked() {
   elif [ "$kind" = claude ] && [ -n "$inbox_file" ]; then
     submit_claude_wake "$agent" "$target" "$delivery_prompt" "$cap_key" "$transport" "$expected_fp" "$tuple" || return $?
   elif [[ "$kind" = symi || "$kind" = antigravity ]]; then
+    if [ "$kind" = symi ] && [ -n "$inbox_file" ]; then
+      delivery_prompt="Follow if current: $(quote "$inbox_file")"
+    fi
     live_input_key "$agent" "$target" "$tuple" wake "$delivery_prompt" || return $?
     record_submission_time
   else
@@ -3326,7 +3329,7 @@ symi_startup_tick() {
   [ -f "$note" ] && [ ! -L "$note" ] || return 1
   [ "$(perl "$LIVE_SELF_DIR/../packaging/antigravity-screen.pl" symi startup "$pane")" = 'idle auto' ] || return 1
   tuple="$(live_delivery_capture symi)" || return 1
-  prompt="Read $(quote "$note") for this Mercury launch and follow its startup instructions."
+  prompt="Read and follow $(quote "$note")"
   shutdown_active && return 1
   mkdir "$claim" 2>/dev/null || return 0
   live_input_key symi "$pane" "$tuple" startup "$prompt" ||

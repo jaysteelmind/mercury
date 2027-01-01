@@ -27,8 +27,8 @@ binmode STDIN, ':encoding(UTF-8)'; binmode STDOUT, ':encoding(UTF-8)';
 
 # A launch-bound check uses the current visible pane only. Never use history
 # or a matching footer from a different session, launch or copy-mode pane.
-my ($kind,$purpose,$pane)=@ARGV;
-if (defined $pane) {
+my ($kind,$purpose,$pane,$expected)=@ARGV;
+if (length($pane//'')) {
     my $launch=$ENV{MERCURY_LAUNCH_ID}//'';
     length($launch) && $pane =~ /\A%\d+\z/ or exit 1;
     alarm 3;
@@ -45,7 +45,7 @@ my %HINT = (
     'accept-edits' => 'Accept-edits mode: file edits auto-approved (shift+tab to cycle)',
 );
 my $screen=do { local $/; <STDIN> } // '';
-if (defined $pane) {close STDIN or exit 1; alarm 0}
+if (length($pane//'')) {close STDIN or exit 1; alarm 0}
 my @lines = map { my $l = $_; $l =~ s/\s+\z//; $l } split /\n/, $screen;
 pop @lines while @lines && $lines[-1] eq '';
 sub say_ { print "$_[0] $_[1]\n"; exit 0 }
@@ -56,9 +56,22 @@ if ($all =~ /You are currently not signed in|^\s*\S\s+Signing in\.\.\.\s*$/m) { 
 
 my $rule = qr/\A\x{2500}{20,}\z/;
 if (($kind//'') eq 'symi') {
-    # A blank, single-row editor between identical rules directly above Ready.
-    # Keep literal spaces in the editor: even whitespace can be a user draft.
+    # Symi shows only the last two rows at the end of a long draft. Never
+    # authorize Return from a suffix. Account for tmux trimming a wrap space.
     my @raw=split /\n/,$screen;
+    if (defined $expected) {
+        utf8::decode($expected) or exit 1;
+        my $rows=@raw>=4 && $raw[-4] =~ $rule ? 1 : 2;
+        say_('unknown','-') unless @raw>=3+$rows && $raw[-3-$rows] =~ $rule;
+        my @box=@raw[-2-$rows..-3];
+        say_('pending','-') if $rows==1 && !length($box[0]) && $raw[-4] eq $raw[-2] && $raw[-1] =~ / · Ready\z/;
+        say_('draft','-') if grep { !length } @box;
+        say_('draft','-') unless length($expected) &&
+            (join('',@box) eq $expected || join(' ',@box) eq $expected);
+        # Apply the same startup, footer and dialog checks as before typing.
+        splice @raw,-2-$rows,$rows,'';
+        $all=join "\n",@raw;
+    }
     say_('unknown','-') unless @raw>=4 && $raw[-4] =~ $rule && $raw[-2] eq $raw[-4]
         && $raw[-1] =~ /\A.+ · .+ · context [^·]+ · Ready\z/;
     say_('draft','-') if length $raw[-3];
@@ -66,7 +79,7 @@ if (($kind//'') eq 'symi') {
     say_('unknown','-') if $purpose eq 'startup' && (!$fresh ||
         $all !~ /^New session · Local workspace\n(?:\n|\/models change model · \/work view activity\n)*\x{2500}{20,}\n\n\x{2500}{20,}\n[^\n]+\z/m);
     say_('unknown','-') if $purpose eq 'wake' && $fresh && $all =~ / · context — · Ready\z/;
-    say_('idle','auto');
+    say_(defined($expected)?'owned':'idle','auto');
 }
 say_('unknown','-') if defined($kind) && ($kind ne 'antigravity' || $purpose ne 'wake'
     || $all =~ /^\s*┃\s*esc to dismiss/im);

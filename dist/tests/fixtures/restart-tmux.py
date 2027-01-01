@@ -20,27 +20,55 @@ if [ "$MERCURY_AGENT" = antigravity ]; then
         echo YOLO >> "$out"
     fi
 fi
-if [ "$MERCURY_AGENT" = symi ]; then
-    rule=────────────────────────────────
-    printf 'Welcome to SYMI CLI\nNew session · Local workspace\n\n%s\n\n%s\nModel · /repo · context — · Ready\n' "$rule" "$rule"
-    IFS= read -r init || exit 1
-    echo "$init" >> "$out"
-fi
 "$MERCURY_APP/bin/mercury-workflow" ready >> "$out" 2>&1 && echo READY >> "$out"
 case "$MERCURY_AGENT" in
-  symi|antigravity)
+  antigravity)
     rule=──────────────────────────────────────
     printf '\\033[2J\\033[H'
-    if [ "$MERCURY_AGENT" = symi ]; then
-        printf '%s\\n\\n%s\\nModel · /repo · context 1%% · Ready\\n' "$rule" "$rule"
-    else
-        printf '%s\\n>\\n%s\\n? for shortcuts    auto · Model · high\\n' "$rule" "$rule"
-    fi
+    printf '%s\\n>\\n%s\\n? for shortcuts    auto · Model · high\\n' "$rule" "$rule"
     IFS= read -r wake && echo "$wake" >> "$out" ;;
 esac
 exec sleep 180
 ''')
     f.chmod(0o755)
+# Symi treats CR in the same input burst as text as a pasted newline.
+# A canonical shell read would incorrectly submit it.
+(SHIM/'symi').write_text(r'''#!/usr/bin/env python3
+import os,sys,subprocess,tty,select
+if '--version' in sys.argv:
+    print('2026.12.102')
+    sys.exit()
+e=os.environ
+out=open(e['MERCURY_COLLAB']+'/'+e['MERCURY_LAUNCH_ID']+'.'+e['MERCURY_SEAT'],'w',buffering=1)
+print(sys.argv[0],'symi',e['MERCURY_INCARNATION'],file=out)
+tty.setraw(0)
+subprocess.run(['tmux','resize-window','-x','202','-y','52'],check=True)
+def edit(fresh):
+    for _ in range(100):
+        if os.get_terminal_size().columns >= 95: break
+        select.select([],[],[],.02)
+    assert os.get_terminal_size().columns >= 95
+    width=os.get_terminal_size().columns
+    rule='─'*width
+    def draw(draft):
+        rows=[draft[i:i+width] for i in range(0,len(draft),width)] or ['']
+        lines=['Welcome to SYMI CLI','New session · Local workspace'] if fresh else []
+        print('\033[2J\033[H'+'\r\n'.join(lines+[rule,*rows[-2:],rule,'Model · /repo · context 1% · Ready']),end='',flush=True)
+    draw('')
+    data=os.read(0,4096)
+    while select.select([0],[],[],.04)[0]: data+=os.read(0,4096)
+    if b'\r' in data:
+        print('FAIL Enter arrived as paste',file=out)
+        sys.exit(1)
+    draw(data.decode())
+    assert os.read(0,4096)==b'\r'
+    print(data.decode(),file=out)
+edit(True)
+subprocess.run([e['MERCURY_APP']+'/bin/mercury-workflow','ready'],stdout=out,stderr=out,check=True)
+print('READY',file=out)
+edit(False)
+os.execlp('sleep','sleep','180')
+''')
 BASE.update(MERCURY_CLAUDE_BIN=str(SHIM/'claude'),MERCURY_CODEX_BIN=str(SHIM/'codex'),MERCURY_ANTIGRAVITY_BIN=str(SHIM/'agy'),
             MERCURY_LIVE_BIN=str(src/'bin/mercury-live'),MERCURY_LAUNCH_CLAIM_WAIT_SECONDS='6',SHELL='/bin/bash',TERM='xterm')
 repo=T/'repos/alpha'
