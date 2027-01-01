@@ -54,6 +54,7 @@ sub send_key {
     close $read;$rc==0 or fail('key client failed');
 }
 
+my $held=0;
 sub deliver {
     my ($confirm)=@_;
     my ($collab,$id,$token,$actor,$pane,$action,@values)=@ARGV;
@@ -110,8 +111,18 @@ sub deliver {
     $pane eq ($current->{seat} eq 'left' ? $left : $right)
       or MercuryDelivery::fail(5,'input pane differs from captured seat');
     MercuryChange::locked($store,0);
+    # Claim before typing. An empty redraw cannot prove the paste was lost.
+    # Keep the pane blocked through errors and coordinator restarts.
+    if ($actor eq 'symi' && $chat && !$confirm) {
+        send_key($store->{lock},'tmux','set-option','-po','-t',$pane,'@mercury_symi_hold',"$$");
+        $held=1;
+    }
     fail('stale chat observation') if $chat && clock_gettime(CLOCK_MONOTONIC)-$observed > .25;
     send_key($store->{lock},'tmux','send-keys','-t',$pane,@key);
+    if ($held && $confirm) {
+        send_key($store->{lock},'tmux','set-option','-pu','-t',$pane,'@mercury_symi_hold');
+        $held=0;
+    }
 }
 my $rc=0;
 eval {
@@ -122,4 +133,5 @@ eval {
     }
     1;
 } or do {my $error=$@;$rc=$error=~/\A(?:delivery\[5\]:|mercury project (?:identity|format):)/ ? 5 : 2;print STDERR $error};
+print STDERR "Mercury: Symi input paused. Check and clear the draft before resuming from a shell with tmux set-option -pu -t $ARGV[4] \@mercury_symi_hold\n" if $held;
 exit $rc;

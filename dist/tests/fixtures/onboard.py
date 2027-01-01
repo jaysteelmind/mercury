@@ -34,3 +34,5 @@ for bad in (chat.replace('Ready','Thinking'),chat.replace('─\n\n─','─\ndra
     assert not ready(bad,'symi','wake')
 assert not ready(chat)
 print('PASS post-turn Symi status, drafts and dialogs')
+assert owned('Read /example/path and\nfollow if current.', 'Read /example/path and follow if current.')
+assert not ready(chat.replace(rule, '/example/path · ↑/↓ c…\n'+rule,1),'symi','wake')

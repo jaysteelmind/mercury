@@ -21,6 +21,9 @@ while True:
             fresh=not (c/'inputs').exists()
             header='Welcome to SYMI CLI\r\nNew session · Local workspace\r\n' if fresh else ''
             rows=[draft[i:i+width] for i in range(0,len(draft),width)] or ['']
+            if mode=='hidden' and draft:
+                (c/'unconfirmed').write_text(draft)
+                rows=['']
             rule='─'*width
             screen=header+'\r\n'.join([rule,*rows[-2:],rule,'Model · /repo · '+('context —' if fresh else '~89.6K / 1M')+' · Ready'])
         elif a=='claude-code':screen='❯ '+draft+'\r\n─────────────────\r\n? for shortcuts'
@@ -39,7 +42,7 @@ while True:
                 (c/'drop-enter').unlink(); (c/'dropped-enter').touch(); continue
             if (c/'ignore-enter').exists():continue
             with (c/'inputs').open('a') as f:f.write(draft+'\n')
-            m=re.search(r'Mercury wake: read (.+?\.md) and follow',draft) or re.fullmatch(r'Follow if current: (.+?\.md)',draft);draft=''
+            m=re.search(r'Mercury wake: read (.+?\.md) and follow',draft) or re.fullmatch(r'Read (.+?\.md) and follow if current\.',draft);draft=''
             if not m:continue
             # A real TUI removes its submitted draft before performing tool work.
             sys.stdout.write('\x1b[2J\x1b[HWorking (1s · esc to interrupt)');sys.stdout.flush()

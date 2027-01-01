@@ -313,22 +313,22 @@ run_leak_scan() {
         use warnings;
         my %pins = qw(
           tests/fixtures/workflow-agent.py 014621f22e9dd8c09ba4b31c70539af984b1ab60a299414b59634cd943b22dd8
-          tests/fixtures/return-wake.py 23ee3b6eaae08dd19999e0683af5c0a4efaca728a3f319ccdc5c556787569c0a
-          tests/fixtures/onboard.py f2436b97591b85129f67b8f086cd04bb47b3ca12d717900b127baca29df90533
-          packaging/live-input.pl 3e1e1a4a8cf9873efc85b9a3fcbdc93acf4514432b897d840fe9f9c411c7c9ca
+          tests/fixtures/return-wake.py 8c61406c7fce7bc4c9ee3475bfd2aeb7bbbe4db6066229cbc6f7a02aa88ceead
+          tests/fixtures/onboard.py b964e446208b990d72a29977e8b44f53e1fcc98a9cf84b45bd2a7afd952d3c00
+          packaging/live-input.pl 9478806169e32e2d78e98110daa49d654079e9cfd5b847caf1e23d2150d8f995
           packaging/antigravity-screen.pl 803499271a28464eb258cc0ffbebdbe499f06d69a120b0ec23f441f6f41f86bf
           bin/mercury d19d7bc464ca4207f0f8fc03022615dce5f757c40db9ff9436174df639647413
-          bin/mercury-live bdd712a405fc6fa91b016b8c41a18010249228bc062eeb9637c9adeffd8ba946
+          bin/mercury-live 39615e15ed94ffd3fa38592858e22f447a5addf0b16cabbbbe8f3a0ca2a1aca4
           bin/mercury-menu ccf5d5298eca63a40c21c49535617a9652c9f2de393ea5d5d0c8b6e111edd2f5
           bin/mercury-package 390987f4701b3cbe91866aa31c3e7a76e380b994de4f6bf36a914fddefbd256b
           bin/mercury-register-form 2af403ad75d0b5203c4a415310325d7c86268850d8bfe912acd8f8c9c3993162
           packaging/activation.pl 34b37b8cd2e34dbac9b4db8073839e02ad05eb621c5d8567bd6b432073cd64f6
           packaging/agent-change-cli.pl c383ba0401439b9a722d1b71f32298d15dd5203e0d8ab2fd1cc2b3bb133337bc
           packaging/antigravity-preflight.pl bda7c13bde7697abdf5898c95bc3449c0e866f84d8515bfcb946951643ae4166
-          packaging/installed-command-contract.md e5a5e32235487729c90feda79673440dfb4b58cdae54fdc9dd1779472a0c33ff
+          packaging/installed-command-contract.md a9f3f70bfb82f38de7b93ba5902d965d64c7aa8656443e22e662d0d529cb09c5
           packaging/restart-change.pl d76a62ff1457a1baf81aad733ee234e048863a0bcedde8cef7bb234c7c321a5c
           packaging/roster.pl 6cee4c8dbf58b92ff903a93eccc158c13feb216034b1b752391cd6a0a34ec0df
-          templates/workspace/generic/README.md eb574064957bfd8de284109c94e11b71b52cbeb60ef164eb6c4297976bfc6a58
+          templates/workspace/generic/README.md 7089fb71e546fcf80964e79b08d15c30b47f9b955c2b35c1a2f54efd0f29cc5e
           tests/fixtures/agent-change-surfaces.py 52fff8e3d6bdc7efa33f26e91cdcee92b0d3450a8a764566ec8ba44957804bec
           tests/fixtures/menu-navigation.py d6790729685f3a46deb34b85a219843ad7bab3c0a1d6cf9ae098d9439abc9ff0
           tests/fixtures/registration-form.py 268a0657ba2e39305f7e98275ca9c338c3100f0ea128d680cdcb76fa699f810e

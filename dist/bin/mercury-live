@@ -1147,13 +1147,17 @@ pane_ready_for_auto_input() {
   PANE_READY_REASON=unknown-agent-kind
   participant_kind_into kind "$agent" && kind_get glyph "$kind" glyph || return 1
   if [[ "$kind" = symi || "$kind" = antigravity ]] && [ -n "${MERCURY_LAUNCH_ID:-}" ]; then
+    if [ "$kind" = symi ] && [ -n "$(tmux display-message -pt "$pane" '#{@mercury_symi_hold}' 2>/dev/null)" ]; then
+      PANE_READY_REASON=symi-input-paused
+      return 1
+    fi
     PANE_READY_REASON=waiting-for-empty-chat
     [ "${3:-}" != shutdown ] || return 1
     [ "$(perl "$LIVE_SELF_DIR/../packaging/antigravity-screen.pl" "$kind" wake "$pane" 2>/dev/null)" = 'idle auto' ] || return 1
     if [ "$kind" = symi ]; then
       # Bound the timestamp, cksum and length before allocating an inbox file.
       local path="$(inbox_agent_dir "$agent")/20000101T000000-4294967295-65536.md"
-      symi_editor_fits "$pane" "Follow if current: $(quote "$path")" || return 1
+      symi_editor_fits "$pane" "Read $(quote "$path") and follow if current." || return 1
     fi
     PANE_READY_REASON=idle
     return 0
@@ -2217,7 +2221,7 @@ send_prompt_to_agent_locked() {
     submit_claude_wake "$agent" "$target" "$delivery_prompt" "$cap_key" "$transport" "$expected_fp" "$tuple" || return $?
   elif [[ "$kind" = symi || "$kind" = antigravity ]]; then
     if [ "$kind" = symi ] && [ -n "$inbox_file" ]; then
-      delivery_prompt="Follow if current: $(quote "$inbox_file")"
+      delivery_prompt="Read $(quote "$inbox_file") and follow if current."
       symi_editor_fits "$target" "$delivery_prompt" || return 2
     fi
     live_input_key "$agent" "$target" "$tuple" wake "$delivery_prompt" || return $?
@@ -2517,6 +2521,9 @@ watch_agent_queue() {
         if [ "$blocked_since" -eq 0 ]; then blocked_since="$now"; fi
         if [ "$reason" = widen-pane-for-symi ] && [ "$last_reason" != "$reason" ]; then
           printf 'Mercury: widen the Symi pane for pending messages. Delivery will retry automatically.\n' >&2
+        fi
+        if [ "$reason" = symi-input-paused ] && [ "$last_reason" != "$reason" ]; then
+          printf 'Mercury: Symi input paused. Check and clear the draft before resuming from a shell with tmux set-option -pu -t %s @mercury_symi_hold\n' "$target" >&2
         fi
         last_reason="$reason"
         if [ $((now - blocked_since)) -ge "$GATE_BLOCK_WARN_SECONDS" ]; then
@@ -3349,7 +3356,7 @@ symi_startup_tick() {
   note="$LIVE_DIR/$note"
   [ -f "$note" ] && [ ! -L "$note" ] || return 1
   [ "$(perl "$LIVE_SELF_DIR/../packaging/antigravity-screen.pl" symi startup "$pane")" = 'idle auto' ] || return 1
-  prompt="Read and follow $(quote "$note")"
+  prompt="Read $(quote "$note") and follow it."
   if ! symi_editor_fits "$pane" "$prompt"; then
     if [ "${SYMI_WIDTH_NOTICE:-}" != "$pane" ]; then
       printf 'Mercury: widen the Symi pane for startup. Delivery will retry automatically.\n' >&2

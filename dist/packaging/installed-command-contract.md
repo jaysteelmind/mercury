@@ -75,7 +75,12 @@ Symi Ready and Antigravity Auto chats can receive wakes on recognized empty
 screens. Check the live feed for pending work if a dialog, draft or unfamiliar
 screen blocks delivery. If the live feed asks you to widen the Symi pane,
 give it more columns. Mercury waits until it can verify the full message
-and retries automatically. Prompt tracking is separate from wake delivery.
+and retries automatically. If Mercury cannot confirm a paste or submit it,
+automatic input pauses for that Symi pane. Inspect the draft and undo unwanted
+pastes with Ctrl+Z. Clearing the editor alone will not retry the message.
+To resume pending delivery from a shell, run
+`tmux set-option -pu -t %0 @mercury_symi_hold` with the pane ID shown in
+the pause notice in place of `%0`. Prompt tracking is separate from wake delivery.
 
 # Current migration continuity boundary
 

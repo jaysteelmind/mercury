@@ -80,6 +80,8 @@ if (($kind//'') eq 'symi') {
     say_('unknown','-') unless @raw>=4 && $raw[-4] =~ $rule && $raw[-2] eq $raw[-4]
         && $raw[-1] =~ /\A.+ · $meter · Ready\z/;
     say_('draft','-') if length $raw[-3];
+    # The inline slash menu can appear above a Ready editor.
+    say_('unknown','-') if @raw>=5 && $raw[-5] =~ m{^\s*/.* · ↑/↓};
     my $fresh=$all =~ /^Welcome to SYMI CLI$/m && $all =~ /^New session · Local workspace$/m;
     say_('unknown','-') if $purpose eq 'startup' && (!$fresh ||
         $all !~ /^New session · Local workspace\n(?:\n|\/models change model · \/work view activity\n)*\x{2500}{20,}\n\n\x{2500}{20,}\n[^\n]+\z/m);

@@ -68,9 +68,9 @@ edit(True)
 subprocess.run([e['MERCURY_APP']+'/bin/mercury-workflow','ready'],stdout=out,stderr=out,check=True)
 print('READY',file=out)
 notice=edit(False)
-if notice.startswith('Follow if current: '):
+if notice.endswith(' and follow if current.'):
     import re
-    message=open(notice.split(': ',1)[1]).read()
+    message=open(notice[len('Read '):-len(' and follow if current.')]).read()
     assert 'lead=symi reviewer=codex' in message and 'you (symi) are now the LEAD' in message
     assignment=re.search(r'--expect-assignment ([0-9a-f]{64})',message)[1]
     subprocess.run([e['MERCURY_APP']+'/bin/mercury-workflow','ready','--expect-assignment',assignment],stdout=out,stderr=out,check=True)

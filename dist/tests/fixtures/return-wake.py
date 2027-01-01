@@ -67,14 +67,24 @@ with tempfile.TemporaryDirectory(prefix='mercury-workflow-launch-') as td:
         # The last two visible rows cannot prove the full notice at this width.
         must('tmux','resize-window','-x','92','-y','50')
         time.sleep(.5)
+        (h/'symi/mode').write_text('hidden')
         before=len(inputs('symi'))
         ret=wf('codex','return','--expect-request',rid,'--artifact','notes/codex/work.md','--outcome','accepted')
         answer=ret['request_id']
         block=live/'delivery-blocked-symi'
         check('narrow pane reports how to recover',wait(lambda:block.exists() and 'widen-pane' in block.read_text(),18))
         check('clipped return never typed',len(list((c/'state/inbox/symi').glob('*.md')))==1 and
-              (h/'keys').read_text().count('Follow if current: ')==1)
+              (h/'keys').read_text().count(' and follow if current.')==1)
         must('tmux','resize-window','-x','202','-y','50')
+        check('unconfirmed text reaches editor',wait(lambda:(h/'symi/unconfirmed').exists(),18))
+        check('pause after missing confirmation',wait(lambda:'symi-input-paused' in block.read_text() if block.exists() else False,15))
+        # The operator clears the draft. Reconciliation must not type it back.
+        must('tmux','send-keys','-t','%0','C-u')
+        (h/'symi/mode').write_text('idle')
+        time.sleep(6)
+        check('no repeated text or Enter after deletion',len(inputs('symi'))==before and
+              len(list((c/'state/inbox/symi').glob('*.md')))==2)
+        must('tmux','set-option','-pu','-t','%0','@mercury_symi_hold')
         check('Symi acknowledges exact return after widening',wait(lambda:answer in (h/'symi/accepted').read_text(),18),(live/'dispatch.log').read_text()[-600:])
         wf('symi','accept','--expect-request',answer,'--artifact','notes/symi/work.md')
         time.sleep(4)
