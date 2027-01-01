@@ -325,10 +325,10 @@ run_leak_scan() {
           packaging/activation.pl 34b37b8cd2e34dbac9b4db8073839e02ad05eb621c5d8567bd6b432073cd64f6
           packaging/agent-change-cli.pl c383ba0401439b9a722d1b71f32298d15dd5203e0d8ab2fd1cc2b3bb133337bc
           packaging/antigravity-preflight.pl bda7c13bde7697abdf5898c95bc3449c0e866f84d8515bfcb946951643ae4166
-          packaging/installed-command-contract.md a9f3f70bfb82f38de7b93ba5902d965d64c7aa8656443e22e662d0d529cb09c5
+          packaging/installed-command-contract.md 2fbb29e3cd91568844efb469b0c4decd6efdd3e75d80f7a4562c6698c4e1ee78
           packaging/restart-change.pl d76a62ff1457a1baf81aad733ee234e048863a0bcedde8cef7bb234c7c321a5c
           packaging/roster.pl 6cee4c8dbf58b92ff903a93eccc158c13feb216034b1b752391cd6a0a34ec0df
-          templates/workspace/generic/README.md 7089fb71e546fcf80964e79b08d15c30b47f9b955c2b35c1a2f54efd0f29cc5e
+          templates/workspace/generic/README.md 56f2a05a40cf816ccca3c94f30ff20a0ad4a27fbedcfa64531d2c77c1734ea5f
           tests/fixtures/agent-change-surfaces.py 52fff8e3d6bdc7efa33f26e91cdcee92b0d3450a8a764566ec8ba44957804bec
           tests/fixtures/menu-navigation.py d6790729685f3a46deb34b85a219843ad7bab3c0a1d6cf9ae098d9439abc9ff0
           tests/fixtures/registration-form.py 268a0657ba2e39305f7e98275ca9c338c3100f0ea128d680cdcb76fa699f810e
