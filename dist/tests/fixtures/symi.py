@@ -14,7 +14,7 @@ for tag in ('missing','invalid'):
         stub('wrong')
     p=launch(tag,*args,env={'MERCURY_SYMI_BIN':str(symi)})
     check('refuse '+tag,p.returncode and not p.sk and 'symi' in p.stderr.lower() and not (fresh/'state/team.json').exists(),p.stderr)
-stub('2026.12.101')
+stub('2026.12.102')
 p=launch('fresh-symi',*args,env={'MERCURY_CLAUDE_BIN':'/missing/claude'})
 check('first launch',p.returncode==0,p.stderr)
 if p.returncode:

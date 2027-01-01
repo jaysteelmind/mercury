@@ -44,7 +44,7 @@ before starting tmux. If tmux fails, retry with Enter. The single-seat
 ## Start a project with Symi
 
 Install [Symi](https://jaysteelmind.github.io/symi-install/install.sh) separately.
-Check `symi --version` before launch. Mercury currently accepts 2026.12.101.
+Check `symi --version` before launch. Mercury accepts 2026.12.101 and 2026.12.102.
 It checks PATH and then `~/.local/share/symi/native/bin/symi`. To select
 a specific executable set `MERCURY_SYMI_BIN`. Trusted launches require
 `MERCURY_TRUSTED_SYMI_BIN`.
