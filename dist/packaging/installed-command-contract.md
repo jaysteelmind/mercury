@@ -8,7 +8,7 @@
 # Choose agents at launch
 
 Run **mercury** and scroll down past **Your projects** to **Agents**.
-Press Enter on a pair to mark it with [x]. Scroll back up to an existing
+Press Space or Enter on a pair to mark it with [x]. Scroll back up to an existing
 project or **Register a new project** and press Enter. You can also type
 the project number and press Enter. Choosing a pair alone starts nothing.
 To clear the choice, select **Project setting (saved or default)**.

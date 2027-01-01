@@ -186,7 +186,7 @@ sub render {
  $offset=$selected_row-$available+1 if $selected_row >= $offset+$available;
  my $end=$offset+$available-1; $end=$#rows if $end>$#rows;
  my $summary=$chosen?'  Agents: '.$choices[$chosen]:$rule;
- my $hint=$focus>$top?'  Enter sets agents · Default permission prompts off · Symi uses Host settings':
+ my $hint=$focus>$top?'  Space/Enter sets agents · Prompts off by default · Symi uses Host settings':
            '  '.($unicode?'↑/↓':'Up/Down').' move · '.($ENV{MERCURY_MENU_FIXED}?'':'A agents · ').'Enter select · type number';
  my @footer=(line($summary,$chosen?$orange:$muted),line($hint,$muted),line("  Number [0-$top] > $number"),(@notice ? @notice : line('  '.(($mode eq 'manage'?'R rename · D delete · Esc exit':'Esc / Ctrl+C exit').(@rows>$available?' · Home/End jump':'')),$muted)));   # a notice stands out in full; hints stay muted
  # For extremely short terminals keep the focused row and the input visible.
@@ -308,13 +308,13 @@ while (1) {
   $dirty=1;next;
  }
  exit 130 if $key eq 'cancel' || $key eq "\x03" || $key eq "\x04";
- if ($key eq "\r" || $key eq "\n") {
+ my $enter=$key eq "\r" || $key eq "\n";
+ if (($enter || $key eq ' ') && !length($number) && $focus>$top) {
+  $chosen=$focus-$top-1;
+  $error='';
+ } elsif ($enter) {
   my $pick=length($number)?0+$number:$focus;
-  if (!length($number) && $focus>$top) {
-   $chosen=$focus-$top-1;
-   $error='';
-  }
-  elsif ($pick>$top) { $error="Selection out of range (0-$top)"; }
+  if ($pick>$top) { $error="Selection out of range (0-$top)"; }
   elsif ($chosen && $pick==1) { $error='Import first, then choose agents on the imported project.'; $number=''; }
   elsif ($chosen) { restore(); print "agents\t$pick\t$pairs[$chosen-1]\n"; exit 0; }
   else { restore(); print "$pick\n"; exit 0; }

@@ -314,7 +314,7 @@ run_leak_scan() {
         my %pins = qw(
           bin/mercury 31ee79713df8321b1e696d4dfe38dabb97426b590d624b15d4c5ec68bf751d8c
           bin/mercury-live 661fc735729212178fcf3cee5d7f102775551461dc66e8f4c793598d0bc10142
-          bin/mercury-menu ddf7aa3e685db7be9ddefc335335a63d9ae8d384f37a2aade3f7609f7bee737f
+          bin/mercury-menu ccf5d5298eca63a40c21c49535617a9652c9f2de393ea5d5d0c8b6e111edd2f5
           bin/mercury-package 390987f4701b3cbe91866aa31c3e7a76e380b994de4f6bf36a914fddefbd256b
           bin/mercury-register-form 2af403ad75d0b5203c4a415310325d7c86268850d8bfe912acd8f8c9c3993162
           packaging/activation.pl 34b37b8cd2e34dbac9b4db8073839e02ad05eb621c5d8567bd6b432073cd64f6
