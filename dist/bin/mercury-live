@@ -1123,6 +1123,17 @@ codex_footer_hint_pattern() {
   printf '%s' '^(← for agents([[:space:]]+·[[:space:]]+[?] for shortcuts)?|[?] for shortcuts)([[:space:]]+(⚠(️)?|:warning:)[[:space:]]+[0-9]+[[:space:]]+warnings?[[:space:]]+·[[:space:]]+f2 to view)?$'
 }
 
+# Symi only keeps the final two rows of a wrapped draft visible. Reserve
+# the cursor cell as well. A clipped draft would block every later retry.
+symi_editor_fits() {
+  local width text="$2" LC_ALL=C
+  width="$(tmux display-message -p -t "$1" '#{pane_width}' 2>/dev/null)" || return 1
+  [[ "$width" =~ ^[1-9][0-9]{0,4}$ ]] || return 1
+  (( ${#text} < 2 * width )) && return 0
+  PANE_READY_REASON=widen-pane-for-symi
+  return 1
+}
+
 pane_ready_for_auto_input() {
   local pane="$1" agent="${2:-}" glyph raw_recent recent prompt_record prompt_no prompt_line raw_prompt_line rest active_before_prompt goal_blocked trailing
   local expected="${4:-}" join='' boundary kind=''
@@ -1139,6 +1150,11 @@ pane_ready_for_auto_input() {
     PANE_READY_REASON=waiting-for-empty-chat
     [ "${3:-}" != shutdown ] || return 1
     [ "$(perl "$LIVE_SELF_DIR/../packaging/antigravity-screen.pl" "$kind" wake "$pane" 2>/dev/null)" = 'idle auto' ] || return 1
+    if [ "$kind" = symi ]; then
+      # Bound the timestamp, cksum and length before allocating an inbox file.
+      local path="$(inbox_agent_dir "$agent")/20000101T000000-4294967295-65536.md"
+      symi_editor_fits "$pane" "Follow if current: $(quote "$path")" || return 1
+    fi
     PANE_READY_REASON=idle
     return 0
   fi
@@ -2202,6 +2218,7 @@ send_prompt_to_agent_locked() {
   elif [[ "$kind" = symi || "$kind" = antigravity ]]; then
     if [ "$kind" = symi ] && [ -n "$inbox_file" ]; then
       delivery_prompt="Follow if current: $(quote "$inbox_file")"
+      symi_editor_fits "$target" "$delivery_prompt" || return 2
     fi
     live_input_key "$agent" "$target" "$tuple" wake "$delivery_prompt" || return $?
     record_submission_time
@@ -2481,7 +2498,7 @@ flush_agent_queue_once() {
 }
 
 watch_agent_queue() {
-  local agent="$1" blocked_since=0 now target reason kind
+  local agent="$1" blocked_since=0 now target reason kind last_reason=""
   while true; do
     sleep "$POLL_SECONDS"
     reload_boundary
@@ -2498,17 +2515,21 @@ watch_agent_queue() {
         reason="$(pane_busy_reason "$target" "$agent" 2>/dev/null || printf 'diagnostic-failed')"
         printf '%s\t%s\t%s\n' "${MERCURY_LAUNCH_ID:-}" "$now" "$reason" > "$LIVE_DIR/delivery-blocked-$agent"
         if [ "$blocked_since" -eq 0 ]; then blocked_since="$now"; fi
+        if [ "$reason" = widen-pane-for-symi ] && [ "$last_reason" != "$reason" ]; then
+          printf 'Mercury: widen the Symi pane for pending messages. Delivery will retry automatically.\n' >&2
+        fi
+        last_reason="$reason"
         if [ $((now - blocked_since)) -ge "$GATE_BLOCK_WARN_SECONDS" ]; then
           reason="$(pane_busy_reason "$target" "$agent" 2>/dev/null || printf 'diagnostic-failed')"
           dispatch_log "gate-blocked agent=$agent queued=$(queue_count "$(queue_file "$agent")") for=$((now - blocked_since))s reason=$reason"
           blocked_since="$now"
         fi
       else
-        blocked_since=0
+        blocked_since=0; last_reason=""
         rm -f "$LIVE_DIR/delivery-blocked-$agent"
       fi
     else
-      blocked_since=0
+      blocked_since=0; last_reason=""
       rm -f "$LIVE_DIR/delivery-blocked-$agent"
     fi
   done
@@ -3328,8 +3349,15 @@ symi_startup_tick() {
   note="$LIVE_DIR/$note"
   [ -f "$note" ] && [ ! -L "$note" ] || return 1
   [ "$(perl "$LIVE_SELF_DIR/../packaging/antigravity-screen.pl" symi startup "$pane")" = 'idle auto' ] || return 1
-  tuple="$(live_delivery_capture symi)" || return 1
   prompt="Read and follow $(quote "$note")"
+  if ! symi_editor_fits "$pane" "$prompt"; then
+    if [ "${SYMI_WIDTH_NOTICE:-}" != "$pane" ]; then
+      printf 'Mercury: widen the Symi pane for startup. Delivery will retry automatically.\n' >&2
+      SYMI_WIDTH_NOTICE="$pane"
+    fi
+    return 1
+  fi
+  tuple="$(live_delivery_capture symi)" || return 1
   shutdown_active && return 1
   mkdir "$claim" 2>/dev/null || return 0
   live_input_key symi "$pane" "$tuple" startup "$prompt" ||

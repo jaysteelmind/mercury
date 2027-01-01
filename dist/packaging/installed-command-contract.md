@@ -73,7 +73,9 @@ an empty chat. Check the file path and press Enter. Never reuse an old note.
 
 Symi Ready and Antigravity Auto chats can receive wakes on recognized empty
 screens. Check the live feed for pending work if a dialog, draft or unfamiliar
-screen blocks delivery. Prompt tracking is separate from wake delivery.
+screen blocks delivery. If the live feed asks you to widen the Symi pane,
+give it more columns. Mercury waits until it can verify the full message
+and retries automatically. Prompt tracking is separate from wake delivery.
 
 # Current migration continuity boundary
 

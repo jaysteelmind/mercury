@@ -312,21 +312,23 @@ run_leak_scan() {
         use strict;
         use warnings;
         my %pins = qw(
+          tests/fixtures/workflow-agent.py 014621f22e9dd8c09ba4b31c70539af984b1ab60a299414b59634cd943b22dd8
+          tests/fixtures/return-wake.py 23ee3b6eaae08dd19999e0683af5c0a4efaca728a3f319ccdc5c556787569c0a
           tests/fixtures/onboard.py f2436b97591b85129f67b8f086cd04bb47b3ca12d717900b127baca29df90533
           packaging/live-input.pl 3e1e1a4a8cf9873efc85b9a3fcbdc93acf4514432b897d840fe9f9c411c7c9ca
           packaging/antigravity-screen.pl 803499271a28464eb258cc0ffbebdbe499f06d69a120b0ec23f441f6f41f86bf
           bin/mercury d19d7bc464ca4207f0f8fc03022615dce5f757c40db9ff9436174df639647413
-          bin/mercury-live e4e39adcd899d4e0d2cf5d1f7977db9012343f349c1877dcbda72b9bdc821def
+          bin/mercury-live bdd712a405fc6fa91b016b8c41a18010249228bc062eeb9637c9adeffd8ba946
           bin/mercury-menu ccf5d5298eca63a40c21c49535617a9652c9f2de393ea5d5d0c8b6e111edd2f5
           bin/mercury-package 390987f4701b3cbe91866aa31c3e7a76e380b994de4f6bf36a914fddefbd256b
           bin/mercury-register-form 2af403ad75d0b5203c4a415310325d7c86268850d8bfe912acd8f8c9c3993162
           packaging/activation.pl 34b37b8cd2e34dbac9b4db8073839e02ad05eb621c5d8567bd6b432073cd64f6
           packaging/agent-change-cli.pl c383ba0401439b9a722d1b71f32298d15dd5203e0d8ab2fd1cc2b3bb133337bc
           packaging/antigravity-preflight.pl bda7c13bde7697abdf5898c95bc3449c0e866f84d8515bfcb946951643ae4166
-          packaging/installed-command-contract.md 37b126f29b05e3e8cdd95702eb4106545a18d8d8bd192b974739dc99858cd5d0
+          packaging/installed-command-contract.md e5a5e32235487729c90feda79673440dfb4b58cdae54fdc9dd1779472a0c33ff
           packaging/restart-change.pl d76a62ff1457a1baf81aad733ee234e048863a0bcedde8cef7bb234c7c321a5c
           packaging/roster.pl 6cee4c8dbf58b92ff903a93eccc158c13feb216034b1b752391cd6a0a34ec0df
-          templates/workspace/generic/README.md 119a3f5edb35466b754947c771bee762bfded7a8b12f215210842eeee22816be
+          templates/workspace/generic/README.md eb574064957bfd8de284109c94e11b71b52cbeb60ef164eb6c4297976bfc6a58
           tests/fixtures/agent-change-surfaces.py 52fff8e3d6bdc7efa33f26e91cdcee92b0d3450a8a764566ec8ba44957804bec
           tests/fixtures/menu-navigation.py d6790729685f3a46deb34b85a219843ad7bab3c0a1d6cf9ae098d9439abc9ff0
           tests/fixtures/registration-form.py 268a0657ba2e39305f7e98275ca9c338c3100f0ea128d680cdcb76fa699f810e

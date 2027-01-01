@@ -6,7 +6,10 @@ a=os.environ['MERCURY_AGENT'];c=Path(os.environ['HOME'])/a;c.mkdir(exist_ok=True
 (c/'env').write_text(json.dumps(dict(os.environ)))
 (c/'bootstrap').write_text('\n'.join(sys.argv[1:]))
 tty.setraw(0);draft='';mode='';redraw=True
+last_width=0
 while True:
+    width=os.get_terminal_size().columns if a=='symi' else 0
+    if width!=last_width: redraw=True;last_width=width
     new=(c/'mode').read_text() if (c/'mode').exists() else 'idle'
     if new!=mode or redraw:
         mode=new;redraw=False
@@ -14,6 +17,12 @@ while True:
         elif mode=='feedback':screen='❯ '+draft+'\r\n─────────────────\r\n✻ Bug report drafted: tool issue\r\n1 to review · 2 to send · 0 to dismiss'
         elif mode=='restart-footer':screen='❯ '+draft+'\r\n─────────────────\r\n  ⏵⏵ bypass permissions on\r\n  ✔ Update installed · /restart to apply'
         elif mode=='footer':screen='❯ '+draft+'\r\n─────────────────\r\n  ⏵⏵ bypass permissions on\r\n  ✔ Update installed · Restart to update\r\n  new task? /clear to save 254.1k tokens'
+        elif a=='symi':
+            fresh=not (c/'inputs').exists()
+            header='Welcome to SYMI CLI\r\nNew session · Local workspace\r\n' if fresh else ''
+            rows=[draft[i:i+width] for i in range(0,len(draft),width)] or ['']
+            rule='─'*width
+            screen=header+'\r\n'.join([rule,*rows[-2:],rule,'Model · /repo · '+('context —' if fresh else '~89.6K / 1M')+' · Ready'])
         elif a=='claude-code':screen='❯ '+draft+'\r\n─────────────────\r\n? for shortcuts'
         else:screen='› '+draft+'\r\ngpt-test ready'
         sys.stdout.write('\x1b[2J\x1b[H'+screen);sys.stdout.flush()
@@ -30,7 +39,7 @@ while True:
                 (c/'drop-enter').unlink(); (c/'dropped-enter').touch(); continue
             if (c/'ignore-enter').exists():continue
             with (c/'inputs').open('a') as f:f.write(draft+'\n')
-            m=re.search(r'Mercury wake: read (.+?\.md) and follow',draft);draft=''
+            m=re.search(r'Mercury wake: read (.+?\.md) and follow',draft) or re.fullmatch(r'Follow if current: (.+?\.md)',draft);draft=''
             if not m:continue
             # A real TUI removes its submitted draft before performing tool work.
             sys.stdout.write('\x1b[2J\x1b[HWorking (1s · esc to interrupt)');sys.stdout.flush()
