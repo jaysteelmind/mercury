@@ -69,7 +69,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-agsurf-') as td:
     p = panel()
     row = next((l for l in p.splitlines() if 'ANTIGRAVITY' in l.upper() and 'CLAUDE' in l.upper()), '') or \
           next((l for l in p.splitlines() if 'ANTIGRAVITY' in l.upper()), '')
-    check('U4-panel-team-row-says-indicator-unsupported', 'INDICATOR UNSUPPORTED' in row and p.count('INDICATOR UNSUPPORTED') == 1, p)
+    check('U4-panel-team-row-says-indicator-unsupported', 'NO PROMPT TRACKING' in row and p.count('NO PROMPT TRACKING') == 1, p)
     # U5: audit status names the seat whose kind has no collector
     sleeper = subprocess.Popen(['sleep', '120'])
     try:
@@ -152,7 +152,7 @@ with tempfile.TemporaryDirectory(prefix='mercury-agsurf-') as td:
         p = panel(bound_args, ('180', '12'))
         row = next((l for l in p.splitlines() if 'ANTIGRAVITY' in l), '')
         check('U7-bound-panel-handoff-keeps-unsupported-' + tag + '-seat', marker.get('agent') == 'antigravity' and marker.get('kind') == 'Handoff'
-              and re.search(r'ANTIGRAVITY [A-Z ]*Handoff INDICATOR UNSUPPORTED', row) is not None and p.count('INDICATOR UNSUPPORTED') == 1, (marker, p))
+              and re.search(r'ANTIGRAVITY [A-Z ]*Handoff NO PROMPT TRACKING', row) is not None and p.count('NO PROMPT TRACKING') == 1, (marker, p))
     seated(CL, CX)
     (live/'last-input.json').unlink(missing_ok=True)
     run('perl', str(src/'packaging/prompt-indicator.pl'), '--handoff', 'codex', extra=pe)

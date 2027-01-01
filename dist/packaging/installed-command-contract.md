@@ -60,14 +60,20 @@ new chat in the project directory. Complete Symi setup and sign in if needed.
 Symi controls its own permissions. For unattended tool access, review
 `/permission` in Symi and confirm Full access only for a project you trust.
 
-In the empty Symi chat, press the tmux prefix (normally Ctrl+b), then
-`=`. Select `mercury-symi-<project-id>`, check the startup file path and
-press Enter to submit. Repeat on each new launch. The file in the project's
-`state/live` directory supplies the current launch identity for Mercury
-commands when the Symi Host is already running. Never reuse an older note.
-Without that command prefix, Mercury may treat a Host command as an Operator action.
-Mercury does not type into Symi or submit wake messages automatically.
-Check the live feed for pending work.
+Selecting any pair explicitly enables dual mode, including when both agents
+were already selected. Project setting keeps the saved mode. To work solo,
+select one agent in the management panel.
+
+Mercury sends the startup note once when Symi shows a new, empty Ready chat.
+The private note includes the launch identity for commands from a shared Host.
+Wait for project initialization before assigning work. If startup stays pending,
+check for a setup dialog or draft. If no startup message was sent, use tmux
+Prefix then = and select the current `mercury-symi-<project-id>` buffer in
+an empty chat. Check the file path and press Enter. Never reuse an old note.
+
+Symi Ready and Antigravity Auto chats can receive wakes on recognized empty
+screens. Check the live feed for pending work if a dialog, draft or unfamiliar
+screen blocks delivery. Prompt tracking is separate from wake delivery.
 
 # Current migration continuity boundary
 

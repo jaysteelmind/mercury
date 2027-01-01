@@ -61,7 +61,20 @@ eval {
     ($ENV{MERCURY_AGENT}//'') eq '' or fail('coordinator input is not a bound-agent route');
     ($ENV{MERCURY_TEAM_LOCK_FD}//'') eq '' or fail('input leaf must own its team lock');
     my @key;
-    if($action eq 'text') {
+    my $observed;
+    my $chat=$action eq 'startup' || $action eq 'wake';
+    if($chat) {
+        ($actor eq 'symi' || ($actor eq 'antigravity' && $action eq 'wake')) &&
+          @values==1 && length($values[0]) && length($values[0])<=65536 && $values[0]!~/[\x00-\x1f\x7f]/
+          or fail('invalid chat line');
+        # Re-observe immediately before admission. No C-u, interrupt, or
+        # separate delayed Enter that could submit an unrelated draft.
+        open my $screen,'-|',$^X,"$RealBin/antigravity-screen.pl",$actor,$action,$pane or fail('screen unavailable');
+        my $state=<$screen>//'';
+        close($screen) && $state eq "idle auto\n" or fail('waiting for empty chat');
+        $observed=clock_gettime(CLOCK_MONOTONIC);
+        @key=('-l','--',$values[0]."\r");
+    } elsif($action eq 'text') {
         @values==1 && length($values[0])>0 && length($values[0])<=65536 && $values[0]!~/\x00/
           or fail('invalid literal text');
         @key=('-l','--',$values[0]);
@@ -80,9 +93,7 @@ eval {
     MercuryProjectFormat::assert_project({collab=>$collab,project_id=>$id});
     my $current=MercuryDelivery::check($store,$app,$token,$ENV{MERCURY_LAUNCH_ID}//'');
     $actor eq $current->{participant} or MercuryDelivery::fail(5,'input participant differs from captured recipient');
-    # No Antigravity screen tuple is qualified. The leaf must not become a
-    # lower-level path around that refusal when caller integration is added.
-    $current->{kind}=~/\A(?:claude|codex)\z/ or fail('unqualified-screen-set');
+    ($chat ? $current->{kind} eq $actor : $current->{kind}=~/\A(?:claude|codex)\z/) or fail('unqualified-screen-set');
     my $left=length($ENV{MERCURY_LEFT_PANE}//'') ? $ENV{MERCURY_LEFT_PANE} : $ENV{MERCURY_CLAUDE_PANE}//'';
     my $right=length($ENV{MERCURY_RIGHT_PANE}//'') ? $ENV{MERCURY_RIGHT_PANE} : $ENV{MERCURY_CODEX_PANE}//'';
     $left=~/\A%[0-9]+\z/ && $right=~/\A%[0-9]+\z/ && $left ne $right
@@ -90,6 +101,7 @@ eval {
     $pane eq ($current->{seat} eq 'left' ? $left : $right)
       or MercuryDelivery::fail(5,'input pane differs from captured seat');
     MercuryChange::locked($store,0);
+    fail('stale chat observation') if $chat && clock_gettime(CLOCK_MONOTONIC)-$observed > .25;
     send_key($store->{lock},'tmux','send-keys','-t',$pane,@key);
     1;
 } or do {my $error=$@;$rc=$error=~/\A(?:delivery\[5\]:|mercury project (?:identity|format):)/ ? 5 : 2;print STDERR $error};

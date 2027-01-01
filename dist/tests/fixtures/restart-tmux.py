@@ -20,7 +20,24 @@ if [ "$MERCURY_AGENT" = antigravity ]; then
         echo YOLO >> "$out"
     fi
 fi
+if [ "$MERCURY_AGENT" = symi ]; then
+    rule=────────────────────────────────
+    printf 'Welcome to SYMI CLI\nNew session · Local workspace\n\n%s\n\n%s\nModel · /repo · context — · Ready\n' "$rule" "$rule"
+    IFS= read -r init || exit 1
+    echo "$init" >> "$out"
+fi
 "$MERCURY_APP/bin/mercury-workflow" ready >> "$out" 2>&1 && echo READY >> "$out"
+case "$MERCURY_AGENT" in
+  symi|antigravity)
+    rule=──────────────────────────────────────
+    printf '\\033[2J\\033[H'
+    if [ "$MERCURY_AGENT" = symi ]; then
+        printf '%s\\n\\n%s\\nModel · /repo · context 1%% · Ready\\n' "$rule" "$rule"
+    else
+        printf '%s\\n>\\n%s\\n? for shortcuts    auto · Model · high\\n' "$rule" "$rule"
+    fi
+    IFS= read -r wake && echo "$wake" >> "$out" ;;
+esac
 exec sleep 180
 ''')
     f.chmod(0o755)
@@ -79,7 +96,7 @@ for step,opts in enumerate(steps):
     lid=t['launch_id']
     for side in ['left','right']:
         out=A/(lid+'.'+side)
-        for _ in range(60):
+        for _ in range(200):
             if out.exists() and 'READY' in out.read_text(): break
             time.sleep(.1)
         assert out.exists(),run('tmux','list-panes').stdout
@@ -91,6 +108,7 @@ for step,opts in enumerate(steps):
             note=next(p for p in live.glob('symi-start.*') if lid in p.read_text())
             text=note.read_text()
             assert 'You are symi' in text and 'MERCURY_AGENT=symi' in text and 'mercury skills index' in text
+            assert str(note) in s and s.count('Read ')==1,s
             assert str(note) in run('tmux','show-buffer','-b','mercury-symi-alpha').stdout
             assert note.stat().st_mode & 0o077 == 0
         if '--pairs' in sys.argv or '--symi' in sys.argv:
@@ -105,7 +123,23 @@ for step,opts in enumerate(steps):
     session=(live/'session').read_text().strip()
     panes=run('tmux','list-panes','-F','#{pane_id} #{pane_left} #{pane_top}').stdout.splitlines()
     top=sorted((int(x),i) for i,x,y in map(str.split,panes) if y=='0')
-    p=run(src/'bin/mercury-shutdown','start',A,'alpha',session,top[0][1],top[1][1],live,lid,env=dict(TMUX=f'{socket},1,0',MERCURY_SHUTDOWN_TIMEOUT='12'))
+    if '--symi' in sys.argv and step==0:
+        env=dict(MERCURY_COLLAB=str(A),MERCURY_LAUNCH_ID=lid,MERCURY_LEFT_PANE=top[0][1],MERCURY_RIGHT_PANE=top[1][1])
+        for i,agent in enumerate(('symi','antigravity')):
+            token=run('perl',src/'packaging/live-admission.pl',A,'','capture',agent,env=env)
+            assert not token.returncode,token.stderr
+            pane=top[i][1]
+            args=['perl',src/'packaging/live-input.pl',A,'',token.stdout.strip(),agent,pane,'wake','Mercury wake: testing']
+            assert run(*args,env=dict(env,MERCURY_LAUNCH_ID='old')).returncode
+            run('tmux','copy-mode','-t',pane)
+            assert run(*args,env=env).returncode
+            run('tmux','send-keys','-t',pane,'-X','cancel')
+            wake=run(*args,env=env)
+            assert wake.returncode==0,(wake.stderr,run('tmux','capture-pane','-pt',pane).stdout)
+            time.sleep(.1)
+            assert (A/(lid+('.left','.right')[i])).read_text().splitlines().count(args[-1])==1
+            print('PASS guarded wake',agent,flush=True)
+    p=run(src/'bin/mercury-shutdown' ,'start',A,'alpha',session,top[0][1],top[1][1],live,lid,env=dict(TMUX=f'{socket},1,0',MERCURY_SHUTDOWN_TIMEOUT='12'))
     assert p.returncode==0,p.stderr
     for _ in range(160):
         d=jread(live/'shutdown.json') or {}

@@ -104,6 +104,9 @@ sub prepare {
         $t->{protocol_version}=2;
         $t->{mode_revision}=$t->{revision}+1 if $t->{active_agent} eq $outgoing;
         for (qw(lead reviewer active_agent)) { $t->{$_}=$incoming if $t->{$_} eq $outgoing }
+        if ($a->{dual} && $t->{work_mode} eq 'single') {
+            @$t{qw(work_mode active_agent mode_revision)}=('dual','unassigned',$t->{revision}+1);
+        }
         $t->{assignment_revision}=$t->{revision}=$t->{revision}+1;
         push @{$t->{history}}, {action=>'restart-change',author=>'operator',
             updated=>strftime('%Y-%m-%dT%H:%M:%SZ',gmtime), reason=>"Restart $launch replaces $outgoing with $incoming in $seat",

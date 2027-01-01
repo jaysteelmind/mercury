@@ -312,23 +312,26 @@ run_leak_scan() {
         use strict;
         use warnings;
         my %pins = qw(
-          bin/mercury 31ee79713df8321b1e696d4dfe38dabb97426b590d624b15d4c5ec68bf751d8c
-          bin/mercury-live 661fc735729212178fcf3cee5d7f102775551461dc66e8f4c793598d0bc10142
+          tests/fixtures/onboard.py 9d1628b848e52defb51c86be9d3348cbff5d47e0d7d1b83df532ca6d7c75c02c
+          packaging/live-input.pl 041877b289bb71b82a1ebd2b1f6ca32f3ee55450370f01b0419c2856c47b4ee0
+          packaging/antigravity-screen.pl 5b60a5e09a696cfc4753ab9de597adce8d5e81840bfd1c808dcf5cb32362edf5
+          bin/mercury d19d7bc464ca4207f0f8fc03022615dce5f757c40db9ff9436174df639647413
+          bin/mercury-live b17b835e2f69499b23fb76d718bd12a48f88c4a60db025229862da78c0cf1433
           bin/mercury-menu ccf5d5298eca63a40c21c49535617a9652c9f2de393ea5d5d0c8b6e111edd2f5
           bin/mercury-package 390987f4701b3cbe91866aa31c3e7a76e380b994de4f6bf36a914fddefbd256b
           bin/mercury-register-form 2af403ad75d0b5203c4a415310325d7c86268850d8bfe912acd8f8c9c3993162
           packaging/activation.pl 34b37b8cd2e34dbac9b4db8073839e02ad05eb621c5d8567bd6b432073cd64f6
-          packaging/agent-change-cli.pl cc3054cb7f6dfa21402ce4f1eef62c7348c63e882c785c4d5eac0862038c07e6
+          packaging/agent-change-cli.pl c383ba0401439b9a722d1b71f32298d15dd5203e0d8ab2fd1cc2b3bb133337bc
           packaging/antigravity-preflight.pl bda7c13bde7697abdf5898c95bc3449c0e866f84d8515bfcb946951643ae4166
-          packaging/installed-command-contract.md 8fe67a7feaf6647e54e66ad53c4de81fe589f54c8845c8bd96f0943ee764db5c
+          packaging/installed-command-contract.md 37b126f29b05e3e8cdd95702eb4106545a18d8d8bd192b974739dc99858cd5d0
           packaging/restart-change.pl d76a62ff1457a1baf81aad733ee234e048863a0bcedde8cef7bb234c7c321a5c
           packaging/roster.pl 6cee4c8dbf58b92ff903a93eccc158c13feb216034b1b752391cd6a0a34ec0df
-          templates/workspace/generic/README.md 0dc8b6745d4eb3bbba1cbcbec117a899d8a101502a805129edc975de16e3367b
-          tests/fixtures/agent-change-surfaces.py 0e293134814175053b2660f7b0e2e7f51ba97945a5f110a1673686e61ff5c5de
+          templates/workspace/generic/README.md 119a3f5edb35466b754947c771bee762bfded7a8b12f215210842eeee22816be
+          tests/fixtures/agent-change-surfaces.py 52fff8e3d6bdc7efa33f26e91cdcee92b0d3450a8a764566ec8ba44957804bec
           tests/fixtures/menu-navigation.py d6790729685f3a46deb34b85a219843ad7bab3c0a1d6cf9ae098d9439abc9ff0
           tests/fixtures/registration-form.py 268a0657ba2e39305f7e98275ca9c338c3100f0ea128d680cdcb76fa699f810e
-          tests/fixtures/restart-tmux.py f7642bf1239ec2777f6ffb19854b6a6164f4f9b377b9b2d44c007cfded0564b3
-          tests/fixtures/restart-work.py ab37be2f0cd8277d9cea11d2bfa44125e8798e1029c060877870138cb86b1ef4
+          tests/fixtures/restart-tmux.py a7c53ea5e2c4e6c59c3107565f1028748aa8ed7ebfcc7b06cb5c64eae50f7b08
+          tests/fixtures/restart-work.py f651ae5c751bd551b257832ff116b1130f50825dd5fbb6b7a3d6ca90c79fb949
           tests/fixtures/symi.py b2d1e9e440826f6d29a12707e5562a756fa5b362cace91707299fc50f03d1e44
           tests/mercury-agent-kinds.test.sh f22df8aaf6ee317905edf5172e303f83d527a92ba96417aa572cbcdd45dad284
           tests/mercury-antigravity-adapter.test.sh 6ec98490e305317149db32c3909cd32a1596e3186f2d831f88bf5e2a84f83d44

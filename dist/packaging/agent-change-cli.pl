@@ -32,7 +32,6 @@ eval {
         my $r=MercuryChange::decode($raw);
         my %active=map {$r->{seats}{$_}{kind}=>{seat=>$_,participant=>$r->{seats}{$_}{participant}}} qw(left right);
         my %bin=(symi=>$ENV{MERCURY_SYMI_BIN}//'symi',claude=>$ENV{MERCURY_CLAUDE_BIN}//'claude',codex=>$ENV{MERCURY_CODEX_BIN}//'codex',antigravity=>$ENV{MERCURY_ANTIGRAVITY_BIN}//'agy');
-        my $ag_support=antigravity_support();
         $out=[];
         for my $kind(sort keys %$k) {
             my $path=executable($bin{$kind}//$k->{$kind}{process});
@@ -42,7 +41,7 @@ eval {
             push @$out,{kind=>$kind,participant=>$active{$kind}?$active{$kind}{participant}:$k->{$kind}{participant},
                 executable=>$path,executable_present=>defined($path)?JSON::PP::true:JSON::PP::false,
                 active_seat=>$active{$kind}?$active{$kind}{seat}:undef,
-                support_reason=>$kind eq 'symi'?'manual-onboarding':$kind eq 'antigravity'?$ag_support:($kind eq 'claude'||$kind eq 'codex')?'supported-adapter':'unsupported-adapter'};
+                support_reason=>$kind =~ /^(?:symi|antigravity)$/?'configuration-check-required':($kind eq 'claude'||$kind eq 'codex')?'supported-adapter':'unsupported-adapter'};
         }
     }
     1;
@@ -63,18 +62,4 @@ sub executable {
     my @paths=index($bin,'/')>=0?($bin):map {"$_/$bin"} grep {m{\A/}} split /:/,$ENV{PATH}//'',-1;
     for my $p(@paths){next unless -f $p && -x $p;my $real=abs_path($p);return $real if defined $real}
     return undef;
-}
-sub antigravity_support {
-    # The same qualification data used by mercury-live. Presence of a tuple is not
-    # proof that the requested configuration or observed screen matches that tuple.
-    open(my $f,'<:raw',"$RealBin/../bin/mercury-live") or fail('qualification registry unavailable');
-    my $raw=do{local $/;<$f>};close $f;
-    my @blocks=$raw =~ /^ANTIGRAVITY_QUALIFIED_TUPLES='\n(.*?)^'[^\n]*\n/gms;
-    @blocks==1 or fail('invalid qualification registry');
-    my %seen;
-    for my $row(split /\n/,$blocks[0]) {
-        next if $row eq '';
-        $row =~ /\A(?:auto|accept-edits|unlabeled)\t(?:bypass|prompts)\z/ && !$seen{$row}++ or fail('invalid qualified tuple');
-    }
-    return keys(%seen)?'configuration-check-required':'unqualified-screen-set';
 }

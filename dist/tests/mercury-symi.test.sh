@@ -25,6 +25,7 @@ grep -q "invalid initial pair" <<<"$result"
   grep -q TOKEN_LEAK_PATH "$work/result"
   echo 'PASS unrelated project references still blocked'
 )
+python3 -B "$ROOT/tests/fixtures/onboard.py" "$ROOT"
 python3 -B "$ROOT/tests/fixtures/symi.py" "$ROOT"
 python3 -B "$ROOT/tests/fixtures/registration-form.py" "$ROOT" --symi
 exec python3 -B "$ROOT/tests/fixtures/restart-tmux.py" "$ROOT" --symi

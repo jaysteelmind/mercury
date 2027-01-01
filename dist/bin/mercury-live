@@ -1135,6 +1135,13 @@ pane_ready_for_auto_input() {
   glyph=""
   PANE_READY_REASON=unknown-agent-kind
   participant_kind_into kind "$agent" && kind_get glyph "$kind" glyph || return 1
+  if [[ "$kind" = symi || "$kind" = antigravity ]] && [ -n "${MERCURY_LAUNCH_ID:-}" ]; then
+    PANE_READY_REASON=waiting-for-empty-chat
+    [ "${3:-}" != shutdown ] || return 1
+    [ "$(perl "$LIVE_SELF_DIR/../packaging/antigravity-screen.pl" "$kind" wake "$pane" 2>/dev/null)" = 'idle auto' ] || return 1
+    PANE_READY_REASON=idle
+    return 0
+  fi
   if [ "$kind" = antigravity ]; then antigravity_pane_ready "$pane" "$agent"; return $?; fi
   PANE_READY_REASON=unqualified-agent-kind
   kind_auto_input_supported "$kind" || return 1
@@ -2192,6 +2199,9 @@ send_prompt_to_agent_locked() {
     submit_shutdown_text_to_agent "$agent" "$target" "$delivery_prompt" || return $?
   elif [ "$kind" = claude ] && [ -n "$inbox_file" ]; then
     submit_claude_wake "$agent" "$target" "$delivery_prompt" "$cap_key" "$transport" "$expected_fp" "$tuple" || return $?
+  elif [[ "$kind" = symi || "$kind" = antigravity ]]; then
+    live_input_key "$agent" "$target" "$tuple" wake "$delivery_prompt" || return $?
+    record_submission_time
   else
     live_input_key "$agent" "$target" "$tuple" keys C-u || return $?
     submit_text_to_agent "$agent" "$target" "$delivery_prompt" "$tuple" || return $?
@@ -3301,12 +3311,35 @@ poll_team_state() {
   done
 }
 
+# Unlike the other three CLIs this chat has no initial prompt argument.
+# Use the note created for this launch, never the editable fallback buffer.
+symi_startup_tick() {
+  local pane note prompt tuple claim
+  roster_is_active symi || return 0
+  pane="$(resolve_agent_pane symi)" || return 1
+  claim="$LIVE_DIR/startup-$MERCURY_LAUNCH_ID"
+  [ ! -e "$claim" ] || return 0
+  shutdown_active && return 1
+  note="$(tmux display-message -p -t "$pane" '#{@mercury_note}')" || return 1
+  [[ "$note" =~ ^symi-start\.[A-Za-z0-9]{8}$ ]] || return 1
+  note="$LIVE_DIR/$note"
+  [ -f "$note" ] && [ ! -L "$note" ] || return 1
+  [ "$(perl "$LIVE_SELF_DIR/../packaging/antigravity-screen.pl" symi startup "$pane")" = 'idle auto' ] || return 1
+  tuple="$(live_delivery_capture symi)" || return 1
+  prompt="Read $(quote "$note") for this Mercury launch and follow its startup instructions."
+  shutdown_active && return 1
+  mkdir "$claim" 2>/dev/null || return 0
+  live_input_key symi "$pane" "$tuple" startup "$prompt" ||
+    dispatch_log "Symi initialization pending: check the chat before using the startup buffer"
+}
+
 watch_team_state() {
   local roster_rc
   while true; do
     reload_boundary
     roster_rc=0; roster_refresh || roster_rc=$?
     [ "$roster_rc" -ne 2 ] || roster_input_failure
+    symi_startup_tick || true
     poll_team_state || true
     workflow_tick || true
     sleep "$POLL_SECONDS"

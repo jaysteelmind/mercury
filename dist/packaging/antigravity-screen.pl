@@ -25,12 +25,28 @@ use warnings;
 use utf8;
 binmode STDIN, ':encoding(UTF-8)'; binmode STDOUT, ':encoding(UTF-8)';
 
+# A launch-bound check uses the current visible pane only. Never use history
+# or a matching footer from a different session, launch or copy-mode pane.
+my ($kind,$purpose,$pane)=@ARGV;
+if (defined $pane) {
+    my $launch=$ENV{MERCURY_LAUNCH_ID}//'';
+    length($launch) && $pane =~ /\A%\d+\z/ or exit 1;
+    alarm 3;
+    open my $meta,'-|','tmux','display-message','-p','-t',$pane,
+        '#{pane_id}:#{pane_pid}:#{pane_dead}:#{pane_in_mode}:#{@mercury_input}' or exit 1;
+    my $line=<$meta>//''; close $meta or exit 1;
+    $line =~ /\A\Q$pane\E:(\d+):0:0:\Q$launch:$kind:$pane\E:\1\n\z/ or exit 1;
+    open STDIN,'-|','tmux','capture-pane','-p','-t',$pane or exit 1;
+    binmode STDIN, ':encoding(UTF-8)';
+}
 my %HINT = (
     'auto'         => 'Auto mode: edits & safe commands auto-approved (shift+tab to cycle)',
     'plan'         => 'Plan mode: research & plan only (shift+tab to cycle)',
     'accept-edits' => 'Accept-edits mode: file edits auto-approved (shift+tab to cycle)',
 );
-my @lines = map { my $l = $_; $l =~ s/\s+\z//; $l } split /\n/, do { local $/; <STDIN> } // '';
+my $screen=do { local $/; <STDIN> } // '';
+if (defined $pane) {close STDIN or exit 1; alarm 0}
+my @lines = map { my $l = $_; $l =~ s/\s+\z//; $l } split /\n/, $screen;
 pop @lines while @lines && $lines[-1] eq '';
 sub say_ { print "$_[0] $_[1]\n"; exit 0 }
 my $all = join "\n", @lines;
@@ -39,6 +55,21 @@ if ($all =~ /^\s*Do you trust the contents of this project\?\s*$/m) { say_('trus
 if ($all =~ /You are currently not signed in|^\s*\S\s+Signing in\.\.\.\s*$/m) { say_('signin', '-') }
 
 my $rule = qr/\A\x{2500}{20,}\z/;
+if (($kind//'') eq 'symi') {
+    # A blank, single-row editor between identical rules directly above Ready.
+    # Keep literal spaces in the editor: even whitespace can be a user draft.
+    my @raw=split /\n/,$screen;
+    say_('unknown','-') unless @raw>=4 && $raw[-4] =~ $rule && $raw[-2] eq $raw[-4]
+        && $raw[-1] =~ /\A.+ · .+ · context [^·]+ · Ready\z/;
+    say_('draft','-') if length $raw[-3];
+    my $fresh=$all =~ /^Welcome to SYMI CLI$/m && $all =~ /^New session · Local workspace$/m;
+    say_('unknown','-') if $purpose eq 'startup' && (!$fresh ||
+        $all !~ /^New session · Local workspace\n(?:\n|\/models change model · \/work view activity\n)*\x{2500}{20,}\n\n\x{2500}{20,}\n[^\n]+\z/m);
+    say_('unknown','-') if $purpose eq 'wake' && $fresh && $all =~ / · context — · Ready\z/;
+    say_('idle','auto');
+}
+say_('unknown','-') if defined($kind) && ($kind ne 'antigravity' || $purpose ne 'wake'
+    || $all =~ /^\s*┃\s*esc to dismiss/im);
 my $footer = $lines[-1];
 my $f = $footer; $f =~ s/\A\s+//;
 my $spin = qr/\A\s*[\x{2800}-\x{28FF}]\s+Generating\.\.\.\z/;

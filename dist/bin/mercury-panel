@@ -209,7 +209,7 @@ sub render {
   push @unmarked_agent_parts,[@base];
   # agentchange S3c-2: no transcript reader for this seat's kind (e.g. antigravity) - say so instead of nothing.
   # r2 (codex.s3c2-r1 F1): a capability, shown alongside a coordinator Handoff marker, never replaced by it.
-  my @cap=(($seat->{indicator}//'') eq 'unsupported') ? (piece(' INDICATOR UNSUPPORTED','muted')) : ();
+  my @cap=(($seat->{indicator}//'') eq 'unsupported') ? (piece(' NO PROMPT TRACKING','muted')) : ();
   push @capability_agent_parts,[@base,@cap];
   my $input=$s->{last_input}||{};
   my @in=(($input->{agent}//'') eq $a && ($input->{kind}//'') =~ /\A(?:Prompt|Handoff)\z/) ? (piece(' '.$input->{kind},$tone->('cyan'))) : ();

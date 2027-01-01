@@ -406,6 +406,17 @@ mercury_record_raw_field "$2/project.md" state},'mercury-panel',"$app/bin/mercur
  }
  $s->{last_input}=last_input();
  my $rt=runtime();$s->{$_}=$rt->{$_} for qw(coordinator agents);
+ if(my $w=$s->{workflow}) {
+  for my $agent (@{$w->{required_agents}//[]}) {
+   next if ($w->{ready}{$agent}//'') eq ($w->{assignment_id}//'-');
+   my $health=$s->{agents}{$agent} or next;
+   $s->{agents}{$agent}=signal_value('INITIALIZING','amber','Waiting for project initialization') if $health->{label} eq 'RUNNING';
+  }
+  if($w->{blocker} && ($w->{blocker}{code}//'') eq 'assignment-unacknowledged') {
+   $s->{stage}='INITIALIZING PROJECT';
+   $s->{attention}=signal_value('WAITING FOR PROJECT INITIALIZATION','amber',$w->{blocker}{detail});
+  }
+ }
  if($s->{coordinator}{tone} eq 'red'){$s->{attention}=signal_value('COORDINATOR UNAVAILABLE','red','Check the Mercury log pane')}
  for(map {seat_key($_)} seat_info()){if($s->{agents}{$_}{tone} eq 'red'){$s->{attention}=signal_value(uc($names{$_}).' '.$s->{agents}{$_}{label},'red','The agent process is not running; inspect its pane')}}
  $s->{git}=git_state($s->{repo});

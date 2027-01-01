@@ -68,7 +68,7 @@ audit_observe_project() {
 }
 # The launch id this process INHERITED (empty in a plain shell); `whoami` reports this, never the id
 # minted below for the launcher's own forensic events.
-PAIR_ARG=""; PAIR_TARGET=""; PAIR_MOVE=""; PAIR_FROM=""
+PAIR_MODE=""; PAIR_ARG=""; PAIR_TARGET=""; PAIR_MOVE=""; PAIR_FROM=""
 INITIAL_PAIR=""; PLANNED_PAIR=claude,codex; REPLACE_SEAT=""; REPLACE_KIND=""; INBOUND_ACTOR="${MERCURY_AGENT:-}"
 INBOUND_LAUNCH_ID="${MERCURY_LAUNCH_ID:-}"
 MERCURY_LAUNCH_ID="${MERCURY_LAUNCH_ID:-l-$(date -u '+%Y%m%dT%H%M%SZ' 2>/dev/null || printf 'now')-$$}"
@@ -471,7 +471,7 @@ choose_pair() {
   [ -z "$REPLACE_SEAT" ] && [ -z "$PAIR_TARGET" ] || die_usage "choose one agent pair or one replacement"
   [ -z "$INBOUND_ACTOR" ] || die_usage "only the Operator can choose agents"
   case "$1" in
-    claude,codex|antigravity,codex|claude,antigravity|symi,codex|claude,symi|symi,antigravity) PAIR_TARGET="$1" ;;
+    claude,codex|antigravity,codex|claude,antigravity|symi,codex|claude,symi|symi,antigravity) PAIR_TARGET="$1"; PAIR_MODE=--dual ;;
     *) die_usage "choose a supported pair from the Agents menu" ;;
   esac
 }
@@ -2504,9 +2504,9 @@ Run mercury audit verify to check the store. This check is required even when au
   rev="$(printf '%s' "$roster" | perl -MJSON::PP -e 'local $/; my $r = eval { decode_json(<STDIN>) } or exit 1; print $r->{roster_revision} // exit 1')" \
     || mercury_activation_refuse "mercury: activation refused - the team roster has no revision (nothing was launched)"
   if [ -n "$REPLACE_SEAT" ]; then
-    roster="$(exec perl "$SOURCE_ROOT/packaging/team.pl" "$COLLAB" "$PROJECT_ID" restart-change "$MERCURY_LAUNCH_ID" "$rev" "$REPLACE_SEAT" "$REPLACE_KIND" ${PAIR_MOVE:+"$PAIR_MOVE"} 2>&1)" || mercury_activation_refuse "mercury: $roster"
+    roster="$(exec perl "$SOURCE_ROOT/packaging/team.pl" "$COLLAB" "$PROJECT_ID" restart-change "$MERCURY_LAUNCH_ID" "$rev" "$REPLACE_SEAT" "$REPLACE_KIND" ${PAIR_MOVE:+"$PAIR_MOVE"} ${PAIR_MODE:+"$PAIR_MODE"} 2>&1)" || mercury_activation_refuse "mercury: $roster"
   else
-  roster="$(env -u MERCURY_PROJECT_ID -u MERCURY_AGENT -u MERCURY_SEAT -u MERCURY_INCARNATION perl "$SOURCE_ROOT/packaging/team.pl" "$COLLAB" "$PROJECT_ID" begin-launch --launch "$MERCURY_LAUNCH_ID" --expect-roster-revision "$rev" ${INITIAL_PAIR:+"$INITIAL_PAIR"} 2>&1)" \
+  roster="$(env -u MERCURY_PROJECT_ID -u MERCURY_AGENT -u MERCURY_SEAT -u MERCURY_INCARNATION perl "$SOURCE_ROOT/packaging/team.pl" "$COLLAB" "$PROJECT_ID" begin-launch --launch "$MERCURY_LAUNCH_ID" --expect-roster-revision "$rev" ${INITIAL_PAIR:+"$INITIAL_PAIR"} ${PAIR_MODE:+"$PAIR_MODE"} 2>&1)" \
     || mercury_activation_refuse "mercury: activation refused - begin-launch: $(printf '%s' "$roster" | tail -n 1) (no session was created; launch again)"
   fi
   incs="$(printf '%s' "$roster" | perl "$SOURCE_ROOT/packaging/activation.pl" restart-scope "$SOURCE_ROOT" 2>&1)" || mercury_activation_refuse "mercury: $incs"
@@ -2772,13 +2772,16 @@ launch_symi_pane() {
   } >"$note" || return 1
   buffer="mercury-symi-$PROJECT_ID"
   tmux set-buffer -b "$buffer" "Read $(quote "$note") for this Mercury launch and follow its startup instructions." || return 1
-  printf 'mercury: Symi uses Host permissions. After setup, use tmux Prefix = to paste %s into the empty chat, then press Enter.\n' "$buffer" >&2
+  printf 'mercury: Finish Symi setup if prompted. Mercury sends startup instructions to the empty Ready chat. Fallback buffer: %s\n' "$buffer" >&2
   submit_pane_command "$pane" "cd $(quote "$dir") && exec env $SCRUB_ENV $binding $(quote "$SYMI_PATH") cli --cwd $(quote "$dir")" agent
+  tmux set-option -p -t "$pane" @mercury_note "${note##*/}"
+  tmux set-option -pF -t "$pane" @mercury_input "$MERCURY_LAUNCH_ID:symi:$pane:#{pane_pid}"
 }
 launch_agy_pane() {
   local pane="$1" dir="$2" seat="$3" inc="$4" prompt="$5"
   mercury_antigravity_identity_check "$AGY_IDENTITY" >/dev/null || return 1
   submit_pane_command "$pane" "cd $(quote "$dir") && exec env $SCRUB_ENV MERCURY_AGENT=antigravity MERCURY_SEAT=$seat MERCURY_INCARNATION=$(quote "$inc") $AGENT_ENV AGY_CLI_DISABLE_AUTO_UPDATE=true $(quote "$AGY_PATH") --dangerously-skip-permissions -i $(quote "$prompt")" agent
+  tmux set-option -pF -t "$pane" @mercury_input "$MERCURY_LAUNCH_ID:antigravity:$pane:#{pane_pid}"
 }
 tmux select-pane -t "$CLAUDE_PANE" -T "$LEFT_AGENT" 2>/dev/null || true
 tmux select-pane -t "$CODEX_PANE" -T "$RIGHT_AGENT" 2>/dev/null || true

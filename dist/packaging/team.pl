@@ -96,6 +96,8 @@ sub form_team {
 # roster-peek (agentchange S3c-2 r2): the roster for OPTIONAL diagnostics. It never waits on team.lock and never
 # recovers a pending bootstrap adoption: pending (or a lock it would need) fails at once and nothing is written.
 my %commands = map {$_=>1} qw(status guide reveal submit score decide set mode roster roster-peek restart-change begin-launch complete-bootstrap change-reserve);
+my $dual=$cmd =~ /^(?:restart-change|begin-launch)$/ && @args>4 && $args[-1] eq '--dual';
+pop @args if $dual;
 my $initial_pair;
 if ($cmd eq 'begin-launch' && @args==5 && $args[-1] =~ /\A--initial-pair=([a-z]+,[a-z]+)\z/) {
     $initial_pair=$1; pop @args;
@@ -415,7 +417,7 @@ if ($cmd eq 'restart-change') {
         my $pair=MercuryRestart::prepare({
             team=>$checked->('state/team.json'),workflow=>$checked->('state/workflow.json'),
             shutdown=>$shutdown,stopped_snapshot=>$stopped,hold=>$hold,collab=>$collab,id=>$id,
-            launch=>$launch,expect=>$expect,seat=>$seat,kind=>$kind,move_to=>$move_to
+            launch=>$launch,expect=>$expect,seat=>$seat,kind=>$kind,move_to=>$move_to,dual=>$dual
         },$KINDS);
         my $claim=MercuryAdmission::observe($store,'state/live/launch.claim/claim',{});
         my $parent=getppid();
@@ -457,7 +459,7 @@ if ($cmd eq 'restart-change') {
 }
 if ($cmd eq 'begin-launch') {
     # A new Mercury launch: reserve and activate both seats' next incarnations in one transition. The
-    # launcher/Operator route only (U); team revision, assignment revision and history are untouched.
+    # launcher/Operator route only (U); only explicit pair selection changes a saved solo mode.
     !$actor or fail('begin-launch is reserved for the launcher; a bound agent may not run it');
     my ($lf,$launch,$ef,$expect)=@args;
     $lf eq '--launch' && MercuryRoster::launch_ok($launch) && $ef eq '--expect-roster-revision' && defined($expect) && $expect =~ /\A\d+\z/
@@ -467,6 +469,13 @@ if ($cmd eq 'begin-launch') {
     if ($initial_pair) {
         $s->{phase} eq 'unassigned' or fail('existing assignment requires the saved pair');
         $R=MercuryRoster::initial_pair($KINDS,$initial_pair);
+    }
+    if ($dual && $s->{work_mode} eq 'single') {
+        $s->{phase} =~ /^(?:formed|unassigned)$/ or fail('finish team selection before changing operational mode');
+        $s->{work_mode}='dual'; $s->{active_agent}='unassigned';
+        $s->{mode_revision}=$s->{assignment_revision}=++$s->{revision};
+        push @{$s->{history}}, {action=>'mode',author=>'operator',updated=>strftime('%Y-%m-%dT%H:%M:%SZ',gmtime),
+            reason=>'Explicit pair selection', map {$_=>$s->{$_}} qw(revision phase lead reviewer work_mode active_agent)};
     }
     $s->{roster}=MercuryRoster::begin_launch($R,$launch);
     my $e=MercuryRoster::validate($s->{roster},$KINDS); !defined($e) or fail("roster invariant: $e");
