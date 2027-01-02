@@ -1831,7 +1831,7 @@ function renderConversation(view, messages, output) {
   const entries = new Map();
   for (const [index, message] of messages.entries()) {
     const key = message.id ?? index;
-    const runs = message.text.split("\n").map(line => colors.get(line.trim()));
+    const runs = message.direction === "prompt" ? null : message.text.split("\n").map(line => colors.get(line.trim()));
     const entrySignature = JSON.stringify([message, runs]);
     const saved = previous.get(key);
     const node = saved?.node ?? create("article");
@@ -1891,12 +1891,15 @@ function updateMessageEntry(entry, message, role, colors) {
   entry.replaceChildren(header, body);
 }
 
+function plainMessageText(text) {
+  return terminalRuns(text.split("\n")).map(runs => runs.map(run => run.text).join("")).join("\n");
+}
+
 function messageCopyButton(label, text) {
   let timer;
   const copy = button(label, "copy", async () => {
     try {
-      await invoke("copyText", { text: terminalRuns(text.split("\n")).map(runs =>
-        runs.map(run => run.text).join("")).join("\n") });
+      await invoke("copyText", { text: plainMessageText(text) });
       copy.replaceChildren(symbol("check"));
       copy.title = "Copied";
       clearTimeout(timer);
@@ -1914,7 +1917,13 @@ function messageCopyButton(label, text) {
 function messageBody(text, colors, formatted) {
   const plain = () => {
     const paragraph = create("p");
-    paragraph.append(renderMessage(text, colors));
+    // The terminal paints its input row. A sent bubble uses the app's own
+    // styling even when a reply or terminal row contains identical words.
+    if (formatted) paragraph.append(renderMessage(text, colors));
+    else {
+      paragraph.textContent = plainMessageText(text);
+      linkWebAddresses(paragraph);
+    }
     return paragraph;
   };
   if (!formatted || !window.marked) return plain();

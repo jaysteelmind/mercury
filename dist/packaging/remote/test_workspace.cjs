@@ -41,7 +41,7 @@ const { webkit } = require(process.argv[2] || "playwright");
                 pane: {host, session, name: "Example", pane: "%" + location.search.slice(6)}} : {}),
               ...(location.search === "?arc-review" ? {arcPanel: true, review: {host, session, name: "Example"},
                 display: {...display, reviewGlass: true}} : {}),
-              appInfo: {version: "0.3.56", build: "82"},
+              appInfo: {version: "0.3.57", build: "83"},
               immersiveWorkspace: platform === "vision", immersiveAutoLaunch: false};
             case "hosts": return [{address: host}];
             case "keyboardPrompt": case "voiceSelection": return true;
@@ -204,8 +204,8 @@ const { webkit } = require(process.argv[2] || "playwright");
         await page.locator("#voice-access").click();
         await page.getByText("Speech ready.", {exact: true}).waitFor();
       }
-      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.56 (build 82)");
-      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.56");
+      assert.equal(await page.locator("#help-app-version").textContent(), "0.3.57 (build 83)");
+      assert.equal(await page.locator("#help-web-version").textContent(), "0.3.57");
       assert.ok(await page.locator("#help-version-message").isHidden());
       await page.getByRole("button", {name: "Close Help", exact: true}).click();
       const lead = page.locator('[data-pane="%0"]');
@@ -234,6 +234,7 @@ const { webkit } = require(process.argv[2] || "playwright");
       await lead.locator(".transcript a").nth(1).dispatchEvent("click", {detail: 1});
       assert.equal(await page.evaluate(() => calls.filter(c => c.action === "openWebLink").length), opensBeforeSelection + 1);
       await page.evaluate(() => getSelection().removeAllRanges());
+      await checkSentText(page, lead);
       await checkQuestionJump(page, lead, platform);
       await checkAttachments(page, lead);
       assert.match(await lead.locator(".usage-bar").innerText(), /last 6h/);
@@ -920,6 +921,25 @@ async function checkAttachments(page, lead) {
   await form.locator(".attachments").waitFor({state: "hidden"});
   assert.equal((await uploads()).length, 3);
   assert.equal(await page.evaluate(() => calls.filter(c => c.action === "input").length), before);
+}
+
+async function checkSentText(page, lead) {
+  const chat = lead.locator(".transcript");
+  await page.evaluate(() => {
+    window.sample = [{chat: "Same text", terminal:
+      "\x1b[48;5;236m❯ \x1b[38;5;231mSame text\x1b[0m\n\x1b[7mSecond line\x1b[0m"}];
+    window.added = [{id: "sent", direction: "prompt", operator: true,
+      text: "Same text\nSecond line\nhttps://example.org/report\nsummary.pdf"}];
+    window.mercuryForeground();
+  });
+  const sent = chat.locator(".prompt");
+  await sent.getByText("You", {exact: true}).waitFor();
+  assert.equal(await sent.locator("p [style]").count(), 0, "sent text must ignore terminal highlighting");
+  assert.equal(await sent.locator("a").count(), 1);
+  assert.equal(await sent.locator(".asset-link").textContent(), "summary.pdf");
+  assert.ok(await chat.locator(".reply p [style]").count() > 0, "agent text still reflects terminal colors");
+  await page.evaluate(() => { window.sample = null; window.added = []; window.mercuryForeground(); });
+  await sent.waitFor({state: "detached"});
 }
 
 async function checkQuestionJump(page, lead, platform) {
