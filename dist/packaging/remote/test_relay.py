@@ -2123,6 +2123,31 @@ class RelayTest(unittest.TestCase):
             self.assertEqual(index(str(path), **ignored), [])
         self.assertEqual(len(index(" ".join(f"notes/codex/{i}.md" for i in range(129)))), 128)
 
+    def test_folder_then_note_list(self):
+        root = Path.home() / ".mercury/projects/current"
+        folder = root / "notes/claude-code"
+        header = f"Files are in `{folder}/`:"
+        bullets = "- `summary.pdf`\n- `engineering summary.pdf`"
+
+        def index(*texts, **fields):
+            messages = [{"direction": "reply", "text": text, "at": 8, **fields} for text in texts]
+            return list(relay.referenced_notes(root, "claude-code", messages, 5).values())
+
+        expected = [folder / "summary.pdf", folder / "engineering summary.pdf"]
+        self.assertEqual(index(header + "\n" + bullets), expected)
+        self.assertEqual(index("`notes/claude-code/`:\r\n\r\n" + bullets), expected)
+        self.assertEqual(index(header, bullets), [])
+        for other in ("", "Files in `notes/codex/`:", "Files in `/other/notes/claude-code/`:",
+                      header + "\nOther files", "> " + header, "```\n" + header):
+            self.assertEqual(index(other + "\n" + bullets), [])
+        for name in ("../secret.md", "nested/file.pdf", ".hidden.pdf", "secret.key", "file.bin", "/file.pdf"):
+            self.assertEqual(index(header + f"\n- `{name}`"), [])
+        for fields in ({"direction": "prompt"}, {"direction": "peer"}, {"embedded": True},
+                       {"id": relay.CURRENT_QUESTION}, {"at": 2}):
+            self.assertEqual(index(header + "\n" + bullets, **fields), [])
+        self.assertEqual(index(header + "\n" + bullets + "\n\n- `unrelated.pdf`"), expected)
+        self.assertEqual(len(index(header + "".join(f"\n- `{i}.pdf`" for i in range(129)))), 128)
+
     def test_session_note_preview(self):
         sessions = {s["name"]: s["id"] for s in self.request("sessions")["sessions"]}
         session = sessions["mercury-alpha"]
@@ -2131,13 +2156,15 @@ class RelayTest(unittest.TestCase):
         notes.mkdir(parents=True)
         report = notes / "report.md"
         report.write_text("# Report")
+        (notes / "summary.pdf").write_bytes(b"%PDF-1.7\n%%EOF")
         (notes / "other.md").write_text("private")
         self.tmux("set-environment", "-t", "mercury-alpha", "MERCURY_COLLAB", str(collab))
         audit = self.audit / "events" / datetime.now(timezone.utc).strftime("%Y/%m/%Y-%m-%d.ndjson")
         audit.parent.mkdir(parents=True)
         event = {"event_id": "example", "home": str(self.root), "project_id": "mercury-alpha",
                  "launch_id": "l-test-2026", "kind": "agent-message", "source": {"kind": "claude-jsonl"},
-                 "ts": datetime.now(timezone.utc).isoformat(), "content": {"inline": f"**File:** `{report}`"}}
+                 "ts": datetime.now(timezone.utc).isoformat(),
+                 "content": {"inline": f"**File:** `{report}`\nFiles in `{notes}/`:\n- `summary.pdf`"}}
         audit.write_text(json.dumps(event) + "\n")
         def listing(ref):
             return self.request("assets", session=session, scope="project", reference=ref)["entries"]
@@ -2146,6 +2173,9 @@ class RelayTest(unittest.TestCase):
                 break
             time.sleep(0.2)
         entry, = listing(str(report))
+        pdf, = listing("summary.pdf")
+        self.assertEqual(self.request("file", session=session, path=pdf["path"]), b"%PDF-1.7\n%%EOF")
+        self.assertEqual(listing("other.md"), [])
         self.assertEqual(listing("report.md"), [entry])
         self.assertEqual(listing(str(notes / "other.md")), [])
         self.assertEqual(self.request("file", session=session, path=entry["path"]), b"# Report")

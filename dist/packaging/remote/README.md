@@ -211,6 +211,16 @@ Choose **Assets** in the active session. The drawer starts in **This session**, 
 
 In **Conversation**, click a filename, path or local Markdown link. The app looks up the reference in Project, fetches that file in the background and opens its preview. Choose a folder if several names match. For a note outside Git, the relay recognizes a public agent reply that explicitly links a supported document under that same agent’s `notes/<agent>/` folder. Use the absolute path or the path starting at `notes/`. Put paths containing spaces in backticks. Auto-sharing excludes `.key` notes because that extension also identifies private keys. The relay makes these individual documents available in Project and, for recent edits, This session. This requires conversation capture and covers up to 128 distinct paths per agent in the recent conversation window. Move long-lived deliverables to `artifacts/`. User input, peer messages and arbitrary paths cannot grant access. Use **Download** to keep a separate copy.
 
+The relay also recognizes a public reply ending a line with the author’s backticked notes directory and a colon, followed by a list of backticked filenames.
+
+```text
+Files in `notes/claude-code/`:
+- `summary.pdf`
+- `engineering summary.pdf`
+```
+
+Only the named documents are shared. A filename alone, a different agent’s directory or a later message cannot grant access.
+
 | View | Files shown |
 | --- | --- |
 | **This task** | Documents changed since the verified Code Changes task baseline, including uncommitted work. Shared files qualify when the workflow lists them as delivery evidence or an artifact, or their folder or filename stem matches the task ID. Without a verified baseline, only task-linked shared files appear. |

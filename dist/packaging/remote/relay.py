@@ -25,6 +25,7 @@ import uuid
 from bisect import bisect_right
 from contextlib import ExitStack, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import chain
 from pathlib import Path
 from socketserver import ThreadingMixIn, UnixStreamServer
 from urllib.parse import parse_qs, quote, urlsplit
@@ -1508,6 +1509,35 @@ def pin_key(name):
     return "pinned-" + hashlib.sha256(name.encode()).hexdigest()[:24]
 
 
+def _listed_notes(text, heading):
+    """Only a contiguous list of backticked basenames below the author's notes path."""
+    if "/`:" not in text:
+        return
+    listing = allow_gap = False
+    fence = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if fence:
+            if line.startswith(fence) and not line.strip(fence[0]):
+                fence = None
+            continue
+        if line.startswith(("```", "~~~")):
+            fence = line[:len(line) - len(line.lstrip(line[0]))]
+            listing = allow_gap = False
+            continue
+        if allow_gap and not line:
+            allow_gap = False
+            continue
+        allow_gap = False
+        if listing:
+            # Exactly one filename per bullet, no folder, link target or prose.
+            item = re.fullmatch(r"[-*+] +`([^`/\\]{1,4096})`", line)
+            if item:
+                yield item[1]
+                continue
+        listing = allow_gap = not line.startswith(">") and heading.search(line) is not None
+
+
 def referenced_notes(collab, role, messages, since):
     """Index explicit first-party note paths in recent public replies, never arbitrary chat paths.
 
@@ -1521,6 +1551,8 @@ def referenced_notes(collab, role, messages, since):
     if folder.is_relative_to(Path.home()):
         prefixes.append("~/" + str(folder.relative_to(Path.home())))
     roots = "(?:" + "|".join(re.escape(prefix) for prefix in prefixes) + ")/"
+    # A heading ends with the exact backticked directory followed by a colon.
+    heading = re.compile(r"(?<!\S)`" + roots + r"`:$")
     pattern = re.compile(
         r"[`]" + roots + r"([^`\r\n]{1,4096})[`]" +
         r"""|(?<![^\s'"\[(<])""" + roots + r"""([^\s`'"<>()[\]]{1,4096})""")
@@ -1529,8 +1561,9 @@ def referenced_notes(collab, role, messages, since):
         if (message["direction"] != "reply" or (message.get("at") or 0) < since
                 or message.get("id") == CURRENT_QUESTION or message.get("embedded")):
             continue
-        for match in pattern.finditer(message["text"]):
-            relative = match[1] or match[2].rstrip(".,;:!?")
+        text = message["text"]
+        direct = (match[1] or match[2].rstrip(".,;:!?") for match in pattern.finditer(text))
+        for relative in chain(direct, _listed_notes(text, heading)):
             # A .key file can be a private key as well as a Keynote document.
             if not document_kind(relative) or relative.lower().endswith(".key") or not relative.isprintable():
                 continue
